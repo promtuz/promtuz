@@ -122,6 +122,7 @@ fun CodeKeypad(
     onBackspace: () -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
+    onFingerprint: (() -> Unit)? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     val c = Promtuz.colors
@@ -134,7 +135,10 @@ fun CodeKeypad(
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 row.forEach { k ->
                     when (k) {
-                        ' ' -> Spacer(Modifier.size(key))
+                        ' ' -> if (onFingerprint == null) Spacer(Modifier.size(key))
+                            else PadKey(key, CircleShape, Color.Transparent, "Use fingerprint", onFingerprint) {
+                                DrawableIcon(R.drawable.oi_fingerprint, tint = c.text, size = if (compact) 24.dp else 30.dp)
+                            }
                         '<' -> PadKey(key, CircleShape, Color.Transparent, "Delete", {
                             haptic.performHapticFeedback(HapticFeedbackType.KeyboardTap); onBackspace()
                         }, { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onClear() }) {

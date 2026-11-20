@@ -75,7 +75,7 @@ fun CallScreen(call: CallController.Ui?) {
                 Avatar(
                     name = call.name.ifEmpty { "?" },
                     size = 128.dp,
-                    image = rememberAvatar(call.peer.toHex()),
+                    image = if (call.anonymous) null else rememberAvatar(call.peer.toHex()),
                 )
                 Spacer(Modifier.height(24.dp))
                 Text(

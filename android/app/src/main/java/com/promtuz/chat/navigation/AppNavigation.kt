@@ -128,8 +128,10 @@ fun AppNavigation(
                     },
                     hide = key.hide,
                     onHidden = { if (backStack.lastOrNull() == key) backStack.removeLastOrNull() },
+                    mode = key.mode,
                 )
             }
+            entry<Routes.LockSettings> { key -> com.promtuz.chat.ui.screens.LockSettingsScreen(key.conversation, key.name) }
             entry<Routes.ProfilePhoto> { key ->
                 ProfilePhotoScreen(
                     uri = key.uri,

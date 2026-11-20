@@ -268,6 +268,45 @@ pub(crate) fn remove_lock(conv: &[u8; 16]) -> Result<()> {
     Ok(())
 }
 
+/// Rewraps the open chat's key under a new code. A biometric copy of the old code is dropped.
+pub(crate) fn change_code(conv: &[u8; 16], code: &str) -> Result<()> {
+    let _configuration = core().private_configuration.lock();
+    ensure!(valid(code), "Use a code with at least 6 characters");
+    let private = core().private_sessions.read().get(conv).cloned().ok_or_else(|| anyhow!("Chat is locked"))?;
+    let mut keys = Derived::new();
+    if let Some((other, _, _)) = search(code, &mut keys)? {
+        ensure!(other == *conv, "That code already opens another chat");
+    }
+    let salt = shared_salt()?;
+    let key = keys.get(code, &salt)?;
+    let wrapped = wrap(&key, conv, &private)?;
+    let changed = core().db.messages().lock().execute(
+        "UPDATE private_conversations SET salt=?2,wrapped_key=?3,pin=?4,unlock_key=NULL WHERE conversation_id=?1",
+        rusqlite::params![conv, salt, wrapped, is_pin(code)],
+    )?;
+    ensure!(changed == 1, "Chat is not locked");
+    core().db.mls().lock().execute(
+        "UPDATE mls_private_conversations SET salt=?2,wrapped_key=?3 WHERE conversation_id=?1",
+        rusqlite::params![conv, salt, wrapped],
+    )?;
+    Ok(())
+}
+/// Whether `code` is this chat's code, without opening anything.
+pub(crate) fn code_opens(conv: &[u8; 16], code: &str) -> Result<bool> {
+    if !valid(code) {
+        return Ok(false);
+    }
+    let row: Option<(Vec<u8>, Vec<u8>)> = core().db.messages().lock()
+        .query_row("SELECT salt,wrapped_key FROM private_conversations WHERE conversation_id=?1", [conv], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((salt, wrapped)) = row else { return Ok(false) };
+    ensure!(wrapped.len() >= 40, "invalid private key record");
+    let key = derive(code, &salt)?;
+    Ok(XChaCha20Poly1305::new((&*key).into())
+        .decrypt(XNonce::from_slice(&wrapped[..24]), Payload { msg: &wrapped[24..], aad: conv })
+        .is_ok())
+}
+
 #[cfg(test)]
 pub(crate) fn unlock(code: &str) -> Result<Option<[u8; 16]>> {
     unlock_at(code, core().private_generation.load(std::sync::atomic::Ordering::SeqCst))
@@ -399,6 +438,33 @@ mod tests {
         api::privacy::*,
         data::{message::Message, reaction::Reaction},
     };
+    #[tokio::test]
+    async fn a_changed_code_replaces_the_old_one_and_a_reset_can_be_refused() {
+        let scope = crate::test_support::ScopedCore::new();
+        let conv = [83; 16];
+        scope.core.db.messages().lock().execute("INSERT INTO conversations(id) VALUES(?1)", [conv]).unwrap();
+        Message::save_incoming(conv, [84; 32], &[1; 16], "kept", 1, None).unwrap();
+        lock(&conv, "first code").unwrap();
+        assert!(change_code(&conv, "123456").is_err());
+        assert_eq!(unlock("first code").unwrap(), Some(conv));
+        change_code(&conv, "123456").unwrap();
+        assert!(uses_pin(&conv));
+        lock_private_conversations();
+        assert_eq!(unlock("first code").unwrap(), None);
+        assert!(code_opens(&conv, "123456").unwrap());
+        assert_eq!(unlock("123456").unwrap(), Some(conv));
+        assert_eq!(Message::get_messages(&conv, 100, "")[0].content, "kept");
+        set_lock_policy(conv.to_vec(), LockPolicy {
+            auto_lock_secs: 0, notify: false, ring: false, screenshots: false, reset_allowed: false, reset_auth: false,
+        }).unwrap();
+        lock_private_conversations();
+        assert!(set_lock_policy(conv.to_vec(), LockPolicy {
+            auto_lock_secs: 0, notify: false, ring: false, screenshots: false, reset_allowed: true, reset_auth: false,
+        }).is_err());
+        assert!(locked_conversation_reset_options().unwrap().is_empty());
+        assert!(reset_private_conversation(conv.to_vec()).is_err());
+        assert!(is_private(&conv));
+    }
     #[tokio::test]
     async fn history_arriving_while_locked_requires_code_and_reactions_survive() {
         let scope = crate::test_support::ScopedCore::new();

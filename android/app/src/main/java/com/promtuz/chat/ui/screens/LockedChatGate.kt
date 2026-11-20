@@ -35,6 +35,9 @@ import androidx.compose.ui.unit.dp
 import com.promtuz.chat.R
 import com.promtuz.chat.presentation.viewmodel.AppVM
 import com.promtuz.chat.security.PrivateChatSession
+import com.promtuz.chat.security.BiometricUnlock
+import com.promtuz.chat.security.rememberScreenLockCheck
+import android.os.Build
 import com.promtuz.chat.ui.theme.Promtuz
 import com.promtuz.chat.ui.components.*
 import com.promtuz.chat.utils.extensions.fromHex
@@ -56,6 +59,12 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val pin = remember(conversation) { CoreBridge.privateCodeIsPin(conversation.fromHex()) }
+    val settings = remember(conversation) { uniffi.core.lockSettings(conversation.fromHex()) }
+    var fingerprint by remember(conversation) {
+        mutableStateOf(settings?.fingerprint == true && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && BiometricUnlock.available(context))
+    }
+    var fingerprintGone by remember { mutableStateOf(false) }
+    val screenLock = rememberScreenLockCheck()
     val chats by app.chats.collectAsState()
     val private by app.privateSummary.collectAsState()
     val chat = chats.firstOrNull { it.conversationHex == conversation } ?: private?.takeIf { it.conversationHex == conversation }
@@ -78,10 +87,9 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
     val throttled = waitSeconds > 0
     val idle = !checking && !opened && !throttled
 
-    fun open() {
-        if (!idle || code.length < PIN_LENGTH) return
+    fun open(attempt: String = code) {
+        if (!idle || attempt.length < PIN_LENGTH) return
         checking = true
-        val attempt = code
         scope.launch {
             val epoch = PrivateChatSession.generation
             val id = runCatching { CoreBridge.unlockPrivateConversation(attempt, epoch) }.getOrNull()
@@ -114,6 +122,23 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
         if (code.length == PIN_LENGTH) open()
     }
     fun erase() { if (idle) { code = code.dropLast(1); wrong = false } }
+    fun useFingerprint() {
+        if (!idle || !fingerprint || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val id = conversation.fromHex()
+        val sealed = uniffi.core.privateUnlockKey(id) ?: run { fingerprint = false; return }
+        scope.launch {
+            try {
+                BiometricUnlock.open(context, id, sealed)?.let { open(it) }
+            } catch (_: android.security.keystore.KeyPermanentlyInvalidatedException) {
+                runCatching { uniffi.core.setPrivateUnlockKey(id, null) }
+                fingerprint = false; fingerprintGone = true
+            } catch (_: Exception) {
+                // A code that no longer opens it, or a stale key: the keypad still works.
+                fingerprint = false
+            }
+        }
+    }
+    LaunchedEffect(Unit) { if (fingerprint && !throttled) useFingerprint() }
 
     val keys = remember { FocusRequester() }
     LaunchedEffect(Unit) { keys.requestFocus() }
@@ -137,6 +162,7 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
             val hint = when {
                 throttled && !pin -> "Too many tries. Try again in $waitSeconds ${if (waitSeconds == 1) "second" else "seconds"}"
                 wrong -> "Wrong code"
+                fingerprintGone -> "Fingerprints changed. Enter your code."
                 pin -> "Enter code"
                 else -> "Enter password"
             }
@@ -151,7 +177,8 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
                     androidx.compose.animation.AnimatedVisibility(!throttled,
                         enter = fadeIn(tween(320, easing = EaseOutQuint)) + scaleIn(tween(320, easing = EaseOutQuint), 0.8f),
                         exit = fadeOut(tween(320, easing = EaseOutQuint)) + scaleOut(tween(320, easing = EaseOutQuint), 0.8f)) {
-                        CodeKeypad(::type, ::erase, { if (idle) code = "" })
+                        CodeKeypad(::type, ::erase, { if (idle) code = "" },
+                            onFingerprint = if (fingerprint) ::useFingerprint else null)
                     }
                     androidx.compose.animation.AnimatedVisibility(throttled, enter = fadeIn(tween(320)), exit = fadeOut(tween(320))) {
                         Text("Too many tries.\nTry again in $waitSeconds ${if (waitSeconds == 1) "second" else "seconds"}",
@@ -161,7 +188,10 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
                 }
             } else {
                 PasswordField(code, { if (idle) { code = it; wrong = false } }, enabled = idle,
-                    onDone = ::open, modifier = Modifier.shake(shakes))
+                    onDone = { open() }, modifier = Modifier.shake(shakes))
+                if (fingerprint) com.promtuz.chat.ui.components.IconButton(onClick = ::useFingerprint, Modifier.padding(top = 16.dp)) {
+                    DrawableIcon(R.drawable.oi_fingerprint, desc = "Use fingerprint", size = 28.dp)
+                }
                 Spacer(Modifier.weight(1f))
             }
 
@@ -180,7 +210,13 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
                 ?.firstOrNull { it.conversationId.contentEquals(conversation.fromHex()) }
         }
     }
-    if (forgot) AppAlertDialog(
+    if (forgot && settings?.policy?.resetAllowed == false) AppAlertDialog(
+        onDismissRequest = { forgot = false },
+        title = { Text("This chat can't be reset") },
+        text = { Text("It was set to stay locked if the code is forgotten.") },
+        confirmButton = { TextButton(onClick = { forgot = false }) { Text("OK") } },
+    )
+    else if (forgot) AppAlertDialog(
         onDismissRequest = { if (!resetting) forgot = false },
         title = { Text(option?.resetTitle() ?: "Reset $name?") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -188,14 +224,18 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
             resetError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         } },
         confirmButton = { TextButton(enabled = !resetting && option != null, onClick = {
-            resetting = true
-            scope.launch {
-                // Once reset, the chat is no longer locked and its entry opens it.
-                runCatching { CoreBridge.resetPrivateConversation(conversation.fromHex()) }
-                    .onSuccess { forgot = false; PrivateChatSession.clear(); app.clearPrivateSummary() }
-                    .onFailure { resetError = "Couldn't reset this chat" }
-                resetting = false
+            val reset = {
+                resetting = true
+                scope.launch {
+                    // Once reset, the chat is no longer locked and its entry opens it.
+                    runCatching { CoreBridge.resetPrivateConversation(conversation.fromHex()) }
+                        .onSuccess { forgot = false; PrivateChatSession.clear(); app.clearPrivateSummary() }
+                        .onFailure { resetError = "Couldn't reset this chat" }
+                    resetting = false
+                }
             }
+            if (option?.needsScreenLock == true) screenLock("Confirm the reset") { reset() }
+            else reset()
         }) { Text(if (option?.tag != null) "Delete chat" else "Delete history", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(enabled = !resetting, onClick = { forgot = false }) { Text("Cancel") } },
     )

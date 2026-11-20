@@ -15,6 +15,7 @@ pub fn lock_conversation(conversation_id: Vec<u8>, code: String) -> Result<(), C
         return Err(anyhow::anyhow!("End the call before locking this chat").into());
     }
     crate::privacy::lock(&conv, &code)?;
+    settings_changed();
     Ok(())
 }
 #[derive(uniffi::Record)]
@@ -50,12 +51,15 @@ pub fn hide_conversation(conversation_id: Vec<u8>, code: Option<String>) -> Resu
         },
         None => {},
     }
-    Ok(crate::hidden::hide(&conv)?.into())
+    let tag = crate::hidden::hide(&conv)?;
+    settings_changed();
+    Ok(tag.into())
 }
 #[uniffi::export]
 pub fn unhide_conversation(conversation_id: Vec<u8>) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     crate::hidden::unhide(&conv)?;
+    settings_changed();
     Ok(())
 }
 /// Shown only while the chat is open.
@@ -122,6 +126,7 @@ pub fn lock_private_conversations() {
 pub fn remove_conversation_lock(conversation_id: Vec<u8>) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     crate::privacy::remove_lock(&conv)?;
+    settings_changed();
     Ok(())
 }
 #[uniffi::export]
@@ -170,19 +175,25 @@ pub struct PrivateResetOption {
     pub tag: Option<HiddenTag>,
     /// Unix seconds; 0 for a lock made before this was recorded.
     pub locked_at: u64,
+    /// Ask for the device's screen lock before resetting.
+    pub needs_screen_lock: bool,
 }
 #[uniffi::export]
 pub fn locked_conversation_reset_options() -> Result<Vec<PrivateResetOption>, CoreError> {
     use crate::data::conversation::{Conversation, KIND_GROUP};
     let ids = crate::privacy::ids_tx(&core().db.messages().lock())?;
-    let locked_at = |id: &[u8; 16]| -> u64 {
+    let row = |id: &[u8; 16]| -> Option<(u64, bool, bool)> {
         core().db.messages().lock()
-            .query_row("SELECT locked_at FROM private_conversations WHERE conversation_id=?1", [id], |r| r.get::<_, Option<u64>>(0))
-            .ok().flatten().unwrap_or(0)
+            .query_row("SELECT locked_at,reset,reset_auth FROM private_conversations WHERE conversation_id=?1", [id],
+                |r| Ok((r.get::<_, Option<u64>>(0)?.unwrap_or(0), r.get(1)?, r.get(2)?)))
+            .ok()
     };
     Ok(ids.into_iter().filter_map(|id| {
+        // A chat set to never reset is not offered at all.
+        let (locked_at, allowed, needs_screen_lock) = row(&id)?;
+        if !allowed { return None }
         if let Some(tag) = crate::hidden::tag(&id) {
-            return Some(PrivateResetOption { conversation_id: id.to_vec(), name: String::new(), is_group: false, tag: Some(tag.into()), locked_at: locked_at(&id) });
+            return Some(PrivateResetOption { conversation_id: id.to_vec(), name: String::new(), is_group: false, tag: Some(tag.into()), locked_at, needs_screen_lock });
         }
         let record = Conversation::get(&id)?;
         let is_group = record.kind == KIND_GROUP;
@@ -195,7 +206,7 @@ pub fn locked_conversation_reset_options() -> Result<Vec<PrivateResetOption>, Co
             if names.is_empty() { if is_group { "Group".into() } else { "Contact".into() } }
             else { names.join(", ") }
         };
-        Some(PrivateResetOption { conversation_id: id.to_vec(), name, is_group, tag: None, locked_at: locked_at(&id) })
+        Some(PrivateResetOption { conversation_id: id.to_vec(), name, is_group, tag: None, locked_at, needs_screen_lock })
     }).collect())
 }
 #[uniffi::export]
@@ -205,6 +216,9 @@ pub fn reset_private_conversation(conversation_id: Vec<u8>) -> Result<(), CoreEr
     // Validate before touching transport state: this command cannot reset an ordinary chat.
     if !crate::privacy::is_private(&conv) {
         return Err(anyhow::anyhow!("Chat is not locked").into());
+    }
+    if lock_settings(conversation_id.clone()).is_some_and(|s| !s.policy.reset_allowed) {
+        return Err(anyhow::anyhow!("This chat can't be reset").into());
     }
     let _operations = core().mls_operations.iter().map(|lock| lock.lock()).collect::<Vec<_>>();
     {
@@ -276,5 +290,125 @@ pub fn reset_private_conversation(conversation_id: Vec<u8>) -> Result<(), CoreEr
             crate::groups::member_requests::refresh(conv)?;
         }
     }
+    settings_changed();
     Ok(())
+}
+
+#[derive(uniffi::Record)]
+pub struct LockPolicy {
+    /// 0 locks as soon as the app is left.
+    pub auto_lock_secs: u32,
+    /// A generic "New message" while locked; the alert never names the chat.
+    pub notify: bool,
+    /// Calls ring with no name while locked.
+    pub ring: bool,
+    pub screenshots: bool,
+    pub reset_allowed: bool,
+    /// The client asks for the device's screen lock before a reset.
+    pub reset_auth: bool,
+}
+#[derive(uniffi::Record)]
+pub struct LockSettings {
+    pub policy: LockPolicy,
+    pub pin: bool,
+    pub fingerprint: bool,
+    pub hidden: bool,
+}
+/// Readable while locked: the gate, notifications and calls need it before the code.
+#[uniffi::export]
+pub fn lock_settings(conversation_id: Vec<u8>) -> Option<LockSettings> {
+    let conv = fixed::<16>(&conversation_id, "conversation id").ok()?;
+    core().db.messages().lock().query_row(
+        "SELECT auto_lock,notify,ring,screenshots,reset,reset_auth,pin,unlock_key IS NOT NULL,hidden
+         FROM private_conversations WHERE conversation_id=?1",
+        [conv],
+        |r| Ok(LockSettings {
+            policy: LockPolicy {
+                auto_lock_secs: r.get(0)?, notify: r.get(1)?, ring: r.get(2)?, screenshots: r.get(3)?,
+                reset_allowed: r.get(4)?, reset_auth: r.get(5)?,
+            },
+            pin: r.get(6)?, fingerprint: r.get(7)?, hidden: r.get(8)?,
+        }),
+    ).ok()
+}
+fn require_open(conv: &[u8; 16]) -> Result<(), CoreError> {
+    if !core().private_sessions.read().contains_key(conv) {
+        return Err(anyhow::anyhow!("Chat is locked").into());
+    }
+    Ok(())
+}
+fn settings_changed() {
+    if let Some(events) = core().events.get() {
+        events.on_db_changed(vec!["private_conversations".into()]);
+    }
+}
+#[uniffi::export]
+pub fn set_lock_policy(conversation_id: Vec<u8>, policy: LockPolicy) -> Result<(), CoreError> {
+    let conv = fixed::<16>(&conversation_id, "conversation id")?;
+    require_open(&conv)?;
+    core().db.messages().lock().execute(
+        "UPDATE private_conversations SET auto_lock=?2,notify=?3,ring=?4,screenshots=?5,reset=?6,reset_auth=?7 WHERE conversation_id=?1",
+        rusqlite::params![conv, policy.auto_lock_secs, policy.notify, policy.ring, policy.screenshots, policy.reset_allowed, policy.reset_auth],
+    ).map_err(anyhow::Error::from)?;
+    settings_changed();
+    Ok(())
+}
+#[uniffi::export]
+pub fn change_private_code(conversation_id: Vec<u8>, code: String) -> Result<(), CoreError> {
+    let code = Zeroizing::new(code);
+    let conv = fixed::<16>(&conversation_id, "conversation id")?;
+    crate::privacy::change_code(&conv, &code)?;
+    settings_changed();
+    Ok(())
+}
+#[uniffi::export]
+pub fn private_code_opens(conversation_id: Vec<u8>, code: String) -> Result<bool, CoreError> {
+    let code = Zeroizing::new(code);
+    let conv = fixed::<16>(&conversation_id, "conversation id")?;
+    Ok(crate::privacy::code_opens(&conv, &code)?)
+}
+/// Turning fingerprint unlock on needs the open chat; turning it off never does.
+#[uniffi::export]
+pub fn set_private_unlock_key(conversation_id: Vec<u8>, sealed: Option<Vec<u8>>) -> Result<(), CoreError> {
+    let conv = fixed::<16>(&conversation_id, "conversation id")?;
+    if sealed.is_some() {
+        require_open(&conv)?;
+    }
+    core().db.messages().lock()
+        .execute("UPDATE private_conversations SET unlock_key=?2 WHERE conversation_id=?1", rusqlite::params![conv, sealed])
+        .map_err(anyhow::Error::from)?;
+    settings_changed();
+    Ok(())
+}
+#[uniffi::export]
+pub fn private_unlock_key(conversation_id: Vec<u8>) -> Option<Vec<u8>> {
+    let conv = fixed::<16>(&conversation_id, "conversation id").ok()?;
+    core().db.messages().lock()
+        .query_row("SELECT unlock_key FROM private_conversations WHERE conversation_id=?1", [conv], |r| r.get(0))
+        .ok().flatten()
+}
+/// Arrivals waiting behind codes of chats that alert while locked. They are still sealed, so a
+/// receipt counts the same as a message.
+#[uniffi::export]
+pub fn locked_arrivals() -> u32 {
+    let convs: Vec<[u8; 16]> = crate::db::all(
+        &core().db.messages().lock(),
+        "SELECT conversation_id FROM private_conversations WHERE notify=1",
+        [],
+        |r| r.get(0),
+    ).unwrap_or_default();
+    let closed: Vec<_> = {
+        let open = core().private_sessions.read();
+        convs.into_iter().filter(|c| !open.contains_key(c)).collect()
+    };
+    let mls = core().db.mls();
+    let mls = mls.lock();
+    closed.iter().map(|c| {
+        mls.query_row(
+            "SELECT count(*) FROM mls_private_inbox i JOIN mls_private_conversations p ON p.group_id=i.group_id
+             WHERE p.conversation_id=?1",
+            [c],
+            |r| r.get::<_, u32>(0),
+        ).unwrap_or(0)
+    }).sum()
 }

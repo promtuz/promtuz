@@ -134,10 +134,10 @@ internal fun GroupInfoContent(state: GroupInfoState, actions: GroupInfoActions, 
     var removing by remember { mutableStateOf<UiMember?>(null) }
     var leaving by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
-    var removingLock by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     val privateIds by app.privateIds.collectAsState()
     val locked = conversation != null && conversation in privateIds
+    val lockSummary = rememberLockSummary(conversation, locked)
     val busy = work is GroupWork.Busy
     BackHandler(busy) { }
     val active = members.filter { it.active }
@@ -175,10 +175,9 @@ internal fun GroupInfoContent(state: GroupInfoState, actions: GroupInfoActions, 
                             .onFailure { snackbar.showSnackbar("Couldn't remove group photo") }
                     }
                 })
-            }, listOf(
-                if (locked) MenuAction("Remove lock", R.drawable.oi_lock_chat_open) { removingLock = true }
-                else MenuAction("Lock chat", R.drawable.oi_lock_chat) { app.navigator.push(Routes.LockChat(conversation)) },
-            ), buildList {
+            }, buildList {
+                if (!locked) add(MenuAction("Lock chat", R.drawable.oi_lock_chat) { app.navigator.push(Routes.LockChat(conversation)) })
+            }, buildList {
                 if (!locked) add(MenuAction("Clear history", R.drawable.oi_broom) { clearing = true })
             }).filter { it.isNotEmpty() },
         )
@@ -207,8 +206,10 @@ internal fun GroupInfoContent(state: GroupInfoState, actions: GroupInfoActions, 
                 }
                 if (!dialogOpen) item("work") { GroupWorkFeedback(work) }
                 val manage = canManage && hasRules && conversation != null
-                if (manage || (media > 0 && conversation != null)) item("settings") {
+                if (manage || lockSummary != null || (media > 0 && conversation != null)) item("settings") {
                     SettingsCard(Modifier.padding(top = 12.dp)) {
+                        lockSummary?.let { SettingsRow("Lock settings", icon = R.drawable.i_lock, subtitle = it,
+                            trailing = Trailing.Chevron, onClick = { app.navigator.push(Routes.LockSettings(conversation!!, displayName)) }) }
                         if (manage) SettingsRow("Group settings", icon = R.drawable.i_settings,
                             subtitle = "Who can send, edit info and add people", trailing = Trailing.Chevron,
                             onClick = { app.navigator.push(Routes.GroupSettings(conversation!!)) })
@@ -345,7 +346,6 @@ internal fun GroupInfoContent(state: GroupInfoState, actions: GroupInfoActions, 
         "Delete", work, { deleting = false; actions.clearError() }, { actions.deleteAnyway() }, visible = deleting)
     if (clearing && conversation != null) ClearHistoryDialog(displayName,
         onConfirm = { clearing = false; app.clearHistory(conversation) }, onDismiss = { clearing = false })
-    if (removingLock && conversation != null) RemoveLockDialog(app, conversation, displayName) { removingLock = false }
 }
 
 private const val MemberPreview = 5

@@ -69,6 +69,7 @@ import uniffi.core.ConversationRecord
 object PushNotifier {
     private const val SUMMARY_ID = 1
     private const val REQUESTS_ID = 2
+    private const val LOCKED_ID = 3
     @Volatile private var requestsVisible = false
 
     fun viewingRequests(visible: Boolean) { requestsVisible = visible; scope.launch { reconcileSafely() } }
@@ -210,6 +211,7 @@ object PushNotifier {
         }
         val requests = convs.filter { it.request && (counts[it.id.toHex()] ?: 0) > 0 }
         reconcileRequests(enabled && ChatPrefs.notifRequests, requests)
+        reconcileLocked(enabled && ChatPrefs.notifChats)
 
         if (!enabled) return
 
@@ -255,6 +257,28 @@ object PushNotifier {
             .setSilent(fresh.isEmpty()).build()
         nm().notify(REQUESTS_ID, notification)
         if (fresh.isNotEmpty()) CoreBridge.markNotified(fresh)
+    }
+
+    /** One nameless alert for every locked chat set to notify. Arrivals are still sealed, so it can't say more. */
+    private fun reconcileLocked(enabled: Boolean) {
+        val prefs = app.getSharedPreferences("locked_alerts", android.content.Context.MODE_PRIVATE)
+        val count = if (enabled) runCatching { uniffi.core.lockedArrivals().toInt() }.getOrDefault(0) else 0
+        val seen = prefs.getInt("seen", 0)
+        if (count == 0) {
+            nm().cancel(LOCKED_ID)
+            if (seen != 0) prefs.edit().putInt("seen", 0).apply()
+            return
+        }
+        if (count <= seen && nm().activeNotifications.any { it.id == LOCKED_ID }) return
+        val open = PendingIntent.getActivity(app, LOCKED_ID,
+            Intent(app, LauncherActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notification = NotificationCompat.Builder(app, Notifications.channel(app, AlertKind.Chats))
+            .setSmallIcon(R.drawable.i_logo_mono).setContentTitle("Promtuz").setContentText("New message")
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(open).setAutoCancel(true).setSilent(count <= seen).build()
+        nm().notify(LOCKED_ID, notification)
+        prefs.edit().putInt("seen", count).apply()
     }
 
     private suspend fun postChat(convHex: String, n: Int) {

@@ -111,7 +111,8 @@ object CallNotifications {
 
     /** Tagged by chat, so a second missed call from the same person replaces the first. */
     fun missed(context: Context, conversation: ByteArray, name: String) {
-        if (CallController.isHidden(conversation)) return
+        // It would name the chat and open it.
+        if (CallController.isLocked(conversation)) return
         ensureChannel(context)
         val who = name.ifEmpty { "Someone" }
         val open = Intent(context, LauncherActivity::class.java)

@@ -37,7 +37,9 @@ object Routes : NavKey {
     data object Profile : NavKey
 
     @Serializable
-    data class LockChat(val conversation: String, val hide: Boolean = false) : NavKey
+    data class LockChat(val conversation: String, val hide: Boolean = false, val mode: com.promtuz.chat.ui.screens.LockMode = com.promtuz.chat.ui.screens.LockMode.Lock) : NavKey
+    @Serializable
+    data class LockSettings(val conversation: String, val name: String) : NavKey
 
     @Serializable
     data class ProfilePhoto(val uri: String, val group: String? = null) : NavKey

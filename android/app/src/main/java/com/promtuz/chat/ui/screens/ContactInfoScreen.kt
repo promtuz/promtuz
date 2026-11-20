@@ -41,12 +41,12 @@ fun ContactInfoScreen(conversation: String?, peer: String, fallbackName: String 
         .firstOrNull { !it.isGroup && (it.conversationHex == conversation || it.peerHex == peer) }
     val locked = chat != null && chat.conversationHex in privateIds
     val hidden = chat?.hidden == true
+    val lockSummary = rememberLockSummary(chat?.conversationHex, locked)
     val tag by produceState<uniffi.core.HiddenTag?>(null, chat?.conversationHex, hidden) {
         value = if (hidden && chat != null) runCatching { CoreBridge.hiddenTag(chat.conversationHex.fromHex()) }.getOrNull() else null
     }
     var hiding by remember { mutableStateOf(false) }
     var hideBusy by remember { mutableStateOf(false) }
-    var removingLock by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     val directConversation = chat?.conversationHex ?: conversation
     val picture = rememberAvatar(peer)
@@ -91,8 +91,7 @@ fun ContactInfoScreen(conversation: String?, peer: String, fallbackName: String 
                             .onFailure { error = "Couldn't unhide this chat" } }
                     })
                     else add(MenuAction("Hide chat", R.drawable.oi_hidden_chat) { hiding = true })
-                    if (locked) add(MenuAction("Remove lock", R.drawable.oi_lock_chat_open) { removingLock = true })
-                    else add(MenuAction("Lock chat", R.drawable.oi_lock_chat) { app.navigator.push(Routes.LockChat(chat.conversationHex)) })
+                    if (!locked) add(MenuAction("Lock chat", R.drawable.oi_lock_chat) { app.navigator.push(Routes.LockChat(chat.conversationHex)) })
                 }
             },
             buildList { if (chat != null && !locked) add(MenuAction("Clear history", R.drawable.oi_broom) { clearing = true }) },
@@ -143,9 +142,11 @@ fun ContactInfoScreen(conversation: String?, peer: String, fallbackName: String 
                     SettingsRow("Tag", subtitle = "Shown instead of their name on reset", leading = { TagChip(t) }, leadingSize = 40.dp)
                 }
             } }
-            if (mediaCount > 0 && directConversation != null) item("media") {
+            if ((mediaCount > 0 || lockSummary != null) && directConversation != null) item("media") {
                 SettingsCard {
-                    SettingsRow("Shared media", icon = R.drawable.i_image, value = mediaCount.toString(), trailing = Trailing.Chevron,
+                    lockSummary?.let { SettingsRow("Lock settings", icon = R.drawable.i_lock, subtitle = it,
+                        trailing = Trailing.Chevron, onClick = { app.navigator.push(Routes.LockSettings(directConversation, name)) }) }
+                    if (mediaCount > 0) SettingsRow("Shared media", icon = R.drawable.i_image, value = mediaCount.toString(), trailing = Trailing.Chevron,
                         onClick = { app.navigator.push(Routes.SharedMedia(directConversation, name)) })
                 }
             }
@@ -173,7 +174,6 @@ fun ContactInfoScreen(conversation: String?, peer: String, fallbackName: String 
         confirmButton = { TextButton(onClick = { debug = null }) { Text("Close") } }) }
     if (clearing && chat != null) ClearHistoryDialog(name,
         onConfirm = { clearing = false; app.clearHistory(chat.conversationHex) }, onDismiss = { clearing = false })
-    if (removingLock && chat != null) RemoveLockDialog(app, chat.conversationHex, chat.name) { removingLock = false }
     if (hiding && chat != null) HideChatSheet(name, hideBusy, onDismiss = { hiding = false }, onHide = {
         if (!locked) { hiding = false; app.navigator.push(Routes.LockChat(chat.conversationHex, hide = true)) }
         else {

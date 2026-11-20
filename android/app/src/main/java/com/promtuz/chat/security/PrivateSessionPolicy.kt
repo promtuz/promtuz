@@ -6,9 +6,11 @@ internal class PrivateSessionPolicy {
         private set
     private var deadline: Long? = null
     private var departed = false
+    /** How long the chat stays open after the app is left; 0 locks at once. */
+    private var grace = 0L
 
-    fun arm() { armed = true }
-    fun clear() { armed = false; deadline = null; departed = false }
+    fun arm(graceMs: Long = 0L) { armed = true; grace = graceMs.coerceAtLeast(0L) }
+    fun clear() { armed = false; deadline = null; departed = false; grace = 0L }
     fun handoff(now: Long) {
         if (armed && deadline == null) deadline = now + HANDOFF_MS
     }
@@ -16,6 +18,7 @@ internal class PrivateSessionPolicy {
     fun depart(now: Long): Boolean {
         if (!armed) return false
         departed = true
+        if (grace > 0) deadline = maxOf(deadline ?: 0L, now + grace)
         return if (deadline?.let { now < it } == true) false else lock()
     }
     fun resume(now: Long): Boolean {
@@ -24,7 +27,7 @@ internal class PrivateSessionPolicy {
         return false
     }
     fun expire(now: Long): Boolean = if (armed && deadline?.let { now >= it } == true) lock() else false
-    fun screenOff(): Boolean = if (armed) lock() else false
+    fun screenOff(now: Long): Boolean = if (armed && grace > 0) depart(now) else if (armed) lock() else false
     private fun lock(): Boolean { clear(); return true }
     companion object { const val HANDOFF_MS = 60_000L }
 }

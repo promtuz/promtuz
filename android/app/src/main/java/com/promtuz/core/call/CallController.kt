@@ -35,6 +35,8 @@ object CallController {
         val connectedAt: Long,
         /** Whether our camera starts with the video; an audio call that crossed into a video one keeps it off. */
         val camera: Boolean = video,
+        /** A locked chat set to ring: no name or photo. */
+        val anonymous: Boolean = false,
     )
 
     enum class Phase { Outgoing, Incoming, Ringing, Connecting, Connected, Reconnecting }
@@ -83,17 +85,22 @@ object CallController {
         runCatching { CoreBridge.callCurrent()?.takeIf { it.call.contentEquals(call) }?.video }
             .getOrNull() ?: false
 
-    fun isHidden(conversation: ByteArray): Boolean = runCatching {
+    fun isLocked(conversation: ByteArray): Boolean = runCatching {
         CoreBridge.privateConversationIds().any { it.contentEquals(conversation) }
     }.getOrDefault(true)
+    private fun ringsAnonymously(conversation: ByteArray): Boolean =
+        runCatching { uniffi.core.lockSettings(conversation)?.policy?.ring == true }.getOrDefault(false)
+    /** Whether a call in this chat stays off screen: locked chats do unless set to ring. */
+    fun isHidden(conversation: ByteArray): Boolean = isLocked(conversation) && !ringsAnonymously(conversation)
 
     private fun begin(
         call: ByteArray, peer: ByteArray, conversation: ByteArray, outgoing: Boolean, video: Boolean,
         phase: Phase,
     ) {
         if (isHidden(conversation)) return
-        val name = runCatching { CoreBridge.contactName(peer) }.getOrNull().orEmpty()
-        _state.value = Ui(call, peer, conversation, name, outgoing, video, phase, false, false, true, false, 0)
+        val anonymous = isLocked(conversation)
+        val name = if (anonymous) "Unknown" else runCatching { CoreBridge.contactName(peer) }.getOrNull().orEmpty()
+        _state.value = Ui(call, peer, conversation, name, outgoing, video, phase, false, false, true, false, 0, anonymous = anonymous)
         // A ring holds no capture service; answering gets the microphone first, then starts it.
         if (outgoing) startService() else CallNotifications.ringing(app, _state.value!!)
         CallActivity.launch(app)

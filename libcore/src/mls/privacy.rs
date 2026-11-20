@@ -330,7 +330,7 @@ pub(crate) fn maybe_buffer(
     }
     let concealed = crate::hidden::concealed_sender(sender);
     let _operation = super::recovery::operation_lock(&gid).lock();
-    provider.storage().with_tx(|conn| {
+    let buffered: bool = provider.storage().with_tx(|conn| -> Result<bool> {
         let Some((conv,public))=metadata(conn,&gid,false)? else{return Ok(false)};
         if core().private_sessions.read().contains_key(&conv) {return Ok(false)}
         let (key,hidden)=match &concealed {
@@ -351,7 +351,12 @@ pub(crate) fn maybe_buffer(
         }
         conn.execute("INSERT INTO mls_private_inbox(group_id,sender,dispatch_id,accepted_at_ms,envelope,hidden) VALUES(?1,?2,?3,?4,?5,?6)",params![gid,key,id,accepted,protected,hidden])?;
         Ok(true)
-    })
+    })?;
+    // Locked chats set to notify count these arrivals.
+    if buffered && let Some(events) = core().events.get() {
+        events.on_db_changed(vec!["private_conversations".into()]);
+    }
+    Ok(buffered)
 }
 
 pub(crate) async fn drain(conv: [u8; 16]) -> Result<()> {

@@ -662,6 +662,18 @@ const MIGRATION_ARRAY: &[M] = &[
         ALTER TABLE private_conversations DROP COLUMN vault; ALTER TABLE private_conversations DROP COLUMN hidden;"),
     // Locking used to force mute and removing the lock cleared it, so a locked chat's flag means nothing.
     M::up("UPDATE conversations SET muted=0 WHERE id IN (SELECT conversation_id FROM private_conversations);").down(""),
+    // Per-chat lock policy. `unlock_key` is the code sealed by a biometric Keystore key, opaque here.
+    M::up("ALTER TABLE private_conversations ADD COLUMN auto_lock INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE private_conversations ADD COLUMN notify INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE private_conversations ADD COLUMN ring INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE private_conversations ADD COLUMN screenshots INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE private_conversations ADD COLUMN reset INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE private_conversations ADD COLUMN reset_auth INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE private_conversations ADD COLUMN unlock_key BLOB;")
+        .down("ALTER TABLE private_conversations DROP COLUMN unlock_key; ALTER TABLE private_conversations DROP COLUMN reset_auth;
+        ALTER TABLE private_conversations DROP COLUMN reset; ALTER TABLE private_conversations DROP COLUMN screenshots;
+        ALTER TABLE private_conversations DROP COLUMN ring; ALTER TABLE private_conversations DROP COLUMN notify;
+        ALTER TABLE private_conversations DROP COLUMN auto_lock;"),
 ];
 /// A migration's index is its schema version, so the array is append-only: an insert shifts every
 /// later version, and a device already past it runs the wrong statements.

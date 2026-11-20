@@ -30,6 +30,7 @@ fun ResetLockedChatsScreen() {
     var error by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<PrivateResetOption?>(null) }
     var busy by remember { mutableStateOf(false) }
+    val screenLock = com.promtuz.chat.security.rememberScreenLockCheck()
     val options by remember {
         observeQuery(setOf("messages", "conversations", "contacts", "private_conversations")) {
             uniffi.core.lockedConversationResetOptions()
@@ -86,16 +87,19 @@ fun ResetLockedChatsScreen() {
                 error?.let { Text(it, color = Promtuz.colors.danger) }
             } },
             confirmButton = { TextButton(enabled = !busy, onClick = {
-                busy = true
-                scope.launch {
-                    runCatching { CoreBridge.resetPrivateConversation(option.conversationId) }
-                        .onSuccess {
-                            PrivateChatSession.clear()
-                            app.clearPrivateSummary()
-                            selected = null
-                        }.onFailure { error = "Couldn't reset this chat" }
-                    busy = false
+                val reset = {
+                    busy = true
+                    scope.launch {
+                        runCatching { CoreBridge.resetPrivateConversation(option.conversationId) }
+                            .onSuccess {
+                                PrivateChatSession.clear()
+                                app.clearPrivateSummary()
+                                selected = null
+                            }.onFailure { error = "Couldn't reset this chat" }
+                        busy = false
+                    }
                 }
+                if (option.needsScreenLock) screenLock("Confirm the reset") { reset() } else reset()
             }) { Text(if (isHidden) "Delete chat" else "Delete history", color = Promtuz.colors.danger) } },
             dismissButton = { TextButton(enabled = !busy, onClick = { selected = null }) { Text("Cancel") } })
     }

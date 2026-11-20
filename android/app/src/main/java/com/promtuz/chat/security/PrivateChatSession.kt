@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import com.promtuz.chat.utils.extensions.fromHex
 
 /** Process-local capability. Never serialized into navigation or saved instance state. */
 object PrivateChatSession {
@@ -30,7 +31,7 @@ object PrivateChatSession {
             if (!open) return@AutoCloseable
             open = false
             inputOwners--
-            _secure.value = inputOwners > 0 || _active.value != null
+            _secure.value = guarded()
         }
     }
     private val _exits = MutableStateFlow(0L)
@@ -45,14 +46,24 @@ object PrivateChatSession {
         private set
     private val expiry = Runnable { if (policy.expire(SystemClock.elapsedRealtime())) lock() }
 
+    private var screenshots = false
+    private fun guarded() = inputOwners > 0 || (_active.value != null && !screenshots)
+
     fun arm(conversationHex: String): Boolean {
         if (!foreground) return false
         if (_active.value != conversationHex || sessionId == null) sessionId = generation
-        policy.arm()
         _active.value = conversationHex
+        applyPolicy()
         _revision.value++
-        _secure.value = true
         return true
+    }
+    /** Rereads the open chat's lock settings after they change. */
+    fun applyPolicy() {
+        val conversation = _active.value ?: return
+        val settings = runCatching { uniffi.core.lockSettings(conversation.fromHex()) }.getOrNull()?.policy
+        policy.arm((settings?.autoLockSecs?.toLong() ?: 0L) * 1000L)
+        screenshots = settings?.screenshots == true
+        _secure.value = guarded()
     }
     fun clear() {
         val hadPrivateContent = _active.value != null
@@ -62,6 +73,7 @@ object PrivateChatSession {
         // Lock even when no result has appeared: an in-flight unlock may still be running.
         uniffi.core.lockPrivateConversations()
         _active.value = null
+        screenshots = false
         _revision.value++
         PrivateMediaAccess.clear()
         CameraLauncher.close()
@@ -73,7 +85,7 @@ object PrivateChatSession {
             AvatarImages.invalidateAll()
             StickerImages.clear()
         }
-        _secure.value = inputOwners > 0
+        _secure.value = guarded()
     }
     fun lock() {
         val wasActive = _active.value != null
@@ -96,10 +108,17 @@ object PrivateChatSession {
         uniffi.core.cancelPrivateUnlocks()
         if (policy.depart(SystemClock.elapsedRealtime())) lock()
         else if (_active.value == null) clear()
+        else scheduleExpiry()
     }
     fun screenOff() {
         foreground = false
         uniffi.core.cancelPrivateUnlocks()
-        if (policy.screenOff()) lock() else clear()
+        if (policy.screenOff(SystemClock.elapsedRealtime())) lock()
+        else if (_active.value == null) clear()
+        else scheduleExpiry()
+    }
+    private fun scheduleExpiry() {
+        handler.removeCallbacks(expiry)
+        handler.postDelayed(expiry, policy.remaining(SystemClock.elapsedRealtime()))
     }
 }
