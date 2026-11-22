@@ -157,7 +157,7 @@ fun shareMediaPath(context: Context, path: String, mime: String) {
 fun openMediaPath(context: Context, path: String, mime: String? = null) {
     val uri = if (PrivateMediaAccess.isPrivate(path)) PrivateMediaAccess.export(context, path)
         else FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(path))
-    val type = mime ?: context.contentResolver.getType(uri) ?: java.net.URLConnection.guessContentTypeFromName(path) ?: "*/*"
+    val type = mime?.takeUnless { it == "application/octet-stream" } ?: context.contentResolver.getType(uri) ?: java.net.URLConnection.guessContentTypeFromName(path) ?: "*/*"
     PrivateChatSession.beginHandoff()
     context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))

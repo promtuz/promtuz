@@ -100,8 +100,8 @@ import com.promtuz.chat.ui.components.BubbleTextLayouts
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private fun openAttachment(context: Context, path: String) {
-    runCatching { com.promtuz.chat.utils.media.openMediaPath(context, path) }
+private fun openAttachment(context: Context, path: String, mime: String?) {
+    runCatching { com.promtuz.chat.utils.media.openMediaPath(context, path, mime) }
 }
 
 @Composable
@@ -339,7 +339,13 @@ fun ChatScreen(routeName: String, viewModel: ChatVM) {
                                     onReactionTap = { viewModel.toggleReaction(chatRow.msg, it) },
                                     onQuoteClick = ::jumpToQuoted,
                                     onDownload = viewModel::download,
-                                    onOpen = { openAttachment(context, it) },
+                                    onOpen = { path ->
+                                        // Stored files have no extension, so the viewer is chosen by the sent mime.
+                                        val mime = messages.asSequence().flatMap { row ->
+                                            (row.content as? MessageContent.Album)?.items?.map { it.content } ?: listOf(row.content)
+                                        }.firstNotNullOfOrNull { (it as? MessageContent.Attachment)?.takeIf { a -> a.localPath == path }?.mime }
+                                        openAttachment(context, path, mime)
+                                    },
                                     onMediaTap = { did ->
                                         val (items, index) = chatMediaItems(context, messages, viewModel.conversationHex, name, did) { target, outgoing ->
                                             confirmDelete = PendingDelete(listOf(target), outgoing)
