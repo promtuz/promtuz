@@ -1,7 +1,6 @@
 //! Outgoing video policy. Platform adapters report media facts and execute the returned plan;
 //! codec choice, size/quality limits and acceptance rules have one owner here.
 
-use std::path::PathBuf;
 
 use anyhow::{Result, bail, ensure};
 
@@ -58,11 +57,9 @@ pub struct VideoEncodingPlan {
     pub keep_hdr: bool,
 }
 
-/// A validated private MP4 and poster. Dropping an un-staged value removes
-/// only its exact candidate file.
+/// A validated MP4 in an anonymous file, and its poster.
 pub struct PreparedVideo {
-    path: Option<PathBuf>,
-    _anonymous: super::import::AnonymousFile,
+    file: super::import::AnonymousFile,
     pub width: u32,
     pub height: u32,
     pub duration_ms: u32,
@@ -132,18 +129,15 @@ pub fn prepare_video_sticker(
 }
 
 impl PreparedVideo {
-    pub(crate) fn path(&self) -> &std::path::Path {
-        self.path.as_deref().expect("prepared video already staged")
+    pub(crate) fn size(&self) -> Result<u64> {
+        self.file.size()
+    }
+
+    pub(crate) fn reader(&self) -> Result<std::fs::File> {
+        self.file.reader()
     }
 }
 
-impl Drop for PreparedVideo {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = path;
-        }
-    }
-}
 
 const MAX_LONG_EDGE: u32 = VIDEO.max_width;
 const MAX_SHORT_EDGE: u32 = VIDEO.max_height;
@@ -234,8 +228,7 @@ pub(crate) fn prepare_video(
                 super::alert(crate::platform::MediaAlert::VideoAudioRemoved);
             }
             Ok(PreparedVideo {
-                path: Some(output.clone()),
-                _anonymous:anonymous,
+                file:anonymous,
                 width: report.output.display_width.round() as u32,
                 height: report.output.display_height.round() as u32,
                 duration_ms: (report.output.duration_us / 1_000).min(u64::from(u32::MAX)) as u32,
@@ -599,7 +592,7 @@ mod tests {
             let video = prepare_video(&mut source, directory.path(), None, &MediaCancellation::default()).unwrap();
             assert_eq!(*renders.lock().unwrap(), 2);
             assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
-            assert_eq!(std::fs::read(video.path()).unwrap(), vec![7;64]);
+            assert_eq!({ let mut bytes = Vec::new(); std::io::Read::read_to_end(&mut video.reader().unwrap(), &mut bytes).unwrap(); bytes }, vec![7;64]);
             assert_eq!(video.poster.width, 1);
             assert_eq!(video.duration_ms, 10_000);
             drop(video);

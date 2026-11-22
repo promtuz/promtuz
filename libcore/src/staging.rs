@@ -168,8 +168,8 @@ pub fn stage_prepared_image(image: crate::media::image::PreparedImage, binding: 
 
 /// Consume the anonymous codec output before its file descriptor is released.
 pub fn stage_prepared_video(video: &mut crate::media::video::PreparedVideo, binding: Option<([u8;16],u64)>) -> Result<u64> {
-    let size = std::fs::metadata(video.path())?.len();
-    let (path, manifest) = crate::private_files::stage_reader(&mut std::fs::File::open(video.path())?, size)?;
+    let size = video.size()?;
+    let (path, manifest) = crate::private_files::stage_reader(&mut video.reader()?, size)?;
     let mut staged = blank(KIND_ATTACHMENT);
     staged.mime = "video/mp4".into(); staged.name = "video.mp4".into(); staged.size = size;
     staged.width = video.width; staged.height = video.height;

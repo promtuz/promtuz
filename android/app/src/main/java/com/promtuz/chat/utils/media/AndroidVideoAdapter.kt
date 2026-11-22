@@ -18,7 +18,7 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.view.Surface
 import java.io.Closeable
-import java.io.File
+import java.io.FileDescriptor
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
@@ -41,9 +41,16 @@ private val videoExports = Mutex()
 
 /** Android codec implementation used only by [AndroidMediaAdapter]. */
 internal object AndroidVideoAdapter {
-suspend fun inspect(context: Context, uri: Uri): VideoProbeRecord {
+suspend fun inspect(context: Context, uri: Uri): VideoProbeRecord =
+    inspect({ it.setDataSource(context, uri, emptyMap()) }, { it.setDataSource(context, uri) })
+
+suspend fun inspect(fd: FileDescriptor): VideoProbeRecord = inspect({ it.setDataSource(fd) }, { it.setDataSource(fd) })
+
+private suspend fun inspect(
+    openExtractor: (MediaExtractor) -> Unit, openRetriever: (PlatformMetadataRetriever) -> Unit,
+): VideoProbeRecord {
     try {
-        val metadata = withContext(Dispatchers.IO) { platformVideoMetadata(context, uri) }
+        val metadata = withContext(Dispatchers.IO) { platformVideoMetadata(openExtractor, openRetriever) }
         val video = metadata.video
         val mime = video.getString(MediaFormat.KEY_MIME)
             ?: throw VideoPreparationException("The video format is unavailable.")
@@ -134,7 +141,7 @@ internal class VideoFrameDecoder private constructor(
 }
 
 suspend fun render(
-    context: Context, source: Uri, output: File, input: VideoProbeRecord,
+    context: Context, source: Uri, output: FileDescriptor, input: VideoProbeRecord,
     plan: VideoEncodingPlanRecord, trim: TimeRangeRecord?, cancelled: () -> Boolean,
 ) {
     videoExports.withLock {
@@ -151,7 +158,7 @@ suspend fun render(
 private class PlatformVideoTranscoder(
     private val context: Context,
     private val source: Uri,
-    private val output: File,
+    private val output: FileDescriptor,
     private val input: VideoProbeRecord,
     private val plan: VideoEncodingPlanRecord,
     private val trim: LongRange,
@@ -196,7 +203,7 @@ private class PlatformVideoTranscoder(
             if (input.hdr && decoder.inputFormat.int(MediaFormat.KEY_COLOR_TRANSFER_REQUEST) != MediaFormat.COLOR_TRANSFER_SDR_VIDEO) {
                 throw VideoPreparationException("This device could not convert the HDR video to SDR.")
             }
-            muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = MediaMuxer(output, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             extractor.selectTrack(track)
             extractor.seekTo(trim.first, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             decoder.start()
@@ -641,14 +648,16 @@ private fun MediaExtractor.videoTracks(): List<Int> = (0 until trackCount)
         } ?: alternatives.first()
     }
 
-private fun platformVideoMetadata(context: Context, uri: Uri): PlatformVideoMetadata {
+private fun platformVideoMetadata(
+    openExtractor: (MediaExtractor) -> Unit, openRetriever: (PlatformMetadataRetriever) -> Unit,
+): PlatformVideoMetadata {
     val extractor = MediaExtractor()
     var video: MediaFormat? = null
     var audio: MediaFormat? = null
     var videoTracks = 0
     var audioTracks = 0
     try {
-        extractor.setDataSource(context, uri, emptyMap())
+        openExtractor(extractor)
         val tracks = extractor.videoTracks()
         videoTracks = tracks.size
         video = tracks.firstOrNull()?.let(extractor::getTrackFormat)
@@ -666,7 +675,7 @@ private fun platformVideoMetadata(context: Context, uri: Uri): PlatformVideoMeta
     val containerMime = runCatching {
         val retriever = PlatformMetadataRetriever()
         try {
-            retriever.setDataSource(context, uri)
+            openRetriever(retriever)
             retriever.extractMetadata(PlatformMetadataRetriever.METADATA_KEY_MIMETYPE)
         } finally { retriever.release() }
     }.getOrNull()
@@ -674,7 +683,7 @@ private fun platformVideoMetadata(context: Context, uri: Uri): PlatformVideoMeta
     val durationUs = runCatching {
         val retriever = PlatformMetadataRetriever()
         try {
-            retriever.setDataSource(context, uri)
+            openRetriever(retriever)
             retriever.extractMetadata(PlatformMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull()?.let { milliseconds ->
                     milliseconds.coerceAtMost(Long.MAX_VALUE / 1_000) * 1_000

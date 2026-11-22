@@ -139,13 +139,12 @@ class AndroidMediaAdapter private constructor(
         synchronized(lock) { checkOpen() }
         return codecCall {
             val input = AndroidVideoAdapter.inspect(context, uri)
-            val output = File(request.outputPath)
-            AndroidVideoAdapter.render(
-                context, uri, output, input, request.plan, request.trim, cancelled::get,
-            )
-            val probe = AndroidVideoAdapter.inspect(context, Uri.fromFile(output))
-            val poster = videoPoster(context, Uri.fromFile(output), 320)
-                ?: throw CoreException.Refused("The prepared video has no readable poster frame.")
+            val (probe, poster) = openOutput(request.outputPath).use { out ->
+                val fd = out.fileDescriptor
+                AndroidVideoAdapter.render(context, uri, fd, input, request.plan, request.trim, cancelled::get)
+                AndroidVideoAdapter.inspect(fd) to videoPoster(320) { it.setDataSource(fd) }
+            }
+            poster ?: throw CoreException.Refused("The prepared video has no readable poster frame.")
             val bitmap = poster.first
             try {
                 VideoRenderReportRecord(
@@ -182,6 +181,12 @@ class AndroidMediaAdapter private constructor(
     override fun cancel() {
         cancelled.set(true)
     }
+
+    // Core hands over an anonymous memfd as /proc/self/fd/N; SELinux forbids reopening it by path.
+    private fun openOutput(path: String): ParcelFileDescriptor =
+        path.removePrefix("/proc/self/fd/").takeIf { it != path }?.toIntOrNull()?.let(ParcelFileDescriptor::fromFd)
+            ?: ParcelFileDescriptor.open(File(path),
+                ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE)
 
     private fun checkOpen() {
         if (released) throw CoreException.Refused("The selected file is no longer available.")

@@ -57,11 +57,14 @@ internal fun decodeDownscaledBlocking(context: Context, uri: Uri, maxEdge: Int):
     }.getOrNull() else decodeLegacy(context, uri, maxEdge)
 
 suspend fun videoPoster(context: Context, uri: Uri, maxEdge: Int): Pair<Bitmap, Long>? =
+    videoPoster(maxEdge) { it.setDataSource(context, uri) }
+
+suspend fun videoPoster(maxEdge: Int, open: (android.media.MediaMetadataRetriever) -> Unit): Pair<Bitmap, Long>? =
     withContext(Dispatchers.IO) {
         runCatching {
             val r = android.media.MediaMetadataRetriever()
             try {
-                r.setDataSource(context, uri)
+                open(r)
                 val duration = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 val frame = r.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return@runCatching null
                 val (w, h) = fit(frame.width, frame.height, maxEdge)

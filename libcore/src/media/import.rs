@@ -119,4 +119,11 @@ impl AnonymousFile {
     }
     pub(crate) fn path(&self)->&Path {&self.path}
     pub(crate) fn size(&self)->Result<u64>{Ok(self.file.metadata()?.len())}
+    // Android's SELinux refuses to reopen a memfd through its /proc path.
+    pub(crate) fn reader(&self)->Result<std::fs::File>{
+        use std::io::Seek;
+        let mut file=self.file.try_clone()?;
+        file.rewind()?;
+        Ok(file)
+    }
 }
