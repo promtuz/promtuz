@@ -289,17 +289,21 @@ pub(crate) fn lock_private() {
 }
 
 pub(crate) fn stage_source_attachment(mut source:crate::media::ports::SourceLease,name:String,mime:String,binding:Option<([u8;16],u64)>)->Result<u64> {
-    use std::io::{self,Read};
+    use std::io::{self,Read,Seek};
     let size=source.attachment_size()?;
-    struct Reader<'a>{source:&'a mut crate::media::ports::SourceLease,offset:u64}
+    // A descriptor reads at disk speed; chunked reads through the host are the fallback.
+    let file=source.file().and_then(|mut f|f.rewind().ok().map(|_|f));
+    struct Reader<'a>{source:&'a mut crate::media::ports::SourceLease,file:Option<std::fs::File>,offset:u64}
     impl Read for Reader<'_> {
         fn read(&mut self,out:&mut[u8])->io::Result<usize> {
             if out.is_empty(){return Ok(0)}
+            self.source.ensure_live().map_err(io::Error::other)?;
+            if let Some(file)=&mut self.file {let n=file.read(out)?;self.offset+=n as u64;return Ok(n)}
             let bytes=self.source.read_chunk(self.offset,out.len().min(256*1024) as u32).map_err(io::Error::other)?;
             out[..bytes.len()].copy_from_slice(&bytes);self.offset+=bytes.len() as u64;Ok(bytes.len())
         }
     }
-    let (path,manifest)=crate::private_files::stage_reader(&mut Reader{source:&mut source,offset:0},size)?;
+    let (path,manifest)=crate::private_files::stage_reader(&mut Reader{source:&mut source,file,offset:0},size)?;
     let file=manifest.file_id();let mut staged=blank(KIND_ATTACHMENT);
     staged.mime=mime;staged.name=name;staged.size=size;staged.state=READY;staged.file_id=Some(file);
     retain_staged(staged,path,manifest,binding)

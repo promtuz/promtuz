@@ -27,7 +27,7 @@ class MediaPreparationException(message: String) : Exception(message)
 class AndroidMediaAdapter private constructor(
     private val context: Context,
     private val uri: Uri,
-    descriptor: ParcelFileDescriptor,
+    private val descriptor: ParcelFileDescriptor,
     private val input: ParcelFileDescriptor.AutoCloseInputStream,
     private val privateSource: File? = null,
     private val privateCapture: PrivateMediaAccess.Capture? = null,
@@ -176,6 +176,10 @@ class AndroidMediaAdapter private constructor(
         runCatching { frames?.close() }
         privateSource?.delete()
         privateCapture?.close()
+    }
+
+    override fun duplicateFd(): Int? = synchronized(lock) {
+        if (released) null else runCatching { descriptor.dup().detachFd() }.getOrNull()
     }
 
     override fun cancel() {

@@ -69,6 +69,14 @@ pub trait MediaSource: Send {
     fn read(&mut self, offset: u64, max_bytes: u32) -> Result<Vec<u8>>;
     fn release(&mut self);
 
+    fn check(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn file(&mut self) -> Option<File> {
+        None
+    }
+
     fn inspect_image(&mut self) -> Result<ImageProbe> {
         bail!("This image format needs a platform decoder.")
     }
@@ -112,6 +120,15 @@ impl SourceLease {
     fn check_cancelled(&self) -> Result<()> {
         if let Some(cancellation) = &self.cancellation { cancellation.check()? }
         Ok(())
+    }
+
+    pub(crate) fn ensure_live(&mut self) -> Result<()> {
+        self.check_cancelled()?;
+        self.source.as_deref_mut().expect("released source").check()
+    }
+
+    pub(crate) fn file(&mut self) -> Option<File> {
+        self.source.as_deref_mut().expect("released source").file()
     }
 
     pub fn read_chunk(&mut self, offset: u64, max_bytes: u32) -> Result<Vec<u8>> {

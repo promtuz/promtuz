@@ -13,6 +13,8 @@ use crate::state::core;
 pub trait MediaSourceAdapter: Send + Sync {
     fn length(&self) -> Result<Option<u64>, CoreError>;
     fn read(&self, offset: u64, max_bytes: u32) -> Result<Vec<u8>, CoreError>;
+    /// A duplicate descriptor core owns and closes, for whole-file copies.
+    fn duplicate_fd(&self) -> Option<i32>;
     fn inspect_image(&self) -> Result<ImageProbeRecord, CoreError>;
     fn decode_image(
         &self, request: ImageFrameRequestRecord,
@@ -51,6 +53,20 @@ impl crate::media::ports::MediaSource for SourceAdapter {
 
     fn release(&mut self) {
         self.0.release();
+    }
+
+    fn check(&mut self) -> anyhow::Result<()> {
+        SourceAdapter::check(self)
+    }
+
+    fn file(&mut self) -> Option<std::fs::File> {
+        self.check().ok()?;
+        let fd = self.0.duplicate_fd()?;
+        #[cfg(unix)]
+        // SAFETY: the host hands over a fresh duplicate that nothing else closes.
+        return (fd >= 0).then(|| unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) });
+        #[cfg(not(unix))]
+        { let _ = fd; None }
     }
 
     fn inspect_image(&mut self) -> anyhow::Result<crate::media::ports::ImageProbe> {
