@@ -42,6 +42,7 @@ data class MediaItem(
     val actions: List<List<MenuAction>> = emptyList(),
     val message: MessageLocation? = null,
     val encoded: ByteArray? = null,
+    val fileCard: Boolean = false,
 )
 
 /** The one bubble video playing in place, if any. A second play, or the viewer, takes it over. */
@@ -75,7 +76,7 @@ object InlinePlayback {
     }
 }
 
-class MediaSession(items: List<MediaItem>, val startIndex: Int) {
+class MediaSession(items: List<MediaItem>, val startIndex: Int, val send: SendControls? = null) {
     var items by mutableStateOf(items)
 }
 
@@ -107,10 +108,10 @@ object MediaViewer {
 
     internal val origins = HashMap<String, MediaOrigin>()
 
-    fun open(items: List<MediaItem>, index: Int = 0) {
+    fun open(items: List<MediaItem>, index: Int = 0, send: SendControls? = null) {
         InlinePlayback.handOff()
         if (items.isEmpty()) return
-        session = MediaSession(items, index.coerceIn(items.indices))
+        session = MediaSession(items, index.coerceIn(items.indices), send)
     }
 
     fun close() {

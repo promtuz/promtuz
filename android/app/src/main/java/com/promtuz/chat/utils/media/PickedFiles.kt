@@ -18,8 +18,8 @@ data class StagedPickedAttachment(
 )
 
 /** Generic picker/share URIs remain untouched; processing owns an independent private copy. */
-suspend fun stagePickedAttachment(context: Context, uri: Uri, conversationId: ByteArray? = null): StagedPickedAttachment {
-    CoreBridge.stageImportedChatMedia(context, uri, conversationId)?.let { media ->
+suspend fun stagePickedAttachment(context: Context, uri: Uri, conversationId: ByteArray? = null, hd: Boolean = false): StagedPickedAttachment {
+    CoreBridge.stageImportedChatMedia(context, uri, conversationId, hd)?.let { media ->
         return StagedPickedAttachment(
             media.id,
             if (media.image) "Photo" else "video.mp4",

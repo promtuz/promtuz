@@ -22,6 +22,8 @@ import com.promtuz.chat.domain.model.Quote
 import com.promtuz.chat.domain.model.ReactionGroup
 import com.promtuz.chat.domain.model.SendStatus
 import com.promtuz.chat.domain.model.StagedMedia
+import com.promtuz.chat.domain.model.PickedSource
+import com.promtuz.chat.domain.model.SendQuality
 import com.promtuz.chat.domain.model.StickerRef
 import com.promtuz.chat.domain.model.UiMessage
 import com.promtuz.chat.domain.model.mediaLabel
@@ -197,6 +199,15 @@ class ChatVM(
     private val owned = mutableSetOf<ULong>()
 
     private val previews = mutableMapOf<ULong, ImageBitmap>()
+
+    private class Picked(val source: PickedSource, val key: String, val capture: CapturedMedia?)
+    private val picked = mutableMapOf<ULong, Picked>()
+    /** Display order; a restaged item keeps its slot. */
+    private val order = mutableListOf<ULong>()
+    private var pickSerial = 0
+
+    private val _quality = MutableStateFlow(ChatPrefs.sendQuality)
+    val quality: StateFlow<SendQuality> = _quality.asStateFlow()
 
     /** Null while the bar is closed. A hit below the loaded window widens it before [jump] names the row. */
     val searchQuery = MutableStateFlow<String?>(null)
@@ -652,12 +663,67 @@ class ChatVM(
 
     /** The album id is minted at send time, so a later pick still joins the same album. */
     fun attachPhotos(uris: List<Uri>) = prepareMedia(uris, photos = true) { selected ->
-        selected.forEach { uri -> acceptStaged(stagePickedAttachment(application, uri, conversation)) }
+        selected.forEach { uri -> stageSource(Picked(describe(uri, media = true), "pick-${pickSerial++}", null)) }
     }
 
+    /** The capture stays until its item is sent or dropped: a quality change encodes it again. */
     fun attachCaptured(capture: CapturedMedia, video: Boolean) {
         prepareMedia(listOf(capture.uri), photos = !video, onRejected = capture::close) {
-            try { acceptStaged(stagePickedAttachment(application, capture.uri, conversation)) } finally { capture.close() }
+            try { stageSource(Picked(describe(capture.uri, media = true), "pick-${pickSerial++}", capture)) }
+            catch (e: Throwable) { capture.close(); throw e }
+        }
+    }
+
+    private suspend fun describe(uri: Uri, media: Boolean): PickedSource = withContext(Dispatchers.IO) {
+        val resolver = application.contentResolver
+        val mime = resolver.getType(uri)
+            ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(uri.toString().substringAfterLast('.', "").lowercase())
+            ?: "application/octet-stream"
+        val size = runCatching { resolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull() ?: -1L
+        val duration = if (!mime.startsWith("video/")) 0L else runCatching {
+            android.media.MediaMetadataRetriever().use { r ->
+                r.setDataSource(application, uri)
+                r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong()
+            }
+        }.getOrNull() ?: 0L
+        PickedSource(uri, mime, size.coerceAtLeast(0), duration, media && (mime.startsWith("image/") || mime.startsWith("video/")))
+    }
+
+    // A replacement for an edited message stays Standard: core swaps a photo only for a photo.
+    private fun effectiveQuality() =
+        if (composerAction.value is ComposerAction.Edit) SendQuality.Standard else _quality.value
+
+    private suspend fun stageAs(source: PickedSource, quality: SendQuality): StagedPickedAttachment = when {
+        !source.media || quality == SendQuality.Original -> stagePickedDocument(application, source.uri, conversation)
+        else -> stagePickedAttachment(application, source.uri, conversation, hd = quality == SendQuality.HD)
+    }
+
+    private suspend fun stageSource(p: Picked) {
+        val staged = stageAs(p.source, effectiveQuality())
+        acceptStaged(staged)
+        picked[staged.id] = p
+        order += staged.id
+    }
+
+    fun setQuality(quality: SendQuality) {
+        if (quality == _quality.value || composerBusy.value || pickingMedia) return
+        _quality.value = quality
+        viewModelScope.launch(Dispatchers.IO) { ChatPrefs.sendQuality = quality }
+        if (composerAction.value is ComposerAction.Edit) return
+        val targets = order.filter { picked[it]?.source?.media == true }
+        if (targets.isEmpty()) return
+        runPrepare {
+            for (old in targets) {
+                val p = picked[old] ?: continue
+                val fresh = stageAs(p.source, quality)
+                own(fresh.id)
+                fresh.preview?.let { rememberPreview(fresh.id, it) }
+                picked[fresh.id] = picked.remove(old)!!
+                order[order.indexOf(old)] = fresh.id
+                CoreBridge.discardStaged(old)
+                releaseOwned(listOf(old))
+                updateStaged(CoreBridge.stagedItems())
+            }
         }
     }
 
@@ -671,7 +737,7 @@ class ChatVM(
     }
 
     fun attachFiles(uris: List<Uri>) = prepareMedia(uris, photos = false) { selected ->
-        selected.forEach { uri -> acceptStaged(stagePickedDocument(application, uri, conversation)) }
+        selected.forEach { uri -> stageSource(Picked(describe(uri, media = false), "pick-${pickSerial++}", null)) }
     }
 
     private fun prepareMedia(
@@ -690,13 +756,17 @@ class ChatVM(
                 return
             }
         }
+        runPrepare { prepare(uris) }
+    }
+
+    private fun runPrepare(prepare: suspend () -> Unit) {
         pickingMedia = true
         composerBusy.value = true
         composerError.value = null
         // Enter the helper immediately: a finalized capture must acquire a cleanup owner even
         // if the screen closes before the first dispatched coroutine continuation runs.
         prepareJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try { prepare(uris); updateStaged(CoreBridge.stagedItems()) }
+            try { prepare(); updateStaged(CoreBridge.stagedItems()) }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) {
                 composerError.value = when (e) {
@@ -718,12 +788,16 @@ class ChatVM(
     private fun releaseOwned(ids: Collection<ULong>) {
         val released = ids.toSet()
         owned.removeAll(released)
-        ids.forEach { previews.remove(it) }
+        order.removeAll(released)
+        ids.forEach { previews.remove(it); picked.remove(it)?.capture?.close() }
         _staged.value = _staged.value.filterNot { it.id in released }
     }
 
     private fun updateStaged(records: List<uniffi.core.StagedRecord>) {
-        _staged.value = records.filter { it.id in owned }.map { r ->
+        _staged.value = records.filter { it.id in owned }.sortedBy { r ->
+            order.indexOf(r.id).let { if (it < 0) Int.MAX_VALUE else it }
+        }.map { r ->
+            val p = picked[r.id]
             StagedMedia(
                 id = r.id,
                 kind = r.kind.toInt(),
@@ -741,6 +815,8 @@ class ChatVM(
                     },
                 error = r.error,
                 progress = r.progress.toLong(),
+                key = p?.key ?: "staged-${r.id}",
+                source = p?.source,
             )
         }
         // An older async snapshot may omit an item just returned by a prepare job. Only a
@@ -814,6 +890,9 @@ class ChatVM(
             owned.toList().forEach { runCatching { CoreBridge.discardStaged(it) } }
             owned.clear()
             previews.clear()
+            order.clear()
+            picked.values.forEach { it.capture?.close() }
+            picked.clear()
             _staged.value = emptyList()
         }
     }

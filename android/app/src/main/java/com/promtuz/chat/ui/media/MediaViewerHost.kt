@@ -120,6 +120,9 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+import dev.chrisbanes.haze.hazeSource
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.union
 import kotlin.math.roundToInt
 
 private const val OPEN_MS = 300
@@ -168,6 +171,8 @@ private fun Viewer(session: MediaSession) {
     val activity = LocalActivity.current
 
     val pager = rememberPagerState(session.startIndex) { session.items.size }
+    val send = session.send
+    val haze = dev.chrisbanes.haze.rememberHazeState()
     val zooms = remember { HashMap<String, ZoomState>() }
     val frames = remember { HashMap<String, MediaFrame>() }
     fun zoomOf(key: String) = zooms.getOrPut(key) { ZoomState() }
@@ -359,6 +364,7 @@ private fun Viewer(session: MediaSession) {
                     clip = true
                     shape = RoundedCornerShape(lerp(deviceRadius.toPx(), BACK_CORNER.toPx(), p))
                 }
+                .then(if (send != null) Modifier.hazeSource(haze) else Modifier)
                 .drawBehind {
                     val p = progress.value
                     val base = when (phase) {
@@ -394,7 +400,7 @@ private fun Viewer(session: MediaSession) {
                     zoom = zoomOf(item.key),
                     dismissY = dismissY,
                     dismissThreshold = dismissThresholdPx,
-                    onTap = { chrome = !chrome },
+                    onTap = { if (send == null) chrome = !chrome },
                     onDismiss = { close() },
                     active = pager.settledPage == index,
                     chrome = chrome,
@@ -423,7 +429,26 @@ private fun Viewer(session: MediaSession) {
             }
         })
 
-        Chrome(
+        val chromeLayerAlpha = when (phase) {
+            Phase.Opening -> chromeAlpha * progress.value
+            Phase.Open -> chromeAlpha
+            Phase.Closing -> (flight?.chromeAlpha ?: 0f) * (1f - progress.value)
+        }
+        if (send != null) SendChrome(
+            controls = send,
+            haze = haze,
+            items = session.items,
+            index = pager.currentPage,
+            alpha = chromeLayerAlpha,
+            backProgress = {
+                if (phase == Phase.Closing) flight?.chromeBackProgress ?: 0f else chromeBackProgress()
+            },
+            onSelect = { i -> scope.launch { pager.animateScrollToPage(i) } },
+            onBottomHeight = { bottomChromePx = it },
+            onBack = { close() },
+            onRemoved = { close() },
+            onSent = { send.onSend(); close() },
+        ) else Chrome(
             item = current,
             items = session.items,
             index = pager.currentPage,
@@ -602,6 +627,7 @@ private fun Page(
                 },
         ) {
             when {
+                item.fileCard -> Unit
                 video != null -> VideoSurface(video, item, Modifier.fillMaxSize())
                 else -> EncodedImage(
                     bytes = item.encoded, filePath = item.filePath, poster = bitmap, contentDescription = null,
@@ -611,10 +637,11 @@ private fun Page(
                 )
             }
         }
+        if (item.fileCard) FileCard(item)
         if (video != null) VideoControls(
             video, chrome,
             bottomInset = with(LocalDensity.current) {
-                WindowInsets.navigationBars.getBottom(this).toDp() + bottomChrome().toDp()
+                WindowInsets.ime.union(WindowInsets.navigationBars).getBottom(this).toDp() + bottomChrome().toDp()
             } + 20.dp,
         )
     }

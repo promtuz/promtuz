@@ -1,5 +1,6 @@
 package com.promtuz.chat.data
 
+import com.promtuz.chat.domain.model.SendQuality
 import com.promtuz.chat.utils.extensions.fromHex
 import com.promtuz.core.CoreBridge
 import kotlinx.coroutines.CoroutineScope
@@ -60,6 +61,10 @@ object ChatPrefs {
     var badgeChats: Boolean
         get() = bool("badge_chats", false)
         set(v) = put("badge_chats", v.toString())
+
+    var sendQuality: SendQuality
+        get() = runCatching { SendQuality.valueOf(get("send_quality")!!) }.getOrDefault(SendQuality.Standard)
+        set(v) = put("send_quality", v.name)
 
     /** The old single switch becomes the per-kind ones, so turning one kind back on leaves the rest off. */
     fun foldNotifSwitch() {

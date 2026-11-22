@@ -30,31 +30,34 @@ import androidx.compose.ui.unit.dp
 import com.promtuz.chat.domain.model.STAGED_ATTACHMENT
 import com.promtuz.chat.domain.model.StagedMedia
 import com.promtuz.chat.ui.appearance.LocalChatColors
+import com.promtuz.chat.ui.media.mediaOrigin
 
 private val TileSize = 60.dp
 private val TileRadius = 12.dp
 
 @Composable
-fun StagedStrip(items: List<StagedMedia>, onRemove: (ULong) -> Unit, modifier: Modifier = Modifier) {
+fun StagedStrip(items: List<StagedMedia>, onRemove: (ULong) -> Unit, onOpen: (StagedMedia) -> Unit, modifier: Modifier = Modifier) {
     LazyRow(
         modifier,
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // toLong(): lazy keys are saved in a Bundle, which can't hold a boxed ULong.
-        items(items, key = { it.id.toLong() }) { item -> StagedTile(item) { onRemove(item.id) } }
+        items(items, key = { it.id.toLong() }) { item -> StagedTile(item, { onOpen(item) }) { onRemove(item.id) } }
     }
 }
 
 @Composable
-private fun StagedTile(item: StagedMedia, onRemove: () -> Unit) {
+private fun StagedTile(item: StagedMedia, onOpen: () -> Unit, onRemove: () -> Unit) {
     val chat = LocalChatColors.current
 
     Box(Modifier.size(TileSize)) {
         Box(
             Modifier
                 .fillMaxSize()
+                .mediaOrigin(item.key, TileRadius) { item.preview }
                 .clip(RoundedCornerShape(TileRadius))
+                .clickable(onClickLabel = "Preview", onClick = onOpen)
                 .background(if (item.failed) Promtuz.colors.danger.copy(alpha = 0.18f) else Promtuz.colors.cardHigh),
             contentAlignment = Alignment.Center,
         ) {

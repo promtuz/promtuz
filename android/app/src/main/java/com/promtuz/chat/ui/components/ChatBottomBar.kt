@@ -1,5 +1,15 @@
 package com.promtuz.chat.ui.components
 
+import com.promtuz.chat.domain.model.SendQuality
+import com.promtuz.chat.domain.model.StagedMedia
+import com.promtuz.chat.domain.model.STAGED_ATTACHMENT
+import com.promtuz.chat.domain.model.estimate
+import com.promtuz.chat.ui.media.MediaItem
+import com.promtuz.chat.ui.media.QualityMenu
+import com.promtuz.chat.ui.media.QualityOption
+import com.promtuz.chat.ui.media.SendControls
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
 import com.promtuz.chat.security.PrivateChatSession
 import com.promtuz.chat.utils.media.poster
 import com.promtuz.chat.ui.camera.CameraLauncher
@@ -213,6 +223,7 @@ fun ChatBottomBar(
         val staged by viewModel.staged.collectAsState()
         var lastStaged by remember { mutableStateOf(staged) }
         if (staged.isNotEmpty()) lastStaged = staged
+        val preview = rememberSendPreview(viewModel, staged, input, busy, action)
 
         LaunchedEffect(staged.isEmpty()) {
             stripProgress.animateTo(if (staged.isEmpty()) 0f else 1f, ChatMotion.spec())
@@ -258,7 +269,7 @@ fun ChatBottomBar(
                         }
                     }
                     Reveal(stripProgress) {
-                        StagedStrip(lastStaged, viewModel::unstage)
+                        StagedStrip(lastStaged, viewModel::unstage, onOpen = preview)
                     }
                     // The recorder replaces the input row so the pill keeps one height.
                     AnimatedContent(
@@ -729,4 +740,70 @@ private fun RecordingRow(viewModel: ChatVM, onCancel: () -> Unit, onSend: () -> 
             DrawableIcon(R.drawable.i_send, Modifier.size(18.dp), tint = colors.onPrimary)
         }
     }
+}
+
+/** Opens the viewer on the staged items and keeps it in step with the composer while it is up. */
+@Composable
+private fun rememberSendPreview(
+    viewModel: ChatVM, staged: List<StagedMedia>, input: String, busy: Boolean, action: ComposerAction?,
+): (StagedMedia) -> Unit {
+    val quality by viewModel.quality.collectAsState()
+    val current by rememberUpdatedState(staged)
+    val controls = remember(viewModel) {
+        SendControls(
+            onCaption = { viewModel.input.value = it },
+            onQuality = viewModel::setQuality,
+            onRemove = { key -> current.firstOrNull { it.key == key }?.let { viewModel.unstage(it.id) } },
+            onSend = viewModel::send,
+        )
+    }
+    SideEffect {
+        controls.caption = input
+        controls.busy = busy
+        val menu = qualityMenu(staged).takeIf { action !is ComposerAction.Edit }
+        controls.menu = menu
+        controls.quality = if (quality == SendQuality.HD && menu?.options?.none { it.quality == SendQuality.HD } == true)
+            SendQuality.Original else quality
+    }
+    LaunchedEffect(staged) {
+        val session = MediaViewer.session?.takeIf { it.send === controls } ?: return@LaunchedEffect
+        if (staged.isEmpty()) MediaViewer.close() else session.items = staged.map { it.previewItem() }
+    }
+    return { item -> MediaViewer.open(current.map { it.previewItem() }, current.indexOf(item), controls) }
+}
+
+private fun qualityMenu(staged: List<StagedMedia>): QualityMenu? {
+    val media = staged.mapNotNull { it.source?.takeIf { s -> s.media } }
+    if (media.isEmpty()) return null
+    val videos = media.count { it.video }
+    val photos = media.size - videos
+    val header = listOfNotNull(
+        videos.takeIf { it > 0 }?.let { if (it == 1) "1 video" else "$it videos" },
+        photos.takeIf { it > 0 }?.let { if (it == 1) "1 photo" else "$it photos" },
+    ).joinToString(", ")
+    fun total(q: SendQuality) = staged.sumOf { it.source?.estimate(q) ?: it.size }
+    // HD saves nothing over sources that are already small, so only Original is offered then.
+    val hd = total(SendQuality.HD).takeIf { it < total(SendQuality.Original) }
+    return QualityMenu("Quality for $header", listOfNotNull(
+        QualityOption(SendQuality.Standard, total(SendQuality.Standard), "Smaller. Plays everywhere."),
+        hd?.let { QualityOption(SendQuality.HD, it, if (videos > 0) "Sharper. Video in 1080p." else "Sharper, with more detail.") },
+        QualityOption(SendQuality.Original, total(SendQuality.Original), "Exactly as recorded."),
+    ))
+}
+
+private fun StagedMedia.previewItem(): MediaItem {
+    val src = source
+    val path = src?.uri?.let { if (it.scheme == "file") it.path else it.toString() }
+    return MediaItem(
+        key = key,
+        thumb = preview,
+        width = width,
+        height = height,
+        title = name,
+        mime = src?.mime ?: mime,
+        filePath = path.takeIf { src?.image == true },
+        videoPath = path.takeIf { src?.video == true },
+        byteSize = src?.size ?: size,
+        fileCard = if (src != null) !src.image && !src.video else kind == STAGED_ATTACHMENT && preview == null,
+    )
 }
