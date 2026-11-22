@@ -740,6 +740,7 @@ class ChatVM(
                         else com.promtuz.chat.utils.media.decodeAvif(it)
                     },
                 error = r.error,
+                progress = r.progress.toLong(),
             )
         }
         // An older async snapshot may omit an item just returned by a prepare job. Only a

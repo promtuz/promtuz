@@ -22,6 +22,7 @@ pub struct StagedRecord {
     pub thumb:  Option<Vec<u8>>,
     /// Why the prepare failed, when `state` is 2.
     pub error:  Option<String>,
+    pub progress: u64,
 }
 
 impl From<crate::staging::Staged> for StagedRecord {
@@ -37,6 +38,7 @@ impl From<crate::staging::Staged> for StagedRecord {
             height: s.height,
             thumb:  s.thumb,
             error:  s.error,
+            progress: s.progress,
         }
     }
 }

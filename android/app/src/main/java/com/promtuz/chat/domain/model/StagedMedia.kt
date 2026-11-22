@@ -23,6 +23,7 @@ data class StagedMedia(
     val height: Int,
     val preview: ImageBitmap?,
     val error: String?,
+    val progress: Long = 0,
 ) {
     val ready: Boolean get() = state == STAGED_READY
     val failed: Boolean get() = state == STAGED_FAILED

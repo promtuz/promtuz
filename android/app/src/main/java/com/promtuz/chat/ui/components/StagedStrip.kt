@@ -81,7 +81,13 @@ private fun StagedTile(item: StagedMedia, onRemove: () -> Unit) {
                     Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(
+                    if (item.progress > 0 && item.size > 0) CircularProgressIndicator(
+                        progress = { item.progress.toFloat() / item.size },
+                        modifier = Modifier.size(22.dp),
+                        color = chat.accent,
+                        strokeWidth = 2.dp,
+                        trackColor = Color.White.copy(alpha = 0.25f),
+                    ) else CircularProgressIndicator(
                         Modifier.size(22.dp),
                         color = chat.accent,
                         strokeWidth = 2.dp,

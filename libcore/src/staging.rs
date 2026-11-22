@@ -37,6 +37,8 @@ pub struct Staged {
     pub thumb:   Option<Vec<u8>>,
     pub file_id: Option<[u8; 32]>,
     pub error:   Option<String>,
+    /// Bytes read so far while a file is prepared.
+    pub progress: u64,
     privacy: Option<([u8;16],u64)>,
 }
 
@@ -149,6 +151,7 @@ fn blank(kind: u8) -> Staged {
         thumb: None,
         file_id: None,
         error: None,
+        progress: 0,
         privacy:None,
     }
 }
@@ -257,7 +260,6 @@ fn insert_bound_inner(mut staged: Staged, binding: Option<([u8;16],u64)>) -> Res
 }
 
 fn retain_staged(staged: Staged, path: String, manifest: crate::transfer::wire::Manifest, binding: Option<([u8;16],u64)>) -> Result<u64> {
-    let file = manifest.file_id();
     let expires = common::utils::now_secs() + 7 * 24 * 3600;
     // The messages lock serializes composer ownership with deletion and storage collection.
     let messages = core().db.messages().lock();
@@ -265,22 +267,25 @@ fn retain_staged(staged: Staged, path: String, manifest: crate::transfer::wire::
         Ok(id) => id,
         Err(error) => { crate::private_files::remove_temporary(&path); return Err(error) }
     };
-    let result = (|| -> Result<()> {
-        let transfers = core().db.transfers().lock();
-        if let Some(old) = crate::transfer::store::retention_get_tx(&transfers, &file) {
-            crate::transfer::store::retention_put_tx(&transfers, &file, &old.path, old.size,
-                old.chunk_size, &old.manifest, old.expires_at.max(expires))?;
-            if old.path != path { crate::private_files::remove_temporary(&path); }
-        } else {
-            crate::transfer::store::retention_put_tx(&transfers, &file, &path, manifest.total_size,
-                manifest.chunk_size, &postcard::to_allocvec(&manifest)?, expires)?;
-        }
-        Ok(())
-    })();
+    let result = put_retention(&path, &manifest, expires);
     drop(messages);
     ring();
     if let Err(error) = result { discard(id); crate::private_files::remove_temporary(&path); return Err(error) }
     Ok(id)
+}
+
+fn put_retention(path: &str, manifest: &crate::transfer::wire::Manifest, expires: u64) -> Result<()> {
+    let file = manifest.file_id();
+    let transfers = core().db.transfers().lock();
+    if let Some(old) = crate::transfer::store::retention_get_tx(&transfers, &file) {
+        crate::transfer::store::retention_put_tx(&transfers, &file, &old.path, old.size,
+            old.chunk_size, &old.manifest, old.expires_at.max(expires))?;
+        if old.path != path { crate::private_files::remove_temporary(path); }
+    } else {
+        crate::transfer::store::retention_put_tx(&transfers, &file, path, manifest.total_size,
+            manifest.chunk_size, &postcard::to_allocvec(manifest)?, expires)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn lock_private() {
@@ -289,23 +294,44 @@ pub(crate) fn lock_private() {
 }
 
 /// `original` is a document URI the host can reopen; an ordinary chat then serves it in place.
-/// A locked chat still copies, since its files stay encrypted at rest.
+/// A locked chat still copies, since its files stay encrypted at rest. The chip shows at once and
+/// fills in off-thread.
 pub(crate) fn stage_source_attachment(mut source:crate::media::ports::SourceLease,name:String,mime:String,binding:Option<([u8;16],u64)>,original:Option<String>)->Result<u64> {
-    use std::io::{self,Read,Seek};
     let size=source.attachment_size()?;
+    let mut staged=blank(KIND_ATTACHMENT);
+    staged.mime=mime.clone();staged.name=name;staged.size=size;
+    let id=insert_bound(staged,binding)?;
+    core().spawn_blocking(move || {
+        if let Err(error)=prepare_source(id,&mut source,size,&mime,binding,original.clone()) {
+            if let Some(uri)=&original {crate::private_files::remove_temporary(uri)}
+            finish(id,|s|{s.state=FAILED;s.error=Some(error.to_string())});
+        }
+    });
+    Ok(id)
+}
+
+fn prepare_source(id:u64,source:&mut crate::media::ports::SourceLease,size:u64,mime:&str,binding:Option<([u8;16],u64)>,original:Option<String>)->Result<()> {
+    use std::io::{self,Read,Seek};
     // A descriptor reads at disk speed; chunked reads through the host are the fallback.
     let file=source.file().and_then(|mut f|f.rewind().ok().map(|_|f));
-    struct Reader<'a>{source:&'a mut crate::media::ports::SourceLease,file:Option<std::fs::File>,offset:u64}
+    struct Reader<'a>{id:u64,source:&'a mut crate::media::ports::SourceLease,file:Option<std::fs::File>,offset:u64,shown:u64,step:u64}
     impl Read for Reader<'_> {
         fn read(&mut self,out:&mut[u8])->io::Result<usize> {
             if out.is_empty(){return Ok(0)}
             self.source.ensure_live().map_err(io::Error::other)?;
-            if let Some(file)=&mut self.file {let n=file.read(out)?;self.offset+=n as u64;return Ok(n)}
-            let bytes=self.source.read_chunk(self.offset,out.len().min(256*1024) as u32).map_err(io::Error::other)?;
-            out[..bytes.len()].copy_from_slice(&bytes);self.offset+=bytes.len() as u64;Ok(bytes.len())
+            let n=if let Some(file)=&mut self.file {file.read(out)?} else {
+                let bytes=self.source.read_chunk(self.offset,out.len().min(256*1024) as u32).map_err(io::Error::other)?;
+                out[..bytes.len()].copy_from_slice(&bytes);bytes.len()
+            };
+            self.offset+=n as u64;
+            if self.offset-self.shown>=self.step {
+                self.shown=self.offset;let at=self.offset;
+                if !finish(self.id,|s|s.progress=at) {return Err(io::Error::other("Removed from the composer"))}
+            }
+            Ok(n)
         }
     }
-    let mut reader=Reader{source:&mut source,file,offset:0};
+    let mut reader=Reader{id,source:&mut *source,file,offset:0,shown:0,step:(size/100).max(1<<20)};
     let (path,manifest)=match original {
         Some(uri) if binding.is_none() => {let manifest=crate::private_files::hash_reader(&mut reader,size)?;(uri,manifest)},
         original => {
@@ -313,13 +339,31 @@ pub(crate) fn stage_source_attachment(mut source:crate::media::ports::SourceLeas
             crate::private_files::stage_reader(&mut reader,size)?
         },
     };
-    let file=manifest.file_id();let mut staged=blank(KIND_ATTACHMENT);
     // A poster lets a photo or video sent as a file show as media on the other side.
-    if let Some((poster,width,height,duration_ms))=attachment_poster(&mut source,&mime) {
-        staged.thumb=Some(poster);staged.width=width;staged.height=height;staged.duration_ms=duration_ms;
-    }
-    staged.mime=mime;staged.name=name;staged.size=size;staged.state=READY;staged.file_id=Some(file);
-    retain_staged(staged,path,manifest,binding)
+    let poster=attachment_poster(source,mime);
+    let file=manifest.file_id();
+    let expires=common::utils::now_secs()+7*24*3600;
+    // The messages lock serializes composer ownership with deletion and storage collection.
+    let messages=core().db.messages().lock();
+    let live={
+        let sessions=core().private_sessions.read();
+        let mut items=core().staging.items.lock();
+        match items.get_mut(&id) {
+            Some(s) if s.privacy.is_none_or(|(conv,generation)|generation==core().private_generation.load(Ordering::SeqCst)&&sessions.contains_key(&conv)) => {
+                if let Some((poster,width,height,duration_ms))=poster {s.thumb=Some(poster);s.width=width;s.height=height;s.duration_ms=duration_ms;}
+                s.file_id=Some(file);s.progress=size;s.state=READY;true
+            },
+            _ => false,
+        }
+    };
+    if !live {drop(messages);crate::private_files::remove_temporary(&path);return Ok(())}
+    let result=put_retention(&path,&manifest,expires);
+    drop(messages);
+    if let Err(error)=result {
+        crate::private_files::remove_temporary(&path);
+        finish(id,|s|{s.file_id=None;s.state=FAILED;s.error=Some(error.to_string())});
+    } else {ring()}
+    Ok(())
 }
 
 fn attachment_poster(source:&mut crate::media::ports::SourceLease,mime:&str)->Option<(Vec<u8>,u32,u32,u32)> {
