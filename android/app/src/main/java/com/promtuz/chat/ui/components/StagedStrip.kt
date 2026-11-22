@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -60,14 +61,20 @@ private fun StagedTile(item: StagedMedia, onRemove: () -> Unit) {
             item.preview?.let {
                 Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
-            if (item.preview == null && item.kind == STAGED_ATTACHMENT) Text(
-                item.name.takeLast(10),
+            if (item.preview == null && item.kind == STAGED_ATTACHMENT) Column(
                 Modifier.padding(horizontal = 4.dp),
-                style = MaterialTheme.typography.labelSmall,
-                color = Promtuz.colors.muted,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                FileGlyph(item.mime, Promtuz.colors.muted, chat.accent, Modifier.size(24.dp))
+                Text(
+                    item.name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Promtuz.colors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                )
+            }
 
             when {
                 !item.ready && !item.failed -> Box(
