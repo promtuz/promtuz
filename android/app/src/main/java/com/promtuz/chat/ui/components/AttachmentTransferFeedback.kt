@@ -170,9 +170,12 @@ internal fun TransferStatus(
     // Compressed photos travel inline and compressed videos are staged as video.mp4, so any other
     // photo or video here was sent as a file, untouched.
     // ponytail: name heuristic; a wire flag if a raw file named video.mp4 ever matters.
-    val original = att.mime.startsWith("image/") || (att.mime.startsWith("video/") && att.name != "video.mp4")
+    // An HD photo is too big to ride inline, so it arrives here as photo.avif.
+    val hdPhoto = att.mime == "image/avif" && att.name == "photo.avif"
+    val original = !hdPhoto && (att.mime.startsWith("image/") || (att.mime.startsWith("video/") && att.name != "video.mp4"))
     val label = when {
         duration != null -> duration?.let(::clock).orEmpty() + if (original) " · Original" else ""
+        hdPhoto -> "HD"
         att.mime.startsWith("image/") -> "Original"
         // A video Android can't read plays nowhere here, so its size says more than a blank duration.
         else -> Formatter.formatShortFileSize(context, att.size)
