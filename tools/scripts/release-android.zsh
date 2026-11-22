@@ -41,7 +41,8 @@ Usage: release-android.zsh [options]
   --channel debug|release|both  Target channel (default: debug)
   --version-name VERSION       Skip the version prompt
   --version-code CODE          Use an explicit code above published versions
-  --notes FILE                 Markdown release notes shown in the app (optional)
+  --notes FILE                 Markdown release notes shown in the app (default: CHANGELOG,
+                               emptied once live; else Notes: trailers)
   --no-notes                   Publish without notes; skip the collected draft
   --no-publish                 Build, sign, and stage locally
   --no-notify                  Publish without a release announcement
@@ -131,6 +132,10 @@ fi
 if [[ -n "$VERSION_NAME" ]]; then
     [[ "$VERSION_NAME" =~ '^[A-Za-z0-9][A-Za-z0-9._+-]*$' ]] || _die "invalid versionName '$VERSION_NAME'"
 fi
+# The changelog collected since the last release is the default notes; it is
+# emptied once this release is confirmed live.
+CHANGELOG="$REPO/CHANGELOG"
+[[ -z "$NOTES" ]] && (( ! SKIP_NOTES )) && [[ -s "$CHANGELOG" ]] && NOTES="$CHANGELOG"
 if [[ -n "$NOTES" ]]; then
     [[ -s "$NOTES" ]] || _die "release notes file '$NOTES' is missing or empty"
     (( $(wc -c < "$NOTES") <= 65536 )) || _die "release notes are over 64 KB"
@@ -605,6 +610,9 @@ done
 
 print -r -- ""
 _ok "published $VERSION_NAME (versionCode $VERSION_CODE) to ${TARGETS[*]}"
+if [[ -n "$NOTES" && "${NOTES:A}" == "${CHANGELOG:A}" ]]; then
+    : > "$CHANGELOG" && _ok "CHANGELOG emptied for the next release"
+fi
 
 notify_failed=0
 if (( NOTIFY )); then
