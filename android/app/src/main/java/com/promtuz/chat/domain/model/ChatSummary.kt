@@ -14,6 +14,7 @@ data class ChatSummary(
     val lastDispatchId: String? = null,
     /** The last message's media kind (see [mediaLabel]); 0 when it's text. */
     val lastMediaKind: Int = 0,
+    val lastMediaMime: String = "",
     val timestampMs: Long,
     /** Pairing state: 0 pending, 1 paired, 2 rejected. Groups are always paired. */
     val status: Int = 1,

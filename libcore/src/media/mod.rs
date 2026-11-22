@@ -6,7 +6,7 @@ pub mod frames;
 pub mod image;
 pub mod import;
 mod job;
-mod policy;
+pub(crate) mod policy;
 pub mod ports;
 pub(crate) mod video;
 

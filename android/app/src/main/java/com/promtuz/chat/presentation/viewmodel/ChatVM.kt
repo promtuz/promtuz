@@ -954,7 +954,9 @@ private fun MediaRecord.toContent(dispatchIdHex: String, caption: String, cacheI
         name = name,
         size = size.toLong(),
         mime = mime,
-        thumb = thumb?.let { if (cacheImages) decodeAvifCached(dispatchIdHex, it) else com.promtuz.chat.utils.media.decodeAvif(it) },
+        thumb = thumb?.let { if (cacheImages) decodeAvifCached(dispatchIdHex, it) else com.promtuz.chat.utils.media.decodeAvif(it) }
+            ?: localPath?.takeIf { cacheImages && transferState.toInt() == 2 }
+                ?.let { com.promtuz.chat.utils.media.localPosterCached(dispatchIdHex, it, mime) },
         fileIdHex = fileId?.toHex().orEmpty(),
         transferState = transferState.toInt(),
         transferHave = transferHave.toInt(),

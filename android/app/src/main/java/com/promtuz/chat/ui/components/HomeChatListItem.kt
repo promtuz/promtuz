@@ -279,7 +279,7 @@ private fun statusLine(chat: ChatSummary, typing: Boolean, c: PromtuzColors): Pa
         "No messages yet" to c.muted
     else -> {
         // A captionless picture or a voice note has no text of its own.
-        val preview = chat.lastPreview.orEmpty().ifEmpty { mediaLabel(chat.lastMediaKind) }
+        val preview = chat.lastPreview.orEmpty().ifEmpty { mediaLabel(chat.lastMediaKind, mime = chat.lastMediaMime) }
         val text = if (chat.lastOutgoing) "You: $preview" else preview
         text to c.muted
     }

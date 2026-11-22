@@ -84,11 +84,12 @@ sealed interface MessageContent {
     }
 }
 
-fun mediaLabel(kind: Int, name: String = ""): String = when (kind) {
-    1 -> "Photo"
-    2 -> name.ifEmpty { "File" }
-    3 -> "Voice message"
-    4 -> "Sticker"
+fun mediaLabel(kind: Int, name: String = "", mime: String = ""): String = when {
+    kind == 1 || (kind == 2 && mime.startsWith("image/")) -> "Photo"
+    kind == 2 && mime.startsWith("video/") -> "Video"
+    kind == 2 -> name.ifEmpty { "File" }
+    kind == 3 -> "Voice message"
+    kind == 4 -> "Sticker"
     else -> ""
 }
 
@@ -97,7 +98,7 @@ fun MessageContent.previewLine(): String = when (this) {
     is MessageContent.Text -> text
     is MessageContent.Image -> caption.ifBlank { mediaLabel(1) }
     is MessageContent.Album -> caption.ifBlank { "${items.size} photos" }
-    is MessageContent.Attachment -> caption.ifBlank { mediaLabel(2, name) }
+    is MessageContent.Attachment -> caption.ifBlank { mediaLabel(2, name, mime) }
     is MessageContent.Voice -> mediaLabel(3)
     is MessageContent.Sticker -> mediaLabel(4)
     is MessageContent.System, is MessageContent.Call -> ""

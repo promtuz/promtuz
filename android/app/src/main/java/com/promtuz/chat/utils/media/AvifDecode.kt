@@ -61,3 +61,27 @@ fun clearDecodedImageCache() = synchronized(cache) {
     cacheGeneration++
     cache.evictAll()
 }
+
+/** A poster for a downloaded photo or video that arrived without one. Call on a worker. */
+fun localPosterCached(dispatchIdHex: String, path: String, mime: String): ImageBitmap? {
+    if (PrivateMediaAccess.isPrivate(path)) return null
+    val key = "$dispatchIdHex:local:$path"
+    synchronized(cache) { cache.get(key)?.let { return it } }
+    val bitmap = runCatching {
+        if (mime.startsWith("image/")) android.graphics.ImageDecoder.decodeBitmap(
+            android.graphics.ImageDecoder.createSource(java.io.File(path))) { decoder, info, _ ->
+            val scale = (LOCAL_POSTER_EDGE.toFloat() / maxOf(info.size.width, info.size.height)).coerceAtMost(1f)
+            decoder.setTargetSize(maxOf(1, (info.size.width * scale).toInt()), maxOf(1, (info.size.height * scale).toInt()))
+            decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+        } else if (mime.startsWith("video/")) android.media.MediaMetadataRetriever().run {
+            try {
+                setDataSource(path)
+                if (android.os.Build.VERSION.SDK_INT >= 27) getScaledFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, LOCAL_POSTER_EDGE, LOCAL_POSTER_EDGE)
+                else getFrameAtTime(0)
+            } finally { release() }
+        } else null
+    }.getOrNull() ?: return null
+    return bitmap.asImageBitmap().also { synchronized(cache) { cache.put(key, it) } }
+}
+
+private const val LOCAL_POSTER_EDGE = 640

@@ -305,8 +305,29 @@ pub(crate) fn stage_source_attachment(mut source:crate::media::ports::SourceLeas
     }
     let (path,manifest)=crate::private_files::stage_reader(&mut Reader{source:&mut source,file,offset:0},size)?;
     let file=manifest.file_id();let mut staged=blank(KIND_ATTACHMENT);
+    // A poster lets a photo or video sent as a file show as media on the other side.
+    if let Some((poster,width,height,duration_ms))=attachment_poster(&mut source,&mime) {
+        staged.thumb=Some(poster);staged.width=width;staged.height=height;staged.duration_ms=duration_ms;
+    }
     staged.mime=mime;staged.name=name;staged.size=size;staged.state=READY;staged.file_id=Some(file);
     retain_staged(staged,path,manifest,binding)
+}
+
+fn attachment_poster(source:&mut crate::media::ports::SourceLease,mime:&str)->Option<(Vec<u8>,u32,u32,u32)> {
+    use crate::media::{frames::PixelFormat,policy::POSTER,ports::{ImageFrameRequest,VideoFrameRequest}};
+    let edge=POSTER.max_edge*2;
+    let (frame,width,height,duration_ms)=if mime.starts_with("video/") {
+        let probe=source.inspect_video().ok()?;
+        let frame=source.open_video_frame(VideoFrameRequest{timestamp_us:0,max_edge:edge}).ok()?;
+        (frame,probe.display_width.round() as u32,probe.display_height.round() as u32,(probe.duration_us/1000).min(u32::MAX as u64) as u32)
+    } else if mime.starts_with("image/") {
+        let frame=source.decode_image(ImageFrameRequest{max_edge:edge}).ok()?;
+        let (w,h)=source.inspect_image().map(|p|(p.width,p.height)).unwrap_or((frame.width,frame.height));
+        (frame,w,h,0)
+    } else {return None};
+    if frame.format!=PixelFormat::Rgba8 {return None}
+    let still=crate::media::image::encode_sdr_still(crate::media::image::DecodedStill{rgba:frame.pixels,width:frame.width,height:frame.height},POSTER).ok()?;
+    Some((still.bytes,width,height,duration_ms))
 }
 
 /// Items leave the buffer as they commit to the last chat, so a partial failure there does not

@@ -167,10 +167,14 @@ internal fun TransferStatus(
         }
     }
     val row = feedback.progress
+    // Compressed photos travel inline and compressed videos are staged as video.mp4, so any other
+    // photo or video here was sent as a file, untouched.
+    // ponytail: name heuristic; a wire flag if a raw file named video.mp4 ever matters.
+    val original = att.mime.startsWith("image/") || (att.mime.startsWith("video/") && att.name != "video.mp4")
     val label = when {
-        duration != null -> duration?.let(::clock).orEmpty()
+        duration != null -> duration?.let(::clock).orEmpty() + if (original) " · Original" else ""
         att.mime.startsWith("video/") -> "–:––"
-        att.mime.startsWith("image/") -> "Photo"
+        att.mime.startsWith("image/") -> "Original"
         else -> "File"
     }
     val transfer = if (!feedback.outgoing && feedback.state != 2) {

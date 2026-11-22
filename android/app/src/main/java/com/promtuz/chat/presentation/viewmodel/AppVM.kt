@@ -174,6 +174,7 @@ class AppVM(
         val c = bridge.conversation(id) ?: return null
         val contact = c.peer?.let { peer -> bridge.contacts().firstOrNull { it.ipk.contentEquals(peer) } }
         val last = bridge.messages(id, 1).lastOrNull()
+        val lastMedia = last?.let { bridge.getMessageMedia(id, it.dispatchId) }
         val unread = bridge.privateConversationUnreadCount(id)
         val summary = ChatSummary(
             conversationHex = id.toHex(), name = contact?.name?.ifBlank { c.displayName } ?: c.displayName,
@@ -181,7 +182,8 @@ class AppVM(
             lastPreview = last?.let { preview(id, it) }, lastMessageId = last?.id,
             lastDispatchId = last?.dispatchId?.toHex(),
             // get_messages leaves media_kind unset, so a captionless picture would read as empty.
-            lastMediaKind = last?.let { bridge.getMessageMedia(id, it.dispatchId)?.kind?.toInt() } ?: 0,
+            lastMediaKind = lastMedia?.kind?.toInt() ?: 0,
+            lastMediaMime = lastMedia?.mime.orEmpty(),
             timestampMs = (last?.timestamp ?: c.createdAt).toLong() * 1000,
             status = contact?.status?.toInt() ?: 1, rejectReason = contact?.rejectReason?.toInt(),
             lastOutgoing = last?.outgoing == true, lastDeleted = last?.deleted == true,
@@ -324,6 +326,7 @@ class AppVM(
             val unlocked = c.locked && bridge.isPrivateConversationUnlocked(c.id)
             val last = if (unlocked) runCatching { bridge.messages(c.id, 1).lastOrNull() }.getOrNull() else lastByConv[key]
             val contact = c.peer?.let { contactByIpk[it.toList()] }
+            val lastMedia = last?.takeIf { unlocked || it.mediaKind.toInt() == 2 }?.let { bridge.getMessageMedia(c.id, it.dispatchId) }
             // Opened to message someone, then left without writing anything.
             if (c.kind.toInt() == 0 && contact == null && !c.request && last == null) return@mapNotNull null
             ChatSummary(
@@ -336,8 +339,8 @@ class AppVM(
                 lastPreview = last?.let { preview(c.id, it) },
                 lastMessageId = last?.id,
                 lastDispatchId = last?.dispatchId?.toHex(),
-                lastMediaKind = if (unlocked) last?.let { bridge.getMessageMedia(c.id, it.dispatchId)?.kind?.toInt() } ?: 0
-                    else last?.mediaKind?.toInt() ?: 0,
+                lastMediaKind = if (unlocked) lastMedia?.kind?.toInt() ?: 0 else last?.mediaKind?.toInt() ?: 0,
+                lastMediaMime = lastMedia?.mime.orEmpty(),
                 timestampMs = (last?.timestamp ?: c.createdAt).toLong() * 1000,
                 status = contact?.status?.toInt() ?: 1,
                 rejectReason = contact?.rejectReason?.toInt(),
