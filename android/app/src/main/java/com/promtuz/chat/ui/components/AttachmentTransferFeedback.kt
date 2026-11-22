@@ -173,9 +173,9 @@ internal fun TransferStatus(
     val original = att.mime.startsWith("image/") || (att.mime.startsWith("video/") && att.name != "video.mp4")
     val label = when {
         duration != null -> duration?.let(::clock).orEmpty() + if (original) " · Original" else ""
-        att.mime.startsWith("video/") -> "–:––"
         att.mime.startsWith("image/") -> "Original"
-        else -> "File"
+        // A video Android can't read plays nowhere here, so its size says more than a blank duration.
+        else -> Formatter.formatShortFileSize(context, att.size)
     }
     val transfer = if (!feedback.outgoing && feedback.state != 2) {
         when {
