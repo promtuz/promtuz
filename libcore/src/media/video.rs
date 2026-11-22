@@ -8,7 +8,7 @@ use super::{
     frames::{Frame, FrameStore, PixelFormat},
     image::{self, DecodedFrames, DecodedStill, PreparedImage},
     job::MediaCancellation,
-    policy::{POSTER, STICKER, TimeRange, VIDEO},
+    policy::{POSTER, STICKER, TimeRange, VIDEO, VIDEO_HD, VideoProfile},
     ports::{SourceLease, VideoFrameRequest, VideoRenderRequest},
 };
 
@@ -145,10 +145,14 @@ const MAX_FRAME_RATE: u32 = VIDEO.max_fps;
 const VIDEO_BITRATE: u32 = VIDEO.video_bitrate;
 const AUDIO_BITRATE: u32 = 96_000;
 
-pub(crate) fn plans(input: &VideoProbe) -> Result<Vec<VideoEncodingPlan>> {
+pub(crate) fn plans(input: &VideoProbe, hd: bool) -> Result<Vec<VideoEncodingPlan>> {
     validate_probe(input)?;
     let mut candidates = Vec::new();
-    for (width, height, fps, bitrate) in [
+    let top: &[(u32, u32, u32, u32)] = if hd {
+        &[(VIDEO_HD.max_width, VIDEO_HD.max_height, VIDEO_HD.max_fps, VIDEO_HD.video_bitrate),
+          (VIDEO_HD.max_width, VIDEO_HD.max_height, VIDEO_HD.max_fps, 4_000_000)]
+    } else { &[] };
+    for (width, height, fps, bitrate) in top.iter().copied().chain([
         (MAX_LONG_EDGE, MAX_SHORT_EDGE, MAX_FRAME_RATE, VIDEO_BITRATE),
         (MAX_LONG_EDGE, MAX_SHORT_EDGE, MAX_FRAME_RATE, 1_500_000),
         (MAX_LONG_EDGE, MAX_SHORT_EDGE, MAX_FRAME_RATE, 1_000_000),
@@ -160,7 +164,7 @@ pub(crate) fn plans(input: &VideoProbe) -> Result<Vec<VideoEncodingPlan>> {
             VIDEO.emergency_fps,
             VIDEO.emergency_video_bitrate,
         ),
-    ] {
+    ]) {
         let (width, height) = fit(input.display_width, input.display_height, width, height);
         let candidate = VideoEncodingPlan {
             width,
@@ -186,17 +190,18 @@ pub(crate) fn plans(input: &VideoProbe) -> Result<Vec<VideoEncodingPlan>> {
 
 pub(crate) fn prepare_video(
     source: &mut SourceLease, import_directory: &std::path::Path, trim: Option<TimeRange>,
-    cancellation: &MediaCancellation,
+    hd: bool, cancellation: &MediaCancellation,
 ) -> Result<PreparedVideo> {
+    let profile: VideoProfile = if hd { VIDEO_HD } else { VIDEO };
     let mut input = source.inspect_video()?;
     let (start_us, end_us) = trim_range(input.duration_us, trim)?;
     input.duration_us = end_us - start_us;
     let mut last_error = None;
 
-    for plan in plans(&input)? {
+    for plan in plans(&input, hd)? {
         cancellation.check()?;
-        let _=import_directory;
-        let anonymous=super::import::AnonymousFile::new()?;
+        // An HD clip can run to gigabytes, too much for a memfd held in RAM.
+        let anonymous=if hd {super::import::AnonymousFile::on_disk(import_directory)?} else {super::import::AnonymousFile::new()?};
         let output=anonymous.path().to_owned();
         let result = (|| {
             let report = source.render_video(VideoRenderRequest {
@@ -213,7 +218,7 @@ pub(crate) fn prepare_video(
             )?;
             let size = anonymous.size()?;
             ensure!(
-                size > 0 && size <= VIDEO.max_bytes,
+                size > 0 && size <= profile.max_bytes,
                 "The compressed video exceeds the send limit."
             );
             let poster = image::encode_sdr_still(
@@ -295,8 +300,8 @@ fn validate_output_with_audio_fallback(
     ensure!(
         output.display_width <= f64::from(plan.width) + ALIGNMENT_ROUNDING
             && output.display_height <= f64::from(plan.height) + ALIGNMENT_ROUNDING
-            && output.display_width.max(output.display_height) <= f64::from(MAX_LONG_EDGE)
-            && output.display_width.min(output.display_height) <= f64::from(MAX_SHORT_EDGE),
+            && output.display_width.max(output.display_height) <= f64::from(VIDEO_HD.max_width)
+            && output.display_width.min(output.display_height) <= f64::from(VIDEO_HD.max_height),
         "The encoder produced a larger video than requested."
     );
     let aspect_error = (output.display_width * input.display_height
@@ -430,7 +435,7 @@ mod tests {
     #[test]
     fn portrait_codec_alignment_is_accepted_but_rotation_and_oversizing_are_not() {
         let source = source();
-        let plan = plans(&source).unwrap().remove(0);
+        let plan = plans(&source, false).unwrap().remove(0);
         assert_eq!((plan.width, plan.height), (590, 1280));
         let mut encoded = source.clone();
         encoded.display_width = 592.0;
@@ -448,7 +453,7 @@ mod tests {
     fn short_clip_frame_rate_rounding_does_not_accept_a_60_fps_output() {
         let mut source = source();
         source.duration_us = 1_000_000;
-        let plan = plans(&source).unwrap().remove(0);
+        let plan = plans(&source, false).unwrap().remove(0);
         let mut encoded = source.clone();
         encoded.display_width = 592.0;
         encoded.display_height = 1280.0;
@@ -471,7 +476,7 @@ mod tests {
             channels: Some(2),
         });
         source.audio_tracks = 1;
-        let plan = plans(&source).unwrap().remove(0);
+        let plan = plans(&source, false).unwrap().remove(0);
         let mut encoded = source.clone();
         encoded.display_width = 592.0;
         encoded.display_height = 1280.0;
@@ -497,7 +502,7 @@ mod tests {
         source.color_primaries = Some(9);
         source.bit_depth = Some(10);
         source.hdr_static_metadata = Some(vec![0, 1, 2, 3]);
-        let plan = plans(&source).unwrap().remove(0);
+        let plan = plans(&source, false).unwrap().remove(0);
         let mut encoded = source.clone();
         encoded.video_mime = "video/avc".into();
         encoded.display_width = 592.0;
@@ -517,7 +522,7 @@ mod tests {
 
     #[test]
     fn plans_are_ordered_from_target_to_emergency() {
-        let plans = plans(&source()).unwrap();
+        let plans = plans(&source(), false).unwrap();
         assert_eq!(plans.first().unwrap().video_bitrate, VIDEO_BITRATE);
         assert_eq!(plans.last().unwrap().video_bitrate, VIDEO.emergency_video_bitrate);
         assert!(plans.iter().all(|plan| !plan.keep_hdr && plan.video_mime == "video/avc"));
@@ -528,7 +533,7 @@ mod tests {
         let mut portrait = source();
         portrait.display_width = 1_080.0;
         portrait.display_height = 1_920.0;
-        let plan = plans(&portrait).unwrap().remove(0);
+        let plan = plans(&portrait, false).unwrap().remove(0);
         assert_eq!((plan.width, plan.height), (720, 1280));
     }
 
@@ -589,7 +594,7 @@ mod tests {
             let mut source = SourceLease::open(Box::new(RenderingSource {
                 renders: renders.clone(), length,
             })).unwrap();
-            let video = prepare_video(&mut source, directory.path(), None, &MediaCancellation::default()).unwrap();
+            let video = prepare_video(&mut source, directory.path(), None, false, &MediaCancellation::default()).unwrap();
             assert_eq!(*renders.lock().unwrap(), 2);
             assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
             assert_eq!({ let mut bytes = Vec::new(); std::io::Read::read_to_end(&mut video.reader().unwrap(), &mut bytes).unwrap(); bytes }, vec![7;64]);

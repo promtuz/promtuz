@@ -66,7 +66,7 @@ impl TimeRange {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MediaRequest {
     ChatImage { hd_enabled: bool },
-    ChatVideo { trim: Option<TimeRange> },
+    ChatVideo { trim: Option<TimeRange>, hd: bool },
     Avatar { crop: NormalizedCrop },
     Sticker { trim: Option<TimeRange> },
 }
@@ -74,7 +74,7 @@ pub enum MediaRequest {
 impl MediaRequest {
     pub fn validate(self) -> Result<Self, &'static str> {
         match self {
-            Self::ChatVideo { trim: Some(trim) } | Self::Sticker { trim: Some(trim) } => {
+            Self::ChatVideo { trim: Some(trim), .. } | Self::Sticker { trim: Some(trim) } => {
                 trim.validate()?;
             },
             Self::Avatar { crop } => {
@@ -87,6 +87,7 @@ impl MediaRequest {
 
     pub fn image_profile(self) -> Option<ImageProfile> {
         match self {
+            Self::ChatImage { hd_enabled: true } => Some(HD_IMAGE),
             Self::ChatImage { .. } => Some(CHAT_IMAGE),
             Self::Avatar { .. } => Some(AVATAR),
             Self::ChatVideo { .. } | Self::Sticker { .. } => None,
@@ -103,15 +104,9 @@ impl MediaRequest {
 
     pub fn video_profile(self) -> Option<VideoProfile> {
         match self {
+            Self::ChatVideo { hd: true, .. } => Some(VIDEO_HD),
             Self::ChatVideo { .. } | Self::Sticker { .. } => Some(VIDEO),
             Self::ChatImage { .. } | Self::Avatar { .. } => None,
-        }
-    }
-
-    pub fn hd_profile(self) -> Option<ImageProfile> {
-        match self {
-            Self::ChatImage { hd_enabled: true } if HD_IMAGE_ENABLED => Some(HD_IMAGE),
-            _ => None,
         }
     }
 
@@ -149,11 +144,9 @@ pub const AVATAR: ImageProfile =
 pub const CHAT_IMAGE: ImageProfile =
     ImageProfile { max_edge: 1_600, max_bytes: 256 * 1024, emergency_edge: 320 };
 
+/// Too big to travel inline, so an HD photo is sent peer to peer as a file.
 pub const HD_IMAGE: ImageProfile =
-    ImageProfile { max_edge: 2_560, max_bytes: 2 * 1024 * 1024, emergency_edge: 640 };
-
-/// Enable only with a deliberate delivery and UI rollout; the wire/storage shape is already live.
-pub const HD_IMAGE_ENABLED: bool = false;
+    ImageProfile { max_edge: 4_096, max_bytes: 4 * 1024 * 1024, emergency_edge: 1_600 };
 
 pub const CHAT_ANIMATION: AnimationProfile = AnimationProfile {
     image: ImageProfile { max_edge: 512, max_bytes: 256 * 1024, emergency_edge: 128 },
@@ -179,6 +172,18 @@ pub const VIDEO: VideoProfile = VideoProfile {
     emergency_height: 360,
     emergency_fps: 15,
     emergency_video_bitrate: 400_000,
+};
+
+pub const VIDEO_HD: VideoProfile = VideoProfile {
+    max_width: 1_920,
+    max_height: 1_080,
+    max_fps: 30,
+    video_bitrate: 6_000_000,
+    max_bytes: 2 * 1024 * 1024 * 1024,
+    emergency_width: 1_280,
+    emergency_height: 720,
+    emergency_fps: 30,
+    emergency_video_bitrate: 2_000_000,
 };
 
 pub const POSTER: ImageProfile =
@@ -210,11 +215,10 @@ mod tests {
         assert_eq!(CHAT_ANIMATION.max_fps, 15);
         assert_eq!(STICKER.max_fps, 12);
         assert_eq!(VIDEO.max_bytes, 64 * 1024 * 1024);
-        assert!(!HD_IMAGE_ENABLED);
-        assert_eq!(MediaRequest::ChatImage { hd_enabled: true }.image_profile(), Some(CHAT_IMAGE));
-        assert!(MediaRequest::ChatImage { hd_enabled: true }.hd_profile().is_none());
+        assert_eq!(MediaRequest::ChatImage { hd_enabled: true }.image_profile(), Some(HD_IMAGE));
+        assert_eq!(MediaRequest::ChatVideo { trim: None, hd: true }.video_profile(), Some(VIDEO_HD));
         assert_eq!(MediaRequest::Sticker { trim: None }.animation_profile(), Some(STICKER));
-        assert_eq!(MediaRequest::ChatVideo { trim: None }.poster_profile(), Some(POSTER));
+        assert_eq!(MediaRequest::ChatVideo { trim: None, hd: false }.poster_profile(), Some(POSTER));
         assert_eq!(MediaRequest::resource_limits().frame_store_memory, 32 * 1024 * 1024);
     }
 
@@ -228,7 +232,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            MediaRequest::ChatVideo { trim: Some(TimeRange { start_ms: 4_000, end_ms: 4_000 }) }
+            MediaRequest::ChatVideo { trim: Some(TimeRange { start_ms: 4_000, end_ms: 4_000 }), hd: false }
                 .validate()
                 .is_err()
         );

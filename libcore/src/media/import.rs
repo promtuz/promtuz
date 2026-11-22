@@ -117,6 +117,14 @@ impl AnonymousFile {
             Ok(Self{file,path})
         }
     }
+    /// Unlinked at once, so nothing outlives the handle.
+    pub(crate) fn on_disk(directory:&Path)->Result<Self> {
+        use std::os::fd::AsRawFd;
+        std::fs::create_dir_all(directory)?;
+        let file=tempfile::tempfile_in(directory)?;
+        let path=PathBuf::from(format!("/proc/self/fd/{}",file.as_raw_fd()));
+        Ok(Self{file,path})
+    }
     pub(crate) fn path(&self)->&Path {&self.path}
     pub(crate) fn size(&self)->Result<u64>{Ok(self.file.metadata()?.len())}
     // Android's SELinux refuses to reopen a memfd through its /proc path.

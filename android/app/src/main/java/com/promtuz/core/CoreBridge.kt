@@ -378,15 +378,15 @@ object CoreBridge {
         }
     }
 
-    suspend fun stageImportedChatMedia(context: Context, uri: Uri, conversationId: ByteArray? = null): StagedImportedMedia? {
+    suspend fun stageImportedChatMedia(context: Context, uri: Uri, conversationId: ByteArray? = null, hd: Boolean = false): StagedImportedMedia? {
         val caller = kotlinx.coroutines.currentCoroutineContext()
         var accepted: StagedImportedMedia? = null
         try {
             val result = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                 val media = importMedia(context, uri, conversationId)
                 when (media.mediaKind().toInt()) {
-                    1 -> media.beginChatImage(false).stage().let { StagedImportedMedia(it.id, it.avif, true) }
-                    2 -> media.beginChatVideo(null).stage().let { StagedImportedMedia(it.id, it.poster, false) }
+                    1 -> media.beginChatImage(hd).stage().let { StagedImportedMedia(it.id, it.avif, true) }
+                    2 -> media.beginChatVideo(null, hd).stage().let { StagedImportedMedia(it.id, it.poster, false) }
                     3 -> {
                         media.discard()
                         throw uniffi.core.CoreException.Refused("This media format is not supported on this device.")

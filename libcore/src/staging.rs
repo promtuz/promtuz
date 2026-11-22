@@ -169,6 +169,21 @@ pub fn stage_prepared_image(image: crate::media::image::PreparedImage, binding: 
     insert_bound(staged, binding)
 }
 
+/// An HD photo is too big to ride inside the message, so it goes peer to peer with a poster.
+pub fn stage_hd_image(image: crate::media::image::PreparedImage, binding: Option<([u8;16],u64)>) -> Result<u64> {
+    use crate::media::policy::POSTER;
+    let size = image.bytes.len() as u64;
+    let (path, manifest) = crate::private_files::stage_reader(&mut std::io::Cursor::new(&image.bytes), size)?;
+    let still = crate::media::image::decode_avif_sdr(&image.bytes, POSTER.max_edge * 2)
+        .and_then(|frame| crate::media::image::encode_sdr_still(frame, POSTER));
+    let mut staged = blank(KIND_ATTACHMENT);
+    staged.mime = "image/avif".into(); staged.name = "photo.avif".into(); staged.size = size;
+    staged.width = image.width; staged.height = image.height;
+    staged.thumb = still.ok().map(|s| s.bytes); staged.file_id = Some(manifest.file_id());
+    staged.state = READY;
+    retain_staged(staged, path, manifest, binding)
+}
+
 /// Consume the anonymous codec output before its file descriptor is released.
 pub fn stage_prepared_video(video: &mut crate::media::video::PreparedVideo, binding: Option<([u8;16],u64)>) -> Result<u64> {
     let size = video.size()?;

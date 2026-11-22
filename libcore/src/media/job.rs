@@ -93,11 +93,11 @@ impl MediaJob {
         let JobSource::Lease(mut source) = source;
         source.set_cancellation(self.cancellation.clone());
         if matches!(self.request, MediaRequest::ChatVideo { .. }) {
-            let MediaRequest::ChatVideo { trim } = self.request else { unreachable!() };
+            let MediaRequest::ChatVideo { trim, hd } = self.request else { unreachable!() };
             return Ok(PreparedMedia::Video(video::prepare_video(
                 &mut source,
                 &self.import_directory,
-                trim, &self.cancellation,
+                trim, hd, &self.cancellation,
             )?));
         }
         let header = source.read_chunk(0, 64)?;
@@ -139,12 +139,14 @@ impl MediaJob {
         }
         match self.run()? {
             PreparedMedia::Image(image) => {
+                let hd = matches!(self.request, MediaRequest::ChatImage { hd_enabled: true }) && !image.animated;
                 let staged = StagedImage {
                     avif: image.bytes.clone(),
                     width: image.width,
                     height: image.height,
                     animated: image.animated,
-                    id: crate::staging::stage_prepared_image(image, self.cancellation.privacy())?,
+                    id: if hd { crate::staging::stage_hd_image(image, self.cancellation.privacy())? }
+                        else { crate::staging::stage_prepared_image(image, self.cancellation.privacy())? },
                 };
                 Ok(staged)
             },

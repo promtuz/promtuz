@@ -459,11 +459,11 @@ impl MediaImport {
     }
 
     pub fn begin_chat_video(
-        &self, trim: Option<TimeRangeRecord>,
+        &self, trim: Option<TimeRangeRecord>, hd: bool,
     ) -> Result<Arc<MediaVideoJob>, CoreError> {
         let job = take_import_job(
             self,
-            crate::media::MediaRequest::ChatVideo { trim: trim.map(TimeRangeRecord::into_core) },
+            crate::media::MediaRequest::ChatVideo { trim: trim.map(TimeRangeRecord::into_core), hd },
         )?;
         Ok(Arc::new(MediaVideoJob {
             cancellation: job.cancellation(), job: parking_lot::Mutex::new(Some(job)),
