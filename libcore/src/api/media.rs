@@ -406,10 +406,11 @@ impl MediaImport {
     }
 
     /// Documents stream directly into encrypted staging, without an intermediate plaintext file.
-    pub fn stage_attachment(&self,name:String,mime:String)->Result<u64,CoreError> {
-        self.cancellation.check()?;
-        let source=self.source.lock().take().ok_or_else(||anyhow::anyhow!("This media import was discarded"))?;
-        let id=crate::staging::stage_source_attachment(source,name,mime,self.cancellation.privacy())?;
+    pub fn stage_attachment(&self,name:String,mime:String,original:Option<String>)->Result<u64,CoreError> {
+        let release=||if let Some(uri)=&original {crate::private_files::remove_temporary(uri)};
+        if let Err(error)=self.cancellation.check() {release();return Err(error.into())}
+        let Some(source)=self.source.lock().take() else {release();return Err(anyhow::anyhow!("This media import was discarded").into())};
+        let id=crate::staging::stage_source_attachment(source,name,mime,self.cancellation.privacy(),original.clone()).inspect_err(|_|release())?;
         Ok(id)
     }
 
@@ -1095,7 +1096,7 @@ fn media_record(conv:[u8;16], did: [u8; 16], r: crate::data::media::MediaRow, pr
             },
             None => match fid.and_then(store::retention_get) {
                 Some(ret) => {let chunks=ret.size.div_ceil(ret.chunk_size.max(1) as u64) as u32;
-                    let present=std::path::Path::new(&ret.path).exists();
+                    let present=crate::private_files::present(&ret.path);
                     (store::DONE,chunks,chunks,present.then_some(ret.path))},
                 None => (store::PENDING,0,0,None),
             },
@@ -1213,6 +1214,9 @@ impl PrivateMediaReader {
         check()?;Ok(bytes)
     }
 }
+#[uniffi::export]
+pub fn set_document_store(store: Arc<dyn crate::platform::DocumentStore>) { crate::private_files::set_documents(store) }
+
 #[uniffi::export]
 pub fn open_private_media(conversation_id:Vec<u8>,file_id:Vec<u8>)->Result<Arc<PrivateMediaReader>,CoreError> {
     let conv=fixed::<16>(&conversation_id,"conversation id")?;let file=fixed::<32>(&file_id,"file id")?;

@@ -1,7 +1,9 @@
 package com.promtuz.chat.utils.media
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.compose.ui.graphics.ImageBitmap
 import com.promtuz.core.CoreBridge
 import kotlinx.coroutines.ensureActive
@@ -35,7 +37,7 @@ suspend fun stagePickedDocument(context: Context, uri: Uri, conversationId: Byte
         val result = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
             val metadata = pickedMetadata(context, uri)
             val media = CoreBridge.importMedia(context, uri, conversationId)
-            val id = try { media.stageAttachment(metadata.first, metadata.second).also { accepted = it } }
+            val id = try { media.stageAttachment(metadata.first, metadata.second, keepOriginal(context, uri)).also { accepted = it } }
                 catch (error: Throwable) { runCatching { media.discard() }; throw error }
             StagedPickedAttachment(id, metadata.first, null, false)
         }
@@ -43,6 +45,26 @@ suspend fun stagePickedDocument(context: Context, uri: Uri, conversationId: Byte
         return result
     } finally {
         if (!caller.isActive) accepted?.let { kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { CoreBridge.discardStaged(it) } }
+    }
+}
+
+/** Core serves an ordinary chat's file from here instead of copying it, so access must outlive this process. */
+private fun keepOriginal(context: Context, uri: Uri): String? {
+    if (uri.scheme != "content") return null
+    val kept = runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.isSuccess
+    if (!kept && uri.authority != MediaStore.AUTHORITY) return null
+    // Chunks are read by offset, which a pipe can't do.
+    val seekable = runCatching { context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize >= 0 } }.getOrNull() == true
+    if (!seekable && kept) PickedDocuments(context).release(uri.toString())
+    return uri.toString().takeIf { seekable }
+}
+
+class PickedDocuments(private val context: Context) : uniffi.core.DocumentStore {
+    override fun open(uri: String): Int? =
+        runCatching { context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.detachFd() }.getOrNull()
+
+    override fun release(uri: String) {
+        runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
     }
 }
 

@@ -69,7 +69,7 @@ fun EncodedImage(
         try {
             val edge = if (maxEdge == Int.MAX_VALUE) 2048 else maxEdge.coerceAtMost(4096)
             if (bytes == null && filePath != null) {
-                if (PrivateMediaAccess.isPrivate(filePath)) {
+                if (filePath.startsWith("content://")) {
                     val uri = android.net.Uri.parse(filePath)
                     val length = withContext(Dispatchers.IO) {
                         context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use {
@@ -92,7 +92,7 @@ fun EncodedImage(
             }
             val source = withContext(Dispatchers.IO) {
                 bytes ?: filePath?.let { path ->
-                    if (PrivateMediaAccess.isPrivate(path)) {
+                    if (path.startsWith("content://")) {
                         context.contentResolver.openInputStream(android.net.Uri.parse(path))?.use { input ->
                             val output = java.io.ByteArrayOutputStream()
                             val buffer = ByteArray(64 * 1024)

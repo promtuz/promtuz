@@ -33,6 +33,16 @@ fn temporary() -> &'static Mutex<HashMap<String, Temporary>> {
     KEYS.get_or_init(Default::default)
 }
 
+static DOCUMENTS: OnceLock<std::sync::Arc<dyn crate::platform::DocumentStore>> = OnceLock::new();
+pub(crate) fn set_documents(store: std::sync::Arc<dyn crate::platform::DocumentStore>) { let _ = DOCUMENTS.set(store); }
+pub(crate) fn is_document(path: &str) -> bool { path.starts_with("content://") }
+pub(crate) fn present(path: &str) -> bool { is_document(path) || std::path::Path::new(path).exists() }
+fn open_document(path: &str) -> Result<File> {
+    let fd = DOCUMENTS.get().and_then(|d| d.open(path.into())).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    #[cfg(unix)] { use std::os::fd::FromRawFd; Ok(unsafe { File::from_raw_fd(fd) }) }
+    #[cfg(not(unix))] { let _ = fd; Err(anyhow!("Originals are unsupported here")) }
+}
+
 enum Access {
     Plain,
     Temporary(Zeroizing<[u8; 32]>),
@@ -46,6 +56,7 @@ impl StorageFile {
         Ok(Self { file, path: String::new(), access: Access::Plain, position: 0, size })
     }
     pub(crate) fn open(path: &str, write: bool) -> Result<Self> {
+        if is_document(path) { ensure!(!write, "Originals are read only"); return Ok(Self::plain(open_document(path)?)?) }
         if let Some(temp) = temporary().lock().get(path) {
             return Ok(Self { file: File::options().read(true).write(write).open(path)?, path: path.into(),
                 access: Access::Temporary(Zeroizing::new(*temp.key)), position: 0, size: temp.size });
@@ -178,14 +189,19 @@ pub(crate) fn stage_reader_in(reader:&mut impl Read,size:u64,directory:&std::pat
     std::fs::create_dir_all(directory)?;
     let path=directory.join(format!("{}.stage",hex::encode(random::<24>()))).to_string_lossy().into_owned();
     let key = Zeroizing::new(random::<32>()); let mut file = create(&path, &key, size)?;
-    let result = (|| {
-        let mut hashes=Vec::new(); let mut remaining=size; let mut bytes=Zeroizing::new(vec![0; crate::transfer::wire::CHUNK_SIZE]);
-        while remaining > 0 { let n=(remaining.min(bytes.len() as u64)) as usize; reader.read_exact(&mut bytes[..n])?; file.write_all(&bytes[..n])?; hashes.push(*blake3::hash(&bytes[..n]).as_bytes()); remaining-=n as u64; }
-        let mut extra=[0]; ensure!(reader.read(&mut extra)? == 0, "Media source size changed");
-        file.sync_data()?;
-        Ok(crate::transfer::wire::Manifest { total_size:size, chunk_size:crate::transfer::wire::CHUNK_SIZE as u32, chunks:hashes })
-    })();
+    let result = manifest_into(reader, size, &mut file).and_then(|manifest| { file.sync_data()?; Ok(manifest) });
     match result { Ok(manifest) => { temporary().lock().insert(path.clone(), Temporary{key:Zeroizing::new(*key),size}); Ok((path,manifest)) }, Err(error) => { let _=std::fs::remove_file(path); Err(error) }}
+}
+
+pub(crate) fn hash_reader(reader: &mut impl Read, size: u64) -> Result<crate::transfer::wire::Manifest> {
+    manifest_into(reader, size, io::sink())
+}
+
+fn manifest_into(reader: &mut impl Read, size: u64, mut out: impl Write) -> Result<crate::transfer::wire::Manifest> {
+    let mut hashes=Vec::new(); let mut remaining=size; let mut bytes=Zeroizing::new(vec![0; crate::transfer::wire::CHUNK_SIZE]);
+    while remaining > 0 { let n=(remaining.min(bytes.len() as u64)) as usize; reader.read_exact(&mut bytes[..n])?; out.write_all(&bytes[..n])?; hashes.push(*blake3::hash(&bytes[..n]).as_bytes()); remaining-=n as u64; }
+    let mut extra=[0]; ensure!(reader.read(&mut extra)? == 0, "Media source size changed");
+    Ok(crate::transfer::wire::Manifest { total_size:size, chunk_size:crate::transfer::wire::CHUNK_SIZE as u32, chunks:hashes })
 }
 
 pub(crate) fn protect_tx(conn: &Connection, conversation: &[u8;16], file: &[u8;32]) -> Result<()> {
@@ -209,7 +225,8 @@ pub(crate) fn protect_tx(conn: &Connection, conversation: &[u8;16], file: &[u8;3
     let partial = crate::transfer::store::partial_get(file);
     let source = retained.as_ref().map(|r|r.path.as_str()).or_else(||partial.as_ref().map(|p|p.path.as_str()));
     let Some(source) = source else { return Ok(()) }; // A remote-only offer has no local bytes yet.
-    if !std::path::Path::new(source).exists() { return Ok(()) }
+    let document = if is_document(source) { match StorageFile::open(source,false) { Ok(file)=>Some(file), Err(_)=>return Ok(()) } }
+        else if std::path::Path::new(source).exists() { None } else { return Ok(()) };
     let (size,manifest,expires)=match retained { Some(ref r)=>(r.size,r.manifest.clone(),r.expires_at), None=> {let p=partial.as_ref().unwrap();(p.total,p.manifest.clone().unwrap_or_default(),u64::MAX)} };
     let protected_source:Option<([u8;16],Vec<u8>)>=conn.query_row("SELECT conversation_id,details FROM private_files WHERE path=?1",[source],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     let source_key=if let Some((owner,sealed))=protected_source {
@@ -221,7 +238,7 @@ pub(crate) fn protect_tx(conn: &Connection, conversation: &[u8;16], file: &[u8;3
     let key=Zeroizing::new(random::<32>());
     let result=(|| {
         // The old file remains immutable until its new encrypted copy and key record are durable.
-        let mut source = if let Some(source_key)=source_key {
+        let mut source = if let Some(document)=document { document } else if let Some(source_key)=source_key {
             StorageFile {file:File::open(source)?,path:source.into(),access:Access::Temporary(source_key),position:0,size}
         }else if let Some(temp)=temporary().lock().get(source) {
             StorageFile { file:File::open(source)?,path:source.into(),access:Access::Temporary(Zeroizing::new(*temp.key)),position:0,size:temp.size }
@@ -298,7 +315,7 @@ pub(crate) fn cleanup_plaintext_tx(conn:&Connection)->Result<()> {
             }
             if let Some(ret)=crate::transfer::store::retention_get_tx(&transfers,&file) {
                 transfers.execute("DELETE FROM retention WHERE file_id=?1",[file])?;
-                if !conn.query_row("SELECT EXISTS(SELECT 1 FROM private_files WHERE path=?1)",[&ret.path],|r|r.get::<_,bool>(0))? {temporary().lock().remove(&ret.path);let _=std::fs::remove_file(ret.path);}
+                if !conn.query_row("SELECT EXISTS(SELECT 1 FROM private_files WHERE path=?1)",[&ret.path],|r|r.get::<_,bool>(0))? {remove_temporary(&ret.path);}
             }
         }
     }
@@ -387,6 +404,7 @@ pub(crate) fn is_private_path(path:&str)->Result<bool> {
 
 
 pub(crate) fn remove_temporary(path:&str) {
+    if is_document(path) { if let Some(d)=DOCUMENTS.get() { d.release(path.into()) } return }
     temporary().lock().remove(path);
     let _=std::fs::remove_file(path);
 }

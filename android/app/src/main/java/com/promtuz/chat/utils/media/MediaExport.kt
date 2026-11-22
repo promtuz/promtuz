@@ -57,7 +57,7 @@ suspend fun saveFileToGallery(context: Context, path: String, mime: String, name
     val authorize = exportAuthorization()
     return writeToGallery(context, mime, exportName(name, mime)) { out ->
         authorize()
-        if (PrivateMediaAccess.isPrivate(path)) {
+        if (path.startsWith("content://")) {
             context.contentResolver.openInputStream(android.net.Uri.parse(path))?.use { it.copyTo(out) }
                 ?: return@writeToGallery false
         } else File(path).inputStream().use { it.copyTo(out) }
@@ -150,13 +150,17 @@ suspend fun sharePicture(context: Context, image: ImageBitmap, name: String) {
 }
 
 fun shareMediaPath(context: Context, path: String, mime: String) {
-    if (PrivateMediaAccess.isPrivate(path)) launchMediaShare(context, PrivateMediaAccess.export(context, path), mime)
-    else shareFile(context, File(path), mime)
+    launchMediaShare(context, mediaUri(context, path), mime)
+}
+
+private fun mediaUri(context: Context, path: String): android.net.Uri = when {
+    PrivateMediaAccess.isPrivate(path) -> PrivateMediaAccess.export(context, path)
+    path.startsWith("content://") -> android.net.Uri.parse(path)
+    else -> FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(path))
 }
 
 fun openMediaPath(context: Context, path: String, mime: String? = null) {
-    val uri = if (PrivateMediaAccess.isPrivate(path)) PrivateMediaAccess.export(context, path)
-        else FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(path))
+    val uri = mediaUri(context, path)
     val type = mime?.takeUnless { it == "application/octet-stream" } ?: context.contentResolver.getType(uri) ?: java.net.URLConnection.guessContentTypeFromName(path) ?: "*/*"
     PrivateChatSession.beginHandoff()
     context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)

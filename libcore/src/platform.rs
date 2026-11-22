@@ -12,6 +12,15 @@ pub trait SecureStore: Send + Sync {
     fn open(&self, ciphertext: Vec<u8>) -> Result<Vec<u8>, CoreError>;
 }
 
+/// Reopens a document the user picked, by the URI staging kept, so a sent file is served from
+/// the original instead of a copy.
+#[uniffi::export(with_foreign)]
+pub trait DocumentStore: Send + Sync {
+    /// A readable, seekable descriptor the caller owns; none once the original is gone.
+    fn open(&self, uri: String) -> Option<i32>;
+    fn release(&self, uri: String);
+}
+
 /// `Idle` and `Offline` carry unix-ms timestamps; `last_seen = 0` means unknown.
 #[derive(uniffi::Enum, Debug, Clone)]
 pub enum Presence {

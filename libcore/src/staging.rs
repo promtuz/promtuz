@@ -270,7 +270,7 @@ fn retain_staged(staged: Staged, path: String, manifest: crate::transfer::wire::
         if let Some(old) = crate::transfer::store::retention_get_tx(&transfers, &file) {
             crate::transfer::store::retention_put_tx(&transfers, &file, &old.path, old.size,
                 old.chunk_size, &old.manifest, old.expires_at.max(expires))?;
-            crate::private_files::remove_temporary(&path);
+            if old.path != path { crate::private_files::remove_temporary(&path); }
         } else {
             crate::transfer::store::retention_put_tx(&transfers, &file, &path, manifest.total_size,
                 manifest.chunk_size, &postcard::to_allocvec(&manifest)?, expires)?;
@@ -288,7 +288,9 @@ pub(crate) fn lock_private() {
     for id in ids {discard(id);}
 }
 
-pub(crate) fn stage_source_attachment(mut source:crate::media::ports::SourceLease,name:String,mime:String,binding:Option<([u8;16],u64)>)->Result<u64> {
+/// `original` is a document URI the host can reopen; an ordinary chat then serves it in place.
+/// A locked chat still copies, since its files stay encrypted at rest.
+pub(crate) fn stage_source_attachment(mut source:crate::media::ports::SourceLease,name:String,mime:String,binding:Option<([u8;16],u64)>,original:Option<String>)->Result<u64> {
     use std::io::{self,Read,Seek};
     let size=source.attachment_size()?;
     // A descriptor reads at disk speed; chunked reads through the host are the fallback.
@@ -303,7 +305,14 @@ pub(crate) fn stage_source_attachment(mut source:crate::media::ports::SourceLeas
             out[..bytes.len()].copy_from_slice(&bytes);self.offset+=bytes.len() as u64;Ok(bytes.len())
         }
     }
-    let (path,manifest)=crate::private_files::stage_reader(&mut Reader{source:&mut source,file,offset:0},size)?;
+    let mut reader=Reader{source:&mut source,file,offset:0};
+    let (path,manifest)=match original {
+        Some(uri) if binding.is_none() => {let manifest=crate::private_files::hash_reader(&mut reader,size)?;(uri,manifest)},
+        original => {
+            if let Some(uri)=original {crate::private_files::remove_temporary(&uri)}
+            crate::private_files::stage_reader(&mut reader,size)?
+        },
+    };
     let file=manifest.file_id();let mut staged=blank(KIND_ATTACHMENT);
     // A poster lets a photo or video sent as a file show as media on the other side.
     if let Some((poster,width,height,duration_ms))=attachment_poster(&mut source,&mime) {

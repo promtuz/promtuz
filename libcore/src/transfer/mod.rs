@@ -239,7 +239,7 @@ pub fn retain_for_forward(file_id: &[u8; 32]) -> anyhow::Result<bool> {
     let expires = now_secs() + 7 * 24 * 3600;
     let db = core().db.transfers().lock();
     if let Some(old) = store::retention_get_tx(&db, file_id)
-        && std::path::Path::new(&old.path).exists()
+        && crate::private_files::present(&old.path)
     {
         store::retention_put_tx(&db, file_id, &old.path, old.size, old.chunk_size, &old.manifest, old.expires_at.max(expires))?;
         return Ok(true);

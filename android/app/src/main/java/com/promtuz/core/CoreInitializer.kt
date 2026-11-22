@@ -25,6 +25,7 @@ object CoreInitializer {
         val app = context.applicationContext
         scope.launch {
             try {
+                uniffi.core.setDocumentStore(com.promtuz.chat.utils.media.PickedDocuments(app))
                 ffiInit(KeyManager, CoreEventBus, BuildConfig.RESOLVER_SEEDS)
                 CoreNetworkMonitor.start(app)
             } catch (e: Exception) {
