@@ -203,6 +203,9 @@ pub(crate) fn prepare_video(
         // An HD clip can run to gigabytes, too much for a memfd held in RAM.
         let anonymous=if hd {super::import::AnonymousFile::on_disk(import_directory)?} else {super::import::AnonymousFile::new()?};
         let output=anonymous.path().to_owned();
+        let _served = cancellation.stream().map(|(conversation, target)| {
+            crate::transfer::stream::publish(conversation, target, output.to_string_lossy().into_owned())
+        });
         let result = (|| {
             let report = source.render_video(VideoRenderRequest {
                 plan: plan.clone(),

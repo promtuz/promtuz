@@ -18,11 +18,12 @@ pub(crate) struct MediaCancellation {
     cancelled: Arc<AtomicBool>,
     on_cancel: Option<Arc<dyn Fn() + Send + Sync>>,
     privacy: Option<([u8;16],u64)>,
+    stream: Option<([u8;16],[u8;16])>,
 }
 
 impl MediaCancellation {
     pub(crate) fn with_callback(on_cancel: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Self { cancelled: Arc::new(AtomicBool::new(false)), on_cancel: Some(on_cancel), privacy:None }
+        Self { cancelled: Arc::new(AtomicBool::new(false)), on_cancel: Some(on_cancel), privacy:None, stream:None }
     }
 
     pub(crate) fn cancel(&self) {
@@ -33,6 +34,8 @@ impl MediaCancellation {
 
     pub(crate) fn with_private(mut self,conv:[u8;16],generation:u64)->Self {self.privacy=Some((conv,generation));self}
     pub(crate) fn privacy(&self)->Option<([u8;16],u64)> {self.privacy}
+    /// The message whose recipients may pull the output while it is written. Never a locked chat's.
+    pub(crate) fn stream(&self)->Option<([u8;16],[u8;16])> {self.stream.filter(|_| self.privacy.is_none())}
     pub(crate) fn check(&self) -> Result<()> {
         if let Some((conv,generation))=self.privacy {
             anyhow::ensure!(generation==crate::state::core().private_generation.load(Ordering::SeqCst),"Chat is locked");
@@ -80,6 +83,7 @@ impl MediaJob {
     }
 
     pub(crate) fn cancellation(&self) -> MediaCancellation { self.cancellation.clone() }
+    pub(crate) fn stream_to(&mut self, conversation: [u8; 16], target: [u8; 16]) { self.cancellation.stream = Some((conversation, target)); }
 
     pub(crate) fn cancel(&mut self) {
         self.cancellation.cancel();

@@ -2,12 +2,16 @@
 //! processes the source in the background and hands back a staged item that replaces it.
 
 use anyhow::{anyhow, bail, Result};
+use common::proto::media::{MediaAttempt, MediaPresentation, MediaUpdate, PreparingMedia};
+use common::proto::mls_wire::AppPayload;
 use rusqlite::OptionalExtension;
 
 use crate::data::media::{MediaRow, KIND_ATTACHMENT};
 use crate::data::message::{Message, STATUS_PENDING, STATUS_PREPARING};
 use crate::state::Core;
 use crate::state::core;
+
+const QUALITY_ORIGINAL: u8 = 2;
 
 pub struct Placeholder {
     pub mime: String,
@@ -38,7 +42,7 @@ pub fn begin(
     let row = MediaRow {
         kind: KIND_ATTACHMENT, group_id: group_id.map(|g| g.to_vec()), mime: p.mime.clone(),
         name: p.name.clone(), size: p.size, width: p.width, height: p.height,
-        duration_ms: p.duration_ms, blob: None, thumb: p.thumb, file_id: None, sticker: None, hd: None,
+        duration_ms: p.duration_ms, blob: None, thumb: p.thumb.clone(), file_id: None, sticker: None, hd: None,
     };
     let mut msg = crate::data::media::save_outgoing_full(&conversation, caption, reply_to, Some(&row), None)?;
     let db = core().db.messages().lock();
@@ -47,20 +51,68 @@ pub fn begin(
         (STATUS_PREPARING, conversation.as_slice(), msg.inner.dispatch_id.as_slice()),
     )?;
     msg.inner.status = STATUS_PREPARING;
-    // A locked chat's job never touches disk: its source names a private file.
-    if let Some(source) = p.source.filter(|_| !crate::privacy::is_private_tx(&db, &conversation).unwrap_or(true)) {
-        db.execute(
-            "INSERT OR REPLACE INTO send_jobs (conversation_id, dispatch_id, source, mime, name, quality)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![conversation.as_slice(), msg.inner.dispatch_id.as_slice(), source, p.mime, p.name, p.quality],
-        )?;
+    let did: [u8; 16] = msg.inner.dispatch_id.as_slice().try_into()?;
+    // A locked chat's source names a private file, so its job can't outlive the process.
+    let source = p.source.clone().filter(|_| !crate::privacy::is_private_tx(&db, &conversation).unwrap_or(true));
+    let announcement = announcement(did, caption, reply_to, group_id, &p);
+    db.execute(
+        "INSERT OR REPLACE INTO send_jobs (conversation_id, dispatch_id, source, mime, name, quality, announced)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![conversation.as_slice(), did.as_slice(), source.unwrap_or_default(), p.mime, p.name, p.quality, announcement.is_some()],
+    )?;
+    drop(db);
+    if let Some(update) = announcement {
+        tell(conversation, AppPayload::Media(MediaUpdate::Preparing(update)));
     }
     Ok(msg)
+}
+
+/// Recipients on protocol 12 show a video as preparing until the completion that every send of an
+/// MP4 already carries. Only an encode is sure to end as one; an original keeps its own format.
+fn announcement(
+    target: [u8; 16], caption: &str, reply_to: Option<[u8; 16]>, group_id: Option<[u8; 16]>, p: &Placeholder,
+) -> Option<PreparingMedia> {
+    let fits = p.width > 0 && p.height > 0 && p.width <= 16_384 && p.height <= 16_384
+        && u64::from(p.width) * u64::from(p.height) <= 32_000_000 && p.duration_ms > 0;
+    let thumb = p.thumb.clone().unwrap_or_default();
+    (p.mime.starts_with("video/") && p.quality != QUALITY_ORIGINAL && fits && thumb.len() <= 32 * 1024).then(|| PreparingMedia {
+        target,
+        attempt: MediaAttempt { generation: 0, id: target },
+        reply_to,
+        caption: caption.into(),
+        group_id,
+        mime: "video/mp4".into(),
+        // Receivers mark any other video name as sent untouched.
+        name: "video.mp4".into(),
+        presentation: MediaPresentation { width: p.width, height: p.height, duration_ms: p.duration_ms },
+        thumb,
+    })
+}
+
+fn tell(conversation: [u8; 16], payload: AppPayload) {
+    core().spawn(async move {
+        if let Err(e) = crate::messaging::send_control(conversation, payload).await {
+            log::debug!("PREPARING: control not sent: {e}");
+        }
+    });
+}
+
+fn announced(conversation: &[u8; 16], dispatch_id: &[u8; 16]) -> bool {
+    core().db.messages().lock().query_row(
+        "SELECT announced FROM send_jobs WHERE conversation_id = ?1 AND dispatch_id = ?2",
+        (conversation.as_slice(), dispatch_id.as_slice()), |r| r.get(0),
+    ).unwrap_or(false)
 }
 
 /// Swaps the placeholder for the staged item and dispatches. False when the message was cancelled
 /// or deleted meanwhile; the staged item is discarded either way.
 pub fn finish(conversation: [u8; 16], dispatch_id: [u8; 16], staged_id: u64) -> Result<bool> {
+    let mime = crate::staging::list().into_iter().find(|s| s.id == staged_id).map(|s| s.mime);
+    if announced(&conversation, &dispatch_id) && mime.is_some_and(|m| m != "video/mp4") {
+        crate::staging::discard(staged_id);
+        fail(conversation, dispatch_id, "This video couldn't be compressed");
+        return Ok(false);
+    }
     let done = swap(conversation, dispatch_id, staged_id);
     crate::staging::discard(staged_id);
     let Some(msg) = done? else { return Ok(false) };
@@ -117,8 +169,10 @@ pub fn cancel(conversation: [u8; 16], dispatch_id: [u8; 16]) -> Result<()> {
         (conversation.as_slice(), dispatch_id.as_slice(), STATUS_PREPARING), |r| r.get(0),
     )?;
     if !preparing { bail!("this message is already on its way") }
+    let told = announced(&conversation, &dispatch_id);
     drop_job(core(), &conversation, &dispatch_id);
     Message::hard_delete(&conversation, &dispatch_id);
+    if told { tell(conversation, AppPayload::Delete { target: dispatch_id }); }
     Ok(())
 }
 
@@ -129,6 +183,9 @@ pub fn fail(conversation: [u8; 16], dispatch_id: [u8; 16], reason: &str) {
         (crate::data::message::STATUS_FAILED, conversation.as_slice(), dispatch_id.as_slice(), STATUS_PREPARING),
     ).unwrap_or(0);
     drop(db);
+    if failed > 0 && announced(&conversation, &dispatch_id) {
+        tell(conversation, AppPayload::Delete { target: dispatch_id });
+    }
     if failed > 0 {
         log::warn!("PREPARING: {} failed: {reason}", hex::encode(&dispatch_id[..4]));
         use crate::events::Emittable;
@@ -153,7 +210,7 @@ fn drop_job(c: &Core, conversation: &[u8; 16], dispatch_id: &[u8; 16]) {
     );
 }
 
-/// Jobs to resume. A preparing message with no job (a locked chat's, or one whose row was lost)
+/// Jobs to resume. A preparing message with no source (a locked chat's, or one whose row was lost)
 /// can't be finished, so it fails here instead of spinning forever.
 pub fn resumable() -> Vec<Job> {
     let rows: Vec<([u8; 16], [u8; 16], Option<(String, String, String, u8)>)> = {
@@ -175,7 +232,7 @@ pub fn resumable() -> Vec<Job> {
     let mut jobs = Vec::new();
     for (conversation, dispatch_id, job) in rows {
         if crate::privacy::require_access(&conversation).is_err() { continue }
-        match job {
+        match job.filter(|(source, ..)| !source.is_empty()) {
             Some((source, mime, name, quality)) => jobs.push(Job { conversation, dispatch_id, source, mime, name, quality }),
             None => fail(conversation, dispatch_id, "The app closed before this was ready"),
         }

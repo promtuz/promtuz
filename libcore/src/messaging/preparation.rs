@@ -61,12 +61,13 @@ pub(super) fn receive(
     conversation: [u8; 16], author: [u8; 32], timestamp: u64, update: MediaUpdate,
 ) -> Result<()> {
     let private = crate::privacy::is_private(&conversation);
-    let auto = match &update {
+    let (auto, target) = match &update {
         MediaUpdate::Complete(CompletedMedia {
             body: Body::Attachment { size, file_id, .. },
+            target,
             ..
-        }) => Some((*size, *file_id)),
-        _ => None,
+        }) => (Some((*size, *file_id)), Some(*target)),
+        _ => (None, None),
     };
     let saved = match update {
         MediaUpdate::Preparing(pending) => prepare(&conversation, &author, timestamp, pending)?,
@@ -87,6 +88,9 @@ pub(super) fn receive(
             MessageEv::Edited { id: row.id, conversation, content: row.content }.emit();
         }
         crate::data::receipts::schedule();
+        if let (Some((size, file_id)), Some(target)) = (auto, target) {
+            crate::transfer::stream::seed(&conversation, &target, file_id, size);
+        }
         if !private && let Some((size, file_id)) = auto
             && crate::transfer::should_auto_download(&author, size, false)
         {

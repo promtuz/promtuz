@@ -684,6 +684,9 @@ const MIGRATION_ARRAY: &[M] = &[
         quality         INTEGER NOT NULL,
         PRIMARY KEY (conversation_id, dispatch_id)
     );").down("DROP TABLE send_jobs;"),
+    // Recipients already show it as preparing, so a cancel or failure must reach them too.
+    M::up("ALTER TABLE send_jobs ADD COLUMN announced INTEGER NOT NULL DEFAULT 0;")
+        .down("ALTER TABLE send_jobs DROP COLUMN announced;"),
 ];
 /// A migration's index is its schema version, so the array is append-only: an insert shifts every
 /// later version, and a device already past it runs the wrong statements.

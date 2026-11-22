@@ -23,6 +23,7 @@ pub(crate) mod ranges;
 mod serve;
 pub(crate) mod sharing;
 pub mod store;
+pub mod stream;
 #[cfg(test)]
 mod tests;
 pub(crate) mod v2;
@@ -49,6 +50,7 @@ pub(crate) struct Transfers {
     /// Recovery scans can read GiB, so they run blocking under a bound of their own.
     recovery_scans: Arc<Semaphore>,
     policy:         Mutex<sharing::Policy>,
+    pub(crate) streams: stream::Streams,
 }
 
 impl Default for Transfers {
@@ -63,6 +65,7 @@ impl Default for Transfers {
             helping:        Semaphore::new(HELPING_STREAMS),
             recovery_scans: Arc::new(Semaphore::new(2)),
             policy:         Default::default(),
+            streams:        Default::default(),
         }
     }
 }
@@ -322,6 +325,7 @@ pub fn on_file_want(peer: [u8; 32], file_id: [u8; 32]) {
 
 /// On reconnect and app open. FAILED is excluded, so a real error never auto-loops.
 pub async fn resume_incomplete_downloads() {
+    stream::resume().await;
     let files = store::incomplete_file_ids_tx(&core().db.transfers().lock());
     for file_id in files {
         core().spawn(async move {

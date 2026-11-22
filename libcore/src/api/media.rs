@@ -470,6 +470,22 @@ impl MediaImport {
         }))
     }
 
+    /// A chat video whose recipients may pull it while it is encoded.
+    pub fn begin_chat_video_for(
+        &self, trim: Option<TimeRangeRecord>, hd: bool, conversation_id: Vec<u8>, dispatch_id: Vec<u8>,
+    ) -> Result<Arc<MediaVideoJob>, CoreError> {
+        let conversation = fixed::<16>(&conversation_id, "conversation id")?;
+        let target = fixed::<16>(&dispatch_id, "dispatch_id")?;
+        let mut job = take_import_job(
+            self,
+            crate::media::MediaRequest::ChatVideo { trim: trim.map(TimeRangeRecord::into_core), hd },
+        )?;
+        job.stream_to(conversation, target);
+        Ok(Arc::new(MediaVideoJob {
+            cancellation: job.cancellation(), job: parking_lot::Mutex::new(Some(job)),
+        }))
+    }
+
     pub fn begin_avatar(
         &self, crop: ImageCropRecord,
     ) -> Result<Arc<MediaPreparedImageJob>, CoreError> {
@@ -945,6 +961,56 @@ pub fn send_voice(
 
 /// Same ceiling as an inline image: the frame is what holds it.
 pub const VOICE_MAX_BYTES: usize = 256 * 1024;
+
+/// The small AVIF a recipient sees while a video is still being prepared.
+#[uniffi::export]
+pub fn encode_poster(rgba: Vec<u8>, width: u32, height: u32) -> Result<Vec<u8>, CoreError> {
+    let still = crate::media::image::DecodedStill { rgba, width, height };
+    Ok(crate::media::image::encode_sdr_still(still, crate::media::policy::POSTER)?.bytes)
+}
+
+/// Downloads a video while its sender is still preparing it, or once it is ready.
+#[uniffi::export]
+pub fn follow_preparing(dispatch_id: Vec<u8>) -> Result<(), CoreError> {
+    let (conversation, target) = incoming(&dispatch_id)?;
+    core().spawn(async move {
+        if let Err(e) = crate::transfer::stream::follow(conversation, target).await {
+            log::debug!("MEDIA: following a preparing video failed: {e}");
+        }
+    });
+    Ok(())
+}
+
+#[uniffi::export]
+pub fn unfollow_preparing(dispatch_id: Vec<u8>) -> Result<(), CoreError> {
+    let (conversation, target) = incoming(&dispatch_id)?;
+    crate::transfer::stream::unfollow(conversation, target);
+    Ok(())
+}
+
+fn incoming(dispatch_id: &[u8]) -> Result<([u8; 16], [u8; 16]), CoreError> {
+    let target = fixed::<16>(dispatch_id, "dispatch_id")?;
+    let conversation: Vec<u8> = core().db.messages().lock().query_row(
+        "SELECT conversation_id FROM messages WHERE dispatch_id = ?1 AND outgoing = 0 AND deleted = 0",
+        [target.as_slice()], |r| r.get(0),
+    ).map_err(anyhow::Error::from)?;
+    Ok((fixed::<16>(&conversation, "conversation id")?, target))
+}
+
+#[derive(uniffi::Record)]
+pub struct FollowingRecord {
+    pub conversation_id: Vec<u8>,
+    pub dispatch_id: Vec<u8>,
+    pub bytes: u64,
+    pub active: bool,
+}
+
+#[uniffi::export]
+pub fn following_preparing() -> Vec<FollowingRecord> {
+    crate::transfer::stream::following().into_iter().map(|f| FollowingRecord {
+        conversation_id: f.conversation.to_vec(), dispatch_id: f.target.to_vec(), bytes: f.bytes, active: f.active,
+    }).collect()
+}
 
 /// Dials or reverse-wakes the sender; progress surfaces through `get_media`'s `transfer_state`.
 #[uniffi::export]

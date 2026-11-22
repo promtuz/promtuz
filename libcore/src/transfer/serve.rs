@@ -93,7 +93,7 @@ async fn serve_stream(
     serve_v2(c, link, local, &mut s, &mut r).await
 }
 
-async fn v2_error(s: &mut TransferSend, code: v2::ErrorCode) -> Result<(), Failure> {
+pub(super) async fn v2_error(s: &mut TransferSend, code: v2::ErrorCode) -> Result<(), Failure> {
     bounded(CONTROL_TIMEOUT, v2::write_frame(s, &v2::Frame::Error(code))).await?;
     s.finish().map_err(|e| Failure::wire(e.into()))?;
     Ok(())
@@ -147,6 +147,11 @@ async fn serve_v2_file(
     limits: v2::Limits, file_id: [u8; 32], requested: Option<Vec<ranges::ChunkRange>>, grant: Option<[u8; 32]>,
     helper_cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<(), Failure> {
+    if grant.is_none()
+        && let Some(served) = super::stream::serve(c, &link.ipk, &local.ipk, s, limits, file_id, requested.clone()).await
+    {
+        return served;
+    }
     if helper_cancel.is_some_and(|t| t.is_cancelled()) || !can_serve(c, &file_id, &link.ipk, &local.ipk, grant.as_ref()) {
         return v2_error(s, v2::ErrorCode::Unavailable).await;
     }

@@ -93,6 +93,18 @@ const MIGRATION_ARRAY: &[M] = &[
         ) WITHOUT ROWID;",
     )
     .down("DROP TABLE served;"),
+    M::up(
+        "CREATE TABLE stream_follows (
+          key BLOB PRIMARY KEY CHECK(length(key) = 32),
+          conversation_id BLOB NOT NULL,
+          dispatch_id BLOB NOT NULL,
+          peer BLOB NOT NULL CHECK(length(peer) = 32),
+          path TEXT NOT NULL,
+          have INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL
+        );",
+    )
+    .down("DROP TABLE stream_follows;"),
 ];
 const MIGRATIONS: Migrations = Migrations::from_slice(MIGRATION_ARRAY);
 
@@ -224,6 +236,11 @@ pub(crate) fn receiver_lease(c: &'static Core, file_id: [u8; 32]) -> ReceiverLea
     }
     let owner = Arc::new(ReceiverOwner { receivers, file_id, cancel: cancel.clone() });
     ReceiverLease { file_id, cancel, _owner: owner }
+}
+
+/// A partial whose file came from elsewhere. Its prefix is only a candidate until rechecked.
+pub(crate) fn partial_seed_tx(conn: &Connection, p: &Partial) -> rusqlite::Result<()> {
+    partial_put_locked(conn, p)
 }
 
 pub(crate) fn partial_put_live_tx(
@@ -536,8 +553,10 @@ mod tests {
 
     #[test]
     fn served_migration_and_rollback_preserve_existing_transfers() {
+        // Just before the served migration.
+        const BEFORE_SERVED: usize = 4;
         let mut db = Connection::open_in_memory().unwrap();
-        MIGRATIONS.to_version(&mut db, MIGRATION_ARRAY.len() - 1).unwrap();
+        MIGRATIONS.to_version(&mut db, BEFORE_SERVED).unwrap();
         let file = [0xc2; 32];
         let partial = row(file, HELD, "/not-opened", 100);
         partial_put_locked(&db, &partial).unwrap();
@@ -546,7 +565,7 @@ mod tests {
         MIGRATIONS.to_latest(&mut db).unwrap();
         db.execute("INSERT INTO served VALUES (?1, ?2, 5, 5, x'01')", params![file, [9u8; 32]])
             .unwrap();
-        MIGRATIONS.to_version(&mut db, MIGRATION_ARRAY.len() - 1).unwrap();
+        MIGRATIONS.to_version(&mut db, BEFORE_SERVED).unwrap();
         assert_eq!(partial_get_tx(&db, &file).unwrap().have, 1);
         assert_eq!(verified_bitmap_tx(&db, &file).unwrap(), Some(vec![1]));
         assert_eq!(retry_after_tx(&db, &file), 170);

@@ -160,6 +160,8 @@ pub struct PreparingRecord {
     pub source: Option<String>,
     /// 0 = standard, 1 = HD, 2 = original.
     pub quality: u8,
+    /// From `encode_poster`, shown to recipients while a video is prepared.
+    pub thumb: Option<Vec<u8>>,
 }
 
 #[derive(uniffi::Record)]
@@ -185,7 +187,7 @@ pub fn begin_preparing(
     for (i, item) in items.into_iter().enumerate() {
         let placeholder = crate::preparing::Placeholder {
             mime: item.mime, name: item.name, size: item.size, width: item.width, height: item.height,
-            duration_ms: item.duration_ms, thumb: None, source: item.source, quality: item.quality,
+            duration_ms: item.duration_ms, thumb: item.thumb, source: item.source, quality: item.quality,
         };
         let msg = crate::preparing::begin(to, if i == 0 { &caption } else { "" }, reply, group_id, placeholder)?;
         ids.push(msg.inner.dispatch_id);

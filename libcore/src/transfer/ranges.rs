@@ -152,18 +152,19 @@ impl Receiver {
         let chunks = manifest.chunks.len();
         let mut verified = vec![0; chunks.div_ceil(8)];
         // A fresh manifest does not vouch for old metadata of a different file or chunk geometry.
+        // A partial without a manifest was seeded from a followed stream; every byte is rechecked.
         if let Some(p) = previous.as_ref().filter(|p| {
             saved_file_exists
                 && p.total == manifest.total_size
                 && p.chunk_size == manifest.chunk_size
-                && p.manifest
+                && (p.manifest.is_none() || p.manifest
                     .as_deref()
                     .filter(|bytes| bytes.len() <= 8 * 1024 * 1024)
                     .and_then(|bytes| postcard::from_bytes::<wire::Manifest>(bytes).ok())
                     .is_some_and(|saved| {
                         validate_manifest(&saved, &file_id, offered_size).is_ok()
                             && saved == manifest
-                    })
+                    }))
         }) {
             let saved = store::verified_bitmap_tx(&db.transfers().lock(), &file_id)?;
             match saved {
