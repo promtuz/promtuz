@@ -16,6 +16,7 @@ pub const STATUS_SENT: u8 = 1;
 pub const STATUS_FAILED: u8 = 2;
 pub const STATUS_DELIVERED: u8 = 3;
 pub const STATUS_READ: u8 = 4;
+pub const STATUS_PREPARING: u8 = 5;
 
 /// Strictly monotonic within the process, as `now_v7` guarantees, so a "delivered up to X"
 /// watermark never covers a later same-ms send.

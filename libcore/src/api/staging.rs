@@ -147,3 +147,80 @@ pub async fn commit_shared(conversation_ids: Vec<Vec<u8>>, ids: Vec<u64>, captio
     .await?;
     Ok(failed.into_iter().map(|c| c.to_vec()).collect())
 }
+
+#[derive(uniffi::Record)]
+pub struct PreparingRecord {
+    pub mime: String,
+    pub name: String,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: u32,
+    /// Where to read the media again after a restart; None for a locked chat.
+    pub source: Option<String>,
+    /// 0 = standard, 1 = HD, 2 = original.
+    pub quality: u8,
+}
+
+#[derive(uniffi::Record)]
+pub struct PreparingJobRecord {
+    pub conversation_id: Vec<u8>,
+    pub dispatch_id: Vec<u8>,
+    pub source: String,
+    pub mime: String,
+    pub name: String,
+    pub quality: u8,
+}
+
+/// Saves each item as a message right away, before any processing. Returns their dispatch ids;
+/// the host finishes each with [`finish_preparing`]. Several items share an album id.
+#[uniffi::export]
+pub fn begin_preparing(
+    conversation_id: Vec<u8>, items: Vec<PreparingRecord>, caption: String, reply_to: Option<Vec<u8>>,
+) -> Result<Vec<Vec<u8>>, CoreError> {
+    let to = fixed::<16>(&conversation_id, "conversation id")?;
+    let reply = reply_to.as_deref().map(|b| fixed::<16>(b, "dispatch_id")).transpose()?;
+    let group_id = (items.len() > 1).then(rand::random::<[u8; 16]>);
+    let mut ids = Vec::with_capacity(items.len());
+    for (i, item) in items.into_iter().enumerate() {
+        let placeholder = crate::preparing::Placeholder {
+            mime: item.mime, name: item.name, size: item.size, width: item.width, height: item.height,
+            duration_ms: item.duration_ms, thumb: None, source: item.source, quality: item.quality,
+        };
+        let msg = crate::preparing::begin(to, if i == 0 { &caption } else { "" }, reply, group_id, placeholder)?;
+        ids.push(msg.inner.dispatch_id);
+    }
+    Ok(ids)
+}
+
+/// Swaps the placeholder for a ready staged item and sends. False when the message was cancelled.
+#[uniffi::export]
+pub fn finish_preparing(conversation_id: Vec<u8>, dispatch_id: Vec<u8>, staged_id: u64) -> Result<bool, CoreError> {
+    let to = fixed::<16>(&conversation_id, "conversation id")?;
+    let did = fixed::<16>(&dispatch_id, "dispatch_id")?;
+    Ok(crate::preparing::finish(to, did, staged_id)?)
+}
+
+#[uniffi::export]
+pub fn cancel_preparing(conversation_id: Vec<u8>, dispatch_id: Vec<u8>) -> Result<(), CoreError> {
+    let to = fixed::<16>(&conversation_id, "conversation id")?;
+    let did = fixed::<16>(&dispatch_id, "dispatch_id")?;
+    Ok(crate::preparing::cancel(to, did)?)
+}
+
+#[uniffi::export]
+pub fn fail_preparing(conversation_id: Vec<u8>, dispatch_id: Vec<u8>, reason: String) -> Result<(), CoreError> {
+    let to = fixed::<16>(&conversation_id, "conversation id")?;
+    let did = fixed::<16>(&dispatch_id, "dispatch_id")?;
+    crate::preparing::fail(to, did, &reason);
+    Ok(())
+}
+
+/// Call once per process, before starting new jobs: preparing messages with no saved job fail here.
+#[uniffi::export]
+pub fn resumable_preparing() -> Vec<PreparingJobRecord> {
+    crate::preparing::resumable().into_iter().map(|j| PreparingJobRecord {
+        conversation_id: j.conversation.to_vec(), dispatch_id: j.dispatch_id.to_vec(),
+        source: j.source, mime: j.mime, name: j.name, quality: j.quality,
+    }).collect()
+}

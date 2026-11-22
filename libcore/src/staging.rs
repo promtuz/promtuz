@@ -43,7 +43,7 @@ pub struct Staged {
 }
 
 impl Staged {
-    fn media_row(&self, group_id: Option<[u8; 16]>) -> Option<MediaRow> {
+    pub(crate) fn media_row(&self, group_id: Option<[u8; 16]>) -> Option<MediaRow> {
         if self.state != READY {
             return None;
         }

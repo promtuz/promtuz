@@ -20,7 +20,7 @@ pub struct MessageRow {
     /// 1 = sent by us, 0 = received
     pub outgoing: bool,
     pub timestamp: u64,
-    /// 0 = pending, 1 = sent, 2 = failed, 3 = delivered, 4 = read
+    /// 0 = pending, 1 = sent, 2 = failed, 3 = delivered, 4 = read, 5 = preparing (not dispatched yet)
     pub status: u8,
     /// Sender-minted 16-byte cross-device dedup key; the ULID `id` stays the row key and sort order.
     pub dispatch_id: Vec<u8>,
@@ -674,6 +674,16 @@ const MIGRATION_ARRAY: &[M] = &[
         ALTER TABLE private_conversations DROP COLUMN reset; ALTER TABLE private_conversations DROP COLUMN screenshots;
         ALTER TABLE private_conversations DROP COLUMN ring; ALTER TABLE private_conversations DROP COLUMN notify;
         ALTER TABLE private_conversations DROP COLUMN auto_lock;"),
+    // Media sent before it is processed: the message row exists and this says how to finish it.
+    M::up("CREATE TABLE send_jobs (
+        conversation_id BLOB NOT NULL,
+        dispatch_id     BLOB NOT NULL,
+        source          TEXT NOT NULL,
+        mime            TEXT NOT NULL,
+        name            TEXT NOT NULL,
+        quality         INTEGER NOT NULL,
+        PRIMARY KEY (conversation_id, dispatch_id)
+    );").down("DROP TABLE send_jobs;"),
 ];
 /// A migration's index is its schema version, so the array is append-only: an insert shifts every
 /// later version, and a device already past it runs the wrong statements.

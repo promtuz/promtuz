@@ -20,6 +20,7 @@ mod profile_sync;
 pub mod push;
 pub mod quic;
 pub mod staging;
+pub mod preparing;
 pub mod state;
 pub mod stickers;
 pub mod transfer;
