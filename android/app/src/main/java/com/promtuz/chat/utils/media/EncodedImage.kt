@@ -62,6 +62,7 @@ fun EncodedImage(
     maxEdge: Int = Int.MAX_VALUE,
     animate: Boolean = true,
     onFrameChanged: ((ImageBitmap?) -> Unit)? = null,
+    cacheKey: String? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val prepared by produceState<PreparedEncodedImage?>(null, bytes, filePath, maxEdge) {
@@ -113,7 +114,7 @@ fun EncodedImage(
             if (source != null) {
                 value = withContext(Dispatchers.Default) {
                     imageDecodeWork.withPermit { prepareEncodedImage(source, targetEdge = edge) }
-                }
+                }.also { image -> if (cacheKey != null && bytes != null) image?.let { storeAvif(cacheKey, bytes, it.poster) } }
             }
         } catch (error: CancellationException) {
             throw error

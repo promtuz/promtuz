@@ -16,9 +16,11 @@ sealed interface MessageContent {
         val height: Int,
         val encoded: ByteArray? = null,
         val mime: String = "image/avif",
+        /** Set outside locked chats: the bubble stores its decoded picture under it for reuse. */
+        val cacheKey: String? = null,
     ) : MessageContent {
         override fun equals(other: Any?) = other is Image &&
-            caption == other.caption && bitmap == other.bitmap &&
+            caption == other.caption && bitmap == other.bitmap && cacheKey == other.cacheKey &&
             width == other.width && height == other.height && mime == other.mime &&
             (encoded === other.encoded ||
                 (encoded != null && other.encoded != null && encoded.contentEquals(other.encoded)))

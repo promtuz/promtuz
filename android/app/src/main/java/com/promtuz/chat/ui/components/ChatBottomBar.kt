@@ -1,6 +1,7 @@
 package com.promtuz.chat.ui.components
 
 import com.promtuz.chat.security.PrivateChatSession
+import com.promtuz.chat.utils.media.poster
 import com.promtuz.chat.ui.camera.CameraLauncher
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -433,13 +434,13 @@ private fun ComposerActionBlock(
     val label = if (editing) "Editing" else "Replying to"
 
     val thumb = when (content) {
-        is MessageContent.Image -> content.bitmap
+        is MessageContent.Image -> content.poster
         is MessageContent.Attachment -> content.thumb
         is MessageContent.Sticker -> StickerImages.peek(content.sticker)
         // An album's cover is its first member, the one that carries the caption.
         is MessageContent.Album -> content.items.firstOrNull()?.content?.let {
             when (it) {
-                is MessageContent.Image -> it.bitmap
+                is MessageContent.Image -> it.poster
                 is MessageContent.Attachment -> it.thumb
                 else -> null
             }

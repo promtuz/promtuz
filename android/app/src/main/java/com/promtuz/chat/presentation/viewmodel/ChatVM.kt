@@ -936,11 +936,13 @@ private fun MessageRecord.toUi(
 private fun MediaRecord.toContent(dispatchIdHex: String, caption: String, cacheImages: Boolean = true): MessageContent =
     if (kind.toInt() == 1) MessageContent.Image(
         caption = caption,
-        bitmap = blob?.let { if (cacheImages) decodeAvifCached(dispatchIdHex, it) else com.promtuz.chat.utils.media.decodeAvif(it) },
+        // A cold photo takes seconds to decode, so the list doesn't wait: the bubble decodes it and caches it under cacheKey.
+        bitmap = blob?.let { if (cacheImages) com.promtuz.chat.utils.media.cachedAvif(dispatchIdHex, it) else com.promtuz.chat.utils.media.decodeAvif(it) },
         width = width.toInt(),
         height = height.toInt(),
         encoded = blob,
         mime = mime,
+        cacheKey = dispatchIdHex.takeIf { cacheImages },
     ) else if (kind.toInt() == 4) (
         // Older backup formats may omit the reference.
         sticker?.let { MessageContent.Sticker(it.toRef()) } ?: MessageContent.Text(mediaLabel(4))

@@ -18,6 +18,17 @@ private val cache = object : LruCache<String, ImageBitmap>(64 shl 20) {
 
 private var cacheGeneration = 0L
 
+fun cachedAvif(dispatchIdHex: String, bytes: ByteArray): ImageBitmap? =
+    synchronized(cache) { cache.get("$dispatchIdHex:${bytes.contentHashCode()}") }
+
+fun storeAvif(dispatchIdHex: String, bytes: ByteArray, bitmap: ImageBitmap) {
+    synchronized(cache) { cache.put("$dispatchIdHex:${bytes.contentHashCode()}", bitmap) }
+}
+
+/** The view model's poster, or the one the bubble decoded since. */
+val com.promtuz.chat.domain.model.MessageContent.Image.poster: ImageBitmap?
+    get() = bitmap ?: cacheKey?.let { key -> encoded?.let { cachedAvif(key, it) } }
+
 fun decodeAvifCached(dispatchIdHex: String, bytes: ByteArray): ImageBitmap? {
     val key = "$dispatchIdHex:${bytes.contentHashCode()}"
     val generation = synchronized(cache) {

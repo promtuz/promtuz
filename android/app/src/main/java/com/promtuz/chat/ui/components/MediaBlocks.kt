@@ -68,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import com.promtuz.chat.ui.appearance.LocalChatColors
 import androidx.compose.ui.res.painterResource
 import com.promtuz.chat.utils.media.EncodedImage
+import com.promtuz.chat.utils.media.poster
 import com.promtuz.chat.utils.media.StickerImage
 
 private val AlbumGap = 2.dp
@@ -93,10 +94,10 @@ fun ImageBlock(
                 .background(textColor.copy(alpha = 0.10f)),
         ) {
             EncodedImage(
-                bytes = image.encoded, poster = image.bitmap, contentDescription = null,
+                bytes = image.encoded, poster = image.poster, contentDescription = null,
                 modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
                 maxEdge = 2048, animate = MediaViewer.session == null,
-                onFrameChanged = { frame.image = it },
+                onFrameChanged = { frame.image = it }, cacheKey = image.cacheKey,
             )
         }
         if (image.caption.isNotEmpty()) {
@@ -143,10 +144,10 @@ fun AlbumBlock(
                     ) {
                         when (content) {
                             is MessageContent.Image -> EncodedImage(
-                                bytes = content.encoded, poster = content.bitmap, contentDescription = null,
+                                bytes = content.encoded, poster = content.poster, contentDescription = null,
                                 modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
                                 maxEdge = 2048, animate = MediaViewer.session == null,
-                                onFrameChanged = { frame.image = it },
+                                onFrameChanged = { frame.image = it }, cacheKey = content.cacheKey,
                             )
                             is MessageContent.Attachment -> MediaTileContent(
                                 content, textColor, outgoing, item.dispatchIdHex, onDownload, open,

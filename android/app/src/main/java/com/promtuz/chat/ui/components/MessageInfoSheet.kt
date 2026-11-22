@@ -1,6 +1,7 @@
 package com.promtuz.chat.ui.components
 
 import com.promtuz.chat.ui.theme.Radii
+import com.promtuz.chat.utils.media.poster
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -116,9 +117,9 @@ private fun MessageInfoPreview(conversationHex: String, message: UiMessage) {
     val colors = MaterialTheme.colorScheme
     val content = message.content
     val thumbnail = when (content) {
-        is MessageContent.Image -> content.bitmap
+        is MessageContent.Image -> content.poster
         is MessageContent.Attachment -> content.thumb
-        is MessageContent.Album -> (content.items.firstOrNull()?.content as? MessageContent.Image)?.bitmap
+        is MessageContent.Album -> (content.items.firstOrNull()?.content as? MessageContent.Image)?.poster
         is MessageContent.Sticker -> rememberMessagePreview(conversationHex, message.dispatchIdHex, retry = true)
         else -> null
     }

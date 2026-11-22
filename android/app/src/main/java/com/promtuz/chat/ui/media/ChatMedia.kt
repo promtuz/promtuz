@@ -1,6 +1,7 @@
 package com.promtuz.chat.ui.media
 
 import com.promtuz.chat.domain.model.MessageLocation
+import com.promtuz.chat.utils.media.poster
 import com.promtuz.chat.R
 import com.promtuz.chat.domain.model.MessageContent
 import com.promtuz.chat.domain.model.UiMessage
@@ -32,7 +33,7 @@ fun chatMediaItems(
         fun add(content: MessageContent, target: String, caption: String, group: String? = null) {
             val item = when (content) {
                 is MessageContent.Image -> MediaItem(
-                    key = target, thumb = content.bitmap, width = content.width, height = content.height,
+                    key = target, thumb = content.poster, width = content.width, height = content.height,
                     mime = content.mime, encoded = content.encoded, byteSize = content.encoded?.size?.toLong(),
                 )
                 is MessageContent.Attachment -> {
