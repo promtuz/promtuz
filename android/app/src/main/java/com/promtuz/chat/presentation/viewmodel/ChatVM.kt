@@ -206,6 +206,8 @@ class ChatVM(
     /** Picked but untouched: nothing is read or encoded until Send. Ids sit above core's. */
     private class Pick(val id: ULong, val source: PickedSource, val capture: CapturedMedia?) {
         var preview: ImageBitmap? = null
+        /** What recipients see while a video is encoded. */
+        @Volatile var poster: ByteArray? = null
     }
     private val picks = mutableListOf<Pick>()
     private var pickSerial = 1uL shl 62
@@ -698,19 +700,26 @@ class ChatVM(
                 picks += pick
                 publishStaged()
                 launch {
-                    val tile = withContext(Dispatchers.IO) {
+                    val bitmap = withContext(Dispatchers.IO) {
                         when {
                             source.video -> com.promtuz.chat.utils.media.videoPoster(application, uri, 384)?.first
                             source.image -> com.promtuz.chat.utils.media.decodeDownscaled(application, uri, 384)
                             else -> null
                         }
-                    }?.asImageBitmap() ?: return@launch
-                    pick.preview = tile
+                    } ?: return@launch
+                    pick.preview = bitmap.asImageBitmap()
                     publishStaged()
+                    if (source.video) pick.poster = withContext(Dispatchers.Default) { encodePoster(bitmap) }
                 }
             }
         }
     }
+
+    private fun encodePoster(bitmap: android.graphics.Bitmap): ByteArray? = runCatching {
+        val argb = bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+        val rgba = java.nio.ByteBuffer.allocate(argb.byteCount).also { argb.copyPixelsToBuffer(it) }.array()
+        uniffi.core.encodePoster(rgba, argb.width.toUInt(), argb.height.toUInt())
+    }.getOrNull()
 
     private suspend fun describe(uri: Uri, media: Boolean): PickedSource = withContext(Dispatchers.IO) {
         val resolver = application.contentResolver
@@ -771,6 +780,7 @@ class ChatVM(
                 // A locked chat keeps no trace of where its media came from.
                 source = if (private) null else p.source.uri.toString(),
                 quality = (if (p.source.media) quality else SendQuality.Original).ordinal.toUByte(),
+                thumb = p.poster,
             )
         }
         list.forEach { p ->

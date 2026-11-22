@@ -133,7 +133,7 @@ object SendQueue {
         return withContext(Dispatchers.IO) {
             when (media.mediaKind().toInt()) {
                 1 -> media.beginChatImage(hd).also { j -> cancels[job.key] = j::cancel }.stage().id
-                2 -> media.beginChatVideo(null, hd).also { j -> cancels[job.key] = j::cancel }.stage().id
+                2 -> media.beginChatVideoFor(null, hd, job.conversation, job.dispatchId).also { j -> cancels[job.key] = j::cancel }.stage().id
                 else -> { media.discard(); null }
             }
         }

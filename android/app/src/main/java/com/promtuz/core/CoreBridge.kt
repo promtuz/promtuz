@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
@@ -140,6 +141,20 @@ object CoreBridge {
             delay(500)
         }
     }.stateIn(transferReader, SharingStarted.WhileSubscribed(0, 0), emptyList())
+
+    /** Videos downloading while their sender still prepares them. */
+    val following = flow {
+        while (true) {
+            emit(uniffi.core.followingPreparing())
+            delay(500)
+        }
+    }.stateIn(transferReader, SharingStarted.WhileSubscribed(0, 0), emptyList())
+
+    fun setFollowing(dispatchId: ByteArray, follow: Boolean) {
+        transferReader.launch {
+            runCatching { if (follow) uniffi.core.followPreparing(dispatchId) else uniffi.core.unfollowPreparing(dispatchId) }
+        }
+    }
 
     suspend fun attachmentTransferDetails(fileId: ByteArray, outgoing: Boolean) =
         withContext(Dispatchers.IO) { uniffi.core.attachmentTransferDetails(fileId, outgoing) }

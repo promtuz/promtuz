@@ -76,6 +76,13 @@ import androidx.compose.ui.res.painterResource
 import com.promtuz.chat.utils.media.EncodedImage
 import com.promtuz.chat.utils.media.poster
 import com.promtuz.chat.utils.media.StickerImage
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.promtuz.chat.utils.extensions.fromHex
+import com.promtuz.chat.utils.extensions.toHex
 
 private val AlbumGap = 2.dp
 
@@ -294,7 +301,7 @@ private fun BoxScope.MediaTileContent(
     originKey: String?, onDownload: ((String) -> Unit)?, onOpen: (() -> Unit)?,
     onFrameChanged: ((ImageBitmap?) -> Unit)? = null,
 ) {
-    if (att.preparing) { PreparingTile(att); return }
+    if (att.preparing) { if (outgoing) PreparingTile(att) else IncomingPreparingTile(att); return }
     val thumb = att.thumb
     val video = att.mime.startsWith("video/") && thumb != null
     val ready = att.transferState == 2 && att.localPath != null
@@ -507,6 +514,43 @@ private fun BoxScope.PreparingTile(att: MessageContent.Attachment) {
     ) { PreparingControl(att, Color.White) }
     Text(
         preparingLabel(att), color = Color.White, style = MaterialTheme.typography.labelMedium,
+        modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+            .clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.45f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+}
+
+/** The sender is still encoding it. Download pulls what exists so far and finishes once it is ready. */
+@Composable
+private fun BoxScope.IncomingPreparingTile(att: MessageContent.Attachment) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val following by com.promtuz.core.CoreBridge.following.collectAsStateWithLifecycle()
+    val row = following.firstOrNull { it.dispatchId.toHex() == att.dispatchIdHex }
+    att.thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+    Box(
+        Modifier.align(Alignment.Center).clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = 0.45f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(48.dp)
+                .pressScale({ com.promtuz.core.CoreBridge.setFollowing(att.dispatchIdHex.fromHex(), row == null) })
+                .semantics { contentDescription = if (row == null) "Download" else "Stop download" },
+            contentAlignment = Alignment.Center,
+        ) {
+            AnimatedContent(row != null, transitionSpec = {
+                fadeIn(ChatMotion.spec()) togetherWith fadeOut(ChatMotion.spec())
+            }, contentAlignment = Alignment.Center, label = "follow") { on ->
+                if (on) Box(contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(28.dp), Color.White, strokeWidth = 2.dp)
+                    MorphIcon(MorphGlyph.Close, null, Modifier.size(12.dp), tint = Color.White, strokeWidth = 1.75.dp)
+                } else DrawableIcon(R.drawable.ic_media_download, Modifier.size(24.dp), tint = Color.White)
+            }
+        }
+    }
+    val bytes = row?.bytes?.toLong() ?: 0L
+    Text(
+        if (bytes > 0) "Preparing · ${android.text.format.Formatter.formatShortFileSize(context, bytes)}" else "Preparing",
+        color = Color.White, style = MaterialTheme.typography.labelMedium,
         modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
             .clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.45f))
             .padding(horizontal = 6.dp, vertical = 2.dp),
