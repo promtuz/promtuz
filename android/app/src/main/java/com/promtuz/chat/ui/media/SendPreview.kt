@@ -78,6 +78,12 @@ import com.promtuz.chat.ui.components.LocalOnGlass
 import com.promtuz.chat.ui.components.MorphGlyph
 import com.promtuz.chat.ui.components.MorphIcon
 import com.promtuz.chat.ui.components.floatingSurface
+import com.promtuz.chat.ui.components.RowSubtitleStyle
+import com.promtuz.chat.ui.components.RowTitleStyle
+import com.promtuz.chat.ui.components.rememberSlabState
+import com.promtuz.chat.ui.components.slabHost
+import com.promtuz.chat.ui.components.slabOption
+import androidx.compose.ui.semantics.Role
 import com.promtuz.chat.ui.components.frost
 import com.promtuz.chat.ui.text.EmojiFieldController
 import com.promtuz.chat.ui.text.EmojiTextField
@@ -231,30 +237,36 @@ private fun QualityChip(controls: SendControls, menu: QualityMenu, haze: HazeSta
 @Composable
 private fun QualityCard(menu: QualityMenu, current: SendQuality, haze: HazeState, onPick: (SendQuality) -> Unit) {
     val context = LocalContext.current
-    val accent = LocalChatColors.current.accent
+    val c = Promtuz.colors
+    val slab = rememberSlabState(vertical = true)
+    val selected = menu.options.indexOfFirst { it.quality == current }
     Box(Modifier.padding(start = 24.dp, end = 8.dp, bottom = 32.dp).floatingSurface(RoundedCornerShape(Radii.menu), haze)) {
         CompositionLocalProvider(LocalOnGlass provides true) {
-            Column(Modifier.width(264.dp).padding(6.dp)) {
+            Column(Modifier.width(272.dp).padding(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 6.dp)) {
                 Text(
-                    menu.header, style = MaterialTheme.typography.labelMedium, color = Promtuz.colors.muted,
-                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
+                    menu.header, style = RowSubtitleStyle, color = c.muted,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 6.dp),
                 )
-                menu.options.forEach { option ->
-                    val selected = option.quality == current
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (selected) accent.copy(alpha = 0.16f) else Color.Transparent)
-                            .clickable { onPick(option.quality) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            "${option.quality.label} · ${Formatter.formatShortFileSize(context, option.size)}",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = if (selected) accent else Promtuz.colors.text,
-                        )
-                        Text(option.note, style = MaterialTheme.typography.labelMedium, color = Promtuz.colors.muted)
+                Column(
+                    Modifier.slabHost(slab, selected, menu.options.size, c.glassFill, Radii.tile) { onPick(menu.options[it].quality) },
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    menu.options.forEachIndexed { i, option ->
+                        val on = slab.shown(selected) == i
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .slabOption(slab, i, i == selected, Role.RadioButton) { onPick(option.quality) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                "${option.quality.label} · ${Formatter.formatShortFileSize(context, option.size)}",
+                                style = RowTitleStyle.copy(fontWeight = if (on) FontWeight.Medium else FontWeight.Normal),
+                                color = if (on) c.accent else c.text,
+                            )
+                            Text(option.note, style = RowSubtitleStyle, color = c.muted)
+                        }
                     }
                 }
             }
