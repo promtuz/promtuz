@@ -28,6 +28,7 @@ object CoreInitializer {
                 uniffi.core.setDocumentStore(com.promtuz.chat.utils.media.PickedDocuments(app))
                 ffiInit(KeyManager, CoreEventBus, BuildConfig.RESOLVER_SEEDS)
                 CoreNetworkMonitor.start(app)
+                com.promtuz.chat.utils.media.SendQueue.resume(app)
             } catch (e: Exception) {
                 Timber.tag("CoreInitializer").e(e, "libcore init failed")
             }

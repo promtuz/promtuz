@@ -1,5 +1,11 @@
 package com.promtuz.chat.ui.components
 
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.material3.CircularProgressIndicator
+import com.promtuz.chat.ui.stage.ChatMotion
 import com.promtuz.chat.ui.text.MessageText
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.sp
@@ -234,9 +240,12 @@ fun AttachmentBlock(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                TransferStatus(att, feedback, textColor.copy(alpha = 0.6f))
+                if (att.preparing) Text(preparingLabel(att), style = MaterialTheme.typography.labelMedium,
+                    color = textColor.copy(alpha = 0.6f))
+                else TransferStatus(att, feedback, textColor.copy(alpha = 0.6f))
             }
-            TransferControl(feedback, textColor) {
+            if (att.preparing) PreparingControl(att, textColor)
+            else TransferControl(feedback, textColor) {
                 IconButton({ att.localPath?.let { onOpen?.invoke(it) } }) {
                     MorphIcon(MorphGlyph.Check, "Open attachment", Modifier.size(20.dp), tint = textColor)
                 }
@@ -247,15 +256,19 @@ fun AttachmentBlock(
 }
 
 val MessageContent.Attachment.isMediaTile: Boolean
-    get() = thumb != null && (mime.startsWith("image/") || mime.startsWith("video/"))
+    get() = (thumb != null || preparing) && (mime.startsWith("image/") || mime.startsWith("video/"))
 
 @Composable
 fun MediaTileBlock(
     att: MessageContent.Attachment, textColor: Color, fontScale: Float, metaLabel: String,
     outgoing: Boolean, originKey: String?, onDownload: ((String) -> Unit)?, onOpen: (() -> Unit)?,
 ) {
-    val thumb = att.thumb ?: return
-    val ratio = thumb.width.toFloat() / thumb.height
+    val thumb = att.thumb
+    val ratio = when {
+        thumb != null -> thumb.width.toFloat() / thumb.height
+        att.width > 0 && att.height > 0 -> att.width.toFloat() / att.height
+        else -> 1f
+    }
     val corner = LocalChatAppearance.current.bubble.cornerRadius.dp
     val ready = att.transferState == 2 && att.localPath != null
     val frame = remember(originKey) { MediaFrame() }
@@ -281,6 +294,7 @@ private fun BoxScope.MediaTileContent(
     originKey: String?, onDownload: ((String) -> Unit)?, onOpen: (() -> Unit)?,
     onFrameChanged: ((ImageBitmap?) -> Unit)? = null,
 ) {
+    if (att.preparing) { PreparingTile(att); return }
     val thumb = att.thumb
     val video = att.mime.startsWith("video/") && thumb != null
     val ready = att.transferState == 2 && att.localPath != null
@@ -476,5 +490,59 @@ fun FileGlyph(mime: String, textColor: Color, accent: Color, modifier: Modifier 
         DrawableIcon(R.drawable.ic_file_base, Modifier.fillMaxSize(), tint = textColor)
         DrawableIcon(R.drawable.ic_file_badge, Modifier.fillMaxSize(), tint = accent)
         DrawableIcon(label, Modifier.fillMaxSize(), tint = Color.White)
+    }
+}
+
+/** Saved at Send, still being encoded or read: the picked original stands in until the file exists. */
+@Composable
+private fun BoxScope.PreparingTile(att: MessageContent.Attachment) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val poster by produceState<ImageBitmap?>(null, att.dispatchIdHex) {
+        value = com.promtuz.chat.utils.media.SendQueue.poster(context, att.dispatchIdHex)
+    }
+    poster?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+    Box(
+        Modifier.align(Alignment.Center).clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = 0.45f)),
+        contentAlignment = Alignment.Center,
+    ) { PreparingControl(att, Color.White) }
+    Text(
+        preparingLabel(att), color = Color.White, style = MaterialTheme.typography.labelMedium,
+        modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+            .clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.45f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+}
+
+@Composable
+private fun preparingLabel(att: MessageContent.Attachment): String {
+    val progress = com.promtuz.chat.utils.media.SendQueue.progress.collectAsState().value[att.dispatchIdHex]
+    return when {
+        progress == null -> "Couldn't prepare"
+        progress < 0f -> "Waiting"
+        else -> "Preparing ${(progress * 100).toInt()}%"
+    }
+}
+
+/** The ring follows the work; tapping it cancels, which removes the message since nothing went out. */
+@Composable
+private fun PreparingControl(att: MessageContent.Attachment, color: Color) {
+    val progress = com.promtuz.chat.utils.media.SendQueue.progress.collectAsState().value[att.dispatchIdHex]
+    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+        if (progress == null) {
+            DrawableIcon(R.drawable.oi_info, Modifier.size(24.dp), tint = Promtuz.colors.danger)
+            return@Box
+        }
+        Box(
+            Modifier.size(44.dp)
+                .pressScale({ com.promtuz.chat.utils.media.SendQueue.cancel(att.dispatchIdHex) })
+                .semantics { contentDescription = "Cancel" },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (progress > 0f) {
+                val fraction by animateFloatAsState(progress.coerceIn(0f, 1f), ChatMotion.spec(), label = "preparing")
+                CircularProgressIndicator(progress = { fraction }, Modifier.size(28.dp), color, strokeWidth = 2.dp)
+            } else CircularProgressIndicator(Modifier.size(28.dp), color, strokeWidth = 2.dp)
+            MorphIcon(MorphGlyph.Close, null, Modifier.size(12.dp), tint = color, strokeWidth = 1.75.dp)
+        }
     }
 }

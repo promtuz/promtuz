@@ -361,11 +361,13 @@ object CoreBridge {
         withContext(Dispatchers.IO) { ffiSendMessage(conversationId, content, replyTo) }
 
     /** The conversation is captured before dispatch; lock races cannot turn a private import into a public one. */
-    suspend fun importMedia(context: Context, uri: Uri, conversationId: ByteArray? = null): MediaImport {
+    suspend fun importMedia(
+        context: Context, uri: Uri, conversationId: ByteArray? = null, onProgress: (Float) -> Unit = {},
+    ): MediaImport {
         val privateId = conversationId?.takeIf { id -> privateConversationIds().any { it.contentEquals(id) } }
             ?: com.promtuz.chat.security.PrivateChatSession.active.value?.fromHex()
         return withContext(Dispatchers.IO) {
-            val source = AndroidMediaAdapter.open(context, uri)
+            val source = AndroidMediaAdapter.open(context, uri).also { it.onProgress = onProgress }
             if (privateId != null) MediaImport.fromPrivateSource(source, privateId) else MediaImport.fromSource(source)
         }
     }

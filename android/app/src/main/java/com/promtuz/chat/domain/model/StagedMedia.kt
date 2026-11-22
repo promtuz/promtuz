@@ -48,8 +48,11 @@ fun MessageContent.acceptsStaged(kind: Int): Boolean = when (this) {
 data class PickedSource(
     val uri: Uri,
     val mime: String,
+    val name: String,
     val size: Long,
     val durationMs: Long,
+    val width: Int,
+    val height: Int,
     val media: Boolean,
 ) {
     val image get() = mime.startsWith("image/")

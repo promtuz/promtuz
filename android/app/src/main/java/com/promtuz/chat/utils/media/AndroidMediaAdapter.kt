@@ -34,6 +34,7 @@ class AndroidMediaAdapter private constructor(
 ) : MediaSourceAdapter {
     private val lock = Any()
     private val cancelled = AtomicBoolean(false)
+    @Volatile var onProgress: (Float) -> Unit = {}
     private var released = false
     private var videoFrames: AndroidVideoAdapter.VideoFrameDecoder? = null
     private val sourceSize = descriptor.statSize.takeIf { it >= 0 }?.toULong()
@@ -141,7 +142,7 @@ class AndroidMediaAdapter private constructor(
             val input = AndroidVideoAdapter.inspect(context, uri)
             val (probe, poster) = openOutput(request.outputPath).use { out ->
                 val fd = out.fileDescriptor
-                AndroidVideoAdapter.render(context, uri, fd, input, request.plan, request.trim, cancelled::get)
+                AndroidVideoAdapter.render(context, uri, fd, input, request.plan, request.trim, cancelled::get, onProgress)
                 AndroidVideoAdapter.inspect(fd) to videoPoster(320) { it.setDataSource(fd) }
             }
             poster ?: throw CoreException.Refused("The prepared video has no readable poster frame.")

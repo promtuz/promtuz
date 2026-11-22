@@ -143,13 +143,14 @@ internal class VideoFrameDecoder private constructor(
 suspend fun render(
     context: Context, source: Uri, output: FileDescriptor, input: VideoProbeRecord,
     plan: VideoEncodingPlanRecord, trim: TimeRangeRecord?, cancelled: () -> Boolean,
+    onProgress: (Float) -> Unit = {},
 ) {
     videoExports.withLock {
         withContext(Dispatchers.Default) {
             val duration = input.durationUs.takeIf { it <= Long.MAX_VALUE.toULong() }?.toLong()
                 ?: throw VideoPreparationException("The video's duration is invalid.")
             val range = trim?.toRangeUs(duration) ?: 0L..duration
-            PlatformVideoTranscoder(context, source, output, input, plan, range, cancelled).run()
+            PlatformVideoTranscoder(context, source, output, input, plan, range, cancelled, onProgress).run()
         }
     }
 }
@@ -163,6 +164,7 @@ private class PlatformVideoTranscoder(
     private val plan: VideoEncodingPlanRecord,
     private val trim: LongRange,
     private val cancelled: () -> Boolean,
+    private val onProgress: (Float) -> Unit,
 ) {
     fun run() {
         val extractor = MediaExtractor()
@@ -278,6 +280,7 @@ private class PlatformVideoTranscoder(
                         if (render) {
                             bridge.awaitFrame()
                             bridge.drawFrame(decoderInfo.presentationTimeUs - trim.first)
+                            onProgress(((decoderInfo.presentationTimeUs - trim.first).toFloat() / (trim.last - trim.first).coerceAtLeast(1)).coerceIn(0f, 1f))
                             lastRenderedUs = decoderInfo.presentationTimeUs
                         }
                         if (eos) {

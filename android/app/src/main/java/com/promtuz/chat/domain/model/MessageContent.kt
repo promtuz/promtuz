@@ -57,6 +57,11 @@ sealed interface MessageContent {
         val transferTotal: Int,
         val localPath: String?,
         val durationMs: Long,
+        val width: Int = 0,
+        val height: Int = 0,
+        /** Ours, saved at Send and still being prepared: no file exists yet. */
+        val preparing: Boolean = false,
+        val dispatchIdHex: String = "",
     ) : MessageContent
 
     data class Sticker(val sticker: StickerRef) : MessageContent
