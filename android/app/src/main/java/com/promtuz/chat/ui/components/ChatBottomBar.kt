@@ -159,7 +159,10 @@ fun ChatBottomBar(
         onDispose { viewModel.setChoosingSticker(false) }
     }
     LaunchedEffect(action) {
-        if (action is ComposerAction.Edit && stickersOpen) closeFlat()
+        if (action !is ComposerAction.Edit) return@LaunchedEffect
+        if (stickersOpen) closeFlat()
+        field.showKeyboard()
+        field.caretToEnd()
     }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->

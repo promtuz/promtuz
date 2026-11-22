@@ -44,6 +44,11 @@ class EmojiFieldController {
         }
     }
 
+    /** Posted, so it lands after the text the same frame set. */
+    fun caretToEnd() {
+        editor?.let { view -> view.post { view.text?.let { view.setSelection(it.length) } } }
+    }
+
     fun hideKeyboard() {
         // A panel may have queued a restore just before navigation dismissed the composer.
         ++keyboardRequest
