@@ -279,6 +279,7 @@ pub fn peer_presence(peer: [u8; 32], online: bool) {
         false
     };
     if !changed { return; }
+    stream::resume_for(&peer);
     let files = store::incomplete_file_ids_for_tx(&core().db.transfers().lock(), &peer);
     for file_id in files {
         core().spawn(async move {
@@ -291,6 +292,7 @@ pub fn peer_presence(peer: [u8; 32], online: bool) {
 }
 
 pub fn on_link_ready(peer: [u8; 32]) {
+    stream::resume_for(&peer);
     // A claimed wake permits one early resume. Links alone never replenish retry budgets,
     // otherwise two failed downloads could keep restarting one another.
     let files = store::ready_file_ids_for_tx(&core().db.transfers().lock(), &peer);
@@ -308,7 +310,7 @@ pub fn on_link_ready(peer: [u8; 32]) {
 /// forms.
 pub fn on_file_want(peer: [u8; 32], file_id: [u8; 32]) {
     let Some(me) = crate::data::identity::Identity::local_ipk() else { return };
-    if !offered_to(core(), &file_id, &peer, &me) {
+    if !offered_to(core(), &file_id, &peer, &me) && !stream::offered_key(core(), &file_id, &peer, &me) {
         return;
     }
     log::info!(

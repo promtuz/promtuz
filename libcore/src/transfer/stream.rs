@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
+use common::proto::mls_wire::AppPayload;
 use common::utils::now_secs;
 use parking_lot::Mutex;
 use rusqlite::{OptionalExtension, params};
@@ -246,6 +247,24 @@ fn forget(c: &Core, key: &[u8; 32]) {
     let _ = c.db.transfers().lock().execute("DELETE FROM stream_follows WHERE key = ?1", [key.as_slice()]);
 }
 
+/// A FileWant naming a stream we serve to this peer.
+pub(crate) fn offered_key(c: &Core, key: &[u8; 32], peer: &[u8; 32], me: &[u8; 32]) -> bool {
+    let Some((conversation, target)) = c.transfers.streams.sources.lock().get(key).map(|s| (s.conversation, s.target)) else { return false };
+    offered(c, &conversation, &target, peer, me)
+}
+
+/// A link to `peer` formed, so followers that gave up on reaching it try again.
+pub(crate) fn resume_for(peer: &[u8; 32]) {
+    let keys: Vec<Vec<u8>> = {
+        let db = core().db.transfers().lock();
+        let Ok(mut stmt) = db.prepare("SELECT key FROM stream_follows WHERE peer = ?1") else { return };
+        stmt.query_map([peer.as_slice()], |r| r.get(0)).map(|rows| rows.filter_map(|r| r.ok()).collect()).unwrap_or_default()
+    };
+    for key in keys.into_iter().filter_map(|k| <[u8; 32]>::try_from(k).ok()) {
+        core().spawn(run(core(), key));
+    }
+}
+
 pub(crate) async fn resume() {
     let keys: Vec<Vec<u8>> = {
         let db = core().db.transfers().lock();
@@ -306,6 +325,12 @@ async fn run(c: &'static Core, key: [u8; 32]) {
             Err(e) => {
                 failures += 1;
                 log::debug!("transfer: following {} failed: {e}", hex::encode(&key[..4]));
+                if failures == 1 && e.kind == FailureKind::Transport {
+                    // As for an ordinary download: the sender dials back, and its link restarts this.
+                    let want = AppPayload::FileWant { file_id: key };
+                    let _ = tokio::time::timeout(CONTROL_TIMEOUT,
+                        crate::messaging::send_control_wake_to(row.conversation, want, row.peer)).await;
+                }
                 if failures >= 5 { return; }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             },
