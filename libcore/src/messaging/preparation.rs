@@ -89,7 +89,7 @@ pub(super) fn receive(
         }
         crate::data::receipts::schedule();
         if let (Some((size, file_id)), Some(target)) = (auto, target) {
-            crate::transfer::stream::seed(&conversation, &target, file_id, size);
+            crate::transfer::stream::seed(&author, &target, file_id, size);
         }
         if !private && let Some((size, file_id)) = auto
             && crate::transfer::should_auto_download(&author, size, false)

@@ -26,10 +26,11 @@ use crate::state::{Core, core};
 const CHUNK: u64 = wire::CHUNK_SIZE as u64;
 const POLL: Duration = Duration::from_secs(1);
 
-pub(crate) fn key(conversation: &[u8; 16], target: &[u8; 16]) -> [u8; 32] {
+/// Conversation ids are local to each device, so the key names the author and its dispatch id.
+pub(crate) fn key(author: &[u8; 32], target: &[u8; 16]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
-    h.update(b"promtuz/transfer/stream/v1");
-    h.update(conversation);
+    h.update(b"promtuz/transfer/stream/v2");
+    h.update(author);
     h.update(target);
     *h.finalize().as_bytes()
 }
@@ -66,14 +67,15 @@ impl Drop for Published {
 }
 
 /// Serves `path` while it grows, until the returned guard drops.
-pub(crate) fn publish(conversation: [u8; 16], target: [u8; 16], path: String) -> Published {
-    publish_in(core(), conversation, target, path)
+pub(crate) fn publish(conversation: [u8; 16], target: [u8; 16], path: String) -> Option<Published> {
+    let me = crate::data::identity::Identity::local_ipk()?;
+    Some(publish_in(core(), me, conversation, target, path))
 }
 
-fn publish_in(c: &'static Core, conversation: [u8; 16], target: [u8; 16], path: String) -> Published {
+fn publish_in(c: &'static Core, me: [u8; 32], conversation: [u8; 16], target: [u8; 16], path: String) -> Published {
     let streams = &c.transfers.streams;
     let serial = streams.serial.fetch_add(1, Ordering::Relaxed);
-    let key = key(&conversation, &target);
+    let key = key(&me, &target);
     streams.sources.lock().insert(key, Source { conversation, target, path, chunks: Vec::new(), serial });
     Published { core: c, key, serial }
 }
@@ -222,7 +224,7 @@ pub async fn follow(conversation: [u8; 16], target: [u8; 16]) -> Result<()> {
     let Some(peer) = preparing_author(c, &conversation, &target) else {
         anyhow::bail!("this video is no longer preparing");
     };
-    let key = key(&conversation, &target);
+    let key = key(&peer, &target);
     c.db.transfers().lock().execute(
         "INSERT OR IGNORE INTO stream_follows (key, conversation_id, dispatch_id, peer, path, have, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
@@ -236,7 +238,11 @@ pub async fn follow(conversation: [u8; 16], target: [u8; 16]) -> Result<()> {
 /// Stops following and drops what was pulled.
 pub fn unfollow(conversation: [u8; 16], target: [u8; 16]) {
     let c = core();
-    let key = key(&conversation, &target);
+    let Ok(key) = c.db.transfers().lock().query_row(
+        "SELECT key FROM stream_follows WHERE conversation_id = ?1 AND dispatch_id = ?2",
+        (conversation.as_slice(), target.as_slice()), |r| r.get::<_, Vec<u8>>(0),
+    ) else { return };
+    let Ok(key) = <[u8; 32]>::try_from(key) else { return };
     let alive = c.transfers.streams.follows.lock().get(&key).cloned();
     let _stopped = alive.as_ref().map(|a| { let mut g = a.lock(); *g = false; g });
     forget(c, &key);
@@ -400,9 +406,9 @@ async fn pull_more(
 
 /// On completion: the followed file becomes the partial of the finished file, and the download
 /// the user asked for continues from it.
-pub(crate) fn seed(conversation: &[u8; 16], target: &[u8; 16], file_id: [u8; 32], size: u64) {
+pub(crate) fn seed(author: &[u8; 32], target: &[u8; 16], file_id: [u8; 32], size: u64) {
     let c = core();
-    let key = key(conversation, target);
+    let key = key(author, target);
     let alive = c.transfers.streams.follows.lock().get(&key).cloned();
     let stopped = alive.as_ref().map(|a| { let mut g = a.lock(); *g = false; g });
     let Some(row) = follow_row(c, &key) else { return };
@@ -476,14 +482,15 @@ mod tests {
         };
         let output = s.dir.path().join("encoding.mp4");
         std::fs::write(&output, chunks(&[1, 2], 100)).unwrap();
-        let _served = publish_in(s.core, conversation, target, output.to_string_lossy().into_owned());
+        let _served = publish_in(s.core, sender.ipk, conversation, target, output.to_string_lossy().into_owned());
         let link = linked(&sender, &receiver).await;
         tokio::spawn(super::super::serve::serve_streams(s.core, link.server.clone(), sender.clone()));
 
-        let key = key(&conversation, &target);
+        let key = key(&sender.ipk, &target);
         let path = r.dir.path().join("followed").to_string_lossy().into_owned();
         let alive = Mutex::new(true);
-        let mut row = Follow { conversation, target, peer: sender.ipk, path: path.clone(), have: 0 };
+        // Each device mints its own id for the same chat.
+        let mut row = Follow { conversation: [0x33; 16], target, peer: sender.ipk, path: path.clone(), have: 0 };
         assert!(pull_more(r.core, &link.client, &receiver, key, &alive, &row).await.unwrap());
         row.have = 2;
         assert!(!pull_more(r.core, &link.client, &receiver, key, &alive, &row).await.unwrap(), "the short tail is not stable yet");
