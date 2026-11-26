@@ -162,6 +162,9 @@ object SendQueue {
     /** Null when Android can't decode it as media: it goes as a file instead. */
     private suspend fun stageMedia(job: Job): ULong? {
         val hd = job.quality == SendQuality.HD
+        if (hd && job.mime.startsWith("image/")) ultraHdr(job)?.let { file ->
+            return try { stageFile(job, Uri.fromFile(file)) } finally { file.parentFile?.deleteRecursively() }
+        }
         val media = CoreBridge.importMedia(app, job.uri, job.conversation) { report(job.key, it) }
         cancels[job.key] = { runCatching { media.discard() } }
         return withContext(Dispatchers.IO) {
@@ -173,9 +176,18 @@ object SendQueue {
         }
     }
 
+    /** Core drops gain maps, so an HDR photo in HD is scaled here and kept as an Ultra HDR JPEG. */
+    private suspend fun ultraHdr(job: Job): java.io.File? = withContext(Dispatchers.IO) {
+        if (android.os.Build.VERSION.SDK_INT < 34) return@withContext null
+        val bitmap = decodeDownscaledBlocking(app, job.uri, 4096)?.takeIf { it.hasGainmap() } ?: return@withContext null
+        val file = java.io.File(app.cacheDir, "hdr-${job.key}/photo.jpg").apply { parentFile?.mkdirs() }
+        runCatching { file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, it) } }
+            .onFailure { file.delete() }.getOrNull()?.takeIf { it }?.let { file }
+    }
+
     /** Core reads the file on its own; this follows its progress until it is ready. */
-    private suspend fun stageFile(job: Job): ULong {
-        val id = stagePickedDocument(app, job.uri, job.conversation).id
+    private suspend fun stageFile(job: Job, uri: Uri = job.uri): ULong {
+        val id = stagePickedDocument(app, uri, job.conversation).id
         cancels[job.key] = { scope.launch { CoreBridge.discardStaged(id) } }
         while (true) {
             val item = CoreBridge.stagedItems().firstOrNull { it.id == id }

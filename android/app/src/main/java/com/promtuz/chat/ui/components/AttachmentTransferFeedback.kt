@@ -171,7 +171,7 @@ internal fun TransferStatus(
     // photo or video here was sent as a file, untouched.
     // ponytail: name heuristic; a wire flag if a raw file named video.mp4 ever matters.
     // An HD photo is too big to ride inline, so it arrives here as photo.avif.
-    val hdPhoto = att.mime == "image/avif" && att.name == "photo.avif"
+    val hdPhoto = (att.mime == "image/avif" && att.name == "photo.avif") || (att.mime == "image/jpeg" && att.name == "photo.jpg")
     val original = !hdPhoto && (att.mime.startsWith("image/") || (att.mime.startsWith("video/") && att.name != "video.mp4"))
     val label = when {
         duration != null -> duration?.let(::clock).orEmpty() + if (original) " · Original" else ""
