@@ -787,7 +787,7 @@ private fun qualityMenu(staged: List<StagedMedia>): QualityMenu? {
     return QualityMenu("Quality for $header", listOfNotNull(
         QualityOption(SendQuality.Standard, total(SendQuality.Standard), "Smaller. Plays everywhere."),
         hd?.let { QualityOption(SendQuality.HD, it, if (videos > 0) "Sharper. Video in 1080p." else "Sharper, with more detail.") },
-        QualityOption(SendQuality.Original, total(SendQuality.Original), "Exactly as recorded."),
+        QualityOption(SendQuality.Original, total(SendQuality.Original), "Exactly as recorded, location included."),
     ))
 }
 
