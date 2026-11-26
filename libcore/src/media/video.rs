@@ -185,6 +185,14 @@ pub(crate) fn plans(input: &VideoProbe, hd: bool) -> Result<Vec<VideoEncodingPla
             candidates.push(candidate);
         }
     }
+    // HEVC carries HDR in 10 bits at the HD bitrate. A device that can't encode it falls through to SDR.
+    if hd && input.hdr {
+        let (width, height) = fit(input.display_width, input.display_height, VIDEO_HD.max_width, VIDEO_HD.max_height);
+        candidates.insert(0, VideoEncodingPlan {
+            width, height, max_frame_rate: VIDEO_HD.max_fps, video_bitrate: VIDEO_HD.video_bitrate,
+            audio_bitrate: AUDIO_BITRATE, video_mime: "video/hevc".into(), audio_mime: "audio/mp4a-latm".into(), keep_hdr: true,
+        });
+    }
     Ok(candidates)
 }
 
@@ -370,6 +378,10 @@ fn validate_output_with_audio_fallback(
         (Some(_), None) => bail!("The compressed video is missing its audio."),
         (None, Some(_)) => bail!("The encoder added an unexpected audio track."),
     }
+    if plan.keep_hdr {
+        ensure!(output.hdr, "The encoder dropped the video's HDR.");
+        return Ok(());
+    }
     ensure!(!output.hdr, "The encoder did not tone-map the video to SDR.");
     ensure!(
         output.bit_depth.is_none_or(|depth| depth == 8),
@@ -544,6 +556,16 @@ mod tests {
         assert_eq!(plans.first().unwrap().video_bitrate, VIDEO_BITRATE);
         assert_eq!(plans.last().unwrap().video_bitrate, VIDEO.emergency_video_bitrate);
         assert!(plans.iter().all(|plan| !plan.keep_hdr && plan.video_mime == "video/avc"));
+    }
+
+    #[test]
+    fn hd_of_an_hdr_source_tries_hdr_first_then_sdr() {
+        let mut hdr = source();
+        hdr.hdr = true;
+        let plans = plans(&hdr, true).unwrap();
+        assert!(plans[0].keep_hdr && plans[0].video_mime == "video/hevc");
+        assert!(plans[1..].iter().all(|plan| !plan.keep_hdr && plan.video_mime == "video/avc"));
+        assert!(super::plans(&hdr, false).unwrap().iter().all(|plan| !plan.keep_hdr));
     }
 
     #[test]

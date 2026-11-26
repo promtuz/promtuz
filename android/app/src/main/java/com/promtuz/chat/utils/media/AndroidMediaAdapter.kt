@@ -142,7 +142,7 @@ class AndroidMediaAdapter private constructor(
             val input = AndroidVideoAdapter.inspect(context, uri)
             val (probe, poster) = openOutput(request.outputPath).use { out ->
                 val fd = out.fileDescriptor
-                AndroidVideoAdapter.render(context, uri, fd, input, request.plan, request.trim, cancelled::get, onProgress)
+                AndroidVideoAdapter.render(context, uri, fd, "/proc/self/fd/${out.fd}", input, request.plan, request.trim, cancelled::get, onProgress)
                 AndroidVideoAdapter.inspect(fd) to videoPoster(320) { it.setDataSource(fd) }
             }
             poster ?: throw CoreException.Refused("The prepared video has no readable poster frame.")

@@ -141,7 +141,7 @@ internal class VideoFrameDecoder private constructor(
 }
 
 suspend fun render(
-    context: Context, source: Uri, output: FileDescriptor, input: VideoProbeRecord,
+    context: Context, source: Uri, output: FileDescriptor, outputPath: String, input: VideoProbeRecord,
     plan: VideoEncodingPlanRecord, trim: TimeRangeRecord?, cancelled: () -> Boolean,
     onProgress: (Float) -> Unit = {},
 ) {
@@ -150,7 +150,8 @@ suspend fun render(
             val duration = input.durationUs.takeIf { it <= Long.MAX_VALUE.toULong() }?.toLong()
                 ?: throw VideoPreparationException("The video's duration is invalid.")
             val range = trim?.toRangeUs(duration) ?: 0L..duration
-            PlatformVideoTranscoder(context, source, output, input, plan, range, cancelled, onProgress).run()
+            if (plan.keepHdr) HdrTranscoder.run(context, source, outputPath, plan, range, cancelled, onProgress)
+            else PlatformVideoTranscoder(context, source, output, input, plan, range, cancelled, onProgress).run()
         }
     }
 }
@@ -771,3 +772,70 @@ private fun MediaFormat.bytes(key: String): ByteArray? = runCatching {
     val buffer = if (containsKey(key)) getByteBuffer(key)?.duplicate() else null
     if (buffer == null || buffer.remaining() !in 1..1_048_576) null else ByteArray(buffer.remaining()).also { buffer.get(it) }
 }.getOrNull()
+
+/** The platform path draws through 8-bit GL, so a 10-bit HDR encode goes through Media3 instead. */
+private object HdrTranscoder {
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    suspend fun run(
+        context: Context, source: Uri, outputPath: String, plan: VideoEncodingPlanRecord, trim: LongRange,
+        cancelled: () -> Boolean, onProgress: (Float) -> Unit,
+    ) = withContext(Dispatchers.Main) {
+        if (android.os.Build.VERSION.SDK_INT < 33) throw VideoPreparationException("HDR encoding needs Android 13.")
+        val item = androidx.media3.common.MediaItem.Builder().setUri(source).setClippingConfiguration(
+            androidx.media3.common.MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(trim.first / 1000).setEndPositionMs(trim.last / 1000).build(),
+        ).build()
+        val effects = androidx.media3.transformer.Effects(emptyList(), listOf(
+            androidx.media3.effect.Presentation.createForWidthAndHeight(
+                plan.width.toInt(), plan.height.toInt(), androidx.media3.effect.Presentation.LAYOUT_SCALE_TO_FIT),
+            androidx.media3.effect.FrameDropEffect.createDefaultFrameDropEffect(plan.maxFrameRate.toFloat()),
+        ))
+        val edited = androidx.media3.transformer.EditedMediaItem.Builder(item).setEffects(effects).build()
+        val composition = androidx.media3.transformer.Composition.Builder(
+            androidx.media3.transformer.EditedMediaItemSequence.Builder(edited).build(),
+        ).setHdrMode(androidx.media3.transformer.Composition.HDR_MODE_KEEP_HDR).build()
+        val encoders = androidx.media3.transformer.DefaultEncoderFactory.Builder(context)
+            .setRequestedVideoEncoderSettings(androidx.media3.transformer.VideoEncoderSettings.Builder()
+                .setBitrate(plan.videoBitrate.toInt()).build())
+            // Without an HDR encoder this must fail, so core falls back to an SDR plan.
+            .setEnableFallback(false)
+            .build()
+        kotlinx.coroutines.suspendCancellableCoroutine { done ->
+            val transformer = androidx.media3.transformer.Transformer.Builder(context)
+                .setVideoMimeType(androidx.media3.common.MimeTypes.VIDEO_H265)
+                .setAudioMimeType(androidx.media3.common.MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(encoders)
+                .addListener(object : androidx.media3.transformer.Transformer.Listener {
+                    override fun onCompleted(c: androidx.media3.transformer.Composition, r: androidx.media3.transformer.ExportResult) {
+                        if (done.isActive) done.resumeWith(Result.success(Unit))
+                    }
+                    override fun onError(
+                        c: androidx.media3.transformer.Composition, r: androidx.media3.transformer.ExportResult,
+                        e: androidx.media3.transformer.ExportException,
+                    ) {
+                        if (done.isActive) done.resumeWith(Result.failure(VideoPreparationException("This device couldn't keep the video's HDR.", e)))
+                    }
+                })
+                .build()
+            transformer.start(composition, outputPath)
+            val handler = android.os.Handler(android.os.Looper.getMainLooper())
+            val holder = androidx.media3.transformer.ProgressHolder()
+            val poll = object : Runnable {
+                override fun run() {
+                    if (!done.isActive) return
+                    if (cancelled()) {
+                        transformer.cancel()
+                        done.resumeWith(Result.failure(VideoPreparationException("Cancelled.")))
+                        return
+                    }
+                    if (transformer.getProgress(holder) == androidx.media3.transformer.Transformer.PROGRESS_STATE_AVAILABLE) {
+                        onProgress(holder.progress / 100f)
+                    }
+                    handler.postDelayed(this, 250)
+                }
+            }
+            handler.post(poll)
+            done.invokeOnCancellation { handler.post { transformer.cancel() } }
+        }
+    }
+}
