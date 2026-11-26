@@ -11,6 +11,7 @@ use crate::data::message::{Message, STATUS_PENDING, STATUS_PREPARING};
 use crate::state::Core;
 use crate::state::core;
 
+const QUALITY_HD: u8 = 1;
 const QUALITY_ORIGINAL: u8 = 2;
 
 pub struct Placeholder {
@@ -75,6 +76,8 @@ fn announcement(
     let fits = p.width > 0 && p.height > 0 && p.width <= 16_384 && p.height <= 16_384
         && u64::from(p.width) * u64::from(p.height) <= 32_000_000 && p.duration_ms > 0;
     let thumb = p.thumb.clone().unwrap_or_default();
+    // The encoded size, which lets recipients estimate how big it will be.
+    let (width, height) = if fits { crate::media::video::output_size(p.width, p.height, p.quality == QUALITY_HD) } else { (0, 0) };
     (p.mime.starts_with("video/") && p.quality != QUALITY_ORIGINAL && fits && thumb.len() <= 32 * 1024).then(|| PreparingMedia {
         target,
         attempt: MediaAttempt { generation: 0, id: target },
@@ -84,7 +87,7 @@ fn announcement(
         mime: "video/mp4".into(),
         // Receivers mark any other video name as sent untouched.
         name: "video.mp4".into(),
-        presentation: MediaPresentation { width: p.width, height: p.height, duration_ms: p.duration_ms },
+        presentation: MediaPresentation { width, height, duration_ms: p.duration_ms },
         thumb,
     })
 }

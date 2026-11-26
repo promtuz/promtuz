@@ -527,6 +527,10 @@ private fun BoxScope.IncomingPreparingTile(att: MessageContent.Attachment) {
     val following by com.promtuz.core.CoreBridge.following.collectAsStateWithLifecycle()
     val row = following.firstOrNull { it.dispatchId.toHex() == att.dispatchIdHex }
     att.thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+    val bytes = row?.bytes?.toLong() ?: 0L
+    val estimate = remember(att.width, att.height, att.durationMs) {
+        uniffi.core.estimatedVideoSize(att.width.toUInt(), att.height.toUInt(), att.durationMs.coerceIn(0, UInt.MAX_VALUE.toLong()).toUInt()).toLong()
+    }
     Box(
         Modifier.align(Alignment.Center).clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = 0.45f)),
         contentAlignment = Alignment.Center,
@@ -541,15 +545,24 @@ private fun BoxScope.IncomingPreparingTile(att: MessageContent.Attachment) {
                 fadeIn(ChatMotion.spec()) togetherWith fadeOut(ChatMotion.spec())
             }, contentAlignment = Alignment.Center, label = "follow") { on ->
                 if (on) Box(contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(28.dp), Color.White, strokeWidth = 2.dp)
+                    if (estimate > 0 && bytes in 1..estimate) {
+                        val fraction by animateFloatAsState(bytes.toFloat() / estimate, ChatMotion.spec(), label = "following")
+                        CircularProgressIndicator(progress = { fraction }, Modifier.size(28.dp), Color.White, strokeWidth = 2.dp)
+                    } else CircularProgressIndicator(Modifier.size(28.dp), Color.White, strokeWidth = 2.dp)
                     MorphIcon(MorphGlyph.Close, null, Modifier.size(12.dp), tint = Color.White, strokeWidth = 1.75.dp)
                 } else DrawableIcon(R.drawable.ic_media_download, Modifier.size(24.dp), tint = Color.White)
             }
         }
     }
-    val bytes = row?.bytes?.toLong() ?: 0L
+    fun size(n: Long) = android.text.format.Formatter.formatShortFileSize(context, n)
     Text(
-        if (bytes > 0) "Preparing · ${android.text.format.Formatter.formatShortFileSize(context, bytes)}" else "Preparing",
+        when {
+            estimate <= 0 -> if (bytes > 0) "Preparing · ${size(bytes)}" else "Preparing"
+            // Past the estimate it was wrong, so only what arrived is certain.
+            bytes > estimate -> "Preparing · ${size(bytes)}"
+            row != null -> "Preparing ${(bytes * 100 / estimate).coerceAtMost(99)}% · ~${size(estimate)}"
+            else -> "Preparing · ~${size(estimate)}"
+        },
         color = Color.White, style = MaterialTheme.typography.labelMedium,
         modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
             .clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.45f))

@@ -1012,6 +1012,12 @@ pub fn following_preparing() -> Vec<FollowingRecord> {
     }).collect()
 }
 
+/// About how big a video still being prepared will be, from its announced size and length.
+#[uniffi::export]
+pub fn estimated_video_size(width: u32, height: u32, duration_ms: u32) -> u64 {
+    crate::media::video::estimated_size(width, height, duration_ms)
+}
+
 /// Dials or reverse-wakes the sender; progress surfaces through `get_media`'s `transfer_state`.
 #[uniffi::export]
 pub fn download_attachment(file_id: Vec<u8>) -> Result<(), CoreError> {

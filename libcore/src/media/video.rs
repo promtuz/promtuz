@@ -278,6 +278,20 @@ fn trim_range(duration_us: u64, trim: Option<TimeRange>) -> Result<(u64, u64)> {
     Ok((start_us, end_us))
 }
 
+/// What an encode of a `width`×`height` source comes out as.
+pub(crate) fn output_size(width: u32, height: u32, hd: bool) -> (u32, u32) {
+    let profile = if hd { VIDEO_HD } else { VIDEO };
+    fit(f64::from(width), f64::from(height), profile.max_width, profile.max_height)
+}
+
+/// Encoders land close to their target bitrate, so this is near the final size. An HD encode of a
+/// small source reads as Standard and comes out larger.
+pub(crate) fn estimated_size(width: u32, height: u32, duration_ms: u32) -> u64 {
+    let hd = width.max(height) > VIDEO.max_width || width.min(height) > VIDEO.max_height;
+    let bitrate = if hd { VIDEO_HD.video_bitrate } else { VIDEO_BITRATE } + AUDIO_BITRATE;
+    u64::from(bitrate) * u64::from(duration_ms) / 8_000
+}
+
 fn fit(width: f64, height: f64, max_long_edge: u32, max_short_edge: u32) -> (u32, u32) {
     let (max_width, max_height) = if width >= height {
         (max_long_edge, max_short_edge)
