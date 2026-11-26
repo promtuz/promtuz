@@ -109,9 +109,10 @@ fn aggregate_tx(conn: &Connection, id: &str) -> Result<()> {
             r.get(0)
         })?;
     let status = combined_status(&rows.iter().map(|r| r.status).collect::<Vec<_>>(), complete);
+    // A preparing message was only announced; a receipt for it must not end the preparation.
     conn.execute(
-        "UPDATE messages SET status=?2 WHERE id=?1 AND status<>?2 AND (?3 OR status<3)",
-        (id, status, complete),
+        "UPDATE messages SET status=?2 WHERE id=?1 AND status<>?2 AND status<>?4 AND (?3 OR status<3)",
+        (id, status, complete, super::message::STATUS_PREPARING),
     )?;
     Ok(())
 }
@@ -691,6 +692,20 @@ mod tests {
         assert_eq!(state(&conn, &id), STATUS_PENDING);
         send_result_tx(&conn, &did, &[B], STATUS_FAILED, None).unwrap();
         assert_eq!(state(&conn, &id), STATUS_FAILED);
+    }
+
+    #[test]
+    fn a_receipt_for_a_preparing_message_waits_until_it_is_sent() {
+        let (conn, conv) = db();
+        let (id, did) = post(&conn, conv);
+        send_result_tx(&conn, &did, &[A, B], STATUS_SENT, Some(10)).unwrap();
+        conn.execute("UPDATE messages SET status=?2 WHERE id=?1", (&id, super::super::message::STATUS_PREPARING)).unwrap();
+        exact(&conn, conv, &A, did, Some(11), Some(12));
+        exact(&conn, conv, &B, did, Some(11), Some(12));
+        assert_eq!(state(&conn, &id), super::super::message::STATUS_PREPARING);
+        conn.execute("UPDATE messages SET status=?2 WHERE id=?1", (&id, STATUS_PENDING)).unwrap();
+        send_result_tx(&conn, &did, &[A, B], STATUS_SENT, Some(20)).unwrap();
+        assert_eq!(state(&conn, &id), STATUS_READ);
     }
 
     #[test]
