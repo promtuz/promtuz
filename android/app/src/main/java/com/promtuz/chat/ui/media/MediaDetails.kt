@@ -26,6 +26,7 @@ import uniffi.core.AvifInfoRecord
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import android.net.Uri
 import java.io.InputStream
 import java.text.DecimalFormat
 
@@ -55,10 +56,13 @@ internal suspend fun readMediaDetails(context: Context, item: MediaItem): List<M
     }
 
     if (item.videoPath != null) {
-        readVideoDetails(item.videoPath, summary, sections, ::dimensions)
+        readVideoDetails(context, item.videoPath, summary, sections, ::dimensions)
     } else {
+        // A sent Original is served from the picked document, not a file of ours.
+        val document = item.filePath?.takeIf { it.startsWith("content://") }?.let(Uri::parse)
         val bytes = item.encoded ?: file?.takeIf { it.length() <= MAX_ENCODED_IMAGE_BYTES }
             ?.let { attempt { it.inputStream().use(::readBoundedImage) } }
+            ?: document?.let { attempt { context.contentResolver.openInputStream(it)?.use(::readBoundedImage) } }
         ensureActive()
         val avif = bytes?.let { attempt { CoreBridge.inspectAvif(it) } }
         if (avif != null) {
@@ -186,14 +190,14 @@ private fun cameraDetails(exif: ExifInterface): List<Pair<String, String>> = bui
 }
 
 private fun readVideoDetails(
-    path: String, summary: MutableMap<String, String>, sections: MutableList<MediaInfoSection>,
+    context: Context, path: String, summary: MutableMap<String, String>, sections: MutableList<MediaInfoSection>,
     dimensions: (Int, Int) -> Unit,
 ) {
     val video = mutableMapOf<String, String>()
     attempt {
         val retriever = MediaMetadataRetriever()
         try {
-            retriever.setDataSource(path)
+            retriever.setDataSource(context, path.toUri())
             fun metadata(key: Int) = retriever.extractMetadata(key)
             dimensions(metadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0,
                 metadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0)
@@ -207,7 +211,7 @@ private fun readVideoDetails(
     attempt {
         val extractor = MediaExtractor()
         try {
-            extractor.setDataSource(path)
+            extractor.setDataSource(context, path.toUri(), null)
             for (index in 0 until extractor.trackCount.coerceAtMost(32)) {
                 val format = extractor.getTrackFormat(index)
                 val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
@@ -250,6 +254,8 @@ private fun readVideoDetails(
     if (video.isNotEmpty()) sections += MediaInfoSection("Video", video.toList())
     sections += audio
 }
+
+private fun String.toUri(): Uri = if (startsWith("content://")) Uri.parse(this) else Uri.fromFile(File(this))
 
 private fun MediaFormat.integer(key: String): Int? = attempt { if (containsKey(key)) getInteger(key) else null }
 private fun MediaFormat.number(key: String): Double? = integer(key)?.toDouble()
