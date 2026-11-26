@@ -206,7 +206,8 @@ class SendService : Service() {
             val nm = getSystemService(NotificationManager::class.java)
             SendQueue.progress.collect {
                 if (it.isEmpty()) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
-                else nm.notify(NOTIF_ID, SendQueue.notification(this@SendService))
+                // Android drops updates past about five a second.
+                else { nm.notify(NOTIF_ID, SendQueue.notification(this@SendService)); delay(1000) }
             }
         }
         return START_NOT_STICKY
