@@ -8,6 +8,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import com.promtuz.chat.ui.stage.ChatMotion
 import com.promtuz.chat.ui.text.MessageText
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.geometry.Size
@@ -224,6 +226,8 @@ fun AttachmentBlock(
     val feedback = rememberAttachmentFeedback(att, outgoing, onDownload,
         onOpen?.let { open -> { att.localPath?.let(open) } })
     val preparing = att.preparing || replacing(att.dispatchIdHex, outgoing)
+    var details by remember(att.dispatchIdHex) { mutableStateOf(false) }
+    if (details && preparing) PreparingTransferSheet(att, outgoing) { details = false }
     Column {
         Row(
             Modifier
@@ -250,7 +254,7 @@ fun AttachmentBlock(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (preparing) Text(preparingLabel(att.dispatchIdHex), style = MaterialTheme.typography.labelMedium,
-                    color = textColor.copy(alpha = 0.6f))
+                    color = textColor.copy(alpha = 0.6f), modifier = Modifier.clickable { details = true })
                 else TransferStatus(att, feedback, textColor.copy(alpha = 0.6f))
             }
             if (preparing) PreparingControl(att.dispatchIdHex, textColor)
@@ -304,7 +308,7 @@ private fun BoxScope.MediaTileContent(
     onFrameChanged: ((ImageBitmap?) -> Unit)? = null,
 ) {
     if (att.preparing || replacing(att.dispatchIdHex, outgoing)) {
-        if (outgoing) PreparingTile(att.dispatchIdHex) else IncomingPreparingTile(att); return
+        if (outgoing) PreparingTile(att.dispatchIdHex, att) else IncomingPreparingTile(att); return
     }
     val thumb = att.thumb
     val video = att.mime.startsWith("video/") && thumb != null
@@ -506,8 +510,10 @@ fun FileGlyph(mime: String, textColor: Color, accent: Color, modifier: Modifier 
 
 /** Saved at Send, still being encoded or read: the picked original stands in until the file exists. */
 @Composable
-private fun BoxScope.PreparingTile(key: String) {
+private fun BoxScope.PreparingTile(key: String, att: MessageContent.Attachment? = null) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    var details by remember(key) { mutableStateOf(false) }
+    if (details && att != null) PreparingTransferSheet(att, outgoing = true) { details = false }
     val poster by produceState<ImageBitmap?>(null, key) {
         value = com.promtuz.chat.utils.media.SendQueue.poster(context, key)
     }
@@ -520,6 +526,7 @@ private fun BoxScope.PreparingTile(key: String) {
         preparingLabel(key), color = Color.White, style = MaterialTheme.typography.labelMedium,
         modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
             .clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.45f))
+            .then(if (att != null) Modifier.clickable { details = true } else Modifier)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
@@ -528,6 +535,8 @@ private fun BoxScope.PreparingTile(key: String) {
 @Composable
 private fun BoxScope.IncomingPreparingTile(att: MessageContent.Attachment) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    var details by remember(att.dispatchIdHex) { mutableStateOf(false) }
+    if (details) PreparingTransferSheet(att, outgoing = false) { details = false }
     val following by com.promtuz.core.CoreBridge.following.collectAsStateWithLifecycle()
     val row = following.firstOrNull { it.dispatchId.toHex() == att.dispatchIdHex }
     att.thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
@@ -570,6 +579,7 @@ private fun BoxScope.IncomingPreparingTile(att: MessageContent.Attachment) {
         color = Color.White, style = MaterialTheme.typography.labelMedium,
         modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
             .clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.45f))
+            .clickable { details = true }
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }

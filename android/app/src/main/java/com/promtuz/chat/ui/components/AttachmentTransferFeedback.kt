@@ -249,32 +249,12 @@ private fun AttachmentTransferSheet(
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
+            item { SheetTitle { scope.launch { sheetState.hide(); onDismiss() } } }
             item {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Transfer details", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    IconButton({ scope.launch { sheetState.hide(); onDismiss() } }) {
-                        MorphIcon(MorphGlyph.Close, "Close", Modifier.size(20.dp), tint = Promtuz.colors.muted)
-                    }
-                }
-            }
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Box(Modifier.size(56.dp).clip(MaterialTheme.shapes.medium)
-                        .background(cardFill()), contentAlignment = Alignment.Center) {
-                        att.thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-                            ?: FileGlyph(att.mime, Promtuz.colors.muted, Promtuz.colors.accentFill)
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(att.name, style = MaterialTheme.typography.titleMedium,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        val source = single?.peerName?.takeIf { it.isNotBlank() }
-                        Text(listOfNotNull(Formatter.formatShortFileSize(context, att.size), source?.let {
-                            if (feedback.outgoing) "To $it" else "Source: $it"
-                        }).joinToString(" · "),
-                            style = MaterialTheme.typography.bodyMedium, color = Promtuz.colors.muted)
-                    }
-                }
+                val source = single?.peerName?.takeIf { it.isNotBlank() }
+                SheetFile(att, listOfNotNull(Formatter.formatShortFileSize(context, att.size), source?.let {
+                    if (feedback.outgoing) "To $it" else "Source: $it"
+                }).joinToString(" · "))
             }
             if (failed) item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -430,5 +410,94 @@ private fun ChunkMap(row: AttachmentTransferRecord) {
         }
         Text("Blocks summarize neighboring file parts.", style = MaterialTheme.typography.bodySmall,
             color = Promtuz.colors.muted)
+    }
+}
+
+@Composable
+private fun SheetTitle(close: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Transfer details", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+        IconButton(close) {
+            MorphIcon(MorphGlyph.Close, "Close", Modifier.size(20.dp), tint = Promtuz.colors.muted)
+        }
+    }
+}
+
+@Composable
+private fun SheetFile(att: MessageContent.Attachment, subtitle: String, thumb: androidx.compose.ui.graphics.ImageBitmap? = att.thumb) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Box(Modifier.size(56.dp).clip(MaterialTheme.shapes.medium).background(cardFill()), contentAlignment = Alignment.Center) {
+            thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                ?: FileGlyph(att.mime, Promtuz.colors.muted, Promtuz.colors.accentFill)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(att.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = Promtuz.colors.muted)
+        }
+    }
+}
+
+@Composable
+private fun SheetProgress(status: String, fraction: Float?, detail: String?) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(status, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.titleSmall)
+            if (fraction != null) Text("${(fraction * 100).toInt()}%",
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"), color = Promtuz.colors.muted)
+        }
+        if (fraction == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        else {
+            val progress by animateFloatAsState(fraction, ChatMotion.spec(), label = "preparing detail progress")
+            LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth())
+        }
+        detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Promtuz.colors.muted) }
+    }
+}
+
+/** The same sheet for a message whose media is still being prepared, on either side. */
+@Composable
+internal fun PreparingTransferSheet(att: MessageContent.Attachment, outgoing: Boolean, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
+    val scope = rememberCoroutineScope()
+    fun size(n: Long) = Formatter.formatShortFileSize(context, n)
+    val estimate = remember(att.width, att.height, att.durationMs) {
+        if (outgoing) 0L else uniffi.core.estimatedVideoSize(att.width.toUInt(), att.height.toUInt(),
+            att.durationMs.coerceIn(0, UInt.MAX_VALUE.toLong()).toUInt()).toLong()
+    }
+    val progress = com.promtuz.chat.utils.media.SendQueue.progress.collectAsState().value[att.dispatchIdHex]
+    val poster by produceState(att.thumb, att.dispatchIdHex) {
+        if (outgoing) com.promtuz.chat.utils.media.SendQueue.poster(context, att.dispatchIdHex)?.let { value = it }
+    }
+    val following by CoreBridge.following.collectAsStateWithLifecycle()
+    val row = following.firstOrNull { it.dispatchId.toHex() == att.dispatchIdHex }
+    AppBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            SheetTitle { scope.launch { sheetState.hide(); onDismiss() } }
+            SheetFile(att, if (estimate > 0) "~${size(estimate)}" else "", poster)
+            if (outgoing) {
+                when {
+                    progress == null -> SheetProgress("Couldn’t prepare", 0f, null)
+                    progress < 0f -> SheetProgress("Waiting", null, "Starts after the items ahead of it")
+                    else -> SheetProgress("Preparing", progress.coerceIn(0f, 1f), null)
+                }
+                if (progress != null) AppButton("Cancel sending", {
+                    com.promtuz.chat.utils.media.SendQueue.cancel(att.dispatchIdHex)
+                    scope.launch { sheetState.hide(); onDismiss() }
+                }, Modifier.fillMaxWidth(), kind = ButtonKind.Danger)
+            } else {
+                val bytes = row?.bytes?.toLong() ?: 0L
+                val fraction = if (estimate > 0 && bytes <= estimate) bytes.toFloat() / estimate else null
+                SheetProgress(
+                    if (row != null) "Downloading while it’s prepared" else "Being prepared",
+                    if (row == null) 0f else fraction,
+                    if (row != null) listOfNotNull(size(bytes), if (estimate > 0) "~${size(estimate)}" else null).joinToString(" of ") else null,
+                )
+                AppButton(if (row != null) "Stop downloading" else "Download", {
+                    CoreBridge.setFollowing(att.dispatchIdHex.fromHex(), row == null)
+                }, Modifier.fillMaxWidth(), kind = if (row != null) ButtonKind.Tonal else ButtonKind.Primary)
+            }
+        }
     }
 }
