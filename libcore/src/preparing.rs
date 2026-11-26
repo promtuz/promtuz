@@ -185,6 +185,13 @@ pub fn fail(conversation: [u8; 16], dispatch_id: [u8; 16], reason: &str) {
         "UPDATE messages SET status = ?1 WHERE conversation_id = ?2 AND dispatch_id = ?3 AND status = ?4",
         (crate::data::message::STATUS_FAILED, conversation.as_slice(), dispatch_id.as_slice(), STATUS_PREPARING),
     ).unwrap_or(0);
+    // Only the announcement reached anyone, so its receipts must not mark this delivered.
+    if failed > 0 {
+        let _ = db.execute(
+            "DELETE FROM message_recipients WHERE message_id = (SELECT id FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2)",
+            (conversation.as_slice(), dispatch_id.as_slice()),
+        );
+    }
     drop(db);
     if failed > 0 && announced(&conversation, &dispatch_id) {
         tell(conversation, AppPayload::Delete { target: dispatch_id });
