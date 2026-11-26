@@ -615,7 +615,9 @@ private fun Page(
     ) {
         val bitmap = full
         val fitted = fitInto(imageSize.width, imageSize.height, zoom.viewport)
-        val video = item.videoPath?.let { rememberVideoPlayer(it, active, adopt = InlinePlayback.adopt(item.key)) }
+        // A neighbouring page only shows its poster; building a player for it would stall the opening flight.
+        val wanted = remember(item.key) { mutableStateOf(false) }.apply { if (active && !value) value = true }.value
+        val video = item.videoPath?.takeIf { wanted }?.let { rememberVideoPlayer(it, active, adopt = InlinePlayback.adopt(item.key)) }
         Box(
             Modifier
                 .size(with(LocalDensity.current) { fitted.width.toDp() }, with(LocalDensity.current) { fitted.height.toDp() })
@@ -629,6 +631,7 @@ private fun Page(
             when {
                 item.fileCard -> Unit
                 video != null -> VideoSurface(video, item, Modifier.fillMaxSize(), allowHdr = true)
+                item.videoPath != null -> item.thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                 else -> EncodedImage(
                     bytes = item.encoded, filePath = item.filePath, poster = bitmap, contentDescription = null,
                     modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
