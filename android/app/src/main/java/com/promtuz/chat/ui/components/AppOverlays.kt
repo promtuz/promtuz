@@ -44,6 +44,7 @@ internal fun AppModal(
     content: @Composable () -> Unit,
 ) {
     Dialog(onDismissRequest, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        FloatingSurfaces.Track()
         val view = LocalView.current
         val dark = Promtuz.colors.isDark
         SideEffect {

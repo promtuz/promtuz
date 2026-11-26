@@ -114,11 +114,11 @@ fun rememberVideoPlayer(path: String, active: Boolean, adopt: VideoPlayerState? 
             override fun onIsPlayingChanged(isPlaying: Boolean) { state.playing = isPlaying }
             override fun onRenderedFirstFrame() { state.rendered = true }
             override fun onTracksChanged(tracks: Tracks) {
-                state.hdr = tracks.groups.any { group ->
-                    group.type == C.TRACK_TYPE_VIDEO && (0 until group.length).any {
-                        group.getTrackFormat(it).colorInfo?.colorTransfer.let { t -> t == C.COLOR_TRANSFER_ST2084 || t == C.COLOR_TRANSFER_HLG }
-                    }
-                }
+                // Swapping the surface reports no tracks for a moment; that isn't a new clip.
+                val colors = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+                    .flatMap { group -> (0 until group.length).mapNotNull { group.getTrackFormat(it).colorInfo } }
+                    .ifEmpty { return }
+                state.hdr = colors.any { it.colorTransfer == C.COLOR_TRANSFER_ST2084 || it.colorTransfer == C.COLOR_TRANSFER_HLG }
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) state.duration = player.duration.coerceAtLeast(0L)
@@ -151,8 +151,15 @@ fun VideoSurface(state: VideoPlayerState, item: MediaItem, modifier: Modifier = 
     }
     Box(modifier) {
         // A TextureView composites as SDR, so an HDR clip needs its own surface and an HDR window.
-        val hdr = allowHdr && state.hdr
+        val hdr = allowHdr && state.hdr && com.promtuz.chat.ui.components.FloatingSurfaces.open == 0
         ImageWindowColorMode(null, active = hdr, hdr = true)
+        var shown by remember(state) { mutableStateOf(hdr) }
+        if (shown != hdr) {
+            shown = hdr
+            // A new surface stays empty until a frame is drawn into it, and a paused player won't draw one.
+            state.rendered = false
+            if (!state.player.isPlaying) state.player.seekTo(state.player.currentPosition)
+        }
         key(hdr) {
             PlayerSurface(state.player, Modifier.fillMaxSize(), surfaceType = if (hdr) SURFACE_TYPE_SURFACE_VIEW else SURFACE_TYPE_TEXTURE_VIEW)
         }

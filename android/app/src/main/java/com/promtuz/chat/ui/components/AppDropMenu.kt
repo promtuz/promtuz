@@ -363,6 +363,7 @@ fun MenuCard(
     onRowPositioned: ((Int, LayoutCoordinates) -> Unit)? = null,
     onPick: (MenuAction) -> Unit,
 ) {
+    FloatingSurfaces.Track()
     Box(modifier.floatingSurface(shape, haze)) {
         androidx.compose.runtime.CompositionLocalProvider(LocalOnGlass provides true) {
         Column(Modifier.width(IntrinsicSize.Max).padding(vertical = verticalPadding)) {

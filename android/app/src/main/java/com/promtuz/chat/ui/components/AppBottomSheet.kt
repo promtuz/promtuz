@@ -61,6 +61,7 @@ fun AppBottomSheet(
         contentWindowInsets = { WindowInsets(0) },
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
+        FloatingSurfaces.Track()
         val scope = rememberCoroutineScope()
         val drop = remember { Animatable(0f) }
         PredictiveBackHandler(sheetState.targetValue != SheetValue.Hidden) { events ->

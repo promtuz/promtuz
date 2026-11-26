@@ -2,6 +2,8 @@ package com.promtuz.chat.ui.components
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +44,15 @@ enum class FrostRole { Bar, ChatBar, Sheet, Floating }
 
 /** Sources the whole activity content, so separate windows (dialogs, popups, sheets) can blur what lies under them. */
 val LocalRootHaze = staticCompositionLocalOf<HazeState?> { null }
+
+/** Frost can't see a SurfaceView, so an HDR video steps down to SDR while a modal, sheet or menu is up. */
+object FloatingSurfaces {
+    var open by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
+
+    @Composable
+    internal fun Track() = androidx.compose.runtime.DisposableEffect(Unit) { open++; onDispose { open-- } }
+}
 
 /** True inside a frosted host (sheet, dialog, menu, composer panel); cards and fills there turn translucent. */
 val LocalOnGlass = staticCompositionLocalOf { false }
