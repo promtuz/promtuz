@@ -37,12 +37,8 @@ import com.promtuz.chat.utils.extensions.toHex
 import com.promtuz.chat.utils.media.VoicePlayer
 import com.promtuz.chat.utils.media.VoiceRecorder
 import com.promtuz.chat.utils.media.decodeAvifCached
-import com.promtuz.chat.utils.media.stagePickedAttachment
-import com.promtuz.chat.utils.media.stagePickedDocument
 import com.promtuz.chat.utils.media.describePick
 import com.promtuz.chat.utils.media.encodePoster
-import com.promtuz.chat.utils.media.MediaPreparationException
-import com.promtuz.chat.utils.media.StagedPickedAttachment
 import com.promtuz.core.CoreBridge
 import com.promtuz.core.observeQuery
 import kotlinx.coroutines.Dispatchers
@@ -184,8 +180,9 @@ class ChatVM(
     val sentRevision: StateFlow<Long> = _sentRevision.asStateFlow()
     val composerBusy = MutableStateFlow(false)
     val composerError = MutableStateFlow<String?>(null)
-    private var pickingMedia = false
-    private var prepareJob: Job? = null
+    private val replacementFailures = viewModelScope.launch {
+        SendQueue.failures.collect { (chat, reason) -> if (chat == conversationHex) composerError.value = reason }
+    }
     private var sendJob: Job? = null
 
     private fun restoreDraft() {
@@ -520,7 +517,7 @@ class ChatVM(
     }
 
     fun send() {
-        if (composerBusy.value || pickingMedia) return
+        if (composerBusy.value) return
         val text = input.value.trim()
         val items = _staged.value
         if (items.isNotEmpty() && !allowMedia()) return
@@ -541,6 +538,18 @@ class ChatVM(
         }
         if (editing == null && picks.isNotEmpty() && coreStaged.isEmpty()) {
             sendPicks(text, (action as? ComposerAction.Reply)?.msg?.let { it.dispatchIdHex.fromHex() })
+            return
+        }
+        if (editing != null && picks.size == 1 && coreStaged.isEmpty()) {
+            val p = picks.single()
+            // A photo replaces an inline photo, so it stays Standard like the original send path.
+            SendQueue.enqueue(application, SendQueue.Job(
+                conversation, did!!.fromHex(), p.source.uri, p.source.mime, p.source.name,
+                if (p.source.media) SendQuality.Standard else SendQuality.Original, p.source.media, p.capture, revise = text,
+            ))
+            picks.clear()
+            publishStaged()
+            restoreDraft()
             return
         }
         composerBusy.value = true
@@ -601,7 +610,7 @@ class ChatVM(
     }
 
     fun beginReply(msg: UiMessage) {
-        if (composerBusy.value || recording.value != null || pickingMedia) return
+        if (composerBusy.value || recording.value != null) return
         if (composerAction.value is ComposerAction.Edit) {
             if (_staged.value.isNotEmpty()) {
                 composerError.value = "Remove the replacement before switching to a reply."
@@ -614,7 +623,7 @@ class ChatVM(
     }
 
     fun beginEdit(msg: UiMessage) {
-        if (composerBusy.value || recording.value != null || pickingMedia) return
+        if (composerBusy.value || recording.value != null) return
         if (composerAction.value?.msg?.key == msg.key && composerAction.value is ComposerAction.Edit) return
         if (_staged.value.isNotEmpty()) {
             composerError.value = "Send or remove the selected media before editing another message."
@@ -629,7 +638,7 @@ class ChatVM(
     }
 
     fun cancelComposerAction() {
-        if (composerBusy.value || pickingMedia) return
+        if (composerBusy.value) return
         composerError.value = null
         if (composerAction.value is ComposerAction.Edit) {
             val replacements = _staged.value.map { it.id }
@@ -676,21 +685,25 @@ class ChatVM(
 
     /** The album id is minted at send time, so a later pick still joins the same album. */
     fun attachPhotos(uris: List<Uri>) {
-        if (composerAction.value is ComposerAction.Edit) prepareMedia(uris, photos = true) { selected ->
-            selected.forEach { uri -> acceptStaged(stagePickedAttachment(application, uri, conversation)) }
-        } else addPicks(uris.map { it to null }, media = true)
+        if (replacementRejected(uris.size)) return
+        addPicks(uris.map { it to null }, media = true)
     }
 
     fun attachCaptured(capture: CapturedMedia, video: Boolean) {
-        if (composerAction.value is ComposerAction.Edit) prepareMedia(listOf(capture.uri), photos = !video, onRejected = capture::close) {
-            try { acceptStaged(stagePickedAttachment(application, capture.uri, conversation)) } finally { capture.close() }
-        } else addPicks(listOf(capture.uri to capture), media = true)
+        if (replacementRejected(1)) { capture.close(); return }
+        addPicks(listOf(capture.uri to capture), media = true)
     }
 
     fun attachFiles(uris: List<Uri>) {
-        if (composerAction.value is ComposerAction.Edit) prepareMedia(uris, photos = false) { selected ->
-            selected.forEach { uri -> acceptStaged(stagePickedDocument(application, uri, conversation)) }
-        } else addPicks(uris.map { it to null }, media = false)
+        if (replacementRejected(uris.size)) return
+        addPicks(uris.map { it to null }, media = false)
+    }
+
+    /** An edit takes one replacement. */
+    private fun replacementRejected(count: Int): Boolean {
+        if (composerAction.value !is ComposerAction.Edit || (count == 1 && _staged.value.isEmpty())) return false
+        composerError.value = "Choose one compatible replacement for this message."
+        return true
     }
 
     private fun addPicks(uris: List<Pair<Uri, CapturedMedia?>>, media: Boolean) {
@@ -723,15 +736,6 @@ class ChatVM(
         viewModelScope.launch(Dispatchers.IO) { ChatPrefs.sendQuality = quality }
     }
 
-    private suspend fun stagePhoto(uri: Uri) {
-        val staged = stagePickedAttachment(application, uri, conversation)
-        if (!staged.image) {
-            CoreBridge.discardStaged(staged.id)
-            throw MediaPreparationException("This file is not an image.")
-        }
-        acceptStaged(staged)
-    }
-
     /** Saves each pick as a message at once and leaves the work to [SendQueue]. */
     private fun sendPicks(text: String, reply: ByteArray?) {
         val list = picks.toList()
@@ -740,46 +744,6 @@ class ChatVM(
         picks.removeAll(list)
         publishStaged()
         _sentRevision.value++; input.value = ""; composerAction.value = null
-    }
-
-    private fun prepareMedia(
-        uris: List<Uri>, photos: Boolean, onRejected: () -> Unit = {}, prepare: suspend (List<Uri>) -> Unit,
-    ) {
-        if (!allowMedia()) { onRejected(); return }
-        if (!viewModelScope.isActive || composerBusy.value || pickingMedia || uris.isEmpty()) {
-            onRejected()
-            return
-        }
-        val editing = composerAction.value as? ComposerAction.Edit
-        if (editing != null) {
-            if (uris.size != 1 || _staged.value.isNotEmpty()) {
-                composerError.value = "Choose one compatible replacement for this message."
-                onRejected()
-                return
-            }
-        }
-        runPrepare { prepare(uris) }
-    }
-
-    private fun runPrepare(prepare: suspend () -> Unit) {
-        pickingMedia = true
-        composerBusy.value = true
-        composerError.value = null
-        // Enter the helper immediately: a finalized capture must acquire a cleanup owner even
-        // if the screen closes before the first dispatched coroutine continuation runs.
-        prepareJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try { prepare(); updateStaged(CoreBridge.stagedItems()) }
-            catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) {
-                composerError.value = when (e) {
-                    is MediaPreparationException -> e.message
-                    is uniffi.core.CoreException.Refused -> e.msg
-                    else -> "Couldn’t prepare the media. Try again."
-                }
-                updateStaged(CoreBridge.stagedItems())
-            }
-            finally { pickingMedia = false; composerBusy.value = false }
-        }
     }
 
     private fun own(id: ULong): ULong {
@@ -848,7 +812,7 @@ class ChatVM(
     /** The caller already holds the mic permission. */
     fun startRecording(): Boolean {
         if (!allowMedia()) return false
-        if (composerBusy.value || pickingMedia || composerAction.value is ComposerAction.Edit || input.value.isNotBlank() || _staged.value.isNotEmpty()) return false
+        if (composerBusy.value || composerAction.value is ComposerAction.Edit || input.value.isNotBlank() || _staged.value.isNotEmpty()) return false
         if (recorder.isRecording) return true
         VoicePlayer.stop()
         if (!recorder.start(privateConversation = conversationHex.takeIf { PrivateChatSession.active.value == it }, onLimit = { finishRecording() })) return false
@@ -894,13 +858,10 @@ class ChatVM(
 
     private fun releaseStaging() {
         if (releasingStaging != null) return
-        val preparing = prepareJob
         val sending = sendJob
-        preparing?.cancel()
         sending?.cancel()
         // This owner survives viewModelScope cancellation and waits for in-flight acceptance.
         releasingStaging = kotlinx.coroutines.CoroutineScope(Dispatchers.Main.immediate).launch {
-            preparing?.join()
             sending?.join()
             owned.toList().forEach { runCatching { CoreBridge.discardStaged(it) } }
             owned.clear()
@@ -916,24 +877,6 @@ class ChatVM(
         cancelRecording()
         releaseStaging()
         super.onCleared()
-    }
-
-    private suspend fun acceptStaged(staged: StagedPickedAttachment) {
-        val editing = composerAction.value as? ComposerAction.Edit
-        val kind = if (staged.image) STAGED_IMAGE
-        else STAGED_ATTACHMENT
-        if (editing != null && !editing.msg.content.acceptsStaged(kind)) {
-            CoreBridge.discardStaged(staged.id)
-            throw MediaPreparationException("Choose one compatible replacement for this message.")
-        }
-        own(staged.id)
-        staged.preview?.let { rememberPreview(staged.id, it) }
-    }
-
-    /** Staging rings the doorbell before this runs, so the emitted list is patched too. */
-    private fun rememberPreview(id: ULong, tile: ImageBitmap) {
-        previews[id] = tile
-        _staged.value = _staged.value.map { if (it.id == id) it.copy(preview = tile) else it }
     }
 
     fun download(fileIdHex: String) = fire { CoreBridge.downloadAttachment(fileIdHex.fromHex()) }

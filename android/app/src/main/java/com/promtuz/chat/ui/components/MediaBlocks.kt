@@ -112,6 +112,7 @@ fun ImageBlock(
                 maxEdge = 2048, animate = MediaViewer.session == null,
                 onFrameChanged = { frame.image = it }, cacheKey = image.cacheKey,
             )
+            if (replacing(originKey, outgoing)) PreparingTile(originKey!!)
         }
         if (image.caption.isNotEmpty()) {
             Caption(image.caption, textColor, fontScale, metaLabel, outgoing, inset = true)
@@ -222,6 +223,7 @@ fun AttachmentBlock(
 ) {
     val feedback = rememberAttachmentFeedback(att, outgoing, onDownload,
         onOpen?.let { open -> { att.localPath?.let(open) } })
+    val preparing = att.preparing || replacing(att.dispatchIdHex, outgoing)
     Column {
         Row(
             Modifier
@@ -247,11 +249,11 @@ fun AttachmentBlock(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (att.preparing) Text(preparingLabel(att), style = MaterialTheme.typography.labelMedium,
+                if (preparing) Text(preparingLabel(att.dispatchIdHex), style = MaterialTheme.typography.labelMedium,
                     color = textColor.copy(alpha = 0.6f))
                 else TransferStatus(att, feedback, textColor.copy(alpha = 0.6f))
             }
-            if (att.preparing) PreparingControl(att, textColor)
+            if (preparing) PreparingControl(att.dispatchIdHex, textColor)
             else TransferControl(feedback, textColor) {
                 IconButton({ att.localPath?.let { onOpen?.invoke(it) } }) {
                     MorphIcon(MorphGlyph.Check, "Open attachment", Modifier.size(20.dp), tint = textColor)
@@ -301,7 +303,9 @@ private fun BoxScope.MediaTileContent(
     originKey: String?, onDownload: ((String) -> Unit)?, onOpen: (() -> Unit)?,
     onFrameChanged: ((ImageBitmap?) -> Unit)? = null,
 ) {
-    if (att.preparing) { if (outgoing) PreparingTile(att) else IncomingPreparingTile(att); return }
+    if (att.preparing || replacing(att.dispatchIdHex, outgoing)) {
+        if (outgoing) PreparingTile(att.dispatchIdHex) else IncomingPreparingTile(att); return
+    }
     val thumb = att.thumb
     val video = att.mime.startsWith("video/") && thumb != null
     val ready = att.transferState == 2 && att.localPath != null
@@ -502,18 +506,18 @@ fun FileGlyph(mime: String, textColor: Color, accent: Color, modifier: Modifier 
 
 /** Saved at Send, still being encoded or read: the picked original stands in until the file exists. */
 @Composable
-private fun BoxScope.PreparingTile(att: MessageContent.Attachment) {
+private fun BoxScope.PreparingTile(key: String) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val poster by produceState<ImageBitmap?>(null, att.dispatchIdHex) {
-        value = com.promtuz.chat.utils.media.SendQueue.poster(context, att.dispatchIdHex)
+    val poster by produceState<ImageBitmap?>(null, key) {
+        value = com.promtuz.chat.utils.media.SendQueue.poster(context, key)
     }
     poster?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
     Box(
         Modifier.align(Alignment.Center).clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = 0.45f)),
         contentAlignment = Alignment.Center,
-    ) { PreparingControl(att, Color.White) }
+    ) { PreparingControl(key, Color.White) }
     Text(
-        preparingLabel(att), color = Color.White, style = MaterialTheme.typography.labelMedium,
+        preparingLabel(key), color = Color.White, style = MaterialTheme.typography.labelMedium,
         modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
             .clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.45f))
             .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -570,9 +574,14 @@ private fun BoxScope.IncomingPreparingTile(att: MessageContent.Attachment) {
     )
 }
 
+/** A sent message whose media is being replaced. */
 @Composable
-private fun preparingLabel(att: MessageContent.Attachment): String {
-    val progress = com.promtuz.chat.utils.media.SendQueue.progress.collectAsState().value[att.dispatchIdHex]
+private fun replacing(key: String?, outgoing: Boolean): Boolean =
+    outgoing && key != null && com.promtuz.chat.utils.media.SendQueue.progress.collectAsState().value.containsKey(key)
+
+@Composable
+private fun preparingLabel(key: String): String {
+    val progress = com.promtuz.chat.utils.media.SendQueue.progress.collectAsState().value[key]
     return when {
         progress == null -> "Couldn't prepare"
         progress < 0f -> "Waiting"
@@ -582,8 +591,8 @@ private fun preparingLabel(att: MessageContent.Attachment): String {
 
 /** The ring follows the work; tapping it cancels, which removes the message since nothing went out. */
 @Composable
-private fun PreparingControl(att: MessageContent.Attachment, color: Color) {
-    val progress = com.promtuz.chat.utils.media.SendQueue.progress.collectAsState().value[att.dispatchIdHex]
+private fun PreparingControl(key: String, color: Color) {
+    val progress = com.promtuz.chat.utils.media.SendQueue.progress.collectAsState().value[key]
     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
         if (progress == null) {
             DrawableIcon(R.drawable.oi_info, Modifier.size(24.dp), tint = Promtuz.colors.danger)
@@ -591,7 +600,7 @@ private fun PreparingControl(att: MessageContent.Attachment, color: Color) {
         }
         Box(
             Modifier.size(44.dp)
-                .pressScale({ com.promtuz.chat.utils.media.SendQueue.cancel(att.dispatchIdHex) })
+                .pressScale({ com.promtuz.chat.utils.media.SendQueue.cancel(key) })
                 .semantics { contentDescription = "Cancel" },
             contentAlignment = Alignment.Center,
         ) {

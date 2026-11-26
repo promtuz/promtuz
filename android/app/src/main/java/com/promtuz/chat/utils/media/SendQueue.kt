@@ -48,9 +48,14 @@ object SendQueue {
         val quality: SendQuality,
         val media: Boolean,
         val capture: CapturedMedia? = null,
+        /** Replaces the media of the sent message [dispatchId] with this caption, instead of finishing a preparing one. */
+        val revise: String? = null,
     ) {
         val key: String = dispatchId.toHex()
     }
+
+    /** Why a replacement failed, for the chat it belongs to. It has no preparing message to carry it. */
+    val failures = kotlinx.coroutines.flow.MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 8)
 
     /** 0..1 while running, -1 while waiting its turn. Absent once the message is on its way. */
     private val _progress = MutableStateFlow<Map<String, Float>>(emptyMap())
@@ -124,7 +129,8 @@ object SendQueue {
                     if (job.key !in cancelled) {
                         Timber.tag("SendQueue").w(e, "job failed")
                         val reason = (e as? uniffi.core.CoreException.Refused)?.msg ?: "Couldn't prepare this"
-                        runCatching { uniffi.core.failPreparing(job.conversation, job.dispatchId, reason) }
+                        if (job.revise != null) failures.tryEmit(job.conversation.toHex() to reason)
+                        else runCatching { uniffi.core.failPreparing(job.conversation, job.dispatchId, reason) }
                     }
                 } finally { done(job) }
             }
@@ -135,7 +141,7 @@ object SendQueue {
         val job = jobs[key] ?: return
         cancelled += key
         cancels[key]?.invoke()
-        scope.launch { runCatching { uniffi.core.cancelPreparing(job.conversation, job.dispatchId) } }
+        if (job.revise == null) scope.launch { runCatching { uniffi.core.cancelPreparing(job.conversation, job.dispatchId) } }
     }
 
     suspend fun poster(context: Context, key: String): ImageBitmap? {
@@ -156,7 +162,10 @@ object SendQueue {
     private suspend fun run(job: Job) {
         val staged = if (!job.media || job.quality == SendQuality.Original) stageFile(job) else stageMedia(job) ?: stageFile(job)
         if (job.key in cancelled) { CoreBridge.discardStaged(staged); return }
-        uniffi.core.finishPreparing(job.conversation, job.dispatchId, staged)
+        // ponytail: a replacement isn't resumed after a restart; give it a core job row if that matters.
+        if (job.revise != null) try { CoreBridge.reviseWithStaged(job.conversation, job.dispatchId, staged, job.revise) }
+            finally { CoreBridge.discardStaged(staged) }
+        else uniffi.core.finishPreparing(job.conversation, job.dispatchId, staged)
     }
 
     /** Null when Android can't decode it as media: it goes as a file instead. */
