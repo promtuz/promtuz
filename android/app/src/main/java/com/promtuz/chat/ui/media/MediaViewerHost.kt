@@ -628,7 +628,7 @@ private fun Page(
         ) {
             when {
                 item.fileCard -> Unit
-                video != null -> VideoSurface(video, item, Modifier.fillMaxSize())
+                video != null -> VideoSurface(video, item, Modifier.fillMaxSize(), allowHdr = true)
                 else -> EncodedImage(
                     bytes = item.encoded, filePath = item.filePath, poster = bitmap, contentDescription = null,
                     modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,

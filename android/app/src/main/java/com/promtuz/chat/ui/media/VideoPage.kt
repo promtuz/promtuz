@@ -35,10 +35,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem as ExoMediaItem
+import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.compose.PlayerSurface
+import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
+import androidx.compose.runtime.key
+import com.promtuz.chat.utils.media.ImageWindowColorMode
 import com.promtuz.chat.R
 import com.promtuz.chat.ui.text.clock
 import com.promtuz.chat.ui.components.LottieFrame
@@ -76,6 +81,7 @@ class VideoPlayerState(val player: ExoPlayer, val path: String) {
     var handedOver = false
     var playing by mutableStateOf(false)
     var rendered by mutableStateOf(false)
+    var hdr by mutableStateOf(false)
     var ended by mutableStateOf(false)
     var buffering by mutableStateOf(false)
     var position by mutableLongStateOf(0L)
@@ -107,6 +113,13 @@ fun rememberVideoPlayer(path: String, active: Boolean, adopt: VideoPlayerState? 
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { state.playing = isPlaying }
             override fun onRenderedFirstFrame() { state.rendered = true }
+            override fun onTracksChanged(tracks: Tracks) {
+                state.hdr = tracks.groups.any { group ->
+                    group.type == C.TRACK_TYPE_VIDEO && (0 until group.length).any {
+                        group.getTrackFormat(it).colorInfo?.colorTransfer.let { t -> t == C.COLOR_TRANSFER_ST2084 || t == C.COLOR_TRANSFER_HLG }
+                    }
+                }
+            }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) state.duration = player.duration.coerceAtLeast(0L)
                 state.ended = playbackState == Player.STATE_ENDED
@@ -129,7 +142,7 @@ fun rememberVideoPlayer(path: String, active: Boolean, adopt: VideoPlayerState? 
 
 /** The picture area: the poster until the first frame lands, so the flight in and the page match. */
 @Composable
-fun VideoSurface(state: VideoPlayerState, item: MediaItem, modifier: Modifier = Modifier) {
+fun VideoSurface(state: VideoPlayerState, item: MediaItem, modifier: Modifier = Modifier, allowHdr: Boolean = false) {
     // The first-frame callback lands a beat before the texture shows it, so the poster stays
     // a moment longer than the flag alone would keep it.
     var cover by remember(state) { mutableStateOf(true) }
@@ -137,7 +150,12 @@ fun VideoSurface(state: VideoPlayerState, item: MediaItem, modifier: Modifier = 
         if (state.rendered) { delay(150); cover = false } else cover = true
     }
     Box(modifier) {
-        PlayerSurface(state.player, Modifier.fillMaxSize(), surfaceType = SURFACE_TYPE_TEXTURE_VIEW)
+        // A TextureView composites as SDR, so an HDR clip needs its own surface and an HDR window.
+        val hdr = allowHdr && state.hdr
+        ImageWindowColorMode(null, active = hdr, hdr = true)
+        key(hdr) {
+            PlayerSurface(state.player, Modifier.fillMaxSize(), surfaceType = if (hdr) SURFACE_TYPE_SURFACE_VIEW else SURFACE_TYPE_TEXTURE_VIEW)
+        }
         if (cover) item.thumb?.let {
             Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         }
