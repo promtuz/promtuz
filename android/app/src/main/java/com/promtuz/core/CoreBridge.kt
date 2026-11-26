@@ -135,9 +135,14 @@ import com.promtuz.core.adapter.PresenceSignal
 /** Sends and pairing return once queued; their outcome arrives through [dbChanged]. */
 object CoreBridge {
     private val transferReader = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** Told when a transfer is seen running, so something can keep the process alive for it. */
+    @Volatile var onTransferActive: () -> Unit = {}
+
     val attachmentTransfers = flow {
         while (true) {
-            emit(uniffi.core.attachmentTransfers())
+            val rows = uniffi.core.attachmentTransfers()
+            if (rows.any { it.active }) onTransferActive()
+            emit(rows)
             delay(500)
         }
     }.stateIn(transferReader, SharingStarted.WhileSubscribed(0, 0), emptyList())
@@ -145,7 +150,9 @@ object CoreBridge {
     /** Videos downloading while their sender still prepares them. */
     val following = flow {
         while (true) {
-            emit(uniffi.core.followingPreparing())
+            val rows = uniffi.core.followingPreparing()
+            if (rows.any { it.active }) onTransferActive()
+            emit(rows)
             delay(500)
         }
     }.stateIn(transferReader, SharingStarted.WhileSubscribed(0, 0), emptyList())

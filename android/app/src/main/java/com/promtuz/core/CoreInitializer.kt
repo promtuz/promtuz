@@ -29,6 +29,7 @@ object CoreInitializer {
                 ffiInit(KeyManager, CoreEventBus, BuildConfig.RESOLVER_SEEDS)
                 CoreNetworkMonitor.start(app)
                 com.promtuz.chat.utils.media.SendQueue.resume(app)
+                CoreBridge.onTransferActive = { com.promtuz.chat.utils.media.TransferService.sync(app) }
             } catch (e: Exception) {
                 Timber.tag("CoreInitializer").e(e, "libcore init failed")
             }

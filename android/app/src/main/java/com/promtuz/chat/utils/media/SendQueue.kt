@@ -1,24 +1,15 @@
 package com.promtuz.chat.utils.media
 
-import android.app.Notification
-import android.app.NotificationManager
-import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.net.Uri
-import android.os.Build
-import android.os.IBinder
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.core.app.NotificationCompat
-import com.promtuz.chat.R
 import com.promtuz.chat.domain.model.PickedSource
 import com.promtuz.chat.domain.model.SendQuality
 import com.promtuz.chat.ui.camera.CapturedMedia
 import com.promtuz.chat.utils.extensions.toHex
 import com.promtuz.core.CoreBridge
-import com.promtuz.core.push.Notifications
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -119,7 +110,7 @@ object SendQueue {
         app = context.applicationContext
         jobs[job.key] = job
         _progress.update { it + (job.key to -1f) }
-        SendService.sync(app)
+        TransferService.sync(app)
         scope.launch {
             lanes.withPermit {
                 if (job.key in cancelled) return@withPermit
@@ -212,63 +203,8 @@ object SendQueue {
         if (job.media && job.quality != SendQuality.Original && job.uri.scheme == "content") {
             runCatching { app.contentResolver.releasePersistableUriPermission(job.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         }
-        SendService.sync(app)
-    }
-
-    internal fun notification(context: Context): Notification {
-        Notifications.ensureChannels(context)
-        val running = _progress.value
-        val active = running.values.filter { it >= 0f }
-        val text = if (running.size == 1) "Preparing 1 item" else "Preparing ${running.size} items"
-        return NotificationCompat.Builder(context, Notifications.SYNC_CHANNEL)
-            .setSmallIcon(R.drawable.i_notifications)
-            .setContentTitle(text)
-            .setProgress(100, ((active.average().takeIf { !it.isNaN() } ?: 0.0) * 100).toInt(), active.isEmpty())
-            .setOnlyAlertOnce(true)
-            .setOngoing(true)
-            .setSilent(true)
-            .build()
+        TransferService.sync(app)
     }
 
     internal val busy get() = jobs.isNotEmpty()
-}
-
-/** Keeps the process alive while media is prepared, so leaving the app doesn't stop a long encode. */
-class SendService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!SendQueue.busy) { stopSelf(); return START_NOT_STICKY }
-        val type = if (Build.VERSION.SDK_INT >= 35) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-            else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        runCatching {
-            if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIF_ID, SendQueue.notification(this), type)
-            else startForeground(NOTIF_ID, SendQueue.notification(this))
-        }.onFailure { Timber.tag("SendService").w(it, "not allowed to run in the foreground") }
-        scope.coroutineContext[kotlinx.coroutines.Job]?.children?.forEach { it.cancel() }
-        scope.launch {
-            val nm = getSystemService(NotificationManager::class.java)
-            SendQueue.progress.collect {
-                if (it.isEmpty()) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
-                // Android drops updates past about five a second.
-                else { nm.notify(NOTIF_ID, SendQueue.notification(this@SendService)); delay(1000) }
-            }
-        }
-        return START_NOT_STICKY
-    }
-
-    override fun onDestroy() { scope.coroutineContext[kotlinx.coroutines.Job]?.cancel(); super.onDestroy() }
-
-    companion object {
-        private const val NOTIF_ID = 43
-
-        fun sync(context: Context) {
-            if (!SendQueue.busy) return
-            // A start from the background is refused on Android 12+; the work still runs while the process lives.
-            runCatching { androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, SendService::class.java)) }
-                .onFailure { Timber.tag("SendService").w(it, "couldn't start") }
-        }
-    }
 }

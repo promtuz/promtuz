@@ -152,9 +152,9 @@
         <receiver
             android:name="com.promtuz.core.push.MarkReadReceiver"
             android:exported="false" />
-        <!-- Media still being prepared after its message was sent. -->
+        <!-- Media being prepared, sent or downloaded. -->
         <service
-            android:name="com.promtuz.chat.utils.media.SendService"
+            android:name="com.promtuz.chat.utils.media.TransferService"
             android:exported="false"
             android:foregroundServiceType="dataSync|mediaProcessing" />
         <service
