@@ -51,6 +51,8 @@ import com.promtuz.chat.security.PrivateChatSession
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -486,15 +488,18 @@ class ChatVM(
         val byDid = rows.associateBy { it.dispatchId.toHex() }
         // toUi decodes AVIF, so this maps off the main thread.
         val cacheImages = !CoreBridge.privateConversationIds().any { it.contentEquals(conversation) }
+        val names = _memberNames.value
+        val group = _isGroup.value
         val loaded = withContext(Dispatchers.Default) {
             // Core folds pictures sent together onto the album's head row and marks the rest.
             rows.asReversed()
                 .filterNot { it.inAlbum }
                 .map {
-                    currentCoroutineContext().ensureActive()
-                    it.toUi(byMsg, byDid, media, _memberNames.value, _isGroup.value,
-                        cacheImages = cacheImages).copy(forwardedFrom = forwards[it.dispatchId.toHex()])
-                }
+                    async {
+                        it.toUi(byMsg, byDid, media, names, group, cacheImages = cacheImages)
+                            .copy(forwardedFrom = forwards[it.dispatchId.toHex()])
+                    }
+                }.awaitAll()
         }
         // A date/search jump can widen the window while this read is decoding.
         // Never publish that older, narrower snapshot over the requested window.
