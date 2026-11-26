@@ -558,8 +558,10 @@ private fun BoxScope.IncomingPreparingTile(att: MessageContent.Attachment) {
                 fadeIn(ChatMotion.spec()) togetherWith fadeOut(ChatMotion.spec())
             }, contentAlignment = Alignment.Center, label = "follow") { on ->
                 if (on) Box(contentAlignment = Alignment.Center) {
-                    if (estimate > 0 && bytes in 1..estimate) {
-                        val fraction by animateFloatAsState(bytes.toFloat() / estimate, ChatMotion.spec(), label = "following")
+                    val known = estimate > 0 && bytes in 1..estimate
+                    // Core stopped retrying until the sender is reachable again, so nothing should spin.
+                    if (known || row?.active == false) {
+                        val fraction by animateFloatAsState(if (known) bytes.toFloat() / estimate else 0f, ChatMotion.spec(), label = "following")
                         CircularProgressIndicator(progress = { fraction }, Modifier.size(28.dp), Color.White, strokeWidth = 2.dp)
                     } else CircularProgressIndicator(Modifier.size(28.dp), Color.White, strokeWidth = 2.dp)
                     MorphIcon(MorphGlyph.Close, null, Modifier.size(12.dp), tint = Color.White, strokeWidth = 1.75.dp)
@@ -573,6 +575,7 @@ private fun BoxScope.IncomingPreparingTile(att: MessageContent.Attachment) {
             estimate <= 0 -> if (bytes > 0) "Preparing · ${size(bytes)}" else "Preparing"
             // Past the estimate it was wrong, so only what arrived is certain.
             bytes > estimate -> "Preparing · ${size(bytes)}"
+            row?.active == false -> "Waiting for sender · ~${size(estimate)}"
             row != null -> "Preparing ${(bytes * 100 / estimate).coerceAtMost(99)}% · ~${size(estimate)}"
             else -> "Preparing · ~${size(estimate)}"
         },

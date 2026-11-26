@@ -14,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -145,7 +146,8 @@ object CoreBridge {
             emit(rows)
             delay(500)
         }
-    }.stateIn(transferReader, SharingStarted.WhileSubscribed(0, 0), emptyList())
+    }.distinctUntilChanged { a, b -> a.size == b.size && a.zip(b).all { (x, y) -> x.fileId.contentEquals(y.fileId) && x.peer.contentEquals(y.peer) && x.copy(fileId = y.fileId, peer = y.peer) == y } }
+        .stateIn(transferReader, SharingStarted.WhileSubscribed(0, 0), emptyList())
 
     /** Videos downloading while their sender still prepares them. */
     val following = flow {
@@ -155,7 +157,8 @@ object CoreBridge {
             emit(rows)
             delay(500)
         }
-    }.stateIn(transferReader, SharingStarted.WhileSubscribed(0, 0), emptyList())
+    }.distinctUntilChanged { a, b -> a.size == b.size && a.zip(b).all { (x, y) -> x.dispatchId.contentEquals(y.dispatchId) && x.conversationId.contentEquals(y.conversationId) && x.copy(dispatchId = y.dispatchId, conversationId = y.conversationId) == y } }
+        .stateIn(transferReader, SharingStarted.WhileSubscribed(0, 0), emptyList())
 
     fun setFollowing(dispatchId: ByteArray, follow: Boolean) {
         transferReader.launch {
