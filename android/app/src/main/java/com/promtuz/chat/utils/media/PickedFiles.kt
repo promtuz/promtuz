@@ -6,7 +6,10 @@ import android.net.Uri
 import android.provider.MediaStore
 import androidx.compose.ui.graphics.ImageBitmap
 import com.promtuz.core.CoreBridge
+import com.promtuz.chat.domain.model.PickedSource
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import java.io.File
 
@@ -83,3 +86,40 @@ private fun pickedMetadata(context: Context, uri: Uri): Pair<String, String> {
 /** Called only with a finalized clip created by CameraOverlay, transferring its ownership. */
 suspend fun stageCapturedVideo(context: Context, file: File): StagedPickedAttachment =
     try { stagePickedAttachment(context, Uri.fromFile(file)) } finally { file.delete() }
+
+fun encodePoster(bitmap: android.graphics.Bitmap): ByteArray? = runCatching {
+    val argb = bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+    val rgba = java.nio.ByteBuffer.allocate(argb.byteCount).also { argb.copyPixelsToBuffer(it) }.array()
+    uniffi.core.encodePoster(rgba, argb.width.toUInt(), argb.height.toUInt())
+}.getOrNull()
+
+suspend fun describePick(context: Context, uri: Uri, media: Boolean): PickedSource = withContext(Dispatchers.IO) {
+    val resolver = context.contentResolver
+    val fileName = if (uri.scheme == "file") uri.lastPathSegment else runCatching {
+        resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst() && !it.isNull(0)) it.getString(0) else null
+        }
+    }.getOrNull()
+    val name = fileName ?: "file"
+    val mime = resolver.getType(uri)?.takeUnless { it == "application/octet-stream" }
+        ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+        ?: "application/octet-stream"
+    val size = runCatching { resolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull() ?: -1L
+    var width = 0; var height = 0; var duration = 0L
+    if (mime.startsWith("video/")) runCatching {
+        android.media.MediaMetadataRetriever().use { r ->
+            r.setDataSource(context, uri)
+            fun key(k: Int) = r.extractMetadata(k)?.toIntOrNull() ?: 0
+            duration = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            width = key(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            height = key(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            if (key(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0) { val w = width; width = height; height = w }
+        }
+    } else if (mime.startsWith("image/")) runCatching {
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, o) }
+        width = o.outWidth.coerceAtLeast(0); height = o.outHeight.coerceAtLeast(0)
+    }
+    PickedSource(uri, mime, name, size.coerceAtLeast(0), duration, width, height,
+        media && (mime.startsWith("image/") || mime.startsWith("video/")))
+}

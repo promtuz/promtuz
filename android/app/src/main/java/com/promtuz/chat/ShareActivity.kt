@@ -21,6 +21,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -59,7 +60,7 @@ class ShareActivity : ComponentActivity() {
     }
 }
 
-internal data class SharedPick(val id: ULong, val name: String, val preview: ImageBitmap?)
+internal class SharedPick(val source: com.promtuz.chat.domain.model.PickedSource, val preview: ImageBitmap?, val poster: ByteArray?)
 class IncomingShareVM(application: Application) : AndroidViewModel(application) {
     var text by mutableStateOf("")
     /** A shared link stays whole on the bar; [text] is then the comment. */
@@ -75,9 +76,9 @@ class IncomingShareVM(application: Application) : AndroidViewModel(application) 
     private var importJob: Job? = null
     private var sendJob: Job? = null
     private val owned = mutableStateListOf<SharedPick>()
+    private val copies = mutableListOf<java.io.File>()
+    private var handed = false
     private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val staged = observeQuery(setOf("staging")) { CoreBridge.stagedItems() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val targets = com.promtuz.chat.ui.screens.sendTargets()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -102,24 +103,33 @@ class IncomingShareVM(application: Application) : AndroidViewModel(application) 
             return
         }
         busy = true
+        // The grant ends with this screen, so each file is copied before the queue takes over.
         importJob = viewModelScope.launch {
+            val context = getApplication<Application>()
             try {
                 for (uri in uris) {
                     ensureActive()
-                    val context = getApplication<Application>()
-                    // Content inspection decides whether this is image, video, or a raw file.
-                    val attachment = stagePickedAttachment(context, uri)
-                    owned.add(SharedPick(attachment.id, attachment.name, attachment.preview))
+                    val source = describePick(context, uri, media = true)
+                    val copy = withContext(Dispatchers.IO) {
+                        java.io.File(SendQueue.sharedDir(context), "${java.util.UUID.randomUUID()}-${source.name.takeLast(64)}").also { f ->
+                            try { context.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it, 1 shl 20) } } }
+                            catch (e: Throwable) { f.delete(); throw e }
+                        }
+                    }
+                    copies += copy
+                    val local = source.copy(uri = Uri.fromFile(copy), size = copy.length())
+                    val bitmap = withContext(Dispatchers.IO) {
+                        when {
+                            local.video -> videoPoster(context, local.uri, 384)?.first
+                            local.image -> decodeDownscaled(context, local.uri, 384)
+                            else -> null
+                        }
+                    }
+                    owned.add(SharedPick(local, bitmap?.asImageBitmap(), if (local.video) bitmap?.let(::encodePoster) else null))
                 }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
-                val reason = when (e) {
-                    is MediaPreparationException -> e.message
-                    is uniffi.core.CoreException.Refused -> e.msg
-                    else -> null
-                }
-                error = reason?.let { if (owned.isEmpty()) it else "$it Only the items shown will be sent." }
-                    ?: "Some attachments couldn't be added. Only the items shown will be sent."
+            catch (_: Exception) {
+                error = if (owned.isEmpty()) "Couldn't read what was shared." else "Some attachments couldn't be added. Only the items shown will be sent."
             }
             finally { busy = false }
         }
@@ -127,35 +137,26 @@ class IncomingShareVM(application: Application) : AndroidViewModel(application) 
 
     internal val picks: List<SharedPick> get() = owned
 
-    fun canSend(records: List<uniffi.core.StagedRecord>) = !busy && selected.isNotEmpty() &&
-        (text.isNotBlank() || link != null || owned.isNotEmpty()) &&
-        owned.all { p -> records.any { it.id == p.id && it.state.toInt() == 1 } }
+    fun canSend() = !busy && selected.isNotEmpty() && (text.isNotBlank() || link != null || owned.isNotEmpty())
 
     fun send(done: () -> Unit) {
-        if (!canSend(staged.value)) return
-        val to = selected.map { it.fromHex() }
+        if (!canSend()) return
+        val to = selected.toList()
         busy = true; sending = true; error = null
         sendJob = viewModelScope.launch {
-            // Chats that got nothing; a retry goes only to them.
             val failed = mutableSetOf<String>()
             try {
                 if (owned.isEmpty()) withContext(NonCancellable) {
-                    failed += CoreBridge.commitShared(to, emptyList(), listOfNotNull(text.trim().ifEmpty { null }, link).joinToString("\n"))
+                    failed += CoreBridge.commitShared(to.map { it.fromHex() }, emptyList(), listOfNotNull(text.trim().ifEmpty { null }, link).joinToString("\n"))
                         .map { it.toHex() }
-                }
-                else {
-                    for (chunk in owned.toList().chunked(10)) {
-                        ensureActive()
-                        withContext(NonCancellable) {
-                            try { failed += CoreBridge.commitShared(to, chunk.map { it.id }, text.trim()).map { it.toHex() } }
-                            finally {
-                                val remaining = CoreBridge.stagedItems().map { it.id }.toSet()
-                                val committed = chunk.map { it.id }.filterNot { it in remaining }.toSet()
-                                if (committed.isNotEmpty()) text = ""
-                                owned.removeAll { it.id in committed }
-                            }
-                        }
-                    }
+                } else {
+                    val context = getApplication<Application>()
+                    val quality = withContext(Dispatchers.IO) { com.promtuz.chat.data.ChatPrefs.sendQuality }
+                    // ponytail: one encode per chat; share one result across chats if multi-chat shares get common.
+                    for (chat in to) runCatching {
+                        SendQueue.send(context, chat.fromHex(), owned.map { SendQueue.Outgoing(it.source, it.poster) }, quality, text.trim(), null)
+                    }.onFailure { failed += chat }
+                    if (failed.size < to.size) handed = true
                 }
                 if (failed.isEmpty()) done()
                 else {
@@ -163,33 +164,24 @@ class IncomingShareVM(application: Application) : AndroidViewModel(application) 
                     error = if (failed.size == 1) "Couldn't send to one chat. Try again." else "Couldn't send to ${failed.size} chats. Try again."
                 }
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) {
-                if (owned.isEmpty() && text.isEmpty() && link == null) done()
-                else error = "Couldn't send everything. You can retry the remaining items."
-            } finally { busy = false; sending = false }
+            catch (_: Exception) { error = "Couldn't send. Try again." }
+            finally { busy = false; sending = false }
         }
     }
 
     override fun onCleared() {
         importJob?.cancel()
-        sendJob?.cancel()
-        cleanup.launch(Dispatchers.Main.immediate) {
-            try {
-                importJob?.join()
-                sendJob?.join()
-                owned.map { it.id }.forEach { runCatching { CoreBridge.discardStaged(it) } }
-            } finally { cleanup.cancel() }
-        }
+        // Copies handed to the queue are its to delete.
+        if (!handed) cleanup.launch { importJob?.join(); copies.forEach { it.delete() } }
         super.onCleared()
     }
 }
 
 @Composable private fun ShareScreen(model: IncomingShareVM, done: () -> Unit) {
     val targets by model.targets.collectAsState()
-    val staged by model.staged.collectAsState()
     val picks = model.picks
     val subject = when {
-        picks.isNotEmpty() -> SendToSubject(if (model.busy && !model.sending) "Preparing…" else describe(picks, staged)) {
+        picks.isNotEmpty() -> SendToSubject(if (model.busy && !model.sending) "Preparing…" else describe(picks)) {
             SubjectThumbStack(picks.map { it.preview })
         }
         model.link != null -> SendToSubject(model.link!!.removePrefix("https://").removePrefix("http://")) { SubjectIconTile(R.drawable.oi_link) }
@@ -204,16 +196,15 @@ class IncomingShareVM(application: Application) : AndroidViewModel(application) 
         comment = model.text,
         onComment = { model.text = it },
         commentHint = if (picks.isNotEmpty()) "Add a caption" else if (model.link != null) "Add a comment" else "Message",
-        canSend = model.canSend(staged),
+        canSend = model.canSend(),
         busy = model.sending,
         error = model.error,
     ) { model.send(done) }
 }
 
-private fun describe(picks: List<SharedPick>, staged: List<uniffi.core.StagedRecord>): String {
-    val kinds = picks.map { p -> staged.firstOrNull { it.id == p.id } }
-    val photos = kinds.count { it?.kind?.toInt() == 1 }
-    val videos = kinds.count { it?.kind?.toInt() != 1 && it?.mime?.startsWith("video/") == true }
+private fun describe(picks: List<SharedPick>): String {
+    val photos = picks.count { it.source.image }
+    val videos = picks.count { it.source.video }
     val files = picks.size - photos - videos
     fun n(count: Int, one: String, many: String) = if (count == 1) "a $one" else "$count $many"
     val parts = listOfNotNull(

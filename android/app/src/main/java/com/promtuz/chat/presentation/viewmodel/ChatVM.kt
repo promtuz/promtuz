@@ -39,6 +39,8 @@ import com.promtuz.chat.utils.media.VoiceRecorder
 import com.promtuz.chat.utils.media.decodeAvifCached
 import com.promtuz.chat.utils.media.stagePickedAttachment
 import com.promtuz.chat.utils.media.stagePickedDocument
+import com.promtuz.chat.utils.media.describePick
+import com.promtuz.chat.utils.media.encodePoster
 import com.promtuz.chat.utils.media.MediaPreparationException
 import com.promtuz.chat.utils.media.StagedPickedAttachment
 import com.promtuz.core.CoreBridge
@@ -695,7 +697,7 @@ class ChatVM(
         if (!allowMedia()) { uris.forEach { it.second?.close() }; return }
         viewModelScope.launch {
             for ((uri, capture) in uris) {
-                val source = try { describe(uri, media) } catch (e: Exception) { capture?.close(); continue }
+                val source = try { describePick(application, uri, media) } catch (e: Exception) { capture?.close(); continue }
                 val pick = Pick(pickSerial++, source, capture)
                 picks += pick
                 publishStaged()
@@ -713,43 +715,6 @@ class ChatVM(
                 }
             }
         }
-    }
-
-    private fun encodePoster(bitmap: android.graphics.Bitmap): ByteArray? = runCatching {
-        val argb = bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
-        val rgba = java.nio.ByteBuffer.allocate(argb.byteCount).also { argb.copyPixelsToBuffer(it) }.array()
-        uniffi.core.encodePoster(rgba, argb.width.toUInt(), argb.height.toUInt())
-    }.getOrNull()
-
-    private suspend fun describe(uri: Uri, media: Boolean): PickedSource = withContext(Dispatchers.IO) {
-        val resolver = application.contentResolver
-        val fileName = if (uri.scheme == "file") uri.lastPathSegment else runCatching {
-            resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                if (it.moveToFirst() && !it.isNull(0)) it.getString(0) else null
-            }
-        }.getOrNull()
-        val name = fileName ?: "file"
-        val mime = resolver.getType(uri)?.takeUnless { it == "application/octet-stream" }
-            ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
-            ?: "application/octet-stream"
-        val size = runCatching { resolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull() ?: -1L
-        var width = 0; var height = 0; var duration = 0L
-        if (mime.startsWith("video/")) runCatching {
-            android.media.MediaMetadataRetriever().use { r ->
-                r.setDataSource(application, uri)
-                fun key(k: Int) = r.extractMetadata(k)?.toIntOrNull() ?: 0
-                duration = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                width = key(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-                height = key(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-                if (key(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0) { val w = width; width = height; height = w }
-            }
-        } else if (mime.startsWith("image/")) runCatching {
-            val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, o) }
-            width = o.outWidth.coerceAtLeast(0); height = o.outHeight.coerceAtLeast(0)
-        }
-        PickedSource(uri, mime, name, size.coerceAtLeast(0), duration, width, height,
-            media && (mime.startsWith("image/") || mime.startsWith("video/")))
     }
 
     fun setQuality(quality: SendQuality) {
@@ -770,34 +735,10 @@ class ChatVM(
     /** Saves each pick as a message at once and leaves the work to [SendQueue]. */
     private fun sendPicks(text: String, reply: ByteArray?) {
         val list = picks.toList()
-        val quality = _quality.value
-        val private = CoreBridge.privateConversationIds().any { it.contentEquals(conversation) }
-        val records = list.map { p ->
-            uniffi.core.PreparingRecord(
-                mime = p.source.mime, name = p.source.name, size = p.source.size.toULong(),
-                width = p.source.width.toUInt(), height = p.source.height.toUInt(),
-                durationMs = p.source.durationMs.coerceIn(0, UInt.MAX_VALUE.toLong()).toUInt(),
-                // A locked chat keeps no trace of where its media came from.
-                source = if (private) null else p.source.uri.toString(),
-                quality = (if (p.source.media) quality else SendQuality.Original).ordinal.toUByte(),
-                thumb = p.poster,
-            )
-        }
-        list.forEach { p ->
-            if (!private && p.source.uri.scheme == "content") runCatching {
-                application.contentResolver.takePersistableUriPermission(p.source.uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        }
-        val ids = try { uniffi.core.beginPreparing(conversation, records, text, reply) }
-            catch (e: Exception) { composerError.value = "Couldn’t send. Try again."; return }
+        try { SendQueue.send(application, conversation, list.map { SendQueue.Outgoing(it.source, it.poster, it.capture) }, _quality.value, text, reply) }
+        catch (e: Exception) { composerError.value = "Couldn’t send. Try again."; return }
         picks.removeAll(list)
         publishStaged()
-        ids.zip(list).forEach { (id, p) ->
-            SendQueue.enqueue(application, SendQueue.Job(
-                conversation, id, p.source.uri, p.source.mime, p.source.name,
-                if (p.source.media) quality else SendQuality.Original, p.source.media, p.capture,
-            ))
-        }
         _sentRevision.value++; input.value = ""; composerAction.value = null
     }
 

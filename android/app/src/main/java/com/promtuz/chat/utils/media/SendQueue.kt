@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.app.NotificationCompat
 import com.promtuz.chat.R
+import com.promtuz.chat.domain.model.PickedSource
 import com.promtuz.chat.domain.model.SendQuality
 import com.promtuz.chat.ui.camera.CapturedMedia
 import com.promtuz.chat.utils.extensions.toHex
@@ -63,12 +64,45 @@ object SendQueue {
     private val posters = ConcurrentHashMap<String, ImageBitmap>()
     private lateinit var app: Context
 
+    class Outgoing(val source: PickedSource, val poster: ByteArray?, val capture: CapturedMedia? = null)
+
+    /** Copies of shared files, which outlive the share's URI grant. Deleted once their last job ends. */
+    fun sharedDir(context: Context) = java.io.File(context.filesDir, "shared").apply { mkdirs() }
+
+    /** Saves each item as a preparing message in [conversation] and queues its work. */
+    fun send(context: Context, conversation: ByteArray, items: List<Outgoing>, quality: SendQuality, caption: String, reply: ByteArray?) {
+        val private = CoreBridge.privateConversationIds().any { it.contentEquals(conversation) }
+        fun qualityOf(o: Outgoing) = if (o.source.media) quality else SendQuality.Original
+        val records = items.map { o ->
+            uniffi.core.PreparingRecord(
+                mime = o.source.mime, name = o.source.name, size = o.source.size.toULong(),
+                width = o.source.width.toUInt(), height = o.source.height.toUInt(),
+                durationMs = o.source.durationMs.coerceIn(0, UInt.MAX_VALUE.toLong()).toUInt(),
+                // A locked chat keeps no trace of where its media came from.
+                source = if (private) null else o.source.uri.toString(),
+                quality = qualityOf(o).ordinal.toUByte(),
+                thumb = o.poster,
+            )
+        }
+        items.forEach { o ->
+            if (!private && o.source.uri.scheme == "content") runCatching {
+                context.contentResolver.takePersistableUriPermission(o.source.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        val ids = uniffi.core.beginPreparing(conversation, records, caption, reply)
+        ids.zip(items).forEach { (id, o) ->
+            enqueue(context, Job(conversation, id, o.source.uri, o.source.mime, o.source.name, qualityOf(o), o.source.media, o.capture))
+        }
+    }
+
     /** Once per process, after core is up and before anything new is queued. */
     fun resume(context: Context) {
         app = context.applicationContext
         val saved = runCatching { uniffi.core.resumablePreparing() }.getOrElse {
             Timber.tag("SendQueue").w(it, "nothing to resume"); emptyList()
         }
+        val kept = saved.mapNotNull { Uri.parse(it.source).path }.toSet()
+        sharedDir(context).listFiles()?.filter { it.path !in kept }?.forEach { it.delete() }
         saved.forEach { r ->
             val quality = SendQuality.entries.getOrElse(r.quality.toInt()) { SendQuality.Standard }
             val media = r.mime.startsWith("image/") || r.mime.startsWith("video/")
@@ -157,6 +191,9 @@ object SendQueue {
 
     private fun done(job: Job) {
         jobs.remove(job.key)
+        if (job.uri.scheme == "file" && jobs.values.none { it.uri == job.uri }) {
+            job.uri.path?.let { java.io.File(it) }?.takeIf { it.parentFile == sharedDir(app) }?.delete()
+        }
         cancels.remove(job.key)
         cancelled.remove(job.key)
         posters.remove(job.key)
