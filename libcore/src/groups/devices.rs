@@ -96,10 +96,15 @@ pub(crate) fn with_siblings(mut recipients: Vec<[u8; 32]>, me: [u8; 32]) -> Vec<
     recipients
 }
 
-/// One pass over every chat. Main stands in for the identity's lease holder until 4.3.
+/// One pass over every chat, on the lease holder.
 pub(crate) async fn reconcile() {
-    if !crate::data::device::is_main() {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_one) = ONE.try_lock() else { return };
+    if !super::lease::holds() {
         return;
+    }
+    if let Err(e) = super::lease::found().await {
+        warn!("DEVICES: could not found our own group: {e}");
     }
     let (Some(me), Some(own)) = (Identity::local_ipk(), crate::data::device::own_list()) else {
         return;
@@ -155,7 +160,7 @@ async fn apply(conversation: [u8; 16], gid: [u8; 32], change: GroupChange) -> Re
 /// The other side of a pair asks us, its committer, to seat or remove its own devices.
 pub(crate) async fn carry_in_pair(conversation: [u8; 16], signed: SignedChange) -> Result<()> {
     // Every device of ours gets the request; two carrying it would fork the pair.
-    if !crate::data::device::is_main() {
+    if !super::lease::holds() {
         return Ok(());
     }
     let GroupChange::Devices { list, .. } = &signed.change else {

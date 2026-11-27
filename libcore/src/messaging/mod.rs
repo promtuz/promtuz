@@ -200,6 +200,9 @@ async fn send_control_inner(
     let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
 
     let mut recipients = Conversation::recipients(&conversation);
+    if Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF) {
+        recipients = crate::groups::devices::with_siblings(recipients, our_ipk);
+    }
     if let Some(one) = only {
         recipients.retain(|r| *r == one);
         if recipients.is_empty() {

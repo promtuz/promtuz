@@ -46,6 +46,8 @@ pub struct GroupMeta {
     pub state:   Option<GroupState>,
     /// A 1:1 on group machinery: its rules govern device changes, and it opens as a direct chat.
     pub pair:    bool,
+    /// The identity's own devices only: it carries the committer lease and never shows as a chat.
+    pub own:     bool,
 }
 
 /// The part of [`GroupMeta`] every client reads. The state follows it in the same extension, past
@@ -56,18 +58,26 @@ struct MetaHead {
     #[serde(with = "serde_bytes")]
     founder: [u8; 32],
     pair:    bool,
+    own:     bool,
 }
 
 impl GroupMeta {
     pub fn founded(title: String, founder: [u8; 32]) -> Self {
-        Self { title, founder, state: Some(GroupState::founded(founder)), pair: false }
+        Self { title, founder, state: Some(GroupState::founded(founder)), pair: false, own: false }
+    }
+
+    /// Main founds it and holds the lease first.
+    pub fn own(me: [u8; 32], device: common::proto::device::DeviceId) -> Self {
+        let mut state = GroupState::founded(me);
+        state.lease = Some((device, 0));
+        Self { title: String::new(), founder: me, state: Some(state), pair: false, own: true }
     }
 
     /// The creator owns and commits; the peer is an admin, so either side can take over.
     pub fn pair(creator: [u8; 32], peer: [u8; 32]) -> Self {
         let mut state = GroupState::founded(creator);
         state.admins.push(peer);
-        Self { title: String::new(), founder: creator, state: Some(state), pair: true }
+        Self { title: String::new(), founder: creator, state: Some(state), pair: true, own: false }
     }
 
     /// A group without signed rules is managed by its founder alone.
@@ -80,7 +90,8 @@ impl GroupMeta {
     }
 
     fn encode(&self) -> Result<Vec<u8>> {
-        let head = MetaHead { title: self.title.clone(), founder: self.founder, pair: self.pair };
+        let head =
+            MetaHead { title: self.title.clone(), founder: self.founder, pair: self.pair, own: self.own };
         let mut bytes =
             postcard::to_allocvec(&head).map_err(|e| MlsGroupError::Codec(e.to_string()))?;
         if let Some(state) = &self.state {
@@ -94,7 +105,7 @@ impl GroupMeta {
     fn decode(bytes: &[u8]) -> Option<Self> {
         let (head, rest) = postcard::take_from_bytes::<MetaHead>(bytes).ok()?;
         let state = if rest.is_empty() { None } else { Some(postcard::from_bytes(rest).ok()?) };
-        Some(Self { title: head.title, founder: head.founder, state, pair: head.pair })
+        Some(Self { title: head.title, founder: head.founder, state, pair: head.pair, own: head.own })
     }
 
     /// Every GroupContextExtensions proposal has to name its extensions as required, so the group
@@ -359,7 +370,7 @@ impl MlsGroupHandle {
         if next.founder != meta.founder {
             return Err("commit renames the group's founder");
         }
-        if next.pair != meta.pair {
+        if next.pair != meta.pair || next.own != meta.own {
             return Err("commit turns a chat into a group or back");
         }
         let state_after = next.state.as_ref().ok_or("commit drops the group's rules")?;
@@ -372,6 +383,14 @@ impl MlsGroupHandle {
                 if r.action == common::proto::mls_wire::GroupMemberAction::Refresh)
         {
             return Err("a direct chat never changes who is in it");
+        }
+        // An own group only seats its identity's devices and moves the lease.
+        if meta.own
+            && !matches!(&signed.change, GroupChange::Devices { .. } | GroupChange::Lease { .. })
+            && !matches!(&signed.change, GroupChange::MemberRequest(r)
+                if r.action == common::proto::mls_wire::GroupMemberAction::Refresh)
+        {
+            return Err("an own group never changes who is in it");
         }
         let expected = self.state_after_change(&author, &signed)?;
         if *state_after != expected {
@@ -664,7 +683,7 @@ impl MlsGroupHandle {
 
     /// A group chat rather than a pair. Only group chats require bound credentials.
     pub fn is_group_chat(&self) -> bool {
-        declares_group_meta(self.inner.extensions()) && !self.meta().is_some_and(|m| m.pair)
+        declares_group_meta(self.inner.extensions()) && !self.meta().is_some_and(|m| m.pair || m.own)
     }
 
     /// `None` for a leaf that proves nothing under this group's rule.
@@ -975,6 +994,37 @@ mod tests {
         at_alice.publish(None, &[], None, None).unwrap();
         let mut again = Transaction::open(&alice.provider, gid, None).unwrap().unwrap();
         assert!(again.group.process_incoming(&again.provider, wire(&message)).is_err());
+    }
+
+    /// Two of our devices take the lease at once: every device ends on one branch with one holder,
+    /// and a takeover that doesn't advance the term is refused.
+    #[test]
+    fn a_lease_split_settles_on_one_holder() {
+        let (main, laptop, desktop) = (Party::device(81, 1), Party::device(81, 2), Party::device(81, 3));
+        let gid = [92; 32];
+        found(&main, gid, Some(&GroupMeta::own(main.ipk, 1)), [&laptop, &desktop]);
+        let take = |by: &Party| GroupChange::Lease { holder: by.device.id(), term: 1 };
+        let l = journal_commit(&laptop, gid, take(&laptop));
+        let d = journal_commit(&desktop, gid, take(&desktop));
+        let (winner, losing, winning) = if sha2::Sha256::digest(&l.1)[..] < sha2::Sha256::digest(&d.1)[..] {
+            (&laptop, &d, &l)
+        } else {
+            (&desktop, &l, &d)
+        };
+        for commit in [losing, winning] {
+            journal_receive(&main, gid, commit);
+        }
+        journal_receive(&laptop, gid, &d);
+        journal_receive(&desktop, gid, &l);
+        let expected = main.group(&gid).branch_id();
+        for party in [&main, &laptop, &desktop] {
+            let group = party.group(&gid);
+            assert_eq!(group.branch_id(), expected);
+            assert_eq!(group.meta().unwrap().state.unwrap().lease, Some((winner.device.id(), 1)));
+        }
+        let g = main.group(&gid);
+        let stale = main.sign(&g, GroupChange::Lease { holder: 1, term: 1 });
+        assert!(g.state_after_change(&main.ipk, &stale).is_err(), "the term must advance");
     }
 
     /// A second operation cannot open while one holds the group, and a publication that fails on

@@ -138,6 +138,10 @@ pub enum AppPayload {
         from: String,
         body: Body,
     },
+    /// The committer lease holder is still around; sent hourly in the identity's own group.
+    LeaseBeat {
+        term: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +204,11 @@ pub enum GroupChange {
         list:   crate::proto::device::DeviceList,
         add:    Vec<crate::proto::device::DeviceId>,
         remove: Vec<crate::proto::device::DeviceId>,
+    },
+    /// In an identity's own group: `holder` commits for the identity from term `term` on.
+    Lease {
+        holder: crate::proto::device::DeviceId,
+        term:   u64,
     },
 }
 

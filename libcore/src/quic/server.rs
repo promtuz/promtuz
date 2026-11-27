@@ -232,6 +232,24 @@ impl Relay {
             }
         });
 
+        // The lease holder beats hourly; the others watch for it going quiet.
+        session.spawn({
+            let session = session.clone();
+            async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+                tick.tick().await;
+                loop {
+                    tokio::select! {
+                        _ = tick.tick() => {
+                            crate::groups::lease::tick().await;
+                            crate::groups::devices::reconcile().await;
+                        },
+                        _ = session.cancel.cancelled() => return,
+                    }
+                }
+            }
+        });
+
         // The relay treats a reconnect as Offline, so reassert presence first, ahead of push
         // registration, which can stall.
         session.spawn({
@@ -245,7 +263,6 @@ impl Relay {
                     debug!("DEVICES: publishing our list failed: {e}");
                 }
                 crate::data::device::refresh_stale_peer_lists().await;
-                crate::groups::devices::reconcile().await;
             }
         });
 

@@ -94,6 +94,7 @@ impl PublicState {
             founder: self.founder,
             state:   self.state.clone(),
             pair:    false,
+            own:     false,
         }
         .effective()
     }
@@ -218,8 +219,13 @@ pub fn verify_history(
     let expected = super::GroupMeta {
         title:   state.title.clone(),
         founder: state.founder,
-        state:   state.state.as_ref().map(|_| GroupState::founded(state.founder)),
+        // An own group is founded holding its lease at term 0.
+        state:   state.state.as_ref().map(|s| GroupState {
+            lease: s.lease.filter(|(_, term)| *term == 0),
+            ..GroupState::founded(state.founder)
+        }),
         pair:    false,
+        own:     false,
     }
     .effective();
     ensure!(state.effective() == expected, "bootstrap grants unsigned roles");

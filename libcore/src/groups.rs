@@ -22,7 +22,9 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::data::conversation::Conversation;
+use crate::data::conversation::KIND_DIRECT;
 use crate::data::conversation::KIND_GROUP;
+use crate::data::conversation::KIND_SELF;
 use crate::data::conversation::ROLE_ADMIN;
 use crate::data::identity::Identity;
 use crate::data::message::Message;
@@ -90,6 +92,7 @@ macro_rules! with_mls {
 
 // After the macro, which it uses.
 pub(crate) mod devices;
+pub(crate) mod lease;
 
 /// We become owner and committer. Every invitation is durably queued before this returns.
 pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 16]> {
@@ -273,6 +276,10 @@ fn permitted(
 }
 
 pub(crate) fn requested(conversation: [u8; 16], from: [u8; 32], request: GroupRequest) {
+    // Requests reach every device of the committer identity; only the lease holder acts.
+    if !lease::holds() {
+        return;
+    }
     core().spawn(async move {
         let done = match request {
             GroupRequest::Change(signed) => carry_request(conversation, from, signed).await,
@@ -294,7 +301,7 @@ async fn carry_request(conversation: [u8; 16], from: [u8; 32], signed: SignedCha
     if signed.by.0 != from {
         bail!("the change was signed by someone else");
     }
-    if Conversation::get(&conversation).is_some_and(|c| c.kind != KIND_GROUP) {
+    if Conversation::get(&conversation).is_some_and(|c| c.kind == KIND_DIRECT) {
         return devices::carry_in_pair(conversation, signed).await;
     }
     let me = local_ipk()?;
@@ -408,7 +415,7 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
                 our_ipk,
             );
             let title = Conversation::get(&conversation).map(|c| c.title).unwrap_or(meta.title);
-            let next = GroupMeta { title, founder: meta.founder, state: Some(state), pair: meta.pair };
+            let next = GroupMeta { title, state: Some(state), ..meta };
             let leaf = leaf_for(provider, group, &our_ipk)?;
             let (commit, welcome) = group.commit_meta(
                 provider,
@@ -568,6 +575,10 @@ pub(crate) fn changed(conversation: [u8; 16], changed: &Changed, ts: u64) -> Res
     use sha2::Digest;
     use sha2::Sha256;
     let Some(me) = Identity::local_ipk() else { return Ok(()) };
+    if let GroupChange::Lease { .. } = &changed.signed.change {
+        lease::moved();
+        return Ok(());
+    }
     let by = match &changed.signed.change {
         GroupChange::MemberRequest(request) => request.who.0,
         _ => changed.signed.by.0,
@@ -605,7 +616,8 @@ pub(crate) fn changed(conversation: [u8; 16], changed: &Changed, ts: u64) -> Res
         GroupChange::Handover { .. }
         | GroupChange::Takeover
         | GroupChange::Upgrade
-        | GroupChange::Devices { .. } => {},
+        | GroupChange::Devices { .. }
+        | GroupChange::Lease { .. } => {},
     }
     let id: [u8; 32] = Sha256::digest(postcard::to_allocvec(&changed.signed)?).into();
     if let Some(saved) =
@@ -769,6 +781,9 @@ pub(crate) fn on_reconnect() {
     member_requests::resume();
     core().spawn(async move {
         let Ok(me) = local_ipk() else { return };
+        // After the drain, so a device that lost the lease while away knows before it acts.
+        lease::tick().await;
+        core().spawn(devices::reconcile());
         if let Err(e) = recovery::finish_clears() {
             warn!("GROUP: replay cleanup remains pending: {e}");
         }
@@ -789,7 +804,7 @@ pub(crate) fn on_reconnect() {
         let now = now_secs();
         let groups = Conversation::list()
             .into_iter()
-            .filter(|c| c.kind == KIND_GROUP && c.mls_group_id.is_some()
+            .filter(|c| (c.kind == KIND_GROUP || c.kind == KIND_SELF) && c.mls_group_id.is_some()
                 && crate::privacy::require_access(&c.id).is_ok())
             .map(|c| c.id);
         for conversation in groups {
@@ -806,6 +821,7 @@ pub(crate) fn on_reconnect() {
                 && let Some(state) = Conversation::state(&conversation)
                 && state.committer != me
                 && state.role(&me) >= ROLE_ADMIN
+                && lease::holds()
             {
                 info!(
                     "GROUP: taking over {} from a committer that went quiet",
@@ -1095,7 +1111,7 @@ fn require_state(conversation: &[u8; 16]) -> Result<GroupState> {
 
 fn require_group(conversation: &[u8; 16]) -> Result<[u8; 32]> {
     let row = Conversation::get(conversation).ok_or_else(|| anyhow!("no such conversation"))?;
-    if row.kind != KIND_GROUP {
+    if row.kind != KIND_GROUP && row.kind != KIND_SELF {
         bail!("membership changes only apply to group conversations");
     }
     Conversation::group_of(conversation).ok_or_else(|| anyhow!("this group has no MLS state"))

@@ -32,6 +32,8 @@ pub struct GroupState {
     pub last:      Option<SignedChange>,
     /// The newest device list version each member's leaves were changed under.
     pub lists:     Vec<([u8; 32], u64)>,
+    /// Only in an identity's own group: the device committing for it, and its term.
+    pub lease:     Option<(common::proto::device::DeviceId, u64)>,
 }
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -45,6 +47,7 @@ impl GroupState {
             rules:     GroupRules::default(),
             last:      None,
             lists:     Vec::new(),
+            lease:     None,
         }
     }
 
@@ -223,6 +226,13 @@ pub fn apply(
             next.committer = by;
         },
         GroupChange::Upgrade => return Err("the group already has signed rules"),
+        GroupChange::Lease { holder, term } => {
+            let (_, current) = state.lease.ok_or("only an own group has a lease")?;
+            if roster != [by].as_slice() || current.checked_add(1) != Some(*term) {
+                return Err("no such lease");
+            }
+            next.lease = Some((*holder, *term));
+        },
         // Checked below; who is in the group doesn't change.
         GroupChange::Devices { .. } => {},
         GroupChange::MemberRequest(request) => {
@@ -311,6 +321,18 @@ mod tests {
         let mut s = GroupState::founded(A);
         s.admins.push(B);
         (s, vec![A, B, C, D])
+    }
+
+    #[test]
+    fn only_an_own_group_moves_its_lease() {
+        let (s, roster) = group();
+        let take = GroupChange::Lease { holder: 2, term: 1 };
+        assert!(apply(&s, &[A], &A, &signed(A, take.clone())).is_err(), "no lease in a group");
+        let own = GroupState { lease: Some((1, 0)), ..GroupState::founded(A) };
+        assert!(apply(&own, &[A, B], &A, &signed(A, take.clone())).is_err(), "only our devices");
+        let next = apply(&own, &[A], &A, &signed(A, take.clone())).unwrap();
+        assert_eq!(next.lease, Some((2, 1)));
+        assert!(apply(&next, &[A], &A, &signed(A, take)).is_err(), "a term is taken once");
     }
 
     #[test]

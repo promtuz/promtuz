@@ -567,6 +567,7 @@ fn mark_albums(conversation: &[u8; 16], rows: &mut [MessageRecord]) {
 pub fn list_conversations() -> Vec<ConversationRecord> {
     Conversation::list()
         .into_iter()
+        .filter(|c| c.kind != crate::data::conversation::KIND_SELF)
         .filter(|c| !crate::groups::delete_pending(&c.id) && !crate::hidden::is_concealed(&c.id))
         .map(conversation_record)
         .collect()

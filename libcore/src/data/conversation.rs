@@ -16,6 +16,8 @@ use crate::state::core;
 
 pub const KIND_DIRECT: u8 = 0;
 pub const KIND_GROUP: u8 = 1;
+/// The identity's own group: runs on group machinery, never shown.
+pub const KIND_SELF: u8 = 2;
 
 pub use crate::mls::policy::ROLE_ADMIN;
 pub use crate::mls::policy::ROLE_MEMBER;
@@ -112,6 +114,27 @@ impl Conversation {
             Self::put_member(&conn, &id, m, ROLE_MEMBER)?;
         }
         Ok(id)
+    }
+
+    pub fn create_own(me: &[u8; 32]) -> Result<[u8; 16]> {
+        let conn = core().db.messages().lock();
+        let id = mint_conversation_id();
+        conn.execute(
+            "INSERT INTO conversations (id, kind, title, mls_group_id, created_at, created_by) \
+             VALUES (?1, ?2, '', NULL, ?3, ?4)",
+            (id.as_slice(), KIND_SELF, now_secs(), me.as_slice()),
+        )?;
+        Self::put_member(&conn, &id, me, ROLE_OWNER)?;
+        Ok(id)
+    }
+
+    pub fn own() -> Option<[u8; 16]> {
+        core()
+            .db
+            .messages()
+            .lock()
+            .query_row("SELECT id FROM conversations WHERE kind = ?1", [KIND_SELF], |r| r.get(0))
+            .ok()
     }
 
     /// `creator` starts as owner until [`Self::sync_group`] reads the roles off the MLS group.
@@ -361,7 +384,7 @@ impl Conversation {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .ok()?;
-        if kind != KIND_GROUP {
+        if kind != KIND_GROUP && kind != KIND_SELF {
             return None;
         }
         match blob {
@@ -372,6 +395,7 @@ impl Conversation {
                     founder: founder?,
                     state:   None,
                     pair:    false,
+                    own:     false,
                 };
                 Some(meta.effective())
             },
@@ -588,8 +612,15 @@ impl Conversation {
         conn: &Connection,
     ) -> rusqlite::Result<(Vec<ConversationRow>, Vec<MemberRow>)> {
         Ok((
-            all(conn, "SELECT * FROM conversations", [], ConversationRow::from_row)?,
-            all(conn, "SELECT * FROM conversation_members", [], MemberRow::from_row)?,
+            // The own group's keys never travel in a backup; a restore links again.
+            all(conn, "SELECT * FROM conversations WHERE kind != 2", [], ConversationRow::from_row)?,
+            all(
+                conn,
+                "SELECT * FROM conversation_members WHERE conversation_id NOT IN \
+                 (SELECT id FROM conversations WHERE kind = 2)",
+                [],
+                MemberRow::from_row,
+            )?,
         ))
     }
 
