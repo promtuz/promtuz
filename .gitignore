@@ -22,3 +22,6 @@ rustc-ice-*.txt
 .DS_Store
 
 __pycache__
+# Built by libcore/build-apple.sh
+/ios/Core
+/ios/Promtuz/Generated
