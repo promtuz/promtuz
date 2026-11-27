@@ -619,6 +619,36 @@ pub(crate) fn receive_application_content(
         }
         return Ok(());
     }
+    // Ours, from another of our devices (3.5).
+    if crate::data::identity::Identity::local_ipk() == Some(author) {
+        match payload {
+            Ok(AppPayload::Post { reply_to, body }) => {
+                return receive_own_post(conv, dispatch_id, accepted_at_ms, reply_to, body, None);
+            },
+            Ok(AppPayload::Forward { from, body }) => {
+                let from = from.trim().chars().take(64).collect::<String>();
+                return receive_own_post(conv, dispatch_id, accepted_at_ms, None, body, Some(from));
+            },
+            Ok(AppPayload::Revise { target, body }) => {
+                if let Some((row, content)) = super::body::apply_revise_body(&conv, &target, body, true, None)? {
+                    MessageEv::Edited { id: row.id, conversation: conv, content }.emit();
+                }
+                return Ok(());
+            },
+            Ok(AppPayload::Delete { target }) => {
+                // The tombstone keeps a Post that arrives after its Delete from reappearing.
+                Message::receive_delete(&conv, &target, &author)?;
+                if let Some(row) = Message::apply_delete(&conv, &target, true, None) {
+                    MessageEv::Deleted { id: row.id, conversation: conv }.emit();
+                }
+                return Ok(());
+            },
+            // ponytail: own media updates wait for own-device media (phase 4); the Post carries it.
+            Ok(AppPayload::React { .. } | AppPayload::System(_) | AppPayload::GroupPicture { .. }
+                | AppPayload::GroupRequest(_) | AppPayload::GroupInvitation { .. }) => {},
+            _ => return Ok(()),
+        }
+    }
     match payload {
         Ok(AppPayload::Media(update)) => {
             super::preparation::receive(conv, author, accepted_at_secs(accepted_at_ms), update)?;
@@ -843,6 +873,23 @@ pub(crate) fn receive_application_content(
     Ok(())
 }
 
+fn receive_own_post(
+    conv: [u8; 16], did: [u8; 16], accepted_at_ms: u64, reply_to: Option<[u8; 16]>, body: Body,
+    forwarded: Option<String>,
+) -> Result<()> {
+    let me = crate::data::identity::Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    let timestamp = accepted_at_secs(accepted_at_ms);
+    let saved = super::body::save_inbound_body(&conv, &me, &did, timestamp, reply_to, body)?;
+    Message::adopt_own(&conv, &did)?;
+    let Some((saved, content)) = saved else { return Ok(()) };
+    if let Some(from) = forwarded {
+        let conn = core().db.messages().lock();
+        crate::data::message::Message::set_forwarded_tx(&conn, &conv, &did, &from)?;
+    }
+    MessageEv::Sent { id: saved.inner.id, conversation: conv, content, timestamp }.emit();
+    Ok(())
+}
+
 /// The MLS leaf author, never the outer carrier, owns the target. A delete is kept even before its
 /// target arrives; edits and revisions need the body to enforce the revision matrix.
 pub(crate) fn receive_message_mutation(
@@ -910,6 +957,37 @@ mod tests {
 
     /// A dispatch that keeps failing is retried a few times and then settled, so it cannot hold
     /// the inbox; a storage failure is retried until it clears.
+    /// A post from another of our devices is stored as ours: outgoing, never a notification, and
+    /// its receipts wait only on the other person.
+    #[tokio::test]
+    async fn our_post_from_another_device_is_stored_as_sent() {
+        let scope = ScopedCore::new();
+        let db = &scope.core.db;
+        identity(&db.identity().lock(), 0xB6);
+        let me = Identity::local_ipk().unwrap();
+        let peer = Party::new(0xA6).ipk;
+        let conv = Conversation::for_peer(&peer).unwrap();
+        let did = next_dispatch_id();
+        let post = AppPayload::Post { reply_to: None, body: Body::Text("from my laptop".into()) };
+        receive_application_content(conv, me, did, 5_000, &post.ser().unwrap()).unwrap();
+        let row = Message::get_by_dispatch(&conv, &did).unwrap().inner;
+        assert!(row.outgoing);
+        assert_eq!(row.status, crate::data::message::STATUS_SENT);
+        let conn = db.messages().lock();
+        let audience: Vec<[u8; 32]> = conn
+            .prepare("SELECT member FROM message_recipients WHERE message_id = ?1")
+            .unwrap()
+            .query_map([row.id.to_string()], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(audience, [peer]);
+        let unseen: i64 = conn
+            .query_row("SELECT COUNT(*) FROM messages WHERE notification_seen = 0", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(unseen, 0);
+    }
+
     #[test]
     fn a_failing_dispatch_is_retried_a_bounded_number_of_times() {
         use Disposition::*;

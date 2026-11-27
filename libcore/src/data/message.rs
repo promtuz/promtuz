@@ -88,6 +88,29 @@ impl Message {
         })
     }
 
+    /// Our own message, stored on arrival from another of our devices, becomes one we sent.
+    pub(crate) fn adopt_own(conversation_id: &[u8; 16], dispatch_id: &[u8; 16]) -> Result<()> {
+        let me = super::identity::Identity::local_ipk();
+        let mut conn = core().db.messages().lock();
+        let tx = conn.transaction()?;
+        // Only a row still stored as incoming, so a redelivery after a crash finishes the flip.
+        let id: Option<String> = tx
+            .query_row(
+                "UPDATE messages SET outgoing = 1, sender_ipk = NULL, status = ?3, notification_seen = 1
+                 WHERE conversation_id = ?1 AND dispatch_id = ?2 AND outgoing = 0 RETURNING id",
+                (conversation_id.as_slice(), dispatch_id.as_slice(), STATUS_SENT),
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(id) = id else { return Ok(()) };
+        tx.execute("DELETE FROM incoming_receipts WHERE message_id = ?1", [&id])?;
+        let recipients = super::conversation::Conversation::recipients_tx(&tx, conversation_id, me)?;
+        super::receipts::snapshot_tx(&tx, &id, &recipients, true)?;
+        tx.execute("UPDATE message_recipients SET send_status = ?2 WHERE message_id = ?1", (&id, STATUS_SENT))?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// `sender` is the MLS leaf credential that wrote it, not the outer envelope sender.
     /// `Ok(None)` means it is already stored or was deleted.
     pub fn save_incoming(

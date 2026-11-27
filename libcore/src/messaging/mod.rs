@@ -200,7 +200,15 @@ async fn send_control_inner(
     let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
 
     let mut recipients = Conversation::recipients(&conversation);
-    if Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF) {
+    // Our other devices see what this one changes in a chat (3.5); the own group reaches only them.
+    let ours = matches!(
+        payload,
+        AppPayload::Revise { .. } | AppPayload::Delete { .. } | AppPayload::React { .. }
+            | AppPayload::System(_) | AppPayload::GroupPicture { .. }
+    );
+    let own_group =
+        Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF);
+    if own_group || (ours && only.is_none()) {
         recipients = crate::groups::devices::with_siblings(recipients, our_ipk);
     }
     if let Some(one) = only {

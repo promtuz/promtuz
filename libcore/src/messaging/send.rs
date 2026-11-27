@@ -254,6 +254,8 @@ pub(super) async fn send_payload<C: DhtClient>(
     }
     let gid = group.group_id();
     drop(group); // Do not retain plaintext ratchet state across network awaits.
+    // Our other devices get the post too (3.5); they are never part of its receipt audience.
+    let with_ours = crate::groups::devices::with_siblings(recipients.clone(), our_ipk);
 
     // Queue the whole fan-out before the first network await: once one copy is sent the message is
     // no longer pending, so a restart must find every other copy queued.
@@ -303,7 +305,7 @@ pub(super) async fn send_payload<C: DhtClient>(
         gid,
         id,
         payload_bytes,
-        &recipients,
+        &with_ours,
         &ipk_signer,
         OpType::Message,
         Wake::Message,
