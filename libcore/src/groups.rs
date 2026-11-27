@@ -88,6 +88,9 @@ macro_rules! with_mls {
     }};
 }
 
+// After the macro, which it uses.
+pub(crate) mod devices;
+
 /// We become owner and committer. Every invitation is durably queued before this returns.
 pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 16]> {
     if members.is_empty() {
@@ -291,6 +294,9 @@ async fn carry_request(conversation: [u8; 16], from: [u8; 32], signed: SignedCha
     if signed.by.0 != from {
         bail!("the change was signed by someone else");
     }
+    if Conversation::get(&conversation).is_some_and(|c| c.kind != KIND_GROUP) {
+        return devices::carry_in_pair(conversation, signed).await;
+    }
     let me = local_ipk()?;
     let state = require_state(&conversation)?;
     if state.committer != me {
@@ -340,29 +346,25 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             {
                 vec![request.who]
             },
+            GroupChange::Devices { list, add, .. } if !add.is_empty() => vec![list.ipk],
             _ => Vec::new(),
         };
         // A refresh replaces only the asking device's leaf; an add seats every device.
-        let refreshing = match &signed.change {
-            GroupChange::MemberRequest(request)
-                if request.action == common::proto::mls_wire::GroupMemberAction::Refresh =>
-            {
-                Some(request.device.device_id)
-            },
+        // A refresh replaces only the asking device's leaf and a device change seats only the
+        // devices it names; an add seats every device.
+        let refreshing = matches!(&signed.change, GroupChange::MemberRequest(r)
+            if r.action == common::proto::mls_wire::GroupMemberAction::Refresh);
+        let wanted = match &signed.change {
+            GroupChange::MemberRequest(request) if refreshing => Some(vec![request.device.device_id]),
+            GroupChange::Devices { add, .. } => Some(add.clone()),
             _ => None,
         };
         for w in adding {
             let fetched = crate::messaging::session::fetch_verified_keypackages(&ctx, &w.0)
                 .await
                 .map_err(|e| no_keys_error(&w.0, e))?;
-            for (kp, kp_ref) in fetched {
-                let device = crate::mls::credential::leaf_node_device(kp.leaf_node());
-                if refreshing.is_none_or(|id| device.is_some_and(|d| d.device_id == id)) {
-                    joiners.push((w.0, kp, kp_ref));
-                }
-            }
+            joiners.extend(devices::seat(w.0, fetched, wanted.as_deref())?);
         }
-        ensure!(refreshing.is_none() || !joiners.is_empty(), "no KeyPackage for the refreshing device");
         let copies = {
             let _operation = crate::mls::recovery::operation_lock(&group_id).lock();
             let root = load_group(ctx.provider, &group_id)?;
@@ -378,7 +380,9 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             let meta = group.group_meta().ok_or_else(|| anyhow!("not a group chat"))?;
             let before = meta.effective();
             let state = group.state_after_change(&our_ipk, &signed).map_err(|e| anyhow!("{e}"))?;
-            let new_people: std::collections::HashSet<_> = joiners.iter().map(|(w, _, _)| *w).collect();
+            let roster = group.roster();
+            let new_people: std::collections::HashSet<_> =
+                joiners.iter().map(|(w, _, _)| *w).filter(|w| !roster.contains(w)).collect();
             if group.roster().len() + new_people.len() > crate::mls::MAX_GROUP_MEMBERS
             {
                 bail!("a group is limited to {} members", crate::mls::MAX_GROUP_MEMBERS);
@@ -387,10 +391,11 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             let removes: Vec<_> = match &signed.change {
                 GroupChange::Remove { who } => group.member_indices_by_ipk(&who.0),
                 GroupChange::Leave { .. } => group.member_indices_by_ipk(&signed.by.0),
-                GroupChange::MemberRequest(request) if refreshing.is_some() => {
+                GroupChange::MemberRequest(request) if refreshing => {
                     group.device_index(&request.who.0, request.device.device_id).into_iter().collect()
                 },
                 GroupChange::MemberRequest(request) => group.member_indices_by_ipk(&request.who.0),
+                GroupChange::Devices { list, remove, .. } => devices::leaves(group, &list.ipk.0, remove),
                 _ => vec![],
             };
             let names_someone = matches!(
@@ -398,7 +403,10 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
                 GroupChange::Remove { .. } | GroupChange::Leave { .. } | GroupChange::MemberRequest(_)
             );
             ensure!(!names_someone || !removes.is_empty(), "that member is not in this group");
-            let recipients: Vec<_> = group.roster().into_iter().filter(|r| *r != our_ipk).collect();
+            let recipients = devices::with_siblings(
+                group.roster().into_iter().filter(|r| *r != our_ipk).collect(),
+                our_ipk,
+            );
             let title = Conversation::get(&conversation).map(|c| c.title).unwrap_or(meta.title);
             let next = GroupMeta { title, founder: meta.founder, state: Some(state), pair: meta.pair };
             let leaf = leaf_for(provider, group, &our_ipk)?;
@@ -949,8 +957,12 @@ fn leave_change(state: &GroupState, me: &[u8; 32]) -> GroupChange {
 }
 
 fn sign(conversation: &[u8; 16], change: GroupChange) -> Result<SignedChange> {
+    sign_in(&require_group(conversation)?, change)
+}
+
+fn sign_in(group_id: &[u8; 32], change: GroupChange) -> Result<SignedChange> {
     let (me, signer) = local_signer()?;
-    let group_id = require_group(conversation)?;
+    let group_id = *group_id;
     let group = load_group(&PromtuzMlsProvider::shared(), &group_id)?;
     let epoch = group.epoch();
     let branch = group.branch_id();

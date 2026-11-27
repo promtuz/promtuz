@@ -245,6 +245,7 @@ impl Relay {
                     debug!("DEVICES: publishing our list failed: {e}");
                 }
                 crate::data::device::refresh_stale_peer_lists().await;
+                crate::groups::devices::reconcile().await;
             }
         });
 

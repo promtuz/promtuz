@@ -455,6 +455,11 @@ impl MlsGroupHandle {
             if self.is_group_chat() {
                 return false;
             }
+            // The other side asks a pair's committer to seat or remove its own devices.
+            if let AppPayload::GroupRequest(common::proto::mls_wire::GroupRequest::Change(s)) = &payload {
+                return self.meta().is_some_and(|m| m.pair)
+                    && matches!(&s.change, GroupChange::Devices { list, .. } if list.ipk.0 == *author);
+            }
             return !matches!(
                 payload,
                 AppPayload::System(_)

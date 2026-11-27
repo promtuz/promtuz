@@ -116,6 +116,11 @@ pub(crate) fn send_group_picture_to(conversation: [u8; 16], who: [u8; 32]) {
     });
 }
 
+/// The other person in a direct chat.
+fn pair_peer(group: &MlsGroupHandle, ours: &[u8; 32]) -> Option<[u8; 32]> {
+    group.roster().into_iter().find(|r| r != ours)
+}
+
 /// The group context, not the roster, says whether this is a group: a group of two and a pair
 /// have the same roster. A group chat always gets its own conversation, never a DM's.
 pub(crate) fn home_for_group(group: &MlsGroupHandle, from: &[u8; 32]) -> Result<[u8; 16]> {
@@ -125,9 +130,11 @@ pub(crate) fn home_for_group(group: &MlsGroupHandle, from: &[u8; 32]) -> Result<
     }
     let Some(meta) = group.group_meta() else {
         ensure!(!group.is_group_chat(), "cannot open unsupported group rules as a direct chat");
-        let id = Conversation::for_peer(from)?;
+        let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+        let peer = pair_peer(group, &our_ipk).unwrap_or(*from);
+        let id = Conversation::for_peer(&peer)?;
         Conversation::bind_group(&id, &gid)?;
-        let _ = Contact::set_mls_group_id(from, &gid);
+        let _ = Contact::set_mls_group_id(&peer, &gid);
         return Ok(id);
     };
     let roster = group.roster();
@@ -236,8 +243,17 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
     let recovering_group = history.is_some() && Conversation::for_group(&env.group_id.0).is_some();
     let status = Contact::status(&sender_ipk);
     let invite = env.pairing.as_ref().filter(|p| Identity::verify_invite(&p.invite));
-    let admitted =
-        admission(recovering_group, status, invite.is_some(), crate::requests::admits_stranger);
+    // Our own listed device seats this one in a chat the account is in.
+    let own = sender_ipk == our_ipk;
+    if own && crate::data::device::listed(&env.sender_device) != Some(true) {
+        warn!("MLS: dropped a Welcome from an unlisted device of ours");
+        return Ok(false);
+    }
+    let admitted = if own {
+        Admission::Known
+    } else {
+        admission(recovering_group, status, invite.is_some(), crate::requests::admits_stranger)
+    };
     let (new_contact_name, redeemed_invite, request) = match (admitted, invite) {
         (Admission::Known, _) => (None, None, false),
         (Admission::Invited, Some(pairing)) => (
@@ -297,8 +313,15 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
     // into a conversation the user believed was private.
     // A direct chat holds exactly its two people, whoever sent it.
     let pair = group.meta().is_some_and(|m| m.pair);
+    let peer = if own { pair_peer(&group, &our_ipk) } else { Some(sender_ipk) };
+    if own && pair && peer.is_some_and(|p| crate::requests::is_blocked(&p)) {
+        let _ = group.delete(ctx.provider);
+        return Ok(false);
+    }
     if (new_contact_name.is_some() || request || pair)
-        && !valid_initial_pair(&group.roster(), group.group_meta().is_some(), &our_ipk, &sender_ipk)
+        && !peer.is_some_and(|peer| {
+            valid_initial_pair(&group.roster(), group.group_meta().is_some(), &our_ipk, &peer)
+        })
     {
         let _ = group.delete(ctx.provider);
         warn!("MLS: initial pairing Welcome was not a two-person direct chat");
@@ -346,7 +369,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
         hex::encode(&group.group_id()[..4])
     );
     // A request waits for the user to accept it.
-    if !crate::requests::is_request(&sender_ipk) {
+    if !own && !crate::requests::is_request(&sender_ipk) {
         confirm_pair(sender_ipk);
     }
     Ok(true)

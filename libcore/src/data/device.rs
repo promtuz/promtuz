@@ -142,6 +142,16 @@ fn mint_main_device() -> Result<DeviceAuth> {
     Ok(auth)
 }
 
+/// Main holds the identity key; a linked device stores none.
+pub fn is_main() -> bool {
+    core()
+        .db
+        .identity()
+        .lock()
+        .query_row("SELECT length(enc_isk) > 0 FROM identity WHERE id = 0", [], |r| r.get(0))
+        .unwrap_or(false)
+}
+
 pub fn own_list() -> Option<DeviceList> {
     own_list_tx(&core().db.identity().lock())
 }
