@@ -94,7 +94,7 @@ impl ThisDevice {
     }
 }
 
-fn tls_public(device: &SigningKey) -> [u8; 32] {
+pub(crate) fn tls_public(device: &SigningKey) -> [u8; 32] {
     derive_p2p_tls_key(device.as_bytes(), device.verifying_key().as_bytes()).verifying_key().to_bytes()
 }
 
@@ -140,6 +140,30 @@ fn mint_main_device() -> Result<DeviceAuth> {
         rusqlite::params![&auth.to_bytes()[..], sealed, postcard::to_allocvec(&list)?],
     )?;
     Ok(auth)
+}
+
+/// What a linked device needs that main derives from the identity key, which never leaves main.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct AccountSecrets {
+    pub backup_key: [u8; 32],
+}
+
+impl Drop for AccountSecrets {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.backup_key);
+    }
+}
+
+pub(crate) fn account_secrets() -> Result<AccountSecrets> {
+    let store = core().secure_store.get().ok_or(anyhow!("API is not initialized"))?;
+    let sealed: Option<Vec<u8>> = core().db.identity().lock().query_row(
+        "SELECT enc_secrets FROM identity WHERE id = 0",
+        [],
+        |r| r.get(0),
+    )?;
+    let sealed = sealed.ok_or(anyhow!("this device was not given the account secrets"))?;
+    let plain = zeroize::Zeroizing::new(store.open(sealed).map_err(|e| anyhow!("open failed: {e}"))?);
+    Ok(postcard::from_bytes(&plain)?)
 }
 
 /// Main holds the identity key; a linked device stores none.

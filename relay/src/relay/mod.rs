@@ -119,6 +119,8 @@ pub struct Relay {
     pub active_clients: RwLock<HashMap<[u8; 32], u64>>,
     // ponytail: stripes bound lock memory; split by owner if collisions limit throughput.
     presence_updates: [tokio::sync::Mutex<()>; 64],
+    /// Devices waiting to be linked, by rendezvous id.
+    pub(crate) links: crate::quic::handler::client::link::Links,
 }
 
 impl Relay {
@@ -234,6 +236,7 @@ impl Relay {
             presence_versions: RwLock::new(HashMap::new()),
             active_clients: RwLock::new(HashMap::new()),
             presence_updates: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
+            links: Default::default(),
         }
     }
 }

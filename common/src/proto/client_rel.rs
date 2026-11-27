@@ -48,12 +48,17 @@ pub enum ServerHandshakeResultP {
 pub enum CHandshakePacket {
     Hello { device: crate::proto::device::DeviceAuth },
     Proof { sig: Bytes<64> },
+    /// No account: a device waiting to be linked (`join` false), or main reaching it. The relay
+    /// joins the two streams and carries only ciphertext.
+    Link { rendezvous: Bytes<32>, join: bool },
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub enum SHandshakePacket {
     Challenge { nonce: Bytes<32> },
     HandshakeResult(ServerHandshakeResultP),
+    /// The other side is here; from now on the stream carries its bytes.
+    LinkJoined,
 }
 
 impl Sender for CHandshakePacket {}

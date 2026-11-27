@@ -2,6 +2,7 @@
 
 pub mod identity;
 pub mod init;
+pub mod link;
 pub mod media;
 pub mod messaging;
 pub mod portable;

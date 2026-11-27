@@ -52,6 +52,8 @@ const MIGRATION_ARRAY: &[M] = &[
             fetched_at INTEGER NOT NULL
          );",
     ),
+    // On a linked device: what main derived from the identity key and handed over.
+    M::up("ALTER TABLE identity ADD COLUMN enc_secrets BLOB;"),
 ];
 pub(super) const MIGRATIONS: Migrations = Migrations::from_slice(MIGRATION_ARRAY);
 

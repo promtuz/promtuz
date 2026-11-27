@@ -14,9 +14,15 @@ use quinn::Connection;
 
 use crate::relay::RelayRef;
 
+/// A signed-in device, or a link stream for [`super::link::serve`].
+pub(super) enum Handshake {
+    Session(DeviceAuth),
+    Link { rendezvous: [u8; 32], join: bool, tx: quinn::SendStream, rx: quinn::RecvStream },
+}
+
 pub(super) async fn handle_handshake(
     relay: RelayRef, conn: &Connection,
-) -> Result<DeviceAuth, anyhow::Error> {
+) -> Result<Handshake, anyhow::Error> {
     use CHandshakePacket::*;
     use SHandshakePacket::*;
 
@@ -25,9 +31,15 @@ pub(super) async fn handle_handshake(
 
     let (mut tx, mut rx) = conn.accept_bi().await?;
 
-    let Hello { device } = CHandshakePacket::unpack(&mut rx).await? else {
-        order_mismatch.send(&mut tx).await.err();
-        bail!("Packet Mismatch");
+    let device = match CHandshakePacket::unpack(&mut rx).await? {
+        Hello { device } => device,
+        Link { rendezvous, join } => {
+            return Ok(Handshake::Link { rendezvous: rendezvous.0, join, tx, rx });
+        },
+        Proof { .. } => {
+            order_mismatch.send(&mut tx).await.err();
+            bail!("Packet Mismatch");
+        },
     };
 
     let nonce = get_nonce::<32>().into();
@@ -97,5 +109,5 @@ pub(super) async fn handle_handshake(
         bail!("device {} was removed during its handshake", device.device_id);
     }
 
-    Ok(device)
+    Ok(Handshake::Session(device))
 }

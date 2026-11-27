@@ -31,6 +31,7 @@ use crate::relay::RelayRef;
 
 pub(crate) mod events;
 mod handshake;
+pub(crate) mod link;
 
 /// The client's signature over `queue_fetch_ack_signing_input`, forwarded to each home in a
 /// `QueueFetchAck`.
@@ -131,7 +132,18 @@ impl Handler {
         // The acceptor's timeout covers only TLS. Without this, a connection that never sends
         // Hello holds its slot for as long as it keeps the idle timer alive.
         let device = match tokio::time::timeout(HANDSHAKE_TIMEOUT, handle_handshake(relay.clone(), &conn)).await {
-            Ok(Ok(device)) => device,
+            Ok(Ok(handshake::Handshake::Session(device))) => device,
+            Ok(Ok(handshake::Handshake::Link { rendezvous, join, tx, rx })) => {
+                tokio::select! {
+                    result = link::serve(&relay, &conn, rendezvous, join, tx, rx) => {
+                        if let Err(err) = result {
+                            debug!("client({addr}) link ended: {err}");
+                        }
+                    },
+                    _ = cancel.cancelled() => conn.close(0u32.into(), b"shutdown"),
+                }
+                return;
+            },
             Ok(Err(err)) => {
                 warn!("client({addr}) handshake failed: {err}");
                 return;

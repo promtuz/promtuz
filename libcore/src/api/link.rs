@@ -1,0 +1,40 @@
+//! Linking a device. On the new device: `link_offer`, then `link_await_main` to show whose account
+//! it is, then `link_await_grant`. On main: `link_scan`, then `link_decide` after the user's choice.
+
+use crate::api::messaging::on_runtime;
+use crate::link::LinkCandidate;
+use crate::link::LinkIntro;
+use crate::platform::CoreError;
+
+/// The code to show as a QR. `kind` is 0 phone, 1 tablet, 2 desktop.
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn link_offer(name: String, kind: u8) -> Result<String, CoreError> {
+    on_runtime(crate::link::offer(name, kind)).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn link_await_main() -> Result<LinkIntro, CoreError> {
+    on_runtime(crate::link::await_main()).await
+}
+
+/// Returns once this device holds the account; the relay loop then signs it in.
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn link_await_grant() -> Result<(), CoreError> {
+    on_runtime(crate::link::await_grant()).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn link_scan(code: String) -> Result<LinkCandidate, CoreError> {
+    on_runtime(async move { crate::link::scan(&code).await }).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn link_decide(approve: bool) -> Result<(), CoreError> {
+    on_runtime(crate::link::decide(approve)).await
+}
+
+/// The new device left the linking screen.
+#[uniffi::export]
+pub fn link_cancel() {
+    crate::link::cancel();
+}

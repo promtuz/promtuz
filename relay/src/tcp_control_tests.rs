@@ -423,3 +423,45 @@ async fn group_queue_works_without_dht_and_retries_only_pending_readers() {
     assert_eq!(publisher.request(vec![publish()]).await, replies);
     assert_eq!(node.relay.store.messages.len().unwrap(), 0);
 }
+
+/// A device waiting under a code and main arriving with it get one stream between them; a code
+/// nobody waits under is refused.
+#[tokio::test]
+async fn a_link_code_joins_the_waiting_device_and_main_and_nothing_else() {
+    use common::proto::client_rel::CHandshakePacket;
+    use common::proto::client_rel::SHandshakePacket;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let node = Node::start(95, false).await;
+        let (new, main) = (Client::connect(&node).await, Client::connect(&node).await);
+        let open = |client: &Client, rendezvous: [u8; 32], join: bool| {
+            let connection = client.connection.clone();
+            async move {
+                let (mut tx, mut rx) = connection.open_bi().await.unwrap();
+                let hello = CHandshakePacket::Link { rendezvous: rendezvous.into(), join };
+                tx.write_all(&hello.pack().unwrap()).await.unwrap();
+                let reply = SHandshakePacket::unpack(&mut rx).await.unwrap();
+                (reply, tx, rx)
+            }
+        };
+        let waiting = tokio::spawn(open(&new, [5; 32], false));
+        eventually(|| format!("{:?}", node.relay.links) == "Links(1)").await;
+        let (reply, mut main_tx, mut main_rx) = open(&main, [5; 32], true).await;
+        assert_eq!(reply, SHandshakePacket::LinkJoined);
+        let (reply, mut new_tx, mut new_rx) = waiting.await.unwrap();
+        assert_eq!(reply, SHandshakePacket::LinkJoined);
+        main_tx.write_all(b"from main").await.unwrap();
+        new_tx.write_all(b"from new").await.unwrap();
+        let mut buf = [0u8; 9];
+        new_rx.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"from main");
+        let mut buf = [0u8; 8];
+        main_rx.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"from new");
+
+        let stranger = Client::connect(&node).await;
+        let (reply, ..) = open(&stranger, [6; 32], true).await;
+        assert!(matches!(reply, SHandshakePacket::HandshakeResult(_)), "no device waits under it");
+    })
+    .await
+    .unwrap();
+}

@@ -166,10 +166,19 @@ fn next<T: DeserializeOwned + Default>(rest: &mut &[u8], what: &str) -> Result<T
     Ok(value)
 }
 
+/// Main derives it; a linked device was given it when linked.
+pub(crate) fn account_backup_key() -> Result<[u8; 32]> {
+    if crate::data::device::is_main() {
+        Ok(backup_key(&*Identity::secret_key_with_manager()?))
+    } else {
+        Ok(crate::data::device::account_secrets()?.backup_key)
+    }
+}
+
 pub fn export() -> Result<Vec<u8>> {
-    let secret = Identity::secret_key_with_manager()?;
+    let key = account_backup_key()?;
     // A hidden person never leaves the device in the clear, even from an open session.
-    crate::hidden::sealed_during(|| export_from(&core().db, &backup_key(&secret)))
+    crate::hidden::sealed_during(|| export_from(&core().db, &key))
 }
 
 /// Takes one database lock at a time; messages.db is read under one lock, as one snapshot.
@@ -246,8 +255,7 @@ pub struct BackupMergeReport {
 /// `replace` lets the blob's profile, contacts and reactions replace live ones. Without it no live
 /// row is replaced and our profile is untouched, as whoever holds the isk can edit the blob.
 pub fn import(blob: &[u8], replace: bool) -> Result<BackupMergeReport> {
-    let secret = Identity::secret_key_with_manager()?;
-    let report = import_into(&core().db, &backup_key(&secret), blob, replace);
+    let report = import_into(&core().db, &account_backup_key()?, blob, replace);
     crate::data::peer_avatar::notify_changed();
     crate::profile_sync::store::wake();
     report
