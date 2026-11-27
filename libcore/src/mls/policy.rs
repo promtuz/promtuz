@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn only_an_own_group_moves_its_lease() {
-        let (s, roster) = group();
+        let (s, _) = group();
         let take = GroupChange::Lease { holder: 2, term: 1 };
         assert!(apply(&s, &[A], &A, &signed(A, take.clone())).is_err(), "no lease in a group");
         let own = GroupState { lease: Some((1, 0)), ..GroupState::founded(A) };

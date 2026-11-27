@@ -95,6 +95,7 @@ impl PublicState {
             state:   self.state.clone(),
             pair:    false,
             own:     false,
+            replaces: None,
         }
         .effective()
     }
@@ -226,6 +227,7 @@ pub fn verify_history(
         }),
         pair:    false,
         own:     false,
+        replaces: None,
     }
     .effective();
     ensure!(state.effective() == expected, "bootstrap grants unsigned roles");

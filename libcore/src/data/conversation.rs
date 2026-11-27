@@ -396,6 +396,7 @@ impl Conversation {
                     state:   None,
                     pair:    false,
                     own:     false,
+                    replaces: None,
                 };
                 Some(meta.effective())
             },

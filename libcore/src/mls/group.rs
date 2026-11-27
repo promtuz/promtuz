@@ -48,6 +48,8 @@ pub struct GroupMeta {
     pub pair:    bool,
     /// The identity's own devices only: it carries the committer lease and never shows as a chat.
     pub own:     bool,
+    /// The pre-protocol-13 group this one re-founds; members keep their chat with it (spec 11).
+    pub replaces: Option<[u8; 32]>,
 }
 
 /// The part of [`GroupMeta`] every client reads. The state follows it in the same extension, past
@@ -59,25 +61,26 @@ struct MetaHead {
     founder: [u8; 32],
     pair:    bool,
     own:     bool,
+    replaces: Option<[u8; 32]>,
 }
 
 impl GroupMeta {
     pub fn founded(title: String, founder: [u8; 32]) -> Self {
-        Self { title, founder, state: Some(GroupState::founded(founder)), pair: false, own: false }
+        Self { title, founder, state: Some(GroupState::founded(founder)), pair: false, own: false, replaces: None }
     }
 
     /// Main founds it and holds the lease first.
     pub fn own(me: [u8; 32], device: common::proto::device::DeviceId) -> Self {
         let mut state = GroupState::founded(me);
         state.lease = Some((device, 0));
-        Self { title: String::new(), founder: me, state: Some(state), pair: false, own: true }
+        Self { title: String::new(), founder: me, state: Some(state), pair: false, own: true, replaces: None }
     }
 
     /// The creator owns and commits; the peer is an admin, so either side can take over.
     pub fn pair(creator: [u8; 32], peer: [u8; 32]) -> Self {
         let mut state = GroupState::founded(creator);
         state.admins.push(peer);
-        Self { title: String::new(), founder: creator, state: Some(state), pair: true, own: false }
+        Self { title: String::new(), founder: creator, state: Some(state), pair: true, own: false, replaces: None }
     }
 
     /// A group without signed rules is managed by its founder alone.
@@ -91,7 +94,7 @@ impl GroupMeta {
 
     fn encode(&self) -> Result<Vec<u8>> {
         let head =
-            MetaHead { title: self.title.clone(), founder: self.founder, pair: self.pair, own: self.own };
+            MetaHead { title: self.title.clone(), founder: self.founder, pair: self.pair, own: self.own, replaces: self.replaces };
         let mut bytes =
             postcard::to_allocvec(&head).map_err(|e| MlsGroupError::Codec(e.to_string()))?;
         if let Some(state) = &self.state {
@@ -105,7 +108,7 @@ impl GroupMeta {
     fn decode(bytes: &[u8]) -> Option<Self> {
         let (head, rest) = postcard::take_from_bytes::<MetaHead>(bytes).ok()?;
         let state = if rest.is_empty() { None } else { Some(postcard::from_bytes(rest).ok()?) };
-        Some(Self { title: head.title, founder: head.founder, state, pair: head.pair, own: head.own })
+        Some(Self { title: head.title, founder: head.founder, state, pair: head.pair, own: head.own, replaces: head.replaces })
     }
 
     /// Every GroupContextExtensions proposal has to name its extensions as required, so the group
@@ -370,7 +373,7 @@ impl MlsGroupHandle {
         if next.founder != meta.founder {
             return Err("commit renames the group's founder");
         }
-        if next.pair != meta.pair || next.own != meta.own {
+        if next.pair != meta.pair || next.own != meta.own || next.replaces != meta.replaces {
             return Err("commit turns a chat into a group or back");
         }
         let state_after = next.state.as_ref().ok_or("commit drops the group's rules")?;

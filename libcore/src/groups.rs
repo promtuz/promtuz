@@ -93,6 +93,7 @@ macro_rules! with_mls {
 // After the macro, which it uses.
 pub(crate) mod devices;
 pub(crate) mod lease;
+pub(crate) mod migration;
 
 /// We become owner and committer. Every invitation is durably queued before this returns.
 pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 16]> {
@@ -106,18 +107,39 @@ pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 
     if members.contains(&our_ipk) {
         bail!("you are already in the group you are creating");
     }
-    let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
+    let meta = GroupMeta::founded(title.clone(), our_ipk);
+    let (group_id, _) = found_group(&meta, &members, false).await?;
+    let conversation = Conversation::create_group(&title, &members)?;
+    bind_founded(conversation, group_id).await?;
+    info!("GROUP: created \"{title}\" with {} members", members.len() + 1);
+    Ok(conversation)
+}
 
+/// Founds a group with `meta` and every device of `members`, queueing their Welcomes. Returns
+/// the group and who was seated; with `skip_unreachable` someone without KeyPackages is left
+/// out instead of failing the whole group.
+async fn found_group(
+    meta: &GroupMeta, members: &[[u8; 32]], skip_unreachable: bool,
+) -> Result<([u8; 32], Vec<[u8; 32]>)> {
+    let (our_ipk, ipk_signer) = local_signer()?;
     with_mls!(ctx, {
         // Every KeyPackage first: finding a member without one after minting would leave a
         // half-built group behind.
         let mut kps = Vec::with_capacity(members.len());
-        for m in &members {
-            let fetched = crate::messaging::session::fetch_verified_keypackages(&ctx, m)
-                .await
-                .map_err(|e| no_keys_error(m, e))?;
-            kps.extend(fetched.into_iter().map(|(kp, kp_ref)| (*m, kp, kp_ref)));
+        let mut seated = Vec::with_capacity(members.len());
+        for m in members {
+            match crate::messaging::session::fetch_verified_keypackages(&ctx, m).await {
+                Ok(fetched) => {
+                    kps.extend(fetched.into_iter().map(|(kp, kp_ref)| (*m, kp, kp_ref)));
+                    seated.push(*m);
+                },
+                Err(e) if skip_unreachable => {
+                    warn!("GROUP: {} has no keys yet: {e}", hex::encode(&m[..4]));
+                },
+                Err(e) => return Err(no_keys_error(m, e)),
+            }
         }
+        ensure!(!kps.is_empty(), "nobody in the group can be reached yet");
 
         let group_id = crate::messaging::session::mint_group_id(&our_ipk);
         let (leaf_kp, cwk) = crate::messaging::session::build_self_credential(&ipk_signer)
@@ -126,8 +148,7 @@ pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 
 
         // The meta tells joiners this is a group, not a pair, and who runs it. It rides in the MLS
         // group context, so no relay can strip it from the Welcome.
-        let meta = GroupMeta::founded(title.clone(), our_ipk);
-        MlsGroupHandle::create(ctx.provider, &leaf_kp, cwk, &group_id, Some(&meta))
+        MlsGroupHandle::create(ctx.provider, &leaf_kp, cwk, &group_id, Some(meta))
             .map_err(|e| anyhow!("create group: {e}"))?;
         let root = load_group(ctx.provider, &group_id)?;
         crate::mls::recovery::ensure_root(ctx.provider, &root, &ipk_signer)?;
@@ -135,63 +156,56 @@ pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 
             crate::mls::recovery::history(ctx.provider, &group_id, root.branch_id())?;
         member_requests::anchor(&group_id, root_history[0].branch.0)?;
         // The held transaction ends before the network is awaited.
-        {
-            let mut operation = crate::mls::recovery::Transaction::open(ctx.provider, group_id, None)?
-                .ok_or_else(|| anyhow!("group state missing"))?;
-            let (commit, welcome) = operation.group.add_members(
-                &operation.provider,
-                &leaf_kp,
-                &kps.iter().map(|(_, kp, _)| kp.clone()).collect::<Vec<_>>(),
-            )?;
-            let sealed = SealedMessage::from_mls_out(&commit, group_id, operation.group.epoch())?;
-            operation.group.merge_pending_commit(&operation.provider)?;
-            let mut candidate = crate::mls::recovery::Candidate {
-                rank:    policy::ROLE_OWNER,
-                message: sealed.mls_bytes,
-                change:  None,
-                proof:   None,
-            };
-            let proof = crate::mls::branch_proof::sign(
-                &operation.group,
-                Some(operation.parent),
-                candidate.rank,
-                &candidate.message,
-                &ipk_signer,
-            )?;
-            candidate.proof = Some(proof.clone());
-            let history =
-                crate::mls::recovery::next_history(ctx.provider, &group_id, operation.parent, &proof)?;
-            let encrypted_history = crate::mls::branch_proof::seal(
-                &operation.provider,
-                &operation.group,
-                crate::mls::branch_proof::INVITATION_LABEL,
-                &postcard::to_allocvec(&history)?,
-            )?;
-            let jobs = kps
-                .iter()
-                .map(|(member, _, kp_ref)| {
-                    welcome_job(
-                        &welcome,
-                        group_id,
-                        our_ipk,
-                        *member,
-                        *kp_ref,
-                        &ipk_signer,
-                        &encrypted_history,
-                    )
-                })
-                .collect::<Result<Vec<_>>>()?;
-            operation.publish(Some(candidate), &jobs, None, None)?;
-        }
-        let group = load_group(ctx.provider, &group_id)?;
-
-        let conversation = Conversation::create_group(&title, &members)?;
-        Conversation::bind_group(&conversation, &group_id)?;
-        Conversation::sync_group(&conversation, &group.roster(), group.group_meta().as_ref())?;
-        recovery::dispatch(recovery::flush_jobs(ctx.provider, group_id)?).await;
-        info!("GROUP: created \"{title}\" with {} members", members.len() + 1);
-        Ok(conversation)
+        let mut operation = crate::mls::recovery::Transaction::open(ctx.provider, group_id, None)?
+            .ok_or_else(|| anyhow!("group state missing"))?;
+        let (commit, welcome) = operation.group.add_members(
+            &operation.provider,
+            &leaf_kp,
+            &kps.iter().map(|(_, kp, _)| kp.clone()).collect::<Vec<_>>(),
+        )?;
+        let sealed = SealedMessage::from_mls_out(&commit, group_id, operation.group.epoch())?;
+        operation.group.merge_pending_commit(&operation.provider)?;
+        let mut candidate = crate::mls::recovery::Candidate {
+            rank:    policy::ROLE_OWNER,
+            message: sealed.mls_bytes,
+            change:  None,
+            proof:   None,
+        };
+        let proof = crate::mls::branch_proof::sign(
+            &operation.group,
+            Some(operation.parent),
+            candidate.rank,
+            &candidate.message,
+            &ipk_signer,
+        )?;
+        candidate.proof = Some(proof.clone());
+        let history =
+            crate::mls::recovery::next_history(ctx.provider, &group_id, operation.parent, &proof)?;
+        let encrypted_history = crate::mls::branch_proof::seal(
+            &operation.provider,
+            &operation.group,
+            crate::mls::branch_proof::INVITATION_LABEL,
+            &postcard::to_allocvec(&history)?,
+        )?;
+        let jobs = kps
+            .iter()
+            .map(|(member, _, kp_ref)| {
+                welcome_job(&welcome, group_id, our_ipk, *member, *kp_ref, &ipk_signer, &encrypted_history)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        operation.publish(Some(candidate), &jobs, None, None)?;
+        Ok((group_id, seated))
     })
+}
+
+/// Points `conversation` at a group `found_group` made and sends its Welcomes.
+async fn bind_founded(conversation: [u8; 16], group_id: [u8; 32]) -> Result<()> {
+    let provider = PromtuzMlsProvider::shared();
+    let group = load_group(&provider, &group_id)?;
+    Conversation::bind_group(&conversation, &group_id)?;
+    Conversation::sync_group(&conversation, &group.roster(), group.group_meta().as_ref())?;
+    recovery::dispatch(recovery::flush_jobs(&provider, group_id)?).await;
+    Ok(())
 }
 
 /// No pre-join history: forward secrecy means its keys no longer exist. Returns whether it is
@@ -834,6 +848,9 @@ pub(crate) fn on_reconnect() {
                 if let Err(e) = taken {
                     warn!("GROUP: could not take over: {e}");
                 }
+            }
+            if let Err(e) = migration::refound(conversation).await {
+                warn!("GROUP: could not re-found {}: {e}", hex::encode(&conversation[..4]));
             }
             if let Err(e) = follow_up(conversation).await {
                 warn!("GROUP: could not follow up in {}: {e}", hex::encode(&conversation[..4]));

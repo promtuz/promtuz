@@ -158,6 +158,17 @@ pub(crate) fn home_for_group(group: &MlsGroupHandle, from: &[u8; 32]) -> Result<
         info!("DEVICES: joined our own group");
         return Ok(id);
     }
+    // A re-founded group carries on the chat it replaces.
+    if let Some(id) = crate::groups::migration::moving(group, &meta, from) {
+        if let Some(old) = Conversation::group_of(&id) {
+            crate::api::messaging::purge_mls_group(&old);
+        }
+        Conversation::bind_group(&id, &gid)?;
+        Conversation::sync_group(&id, &roster, Some(&meta))?;
+        crate::groups::resume(id);
+        info!("GROUP: {} moved to its re-founded group", hex::encode(&id[..4]));
+        return Ok(id);
+    }
     // Roles from the context, not from `from`: on a group re-opened by an
     // arriving message, `from` is whoever spoke first, not who runs the group.
     let id = Conversation::join_group(&meta.founder, &roster)?;
@@ -269,7 +280,8 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
         warn!("MLS: dropped a Welcome from an unlisted device of ours");
         return Ok(false);
     }
-    let admitted = if own {
+    let refounding = !own && crate::groups::migration::awaited_from(&sender_ipk);
+    let admitted = if own || refounding {
         Admission::Known
     } else {
         admission(recovering_group, status, invite.is_some(), crate::requests::admits_stranger)
@@ -329,6 +341,14 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
         },
     };
 
+    // Let in only to re-found a chat of ours, it must do exactly that.
+    if refounding
+        && status.is_none_or(|s| s == crate::data::contact::PAIR_STATUS_REQUEST)
+        && !group.group_meta().is_some_and(|m| crate::groups::migration::moving(&group, &m, &sender_ipk).is_some())
+    {
+        let _ = group.delete(ctx.provider);
+        return Ok(false);
+    }
     // A stranger may only open a direct chat, or a signed Welcome could pull a multi-person group
     // into a conversation the user believed was private.
     // A direct chat holds exactly its two people, whoever sent it.
@@ -389,7 +409,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
         hex::encode(&group.group_id()[..4])
     );
     // A request waits for the user to accept it.
-    if !own && !crate::requests::is_request(&sender_ipk) {
+    if !own && !refounding && !crate::requests::is_request(&sender_ipk) {
         confirm_pair(sender_ipk);
     }
     Ok(true)
