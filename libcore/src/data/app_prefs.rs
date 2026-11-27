@@ -15,7 +15,8 @@ pub fn get_tx(conn: &Connection, key: &str) -> Option<String> {
 }
 
 pub fn set(key: &str, value: &str) -> Result<()> {
-    set_tx(&core().db.messages().lock(), key, value)
+    set_tx(&core().db.messages().lock(), key, value)?;
+    crate::sync::prefs::changed(key, Some(value))
 }
 
 pub fn set_tx(conn: &Connection, key: &str, value: &str) -> Result<()> {
@@ -28,7 +29,8 @@ pub fn set_tx(conn: &Connection, key: &str, value: &str) -> Result<()> {
 }
 
 pub fn remove(key: &str) -> Result<()> {
-    remove_tx(&core().db.messages().lock(), key)
+    remove_tx(&core().db.messages().lock(), key)?;
+    crate::sync::prefs::changed(key, None)
 }
 
 pub fn remove_tx(conn: &Connection, key: &str) -> Result<()> {

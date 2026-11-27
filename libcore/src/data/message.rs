@@ -136,6 +136,9 @@ impl Message {
         conn: &rusqlite::Connection, conversation_id: [u8; 16], sender: [u8; 32],
         dispatch_id: &[u8; 16], content: &str, timestamp: u64, reply_to: Option<[u8; 16]>,
     ) -> Result<Option<Self>> {
+        if crate::sync::deleted::refused(conn, &conversation_id, dispatch_id)? {
+            return Ok(None);
+        }
         let id = Ulid::new();
         let changed = conn.execute(
             "INSERT INTO messages (id, conversation_id, sender_ipk, content, outgoing, timestamp, status, dispatch_id, reply_to, notification_seen)

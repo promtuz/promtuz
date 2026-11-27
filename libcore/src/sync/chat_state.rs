@@ -45,3 +45,23 @@ pub(crate) fn changed(conversation: &[u8; 16], column: &str) -> Result<()> {
     };
     super::write(Collection::ChatState, [prefix, &chat].concat(), Some(vec![u8::from(on)]))
 }
+
+/// Pins and mutes this device already holds, for the first seeding.
+pub(super) fn held(conn: &Connection, me: Option<[u8; 32]>) -> Result<Vec<(Collection, Vec<u8>, Vec<u8>)>> {
+    let mut stmt = conn.prepare("SELECT id, pinned, muted FROM conversations WHERE pinned = 1 OR muted = 1")?;
+    let rows: Vec<([u8; 16], bool, bool)> =
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for (conversation, pinned, muted) in rows {
+        if crate::privacy::is_private_tx(conn, &conversation)? {
+            continue;
+        }
+        let Some(chat) = super::chat_key(conn, &conversation, me) else { continue };
+        for ((prefix, _), on) in FLAGS.iter().zip([pinned, muted]) {
+            if on {
+                out.push((Collection::ChatState, [*prefix, &chat].concat(), vec![1]));
+            }
+        }
+    }
+    Ok(out)
+}

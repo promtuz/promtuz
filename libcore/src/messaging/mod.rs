@@ -108,8 +108,16 @@ pub async fn delete(conversation: [u8; 16], target: [u8; 16], for_everyone: bool
         // own=true: delete-for-everyone only tombstones our own sent messages.
         Message::apply_delete(&conversation, &target, true, None)
     } else {
-        // Delete-for-me is a local-only hide; any message in our view is fair game.
-        Message::hard_delete(&conversation, &target)
+        // Delete-for-me hides it here and on our other devices; any message in our view is fair game.
+        let row = Message::hard_delete(&conversation, &target);
+        if let Some(row) = &row
+            && let Some(sender) = row.sender_ipk.as_deref().and_then(|s| <[u8; 32]>::try_from(s).ok()).or(Identity::local_ipk())
+        {
+            if let Err(e) = crate::sync::deleted::changed(&conversation, &target, sender) {
+                log::warn!("SYNC: delete-for-me not recorded: {e}");
+            }
+        }
+        row
     };
     if let Some(row) = row {
         MessageEv::Deleted { id: row.id, conversation }.emit();

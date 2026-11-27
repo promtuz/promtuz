@@ -15,6 +15,8 @@ use crate::data::conversation::Conversation;
 use crate::state::core;
 
 pub(crate) mod chat_state;
+pub(crate) mod deleted;
+pub(crate) mod prefs;
 
 const DAY_MS: u64 = 24 * 3600 * 1000;
 /// Tombstones expire this long after their stamp, and a device that last agreed with ours longer
@@ -43,11 +45,10 @@ const ALL: [Collection; 12] = [
     Collection::Drafts,
 ];
 
-/// First value byte of a blocked contact, which wins a tie on the clock.
-pub(crate) const CONTACT_BLOCKED: u8 = 2;
-
+/// Read only: `ThisDevice::get` would mint a device as a side effect of a pref write.
 fn this_device() -> Option<DeviceId> {
-    crate::data::device::ThisDevice::get().ok().map(|d| d.id())
+    let auth = crate::data::device::ThisDevice::auth_tx(&core().db.identity().lock()).ok().flatten();
+    auth.map(|a| a.device_id)
 }
 
 /// The order merging keeps: the larger entry wins (spec 7.4).
@@ -64,7 +65,8 @@ fn rank(e: &Entry) -> (Vec<u8>, u64, u8, DeviceId) {
         Collection::Requests => vec![if live { e.value.first().copied().unwrap_or(0) } else { 0 }],
         _ => vec![],
     };
-    let tie = u8::from(e.collection == Collection::Contacts && live && e.value.first() == Some(&CONTACT_BLOCKED));
+    // On an equal clock a block beats an unblock.
+    let tie = u8::from(e.collection == Collection::Contacts && live && e.key.starts_with(b"blocked:"));
     (primary, e.hlc, tie, e.origin)
 }
 
@@ -229,9 +231,48 @@ async fn send_mutations(entries: Vec<Entry>) {
     }
 }
 
+const SEEDED: &str = "sync_seeded";
+
+/// Puts what this device held before sync into sync_state once. Clock 0, so any real change made
+/// elsewhere wins and a seed only fills a key nobody has.
+fn seed(me: DeviceId) -> Result<()> {
+    let ipk = crate::data::identity::Identity::local_ipk();
+    let held = {
+        let conn = core().db.messages().lock();
+        if app_prefs::get_tx(&conn, SEEDED).is_some() {
+            return Ok(());
+        }
+        let mut held = prefs::held(&conn)?;
+        held.extend(chat_state::held(&conn, ipk)?);
+        held
+    };
+    // Checked without the lock: finding a hidden chat's person takes it.
+    let held: Vec<_> = held.into_iter().filter(|(_, key, _)| !prefs::private_key(key)).collect();
+    let seeded = {
+        let mut conn = core().db.messages().lock();
+        let tx = conn.transaction()?;
+        let mut seeded = Vec::new();
+        for (collection, key, value) in held {
+            if load(&tx, collection, &key)?.is_none() {
+                let e = Entry { collection, key, value, deleted: false, hlc: 0, origin: me };
+                store(&tx, &e)?;
+                seeded.push(e);
+            }
+        }
+        app_prefs::set_tx(&tx, SEEDED, "1")?;
+        tx.commit()?;
+        seeded
+    };
+    seeded.into_iter().for_each(queue);
+    Ok(())
+}
+
 /// Tells our other devices where our state stands; run after the queue drains and hourly.
 pub(crate) async fn announce() {
     let (Some(_), Some(from)) = (Conversation::own(), this_device()) else { return };
+    if let Err(e) = seed(from) {
+        warn!("SYNC: existing state not seeded: {e}");
+    }
     let tops = {
         let conn = core().db.messages().lock();
         let now = now_ms();
@@ -252,7 +293,7 @@ pub(crate) async fn announce() {
 /// What a sync message from one of our own devices asks of us.
 pub(crate) async fn receive(msg: SyncMsg) {
     let Some(me) = this_device() else { return };
-    let replies = {
+    let (replies, applied) = {
         let mut conn = core().db.messages().lock();
         let result = (|| {
             let tx = conn.transaction()?;
@@ -261,13 +302,20 @@ pub(crate) async fn receive(msg: SyncMsg) {
                 apply(&tx, e)?;
             }
             tx.commit()?;
-            anyhow::Ok(replies)
+            anyhow::Ok((replies, applied))
         })();
         match result {
-            Ok(replies) => replies,
+            Ok(done) => done,
             Err(e) => return warn!("SYNC: message not applied: {e}"),
         }
     };
+    for e in &applied {
+        match e.collection {
+            Collection::Deleted => deleted::remove(e),
+            Collection::Contacts => prefs::applied(e),
+            _ => {},
+        }
+    }
     for reply in replies {
         match reply {
             SyncMsg::Entries { from, to, collection, buckets, entries, reply, .. } => {
@@ -418,6 +466,8 @@ fn in_buckets(conn: &Connection, c: Collection, which: &[u8], now: u64) -> Resul
 fn apply(conn: &Connection, e: &Entry) -> Result<()> {
     match e.collection {
         Collection::ChatState => chat_state::apply(conn, e),
+        Collection::Contacts | Collection::Settings => prefs::apply(conn, e),
+        Collection::Deleted => deleted::apply(conn, e),
         // ponytail: the other collections land with their app wiring (spec 7.1).
         _ => Ok(()),
     }

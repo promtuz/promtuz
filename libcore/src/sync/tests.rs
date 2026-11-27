@@ -35,11 +35,11 @@ fn merges_commute_and_follow_each_rule() {
         e(ChatState, "read:a", b"\x00\x00\x00\x09", false, 50, 1),
         e(ChatState, "read:a", b"\x00\x00\x00\x05", false, 90, 2),
         // On an equal clock a block beats an unblock, even from a lower origin.
-        e(Contacts, "bob", &[CONTACT_BLOCKED], false, 20, 1),
-        e(Contacts, "bob", &[1], false, 20, 2),
+        e(Contacts, "blocked:bob", b"Bob", false, 20, 1),
+        e(Contacts, "blocked:bob", b"", true, 20, 2),
         // A later unblock still wins: the block only breaks a tie.
-        e(Contacts, "carol", &[CONTACT_BLOCKED], false, 20, 2),
-        e(Contacts, "carol", &[1], false, 21, 1),
+        e(Contacts, "blocked:carol", b"Carol", false, 20, 2),
+        e(Contacts, "blocked:carol", b"", true, 21, 1),
         // Delete-for-me outlives a later tombstone.
         e(Deleted, "m1", b"", false, 5, 1),
         e(Deleted, "m1", b"", true, 99, 2),
@@ -74,8 +74,8 @@ fn merges_commute_and_follow_each_rule() {
     let value = |c: Collection, k: &str| got.iter().find(|x| x.collection == c && x.key == k.as_bytes()).unwrap();
     assert_eq!(value(Settings, "receipts").value, b"\x00");
     assert_eq!(value(ChatState, "read:a").value, b"\x00\x00\x00\x09");
-    assert_eq!(value(Contacts, "bob").value, [CONTACT_BLOCKED]);
-    assert_eq!(value(Contacts, "carol").value, [1]);
+    assert!(!value(Contacts, "blocked:bob").deleted);
+    assert!(value(Contacts, "blocked:carol").deleted);
     assert!(!value(Deleted, "m1").deleted);
     assert_eq!(value(Requests, "r1").value, [2]);
 }
@@ -172,4 +172,20 @@ fn a_chunked_replacement_drops_only_what_no_chunk_carried() {
     assert_eq!(replies.len(), 1);
     let keys: Vec<Vec<u8>> = state(&stale).into_iter().map(|x| x.key).collect();
     assert_eq!(keys, [b"keep".to_vec(), b"other".to_vec()]);
+}
+
+/// A delete-for-me made elsewhere refuses the message even if this chat never held it.
+#[tokio::test]
+async fn a_message_deleted_elsewhere_is_refused_when_it_arrives() {
+    let _scope = crate::test_support::ScopedCore::new();
+    let peer = [5; 32];
+    let conversation = Conversation::for_peer(&peer).unwrap();
+    let conn = core().db.messages().lock();
+    let key = [peer.as_slice(), &[7; 16]].concat();
+    store(&conn, &Entry { key, value: peer.to_vec(), ..e(Collection::Deleted, "", b"", false, 1, 1) }).unwrap();
+    assert!(deleted::refused(&conn, &conversation, &[7; 16]).unwrap());
+    assert!(!deleted::refused(&conn, &conversation, &[8; 16]).unwrap());
+    assert!(crate::data::message::Message::save_incoming_tx(&conn, conversation, peer, &[7; 16], "hi", 1, None)
+        .unwrap()
+        .is_none());
 }
