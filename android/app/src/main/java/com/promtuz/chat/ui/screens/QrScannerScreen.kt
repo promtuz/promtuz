@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -63,11 +64,15 @@ import com.promtuz.chat.ui.views.QrScannerOverlayView
 import org.koin.androidx.compose.koinViewModel
 
 
-/** A modal, not a route: it hands a valid invite's bytes to [onResult] and closes itself. */
+/**
+ * A modal, not a route: it hands a valid invite's bytes to [onResult]. With [onLink] it reads
+ * device link codes instead.
+ */
 @Composable
 fun QrScannerSheet(
     onResult: (ByteArray) -> Unit,
     onDismiss: () -> Unit,
+    onLink: ((String) -> Unit)? = null,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -81,6 +86,8 @@ fun QrScannerSheet(
         val cameraProvider by viewModel.cameraProviderState.collectAsState()
         val scanError by viewModel.scanError.collectAsState()
         val scanned by viewModel.scanned.collectAsState()
+        val linkCode by viewModel.linkCode.collectAsState()
+        viewModel.linkMode = onLink != null
 
         val permissionLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission()
@@ -121,8 +128,18 @@ fun QrScannerSheet(
             LaunchedEffect(scanned) {
                 scanned?.let { onResult(it) }
             }
+            LaunchedEffect(linkCode) {
+                linkCode?.let { onLink?.invoke(it) }
+            }
 
             QrScannerTopBar(camera, viewModel, onBack = onDismiss)
+            if (onLink != null) Text(
+                "Open Promtuz on the other device and choose Link to another device.",
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 32.dp, vertical = 40.dp),
+                color = Color.White,
+                style = MaterialTheme.typography.bodyLarge,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

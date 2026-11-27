@@ -48,6 +48,12 @@ object Routes : NavKey {
     data object Settings : NavKey
 
     @Serializable
+    data object Devices : NavKey
+
+    @Serializable
+    data object LinkDevice : NavKey
+
+    @Serializable
     data class ContactCard(val peer: String = "", val name: String = "", val sharing: Boolean = false, val encoded: String? = null) : NavKey
 
     @Serializable

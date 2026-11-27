@@ -61,6 +61,7 @@ fun WelcomeScreen(
     welcomeViewModel: WelcomeVM,
     onEnrolled: () -> Unit,
     onImport: () -> Unit,
+    onLink: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -170,6 +171,13 @@ fun WelcomeScreen(
                 modifier = Modifier.padding(bottom = 4.dp),
                 color = colors.onSurfaceVariant,
             )
+
+            AppButton(
+                "Link to another device",
+                { onLink() }, Modifier.fillMaxWidth(), kind = ButtonKind.Tonal,
+            )
+
+            Spacer(Modifier.height(8.dp))
 
             AppButton(
                 stringResource(R.string.welcome_screen_continue_existing_button),

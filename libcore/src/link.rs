@@ -20,6 +20,7 @@ use common::proto::client_rel::CHandshakePacket;
 use common::proto::client_rel::SHandshakePacket;
 use common::proto::device::DeviceAuth;
 use common::proto::device::DeviceEntry;
+use common::proto::device::DeviceId;
 use common::proto::device::DeviceKind;
 use common::proto::device::DeviceList;
 use common::proto::device::MAX_DEVICES;
@@ -373,6 +374,10 @@ struct Pending {
 
 static MAIN_SIDE: LazyLock<Mutex<Option<Pending>>> = LazyLock::new(|| Mutex::new(None));
 
+/// Every change to our device list reads, bumps and stores it under this, so two never race to
+/// the same version.
+static LIST_EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The device asking to be linked.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct LinkCandidate {
@@ -430,6 +435,7 @@ pub async fn decide(approve: bool) -> Result<()> {
     }
     ensure!(tokio::time::Instant::now() < deadline, "the link code expired, scan a new one");
     let session = core().session().ok_or(anyhow!("offline"))?;
+    let _edit = LIST_EDIT.lock().await;
     let own = crate::data::device::own_list().ok_or(anyhow!("no device list"))?;
     ensure!(own.devices.len() < MAX_DEVICES, "you have the most devices you can link");
     ensure!(own.devices.iter().all(|d| d.device_pk != device_pk), "that device is already linked");
@@ -488,6 +494,93 @@ pub async fn decide(approve: bool) -> Result<()> {
             } else {
                 crate::sync::snapshot::resume();
             }
+        }
+    });
+    Ok(())
+}
+
+/// One of our devices, for Settings › Devices. Main is first.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct OwnDevice {
+    pub id:          u32,
+    pub name:        String,
+    /// 0 phone, 1 tablet, 2 desktop.
+    pub kind:        u8,
+    pub added_at_ms: u64,
+    pub this:        bool,
+    pub main:        bool,
+}
+
+pub fn own_devices() -> Vec<OwnDevice> {
+    let me = crate::data::device::ThisDevice::get().map(|d| d.id()).ok();
+    let Some(list) = crate::data::device::own_list() else { return Vec::new() };
+    list.devices
+        .iter()
+        .enumerate()
+        .map(|(i, d)| OwnDevice {
+            id:          d.device_id,
+            name:        d.name.clone(),
+            kind:        d.kind as u8,
+            added_at_ms: d.added_at,
+            this:        Some(d.device_id) == me,
+            main:        i == 0,
+        })
+        .collect()
+}
+
+/// Main takes a device off the list. Relays stop serving it once they hold the shorter list, and
+/// reconcile removes its leaves. Offline, the list goes out on the next connect.
+pub async fn remove(id: DeviceId) -> Result<()> {
+    let _edit = LIST_EDIT.lock().await;
+    let own = main_list()?;
+    ensure!(own.devices.first().is_some_and(|d| d.device_id != id), "your main device can't be removed");
+    ensure!(own.devices.iter().any(|d| d.device_id == id), "that device isn't linked");
+    let devices = own.devices.iter().filter(|d| d.device_id != id).cloned().collect();
+    replace_list(&own, devices, true)
+}
+
+pub async fn rename(id: DeviceId, name: String) -> Result<()> {
+    let _edit = LIST_EDIT.lock().await;
+    let own = main_list()?;
+    let name = short_name(&name);
+    ensure!(!name.is_empty(), "a device needs a name");
+    let mut devices = own.devices.clone();
+    let entry = devices.iter_mut().find(|d| d.device_id == id).ok_or(anyhow!("that device isn't linked"))?;
+    if entry.name == name {
+        return Ok(());
+    }
+    entry.name = name;
+    replace_list(&own, devices, false)
+}
+
+fn main_list() -> Result<DeviceList> {
+    ensure!(crate::data::device::is_main(), "only your main device changes the device list");
+    crate::data::device::own_list().ok_or(anyhow!("no device list"))
+}
+
+fn replace_list(own: &DeviceList, devices: Vec<DeviceEntry>, removed: bool) -> Result<()> {
+    let list = crate::data::device::sign_list(DeviceList {
+        version: own.version + 1,
+        devices,
+        issued_at: now_ms(),
+        ..own.clone()
+    })?;
+    ensure!(crate::data::device::store_own_list(&list)?, "the new device list was refused");
+    core().spawn(async move {
+        if let Some(session) = core().session() {
+            if !matches!(crate::data::device::publish_own_list(&session).await, Ok(true)) {
+                log::warn!("DEVICES: the new list goes out on the next connect");
+            }
+        }
+        if removed {
+            // The removed device may hold the lease; main always takes it back.
+            if let Err(e) = crate::groups::lease::take().await {
+                log::warn!("DEVICES: could not take the committer lease: {e}");
+            }
+            // A pass already running skips this one, so look again once it is done.
+            crate::groups::devices::reconcile().await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            crate::groups::devices::reconcile().await;
         }
     });
     Ok(())

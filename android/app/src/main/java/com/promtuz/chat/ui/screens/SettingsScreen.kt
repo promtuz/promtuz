@@ -84,7 +84,10 @@ fun SettingsScreen(
     var notifications by remember { mutableStateOf(true) }
     var everyone by remember { mutableStateOf<Boolean?>(null) }
     var relaysUp by remember { mutableStateOf<Int?>(null) }
+    var devices by remember { mutableStateOf<List<uniffi.core.OwnDevice>>(emptyList()) }
+    val isMain = remember { CoreBridge.isMainDevice() }
     LifecycleResumeEffect(Unit) {
+        devices = runCatching { CoreBridge.ownDevices() }.getOrDefault(emptyList())
         notifications = ChatPrefs.notifEnabled && (ChatPrefs.notifChats || ChatPrefs.notifGroups || ChatPrefs.notifRequests)
         onPauseOrDispose {}
     }
@@ -104,8 +107,9 @@ fun SettingsScreen(
             SettingRow("Appearance", R.drawable.i_chat_settings, appearance.themeMode.name, onClick = go(Routes.ChatAppearance)),
             SettingRow("Stickers", R.drawable.i_sticker, packs.size.takeIf { it > 0 }?.let { if (it == 1) "1 pack" else "$it packs" }, onClick = go(Routes.Stickers)),
         ),
-        listOf(
-            SettingRow("Recovery phrase", R.drawable.i_key, onClick = go(Routes.RecoveryPhrase)),
+        listOfNotNull(
+            SettingRow("Devices", R.drawable.i_devices, devicesValue(devices, isMain), onClick = go(Routes.Devices)),
+            if (isMain) SettingRow("Recovery phrase", R.drawable.i_key, onClick = go(Routes.RecoveryPhrase)) else null,
             SettingRow("Backup", R.drawable.i_chat_backup, lastBackup?.let { relativeDay(it) } ?: "Never", onClick = go(Routes.BackupRestore)),
             SettingRow("Storage", R.drawable.i_usage_chart, onClick = go(Routes.Storage)),
         ),
@@ -160,6 +164,12 @@ private fun LazyListScope.settingCard(group: Int, rows: List<SettingRow>) {
             }
         }
     }
+}
+
+private fun devicesValue(devices: List<uniffi.core.OwnDevice>, isMain: Boolean): String? {
+    if (!isMain) return devices.firstOrNull { it.main }?.name?.takeIf { it.isNotBlank() }?.let { "Linked to $it" } ?: "Linked"
+    val linked = devices.size - 1
+    return if (linked > 0) "$linked linked" else null
 }
 
 @Composable

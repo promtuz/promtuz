@@ -4,6 +4,7 @@
 use crate::api::messaging::on_runtime;
 use crate::link::LinkCandidate;
 use crate::link::LinkIntro;
+use crate::link::OwnDevice;
 use crate::platform::CoreError;
 
 /// The code to show as a QR. `kind` is 0 phone, 1 tablet, 2 desktop.
@@ -37,4 +38,24 @@ pub async fn link_decide(approve: bool) -> Result<(), CoreError> {
 #[uniffi::export]
 pub fn link_cancel() {
     crate::link::cancel();
+}
+
+#[uniffi::export]
+pub fn own_devices() -> Vec<OwnDevice> {
+    crate::link::own_devices()
+}
+
+#[uniffi::export]
+pub fn is_main_device() -> bool {
+    crate::data::device::is_main()
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn remove_device(id: u32) -> Result<(), CoreError> {
+    on_runtime(crate::link::remove(id)).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn rename_device(id: u32, name: String) -> Result<(), CoreError> {
+    on_runtime(crate::link::rename(id, name)).await
 }

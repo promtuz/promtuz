@@ -49,6 +49,14 @@ class QrScannerVM(
     private val _scanned = MutableStateFlow<ByteArray?>(null)
     val scanned = _scanned.asStateFlow()
 
+    /** Set by the Devices scanner, which takes link codes instead of invites. */
+    var linkMode = false
+
+    private val _linkCode = MutableStateFlow<String?>(null)
+    val linkCode = _linkCode.asStateFlow()
+
+    private var lastError: Pair<String, Long>? = null
+
     // ML Kit delivers frames serially, so a plain flag guards against re-firing mid-validation.
     @Volatile
     private var processing = false
@@ -94,6 +102,9 @@ class QrScannerVM(
         _cameraPermissionState.value = PermissionState.NotRequested
         _scanError.value = null
         _scanned.value = null
+        _linkCode.value = null
+        linkMode = false
+        lastError = null
         processing = false
     }
 
@@ -111,7 +122,19 @@ class QrScannerVM(
 
     fun handleScannedBarcodes(barcodes: List<Barcode>) {
         // One capture per session; a QR that is not an invite re-arms the scanner.
-        if (processing || _scanned.value != null) return
+        if (processing || _scanned.value != null || _linkCode.value != null) return
+        val text = barcodes.firstNotNullOfOrNull { it.rawValue }
+        val isLink = text?.startsWith(LINK_SCHEME) == true
+        if (linkMode || isLink) {
+            if (linkMode && isLink) {
+                imageAnalysis.clearAnalyzer()
+                _linkCode.value = text
+            } else if (text != null) {
+                fail(if (isLink) "This code links a device. Scan it in Settings › Devices on your main phone."
+                    else "On the other device, choose Link to another device.")
+            }
+            return
+        }
         val bytes = barcodes.firstNotNullOfOrNull { it.rawBytes } ?: return
         processing = true
         viewModelScope.launch {
@@ -121,10 +144,20 @@ class QrScannerVM(
                 _scanned.value = bytes
             } catch (e: CoreException) {
                 log.e(e, "not a promtuz invite")
-                _scanError.value = "Not a Promtuz invite"
+                fail("Not a Promtuz invite")
             } finally {
                 processing = false
             }
         }
     }
+
+    /** The camera keeps reading the same code, so one message shows once every few seconds. */
+    private fun fail(message: String) {
+        val now = System.currentTimeMillis()
+        if (lastError?.let { it.first == message && now - it.second < 4000 } == true) return
+        lastError = message to now
+        _scanError.value = message
+    }
 }
+
+private const val LINK_SCHEME = "promtuz-link:"

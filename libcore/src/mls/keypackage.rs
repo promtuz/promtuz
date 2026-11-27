@@ -112,7 +112,6 @@ impl KeyPackageStash {
         &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::data::device::ThisDevice,
         last_resort: bool,
     ) -> Result<KeyPackageRecord> {
-        let now = now_ms();
         let ipk: [u8; 32] = ipk_signer.ipk();
 
         // Stored so `leaf_signer_for_group` can read it back once a Welcome seats this leaf.
