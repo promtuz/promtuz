@@ -15,7 +15,7 @@ use tokio::time::Instant;
 
 use super::diagnostics::{self, Event};
 use super::socket::TurnRoutes;
-use crate::data::identity::{Identity, IdentitySigner};
+use crate::data::identity::Identity;
 use crate::state::core;
 
 const HEAD_START: Duration = Duration::from_millis(600);
@@ -166,13 +166,10 @@ pub(super) fn start(
             let name = refreshed_name(discovery, || known_relay_name(relay), || refresh_descriptors(relay))
                 .await.ok_or_else(|| anyhow::anyhow!("offered relay has no trusted identity"))?;
             anyhow::ensure!(needed(&weak, synth), "route no longer needs TCP");
+            let device = crate::data::device::ThisDevice::for_ipk(&ipk)?;
             let request = Request::Assist {
-                token, ipk, peer,
-                sign: Arc::new(move |message| {
-                    let (signature, current) = IdentitySigner::sign_with_ipk(message)?;
-                    anyhow::ensure!(current == ipk, "identity changed during relay setup");
-                    Ok(signature.to_bytes())
-                }),
+                token, device: device.auth, peer,
+                sign: Arc::new(move |message| Ok(ed25519_dalek::Signer::sign(&device, message).to_bytes())),
             };
             tunnel::connect(relay, &name, roots, request).await
         };

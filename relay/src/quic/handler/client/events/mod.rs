@@ -120,6 +120,8 @@ pub(super) async fn handle_packet(
         },
 
         TurnCredentials => misc::handle_turn_credentials(ctx.clone(), tx).await,
+        PublishDeviceList(list) => misc::handle_publish_device_list(list, ctx.clone(), tx).await,
+        FetchDeviceList { ipk } => misc::handle_fetch_device_list(ipk.0, ctx.clone(), tx).await,
         KeyPackageInventory { request } => {
             mls_relay::handle_keypackage_inventory(ctx.clone(), &request.0, tx).await
         },

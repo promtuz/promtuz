@@ -534,7 +534,7 @@ async fn bad_auth_or_capabilities_fail_once_before_any_metadata() {
                 let _: wire::Auth =
                     wire::read_frame_limited(&mut r, wire::AUTH_FRAME_LIMIT).await.unwrap();
                 let mut forged = local;
-                forged.sig[0] ^= 0xff;
+                forged.device.cert.0[0] ^= 0xff;
                 let _ = wire::write_frame(&mut s, &forged).await;
             } else {
                 auth::exchange(&server.conn, &mut s, &mut r, server.ipk, &local).await.unwrap();

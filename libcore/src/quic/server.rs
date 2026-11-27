@@ -22,6 +22,7 @@ use common::proto::pack::Unpacker;
 use common::quic::id::NodeId;
 use common::types::bytes::Bytes;
 use common::utils::now_ms;
+use ed25519_dalek::Signer as _;
 use ed25519_dalek::VerifyingKey;
 use log::debug;
 use log::error;
@@ -37,7 +38,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::data::identity::IdentitySigner;
+use crate::data::device::ThisDevice;
 use crate::data::relay::Relay;
 use crate::events::Emittable;
 use crate::events::connection::ConnectionState;
@@ -103,7 +104,8 @@ async fn authenticate(conn: &quinn::Connection, ipk: VerifyingKey) -> Result<SHS
     tokio::time::timeout(Duration::from_secs(15), async {
         let (mut tx, mut rx) = conn.open_bi().await?;
 
-        CHandshakePacket::Hello { ipk: ipk.to_bytes().into() }.send(&mut tx).await?;
+        let device = ThisDevice::for_ipk(&ipk.to_bytes())?;
+        CHandshakePacket::Hello { device: device.auth }.send(&mut tx).await?;
 
         let SHSP::Challenge { nonce } = SHSP::unpack(&mut rx).await? else {
             bail!("Handshake Packet Order Mismatch");
@@ -112,7 +114,7 @@ async fn authenticate(conn: &quinn::Connection, ipk: VerifyingKey) -> Result<SHS
         let binding = common::quic::client_auth_binding(conn)?;
         let msg = common::proto::client_rel::client_auth_message(&nonce, &binding);
 
-        CHandshakePacket::Proof { sig: IdentitySigner::sign(&msg)?.to_bytes().into() }
+        CHandshakePacket::Proof { sig: device.sign(&msg).to_bytes().into() }
             .send(&mut tx)
             .await?;
 
@@ -239,6 +241,10 @@ impl Relay {
                     debug!("PRESENCE: reassert on connect failed: {e}");
                 }
                 crate::push::request_registration();
+                if let Err(e) = crate::data::device::publish_own_list(&session).await {
+                    debug!("DEVICES: publishing our list failed: {e}");
+                }
+                crate::data::device::refresh_stale_peer_lists().await;
             }
         });
 
@@ -352,7 +358,7 @@ impl Session {
             .map_err(|e| anyhow!("relay id {:?} not parseable as NodeId: {e:?}", self.relay.id))?;
         let self_ipk = ipk.to_bytes();
         let transcript = queue_fetch_signing_input(&self_ipk, &relay_node_id, timestamp);
-        let sig = IdentitySigner::sign(&transcript)?;
+        let sig = ThisDevice::for_ipk(&self_ipk)?.sign(&transcript);
 
         let packet = CRelayPacket::DrainAuth { timestamp, sig: Bytes::from(sig.to_bytes()) };
         packet.send(tx).await?;
@@ -599,7 +605,7 @@ async fn handle_ack_auth_request(
         &delivered_ids,
         suggested_timestamp,
     );
-    let sig = IdentitySigner::sign(&transcript)?;
+    let sig = ThisDevice::for_ipk(&self_ipk)?.sign(&transcript);
     CRelayPacket::AckAuth {
         sig:       Bytes::from(sig.to_bytes()),
         timestamp: suggested_timestamp,
@@ -697,10 +703,11 @@ mod tests {
             let conn = endpoint.accept().await.unwrap().await.unwrap();
             tokio::time::timeout(Duration::from_secs(15), async {
                 let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
-                assert!(matches!(
-                    CHandshakePacket::unpack(&mut rx).await.unwrap(),
-                    CHandshakePacket::Hello { .. }
-                ));
+                let CHandshakePacket::Hello { device } = CHandshakePacket::unpack(&mut rx).await.unwrap()
+                else {
+                    panic!("expected hello")
+                };
+                assert_eq!(device.ipk.0, me.verifying_key().to_bytes());
                 // Still exclude profile connections until the primary session is published.
                 assert!(scope.core.profile_update.try_lock().is_err());
                 let nonce = [9; 32];
@@ -711,7 +718,7 @@ mod tests {
                     panic!("expected authentication proof")
                 };
                 common::crypto::verify_ed25519(
-                    &me.verifying_key().to_bytes(),
+                    &device.device_pk.0,
                     &common::proto::client_rel::client_auth_message(
                         &nonce,
                         &common::quic::client_auth_binding(&conn).unwrap(),

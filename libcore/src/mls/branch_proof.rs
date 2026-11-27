@@ -9,12 +9,10 @@ use chacha20poly1305::KeyInit;
 use chacha20poly1305::Nonce;
 use chacha20poly1305::aead::Aead;
 use chacha20poly1305::aead::Payload;
-use common::crypto::verify_ed25519;
 use common::proto::mls_wire::GroupBranch;
 use common::proto::mls_wire::GroupChange;
 use common::proto::mls_wire::group_change_signing_input;
 use ed25519_dalek::Signer;
-use ed25519_dalek::SigningKey;
 use openmls_traits::OpenMlsProvider;
 use openmls_traits::random::OpenMlsRand;
 use serde::Deserialize;
@@ -39,7 +37,7 @@ pub fn verify_member_request(
         &request.nonce.0,
         &request.action,
     );
-    Ok(verify_ed25519(&request.who.0, &input, &request.signature.0)?)
+    Ok(request.device.verify_for(&request.who.0, &input, &request.signature.0)?)
 }
 
 pub fn member_requests(
@@ -115,14 +113,15 @@ fn transcript(gid: &[u8; 32], parent: Option<&[u8; 32]>, proof: &GroupBranch) ->
 }
 
 pub fn sign(
-    group: &MlsGroupHandle, parent: Option<[u8; 32]>, rank: u8, message: &[u8], signer: &SigningKey,
+    group: &MlsGroupHandle, parent: Option<[u8; 32]>, rank: u8, message: &[u8], signer: &crate::data::device::ThisDevice,
 ) -> Result<GroupBranch> {
     let hash: [u8; 32] = Sha256::digest(message).into();
     let mut proof = GroupBranch {
         branch: group.branch_id().into(),
         rank,
         commit_hash: hash.into(),
-        author: signer.verifying_key().to_bytes().into(),
+        author: signer.ipk().into(),
+        device: signer.auth,
         context: postcard::to_allocvec(&PublicState::read(group)?)?.into(),
         signature: [0; 64].into(),
     };
@@ -132,7 +131,8 @@ pub fn sign(
 }
 
 fn signature(gid: &[u8; 32], parent: Option<&[u8; 32]>, proof: &GroupBranch) -> Result<()> {
-    Ok(verify_ed25519(&proof.author.0, &transcript(gid, parent, proof)?, &proof.signature.0)?)
+    let input = transcript(gid, parent, proof)?;
+    Ok(proof.device.verify_for(&proof.author.0, &input, &proof.signature.0)?)
 }
 
 fn transition(gid: &[u8; 32], parent: &GroupBranch, next: &GroupBranch) -> Result<()> {
@@ -149,15 +149,16 @@ fn transition(gid: &[u8; 32], parent: &GroupBranch, next: &GroupBranch) -> Resul
         "invalid history roster"
     );
     let state = before.effective();
-    ensure!(
-        next.rank == state.role(&next.author.0) && before.roster.contains(&next.author.0),
-        "forged committer rank"
-    );
     let new_state = after.state.as_ref().ok_or_else(|| anyhow!("history drops signed rules"))?;
     let request = new_state
         .last
         .as_ref()
         .filter(|c| c.epoch == before.epoch && c.branch.0 == parent.branch.0);
+    ensure!(
+        next.rank == state.rank(&next.author.0, request.map(|r| &r.change))
+            && before.roster.contains(&next.author.0),
+        "forged committer rank"
+    );
     let mut roster = before.roster.clone();
     if let Some(signed) = request {
         let input = group_change_signing_input(
@@ -167,7 +168,7 @@ fn transition(gid: &[u8; 32], parent: &GroupBranch, next: &GroupBranch) -> Resul
             &signed.by.0,
             &signed.change,
         )?;
-        verify_ed25519(&signed.by.0, &input, &signed.sig.0)?;
+        signed.device.verify_for(&signed.by.0, &input, &signed.sig.0)?;
         ensure!(before.state.is_some(), "unsupported group format");
         let expected =
             policy::apply(&state, &roster, &next.author.0, signed).map_err(|e| anyhow!("{e}"))?;
@@ -260,6 +261,7 @@ pub fn verify_commit(
         rank:        0,
         commit_hash: [0; 32].into(),
         author:      [0; 32].into(),
+        device:      proof.device,
         signature:   [0; 64].into(),
         context:     postcard::to_allocvec(&PublicState::read(before)?)?.into(),
     };

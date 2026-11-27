@@ -4,11 +4,8 @@ pub mod queue;
 pub mod profiles;
 
 use common::proto::client_rel::DispatchP;
-use common::proto::client_rel::Wake;
+use common::proto::device::DeviceId;
 use common::proto::pack::Unpacker;
-use common::types::bytes::ByteVec;
-use common::types::bytes::Bytes;
-use serde::Deserialize;
 use zerocopy::FromBytes;
 use zerocopy::Immutable;
 use zerocopy::IntoBytes;
@@ -17,21 +14,25 @@ use zerocopy::KnownLayout;
 /// Past this a recipient's new dispatches get `QueueFull`, bounding disk and drain time per user.
 pub const MAX_QUEUED_PER_RECIPIENT: usize = 16_384;
 
-/// The recipient stays at offset 0 so a 32-byte prefix scan yields one user's queue; the
-/// big-endian ms timestamp keeps it in order, and the client's message id makes the key unique.
+/// One device's queue is the prefix `recipient ‖ device`, in time order; the client's message id
+/// makes the key unique. Device [`ANY_DEVICE`] holds rows for whichever device drains first.
 #[derive(Debug, Clone, Copy, KnownLayout, FromBytes, IntoBytes, Immutable)]
 #[repr(C, packed)]
 pub struct MessageKey {
     pub recipient: [u8; 32],
+    pub device:    [u8; 4],
     pub ts_be:     [u8; 8],
     pub id:        [u8; 16],
 }
 
-impl MessageKey {
-    pub const SIZE: usize = 56;
+/// For a recipient whose list this relay does not hold.
+pub const ANY_DEVICE: DeviceId = 0;
 
-    pub fn new(recipient: &[u8; 32], ts_ms: u64, id: &[u8; 16]) -> Self {
-        Self { recipient: *recipient, ts_be: ts_ms.to_be_bytes(), id: *id }
+impl MessageKey {
+    pub const SIZE: usize = 60;
+
+    pub fn new(recipient: &[u8; 32], device: DeviceId, ts_ms: u64, id: &[u8; 16]) -> Self {
+        Self { recipient: *recipient, device: device.to_be_bytes(), ts_be: ts_ms.to_be_bytes(), id: *id }
     }
 
     pub fn as_bytes(&self) -> &[u8] {
@@ -43,44 +44,49 @@ impl MessageKey {
     }
 }
 
-/// A row of either queue keyspace. postcard is positional, so a row an older relay wrote needs its
-/// own shape: one from before `ttl_ms` was appended, or in `messages` the delivered form, which
-/// has no `wake` and no `to` (the key's recipient).
-pub fn queued_dispatch(recipient: &[u8; 32], value: &[u8]) -> Option<DispatchP> {
-    if let Ok(dispatch) = DispatchP::deser(value) {
-        return Some(dispatch);
-    }
-    if let Ok(UntimedDispatch { to, from, id, payload, sig, accepted_at_ms, wake }) =
-        UntimedDispatch::deser(value)
-    {
-        return Some(DispatchP { to, from, id, payload, sig, accepted_at_ms, wake, ttl_ms: 0 });
-    }
-    let (Delivered { id, from, payload, sig, accepted_at_ms }, ttl_ms) =
-        <(Delivered, u64)>::deser(value)
-            .or_else(|_| Delivered::deser(value).map(|delivered| (delivered, 0)))
-            .ok()?;
-    let to = Bytes(*recipient);
-    Some(DispatchP { to, from, id, payload, sig, accepted_at_ms, wake: Wake::No, ttl_ms })
+/// The queue prefix of one device.
+pub fn device_prefix(recipient: &[u8; 32], device: DeviceId) -> [u8; 36] {
+    let mut prefix = [0; 36];
+    prefix[..32].copy_from_slice(recipient);
+    prefix[32..].copy_from_slice(&device.to_be_bytes());
+    prefix
 }
 
-/// Its `wake` was a bool, which encodes as `Wake::No` or `Wake::Message`.
-#[derive(Deserialize)]
-struct UntimedDispatch {
-    to:             Bytes<32>,
-    from:           Bytes<32>,
-    id:             Bytes<16>,
-    payload:        ByteVec,
-    sig:            Bytes<64>,
-    accepted_at_ms: u64,
-    wake:           Wake,
+/// The devices of `to` a message is queued for: every listed one but `skip`, or [`ANY_DEVICE`]
+/// when this relay holds no list.
+pub fn queue_targets(store: &db::Store, to: &[u8; 32], skip: Option<DeviceId>) -> Vec<DeviceId> {
+    match store.device_list(to) {
+        Some(list) => list.devices.iter().map(|e| e.device_id).filter(|d| Some(*d) != skip).collect(),
+        None => vec![ANY_DEVICE],
+    }
 }
 
-/// Later rows append `ttl_ms`.
-#[derive(Deserialize)]
-struct Delivered {
-    id:             Bytes<16>,
-    from:           Bytes<32>,
-    payload:        ByteVec,
-    sig:            Bytes<64>,
-    accepted_at_ms: u64,
+/// One copy per [`queue_targets`] device; the first refusal stops it.
+pub fn admit_for_devices(
+    store: &db::Store, queue: &queue::Queue, dispatch: &DispatchP, stored_at: u64,
+) -> anyhow::Result<queue::QueueAdmission> {
+    use queue::QueueAdmission::*;
+    let mut outcome = AlreadyQueued;
+    for device in queue_targets(store, &dispatch.to.0, sending_device(dispatch)) {
+        match queue.admit(dispatch, device, stored_at)? {
+            Insert => outcome = Insert,
+            AlreadyQueued => {},
+            refused => return Ok(refused),
+        }
+    }
+    Ok(outcome)
+}
+
+/// The device a dispatch must not come back to.
+pub fn sending_device(dispatch: &DispatchP) -> Option<DeviceId> {
+    (dispatch.to == dispatch.from).then_some(dispatch.from_device.device_id)
+}
+
+pub fn queued_dispatch(_recipient: &[u8; 32], value: &[u8]) -> Option<DispatchP> {
+    DispatchP::deser(value).ok()
+}
+
+#[cfg(test)]
+pub(crate) fn device() -> common::proto::device::DeviceAuth {
+    common::proto::device::DeviceAuth::from_bytes(&[0; common::proto::device::DeviceAuth::LEN]).unwrap()
 }

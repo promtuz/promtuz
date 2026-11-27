@@ -258,7 +258,7 @@ impl MlsGroupHandle {
             Sender::Member(index) => self
                 .inner
                 .member_at(*index)
-                .and_then(|m| super::credential::member_ipk(&m, self.is_group_chat())),
+                .and_then(|m| super::credential::member_ipk(&m)),
             _ => None,
         }
         .ok_or(MlsGroupError::UnboundSender)?;
@@ -271,31 +271,42 @@ impl MlsGroupHandle {
         &self, staged: &StagedCommit, author: [u8; 32],
     ) -> std::result::Result<Option<SignedChange>, &'static str> {
         use super::credential::leaf_node_ipk;
-        let strict = self.is_group_chat();
         // A committer's fresh leaf must still be theirs: the update path is
         // where a member could swap in a credential claiming someone else.
         if let Some(leaf) = staged.update_path_leaf_node()
-            && leaf_node_ipk(leaf, strict) != Some(author)
+            && leaf_node_ipk(leaf) != Some(author)
         {
             return Err("the committer's new leaf is not bound to them");
         }
         let mut adds = Vec::new();
         // Who each removal takes out, and whether they proposed it themselves.
         let mut removes = Vec::new();
+        // The devices behind those leaves.
+        let (mut added, mut removed) = (Vec::new(), Vec::new());
         let mut next = None;
         for p in staged.queued_proposals() {
             match p.proposal() {
                 // Whoever is added must arrive as somebody, or the roster
                 // holds a leaf every device reads as a different person.
-                Proposal::Add(a) => adds.push(
-                    leaf_node_ipk(a.key_package().leaf_node(), strict)
-                        .ok_or("commit adds a leaf bound to no identity")?,
-                ),
-                Proposal::Remove(r) => removes.push((
-                    self.member_ipk_at(r.removed())
-                        .ok_or("commit removes a leaf bound to no one")?,
-                    matches!(p.sender(), Sender::Member(i) if *i == r.removed()),
-                )),
+                Proposal::Add(a) => {
+                    let device = super::credential::leaf_node_device(a.key_package().leaf_node())
+                        .ok_or("commit adds a leaf bound to no identity")?;
+                    adds.push(device.ipk.0);
+                    added.push(device);
+                },
+                Proposal::Remove(r) => {
+                    let m = self
+                        .inner
+                        .member_at(r.removed())
+                        .ok_or("commit removes a leaf bound to no one")?;
+                    let device = super::credential::member_device(&m)
+                        .ok_or("commit removes a leaf bound to no one")?;
+                    removes.push((
+                        device.ipk.0,
+                        matches!(p.sender(), Sender::Member(i) if *i == r.removed()),
+                    ));
+                    removed.push(device);
+                },
                 Proposal::GroupContextExtensions(e) => {
                     let only_ours = e.extensions().iter().all(|x| {
                         matches!(
@@ -344,6 +355,11 @@ impl MlsGroupHandle {
         if *state_after != expected {
             return Err("the group's new rules aren't what the change makes them");
         }
+        // A removal takes every leaf of the identity, one per device.
+        let all_of = |who: &[u8; 32]| {
+            let n = self.member_indices_by_ipk(who).len();
+            removes.len() == n && removes.iter().all(|(r, _)| r == who)
+        };
         let proposals_match = match &signed.change {
             GroupChange::Add { who } => {
                 let mut asked: Vec<_> = who.iter().map(|w| w.0).collect();
@@ -352,11 +368,22 @@ impl MlsGroupHandle {
                 adds.sort();
                 removes.is_empty() && asked.len() == who.len() && asked == adds
             },
-            GroupChange::Remove { who } => {
-                adds.is_empty() && removes.len() == 1 && removes[0].0 == who.0
-            },
-            GroupChange::Leave { .. } => {
-                adds.is_empty() && removes.len() == 1 && removes[0].0 == signed.by.0
+            GroupChange::Remove { who } => adds.is_empty() && all_of(&who.0),
+            GroupChange::Leave { .. } => adds.is_empty() && all_of(&signed.by.0),
+            GroupChange::Devices { list, add, remove } => {
+                let owner = list.ipk.0;
+                let sorted = |mut v: Vec<common::proto::device::DeviceId>| {
+                    v.sort_unstable();
+                    v
+                };
+                let kept = self.member_indices_by_ipk(&owner).len() + adds.len() - removes.len();
+                // An added leaf carries the very keys the list names for that device.
+                added.iter().all(|d| d.ipk.0 == owner && list.lists(d))
+                    && removed.iter().all(|d| d.ipk.0 == owner)
+                    && sorted(added.iter().map(|d| d.device_id).collect()) == sorted(add.clone())
+                    && sorted(removed.iter().map(|d| d.device_id).collect())
+                        == sorted(remove.clone())
+                    && kept >= 1
             },
             GroupChange::MemberRequest(request) => {
                 (if request.action == common::proto::mls_wire::GroupMemberAction::Refresh {
@@ -451,7 +478,8 @@ impl MlsGroupHandle {
             &signed.change,
         )
         .map_err(|_| "the change cannot be encoded")?;
-        common::crypto::verify_ed25519(&signed.by.0, &input, &signed.sig.0)
+        (signed.device)
+            .verify_for(&signed.by.0, &input, &signed.sig.0)
             .map_err(|_| "the change's signature doesn't hold")
     }
 
@@ -459,8 +487,16 @@ impl MlsGroupHandle {
     pub fn merge_staged_commit_if_permitted(
         &mut self, provider: &PromtuzMlsProvider, staged: StagedCommit, author: [u8; 32],
     ) -> Result<CommitOutcome> {
-        let roster = self.member_count() + staged.add_proposals().count();
-        let verdict = if roster > super::MAX_GROUP_MEMBERS {
+        let mut people = self.roster();
+        let leaves = self.member_count() + staged.add_proposals().count();
+        for a in staged.add_proposals() {
+            if let Some(k) = super::credential::leaf_node_ipk(a.add_proposal().key_package().leaf_node())
+                && !people.contains(&k)
+            {
+                people.push(k);
+            }
+        }
+        let verdict = if people.len() > super::MAX_GROUP_MEMBERS || leaves > super::MAX_GROUP_LEAVES {
             Err("commit would take the group past its member limit")
         } else {
             self.commit_is_permitted(&staged, author)
@@ -595,24 +631,51 @@ impl MlsGroupHandle {
 
     /// `None` for a leaf that proves nothing under this group's rule.
     pub fn member_ipk(&self, m: &Member) -> Option<[u8; 32]> {
-        super::credential::member_ipk(m, self.is_group_chat())
+        super::credential::member_ipk(m)
     }
 
     pub fn member_ipk_at(&self, index: LeafNodeIndex) -> Option<[u8; 32]> {
         self.inner.member_at(index).and_then(|m| self.member_ipk(&m))
     }
 
-    /// Everyone whose leaf is bound to an identity, in leaf order.
+    /// Everyone whose leaf is bound to an identity, once each, in leaf order.
     pub fn roster(&self) -> Vec<[u8; 32]> {
-        let strict = self.is_group_chat();
-        self.inner.members().filter_map(|m| super::credential::member_ipk(&m, strict)).collect()
+        let mut seen = std::collections::HashSet::new();
+        self.inner
+            .members()
+            .filter_map(|m| super::credential::member_ipk(&m))
+            .filter(|k| seen.insert(*k))
+            .collect()
+    }
+
+    /// The leaf this device holds.
+    pub fn own_index(&self) -> LeafNodeIndex {
+        self.inner.own_leaf_index()
+    }
+
+    /// Every leaf of `ipk`, one per device.
+    pub fn member_indices_by_ipk(&self, ipk: &[u8; 32]) -> Vec<LeafNodeIndex> {
+        self.inner
+            .members()
+            .filter(|m| super::credential::member_ipk(m) == Some(*ipk))
+            .map(|m| m.index)
+            .collect()
+    }
+
+    /// The leaf of device `id` of `ipk`.
+    pub fn device_index(
+        &self, ipk: &[u8; 32], id: common::proto::device::DeviceId,
+    ) -> Option<LeafNodeIndex> {
+        self.inner
+            .members()
+            .find(|m| super::credential::member_who(m) == Some((*ipk, id)))
+            .map(|m| m.index)
     }
 
     pub fn member_index_by_ipk(&self, ipk: &[u8; 32]) -> Option<LeafNodeIndex> {
-        let strict = self.is_group_chat();
         self.inner
             .members()
-            .find(|m| super::credential::member_ipk(m, strict) == Some(*ipk))
+            .find(|m| super::credential::member_ipk(m) == Some(*ipk))
             .map(|m| m.index)
     }
 
@@ -896,7 +959,7 @@ mod tests {
             let group =
                 MlsGroupHandle::create(provider, leaf, alice.credential(), &gid, Some(&meta))
                     .unwrap();
-            crate::mls::recovery::ensure_root(provider, &group, &alice.identity).unwrap();
+            crate::mls::recovery::ensure_root(provider, &group, &alice.device).unwrap();
             buffer.push_dispatch(&group, vec![1; 8], 9, alice.ipk, [1; 16], 1).unwrap();
         }
         // Groups holding openmls rows, group sizes, and each group's journal and buffer rows.

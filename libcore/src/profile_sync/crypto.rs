@@ -10,6 +10,7 @@ use common::{
     proto::profile::*,
     types::bytes::Bytes,
 };
+use common::proto::device::DeviceAuth;
 use ed25519_dalek::{Signer, SigningKey};
 use hpke_rs::{HpkeKeyPair, HpkePublicKey};
 use zeroize::Zeroizing;
@@ -28,16 +29,17 @@ pub(super) fn reader_key(signing: &SigningKey) -> Result<ReaderKey> {
     Ok(key)
 }
 pub(super) fn seal(
-    signing: &SigningKey, field: Field, object: [u8; 32], version: u64, plain: &[u8],
+    device: &DeviceAuth, signing: &SigningKey, field: Field, object: [u8; 32], version: u64, plain: &[u8],
     readers: &[ReaderKey],
 ) -> Result<Publication> {
     let key = Zeroizing::new(get_nonce::<32>());
     let mut value = Value {
-        owner: signing.verifying_key().to_bytes().into(),
+        owner: device.ipk,
         object: object.into(),
         field,
         version,
         ciphertext: vec![].into(),
+        device: *device,
         signature: [0; 64].into(),
     };
     let nonce = get_nonce::<24>();
@@ -86,7 +88,7 @@ pub(super) fn verify(value: &Value, owner: &[u8; 32], field: Field) -> Result<()
             && value.ciphertext.len() <= MAX_CIPHERTEXT,
         "invalid profile value"
     );
-    verify_ed25519(owner, &value.input(), &value.signature.0)?;
+    ensure!(value.signed(), "profile signature invalid");
     Ok(())
 }
 pub(super) fn open(signing: &SigningKey, value: &Value, grant: &Grant) -> Result<Vec<u8>> {
@@ -119,6 +121,10 @@ pub(super) fn open(signing: &SigningKey, value: &Value, grant: &Grant) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn me(k: &SigningKey) -> DeviceAuth {
+        let pk = k.verifying_key().to_bytes();
+        DeviceAuth::certify(k, 1, pk, pk)
+    }
     #[test]
     fn audience_rotation_authentication_and_field_binding() {
         let owner = SigningKey::from_bytes(&[1; 32]);
@@ -126,13 +132,13 @@ mod tests {
         let bob = SigningKey::from_bytes(&[3; 32]);
         let mut readers = vec![reader_key(&alice).unwrap(), reader_key(&bob).unwrap()];
         readers.sort_by_key(|r| r.owner.0);
-        let old = seal(&owner, Field::Name, [4; 32], 1, b"old", &readers).unwrap();
+        let old = seal(&me(&owner), &owner, Field::Name, [4; 32], 1, b"old", &readers).unwrap();
         let grant = |p: &Publication, k: &SigningKey| {
             p.grants.iter().find(|g| g.reader.0 == k.verifying_key().to_bytes()).unwrap().clone()
         };
         assert_eq!(open(&bob, &old.value, &grant(&old, &bob)).unwrap(), b"old");
         let new =
-            seal(&owner, Field::Name, [4; 32], 2, b"new", &[reader_key(&alice).unwrap()]).unwrap();
+            seal(&me(&owner), &owner, Field::Name, [4; 32], 2, b"new", &[reader_key(&alice).unwrap()]).unwrap();
         assert_eq!(open(&alice, &new.value, &grant(&new, &alice)).unwrap(), b"new");
         assert!(
             open(&bob, &new.value, &grant(&old, &bob)).is_err(),
@@ -147,12 +153,13 @@ mod tests {
         assert!(open(&alice, &changed, &grant(&new, &alice)).is_err());
         let mut forged = reader_key(&alice).unwrap();
         forged.key = reader_key(&bob).unwrap().key;
-        assert!(seal(&owner, Field::Name, [4; 32], 3, b"secret", &[forged]).is_err());
+        assert!(seal(&me(&owner), &owner, Field::Name, [4; 32], 3, b"secret", &[forged]).is_err());
         assert!(verify(&new.value, &bob.verifying_key().to_bytes(), Field::Name).is_err());
         let mut unusable = reader_key(&bob).unwrap();
         unusable.key = [0; 32].into();
         unusable.signature = bob.sign(&unusable.input()).to_bytes().into();
         let publication = seal(
+            &me(&owner),
             &owner,
             Field::Name,
             [4; 32],

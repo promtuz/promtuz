@@ -462,7 +462,7 @@ fn history_in(conn: &Connection, gid: &[u8; 32], parent: Branch) -> Result<Vec<G
 }
 
 pub fn ensure_root(
-    provider: &PromtuzMlsProvider, group: &MlsGroupHandle, signer: &ed25519_dalek::SigningKey,
+    provider: &PromtuzMlsProvider, group: &MlsGroupHandle, signer: &crate::data::device::ThisDevice,
 ) -> Result<()> {
     if registered(provider, &group.group_id())? {
         return Ok(());

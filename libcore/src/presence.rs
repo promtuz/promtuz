@@ -5,7 +5,6 @@ use std::sync::atomic::Ordering;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
-use common::crypto::verify_ed25519;
 use common::proto::client_rel::ActivityP;
 use common::proto::client_rel::CRelayPacket;
 use common::proto::client_rel::SRelayPacket;
@@ -42,15 +41,16 @@ pub async fn set_activity(
 
     // The signature binds `to`, so each member gets their own copy. Nothing is outboxed: a late
     // typing signal is worthless.
+    let device = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
     for peer in Conversation::recipients(&conversation) {
-        let sig = crate::data::identity::IdentitySigner::sign(&activity_sig_message(
-            &peer, &our_ipk, &group_id, activity, ts,
-        ))
-        .map_err(|e| anyhow!("sign ephemeral: {e}"))?
-        .to_bytes();
+        let sig = {
+            use ed25519_dalek::Signer as _;
+            device.sign(&activity_sig_message(&peer, &our_ipk, &group_id, activity, ts)).to_bytes()
+        };
         let eph = ActivityP {
             to: Bytes(peer),
             from: Bytes(our_ipk),
+            from_device: device.auth,
             group_id: Bytes(group_id),
             activity,
             timestamp: ts,
@@ -119,7 +119,7 @@ async fn send_presence_subscription(
         None => session.relay.id.parse().map_err(|_| anyhow!("invalid relay storage identity"))?,
     };
     let me = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
-    let signer = crate::data::identity::secret_key_signing(&me)?;
+    let signer = crate::data::device::ThisDevice::for_ipk(&me)?;
     let desired: std::collections::BTreeSet<_> = contacts
         .iter()
         .copied()
@@ -167,7 +167,7 @@ async fn send_presence_subscription(
 }
 
 fn subscription(
-    signer: &ed25519_dalek::SigningKey, relay_id: common::quic::id::NodeId, contacts: &[[u8; 32]],
+    signer: &crate::data::device::ThisDevice, relay_id: common::quic::id::NodeId, contacts: &[[u8; 32]],
     desired: &std::collections::BTreeSet<[u8; 32]>, removed: &[[u8; 32]], version: u64, now: u64,
 ) -> SubscribePresenceP {
     use common::proto::dht_p2p::{
@@ -175,13 +175,14 @@ fn subscription(
         presence_lease_signing_input,
     };
     use ed25519_dalek::Signer;
-    let me = signer.verifying_key().to_bytes();
+    let me = signer.ipk();
     let consents = desired
         .iter()
         .map(|recipient| (*recipient, true))
         .chain(removed.iter().map(|recipient| (*recipient, false)))
         .map(|(recipient, granted)| PresenceConsent {
             owner: me.into(),
+            device: signer.auth,
             recipient: recipient.into(),
             version,
             issued_at_ms: now,
@@ -195,6 +196,7 @@ fn subscription(
     let expires_at_ms = now + common::proto::dht_p2p::PRESENCE_LEASE_MAX_MS;
     let lease = PresenceLease {
         user: me.into(),
+        device: signer.auth,
         relay_id,
         version,
         issued_at_ms: now,
@@ -323,7 +325,9 @@ pub(crate) fn handle_activity(our_ipk: VerifyingKey, eph: common::proto::client_
         eph.activity,
         eph.timestamp,
     );
-    if verify_ed25519(&eph.from.0, &transcript, &eph.sig.0).is_err() {
+    if eph.from_device.verify_for(&eph.from.0, &transcript, &eph.sig.0).is_err()
+        || crate::data::device::listed(&eph.from_device) == Some(false)
+    {
         return;
     }
     // Same standing as a message: someone in a group with us may show as

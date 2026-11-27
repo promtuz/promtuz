@@ -13,6 +13,7 @@ use common::proto::client_rel::SRelayPacket;
 use common::proto::pack::Unpacker;
 use common::trace;
 use common::utils::now_ms;
+use parking_lot::RwLock;
 use quinn::Connection;
 use quinn::ConnectionError;
 use quinn::SendStream;
@@ -24,7 +25,7 @@ use crate::dht::forward::verify_dispatch_user_sig;
 use crate::quic::handler::client::ClientCtxHandle;
 use crate::quic::handler::client::events::STREAM_OPEN_TIMEOUT;
 use crate::quic::handler::client::events::spawn_tied;
-use crate::quic::handler::client::remove_client_if_same;
+use crate::relay::Sessions;
 use crate::storage::db::Store;
 use crate::storage::queue::QueueAdmission;
 use crate::storage::queued_dispatch;
@@ -38,7 +39,7 @@ pub(super) async fn handle_forward(
 ) -> Result<()> {
     // Sender binding stays first: the signature check below would still pass for a forged
     // `from`, so nothing may run before `from` matches the authenticated session.
-    if fwd.from.as_slice() != ctx.ipk.as_bytes().as_slice() {
+    if fwd.from.as_slice() != ctx.ipk.as_bytes().as_slice() || fwd.from_device != ctx.device {
         SRelayPacket::DispatchAck(DispatchAckP::InvalidSig).send(tx).await?;
         return Ok(());
     }
@@ -71,7 +72,9 @@ pub(super) async fn handle_forward(
 pub(super) async fn handle_group(
     publication: common::proto::group_queue::Publication, ctx: ClientCtxHandle, tx: &mut SendStream,
 ) -> Result<()> {
-    if publication.from.as_slice() != ctx.ipk.as_bytes().as_slice() {
+    if publication.from.as_slice() != ctx.ipk.as_bytes().as_slice()
+        || publication.from_device != ctx.device
+    {
         SRelayPacket::DispatchAck(DispatchAckP::InvalidSig).send(tx).await?;
         return Ok(());
     }
@@ -83,15 +86,18 @@ pub(super) async fn handle_group(
     let mut audience = std::collections::HashSet::new();
     if publication.recipients.is_empty()
         || publication.recipients.iter().any(|reader| {
-            reader.to == publication.from
-                || !audience.insert(reader.to.0)
+            !audience.insert(reader.to.0)
                 || !publication.dispatch(reader, at).is_ok_and(|d| verify_dispatch_user_sig(&d))
         })
     {
         SRelayPacket::DispatchAck(DispatchAckP::InvalidSig).send(tx).await?;
         return Ok(());
     }
-    let admission = ctx.relay.store.messages.admit_group(&publication, at)?;
+    let store = &ctx.relay.store;
+    let skip = publication.from_device.device_id;
+    let admission = store.messages.admit_group(&publication, at, |to| {
+        crate::storage::queue_targets(store, to, (*to == publication.from.0).then_some(skip))
+    })?;
     let ack = match admission {
         QueueAdmission::Insert | QueueAdmission::AlreadyQueued => {
             ctx.relay.store.persist_barrier().wait().await?;
@@ -117,7 +123,7 @@ pub(super) async fn handle_group(
             let ctx = ctx.clone();
             async move {
                 let store = &ctx.relay.store;
-                let Ok(keys) = store.messages.keys_for(&reader.to.0, &publication.id.0) else {
+                let Ok(keys) = store.messages.keys_for(&reader.to.0, None, &publication.id.0) else {
                     return;
                 };
                 for key in keys {
@@ -134,6 +140,8 @@ pub(super) async fn handle_group(
                     {
                         let _ = retire_local_copy(store, &dispatch);
                     }
+                    // Every device's copy is this dispatch, and routing serves them all.
+                    break;
                 }
             }
         });
@@ -183,24 +191,13 @@ async fn route_dispatch(fwd: DispatchP, ctx: &ClientCtxHandle) -> Option<Dispatc
     let accepted_at_ms = fwd.accepted_at_ms;
     let recipient = fwd.to;
     let wake = fwd.wake;
-    let delivery = dispatch_to_deliver(fwd.clone());
-    let recipient_conn = { ctx.relay.clients.read().get(&*recipient).cloned() };
-
-    if let Some(conn) = recipient_conn {
-        let delivered = try_deliver(&conn, &delivery).await;
-        if delivered.is_ok() {
-            debug!(
-                "dispatch {}: delivered live to {} (recipient online here)",
-                hex::encode(&delivery.id.0[..8]),
-                hex::encode(&recipient.0[..8])
-            );
-            return Some(DispatchAckP::Delivered { accepted_at_ms });
-        }
-        // Evict only a connection that is actually gone: evicting a live one on a bare timeout
-        // would let any stranger knock a user offline with one junk dispatch.
-        if conn.close_reason().is_some() {
-            remove_client_if_same(&ctx.relay, &recipient.0, &conn);
-        }
+    if deliver_to_devices(&ctx.relay.clients, &ctx.relay.store, &fwd).await {
+        debug!(
+            "dispatch {}: delivered live to every device of {}",
+            hex::encode(&fwd.id.0[..8]),
+            hex::encode(&recipient.0[..8])
+        );
+        return Some(DispatchAckP::Delivered { accepted_at_ms });
     }
 
     if let Some(dht) = ctx.relay.dht.as_ref().cloned() {
@@ -225,7 +222,7 @@ async fn route_dispatch(fwd: DispatchP, ctx: &ClientCtxHandle) -> Option<Dispatc
 /// timestamp, and another sender's colliding id must never be deleted.
 fn retire_local_copy(store: &Store, fwd: &DispatchP) -> Result<()> {
     let mut retired = Vec::new();
-    for key in store.messages.keys_for(&fwd.to.0, &fwd.id.0)? {
+    for key in store.messages.keys_for(&fwd.to.0, None, &fwd.id.0)? {
         let Some(value) = store.messages.get(key.as_bytes())? else { continue };
         if let Some(queued) = queued_dispatch(&fwd.to.0, &value)
             && queued.from == fwd.from
@@ -251,20 +248,61 @@ pub(super) async fn handle_activity(eph: ActivityP, ctx: ClientCtxHandle) -> Res
     if !activity_is_authentic(&eph, now_ms()) {
         return Ok(());
     }
-    let recipient_conn = { ctx.relay.clients.read().get(&*eph.to).cloned() };
-    let Some(conn) = recipient_conn else {
-        if let Some(dht) = ctx.relay.dht.as_ref().cloned() {
-            spawn_tied(&ctx.cancel, crate::dht::forward::forward_activity_to_homes(dht, eph));
-        }
-        return Ok(());
-    };
-    let _ = tokio::time::timeout(STREAM_OPEN_TIMEOUT, async {
-        let (mut tx, _rx) = conn.open_bi().await.ok()?;
-        SRelayPacket::Activity(eph).send(&mut tx).await.ok()?;
-        tx.finish().ok()
-    })
-    .await;
+    if !send_activity(&ctx.relay.clients, eph.clone()).await
+        && let Some(dht) = ctx.relay.dht.as_ref().cloned()
+    {
+        spawn_tied(&ctx.cancel, crate::dht::forward::forward_activity_to_homes(dht, eph));
+    }
     Ok(())
+}
+
+/// To every connected device of `eph.to` but the sender. False when none is connected here.
+pub(crate) async fn send_activity(clients: &RwLock<Sessions>, eph: ActivityP) -> bool {
+    let skip = (eph.to == eph.from).then_some(eph.from_device.device_id);
+    let conns: Vec<_> =
+        clients.read().of(&eph.to.0).into_iter().filter(|(d, _)| Some(*d) != skip).collect();
+    for (_, conn) in &conns {
+        let _ = tokio::time::timeout(STREAM_OPEN_TIMEOUT, async {
+            let (mut tx, _rx) = conn.open_bi().await.ok()?;
+            SRelayPacket::Activity(eph.clone()).send(&mut tx).await.ok()?;
+            tx.finish().ok()
+        })
+        .await;
+    }
+    !conns.is_empty()
+}
+
+/// Live delivery to every connected device of the recipient but the sending one. True only when
+/// it reached every device the recipient's list names, so no queue copy is still owed.
+pub(crate) async fn deliver_to_devices(
+    clients: &RwLock<Sessions>, store: &Store, dispatch: &DispatchP,
+) -> bool {
+    let to = dispatch.to.0;
+    let skip = (dispatch.to == dispatch.from).then_some(dispatch.from_device.device_id);
+    let conns: Vec<_> =
+        clients.read().of(&to).into_iter().filter(|(d, _)| Some(*d) != skip).collect();
+    if conns.is_empty() {
+        return false;
+    }
+    let delivery = dispatch_to_deliver(dispatch.clone());
+    let mut set = tokio::task::JoinSet::new();
+    for (device, conn) in conns {
+        let delivery = delivery.clone();
+        set.spawn(async move { (device, try_deliver(&conn, &delivery).await.is_ok(), conn) });
+    }
+    let mut reached = Vec::new();
+    while let Some(Ok((device, ok, conn))) = set.join_next().await {
+        if ok {
+            reached.push(device);
+        } else if conn.close_reason().is_some() {
+            // Only a connection that is gone: evicting a live one on a bare timeout would let any
+            // stranger knock a device offline with one junk dispatch.
+            clients.write().remove_if_same(&to, device, &conn);
+        }
+    }
+    store.device_list(&to).is_some_and(|list| {
+        list.devices.iter().all(|e| Some(e.device_id) == skip || reached.contains(&e.device_id))
+    })
 }
 
 fn ack_for_summary(summary: &ForwardSummary, accepted_at_ms: u64) -> DispatchAckP {
@@ -306,6 +344,7 @@ pub(crate) fn dispatch_to_deliver(d: DispatchP) -> DeliverP {
     DeliverP {
         id: d.id,
         from: d.from,
+        from_device: d.from_device,
         payload: d.payload,
         sig: d.sig,
         accepted_at_ms: d.accepted_at_ms,
@@ -315,7 +354,8 @@ pub(crate) fn dispatch_to_deliver(d: DispatchP) -> DeliverP {
 
 async fn store_in_rocks(store: &Store, dispatch: &DispatchP) -> Result<DispatchAckP> {
     let recipient = dispatch.to;
-    let admission = store.messages.admit(dispatch, dispatch.accepted_at_ms)?;
+    let admission =
+        crate::storage::admit_for_devices(store, &store.messages, dispatch, dispatch.accepted_at_ms)?;
     match admission {
         // `Queued` is a durability promise, so the reply waits for the barrier, which resolves
         // once the group commit covering the write is on disk.

@@ -89,7 +89,12 @@ async fn serve_stream(
     mut r: quinn::RecvStream,
 ) -> Result<(), Failure> {
     let mut s = TransferSend::new(s);
-    bounded(CONTROL_TIMEOUT, auth::exchange(&link.conn, &mut s, &mut r, link.ipk, local)).await?;
+    let peer =
+        bounded(CONTROL_TIMEOUT, auth::exchange(&link.conn, &mut s, &mut r, link.ipk, local)).await?;
+    // Content is hash-checked, so only the serving side refuses a removed device.
+    if crate::data::device::listed_tx(&c.db.identity().lock(), &peer) == Some(false) {
+        return Err(Failure::storage(auth::AuthenticationFailed("the device was removed".into())));
+    }
     serve_v2(c, link, local, &mut s, &mut r).await
 }
 

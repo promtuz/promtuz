@@ -296,6 +296,12 @@ pub(crate) async fn handle_dht_request(
         DhtRequest::LiveForward(forward) => DhtResponse::LiveForward(
             super::home::handle_live_forward_rpc(dht, forward, authenticated_peer_id, now_ms()).await,
         ),
+        DhtRequest::DeviceListPublish(list) => DhtResponse::DeviceListPublish {
+            accepted: super::device_list::handle_publish(dht, list),
+        },
+        DhtRequest::DeviceListFetch { ipk } => DhtResponse::DeviceListFetch {
+            list: super::device_list::handle_fetch(dht, &ipk.0),
+        },
         DhtRequest::PushPseudonymPublish(publish) => DhtResponse::PushPseudonymPublish(
             super::push_replication::handle_publish(dht, publish, now_ms()),
         ),
@@ -315,7 +321,7 @@ pub(crate) async fn handle_dht_request(
         DhtRequest::KeyPackagePublish(r) => DhtResponse::KeyPackagePublish(KeyPackagePublishResp {
             outcome: kp::handle_keypackage_publish(
                 dht,
-                &r.ipk.0,
+                &r.device,
                 &r.records,
                 r.timestamp,
                 &r.sig.0,
@@ -399,6 +405,7 @@ mod tests {
         let sig = user.sign(&queue_fetch_signing_input(&user_ipk, &requester, now)).to_bytes();
         Box::new(DhtRequest::QueueFetch(QueueFetch {
             user_ipk:           user_ipk.into(),
+            device:             crate::test_support::device(user),
             requester_relay_id: requester,
             timestamp:          now,
             user_sig:           sig.into(),
@@ -411,6 +418,7 @@ mod tests {
             user.sign(&queue_fetch_ack_signing_input(&user_ipk, &requester, &ids, now)).to_bytes();
         Box::new(DhtRequest::QueueFetchAck(QueueFetchAck {
             user_ipk:           user_ipk.into(),
+            device:             crate::test_support::device(user),
             requester_relay_id: requester,
             delivered_ids:      ids,
             timestamp:          now,
@@ -547,7 +555,8 @@ mod tests {
         let drain = |signed_for: &NodeId, timestamp: u64| {
             let ipk = user.verifying_key();
             let sig = user.sign(&queue_fetch_signing_input(ipk.as_bytes(), signed_for, timestamp));
-            verify_drain_auth(&ipk, &relay, now, timestamp, sig.to_bytes()).map(|_| ())
+            verify_drain_auth(&crate::test_support::device(&user), &relay, now, timestamp, sig.to_bytes())
+                .map(|_| ())
         };
         for (label, result, expected) in [
             ("fresh", drain(&relay, now), Ok(())),
@@ -578,6 +587,7 @@ mod tests {
             ActivityP {
                 to: to.into(),
                 from: from.into(),
+                from_device: crate::test_support::device(&sender),
                 group_id: group.into(),
                 activity: 1,
                 timestamp,

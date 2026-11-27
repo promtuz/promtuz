@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub const CHUNK_SIZE: usize = 256 * 1024;
 // Auth encodes to 129 bytes. The small limit stops parallel unauthenticated streams from
 // allocating a large buffer before validation.
-pub(crate) const AUTH_FRAME_LIMIT: usize = 256;
+pub(crate) const AUTH_FRAME_LIMIT: usize = 512;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Manifest {
@@ -61,8 +61,8 @@ impl Manifest {
 pub struct Auth {
     pub ipk: [u8; 32],
     pub tls_pub: [u8; 32],
-    #[serde(with = "serde_bytes")]
-    pub sig: [u8; 64],
+    /// Its certificate binds `tls_pub` to `ipk`.
+    pub device: common::proto::device::DeviceAuth,
 }
 
 #[derive(Debug, thiserror::Error)]

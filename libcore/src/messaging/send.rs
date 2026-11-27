@@ -13,7 +13,6 @@ use common::proto::pack::Packer;
 use common::proto::pack::Unpacker;
 use common::types::bytes::ByteVec;
 use common::utils::now_secs;
-use ed25519_dalek::SigningKey;
 use log::info;
 use log::warn;
 use openmls::prelude::tls_codec::Serialize as _;
@@ -77,7 +76,7 @@ pub fn seal_application_message(
 /// an addressed direct dispatch. Concurrent sends cannot share a ratchet step.
 pub(crate) fn queue_application(
     outbox: &PlMutex<rusqlite::Connection>, provider: &PromtuzMlsProvider, gid: [u8; 32],
-    id: [u8; 16], payload: Vec<u8>, recipients: &[[u8; 32]], signer: &SigningKey, op: OpType,
+    id: [u8; 16], payload: Vec<u8>, recipients: &[[u8; 32]], signer: &crate::data::device::ThisDevice, op: OpType,
     wake: Wake, ttl_ms: u64, durable: bool,
 ) -> Result<Vec<crate::groups::recovery::Copy>> {
     use crate::groups::recovery;
@@ -91,7 +90,7 @@ pub(crate) fn queue_application(
             outbox, provider, gid, id, payload, recipients, signer, op, wake, ttl_ms, durable,
         );
     }
-    let leaf = leaf_signer_for_group(provider, &group, &signer.verifying_key().to_bytes())?;
+    let leaf = leaf_signer_for_group(provider, &group, &signer.ipk())?;
     let sealed = seal_application_message(provider, &mut group, &leaf, &payload)?;
     let mut copies =
         recovery::copies(&recovery::addressed(&sealed, id, recipients, signer, op, wake, ttl_ms)?);
@@ -118,7 +117,7 @@ impl SealedMessage {
 
     /// Cheap: a signature over a transcript, with no MLS state touched.
     pub fn address_to(
-        &self, to: &[u8; 32], ipk_signer: &SigningKey,
+        &self, to: &[u8; 32], ipk_signer: &crate::data::device::ThisDevice,
     ) -> Result<Vec<u8>, MlsGroupError> {
         use ed25519_dalek::Signer;
         let transcript = if let Some(branch) = &self.branch {
@@ -201,7 +200,7 @@ pub(super) async fn send_payload<C: DhtClient>(
         .emit();
         return Err(anyhow!("only admins can send messages in this group"));
     }
-    let ipk_signer: SigningKey = crate::data::identity::secret_key_signing(&our_ipk)?;
+    let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
 
     let group = match group_for_conversation(ctx, &conversation, &our_ipk, &ipk_signer).await {
         Ok(g) => g,
@@ -463,7 +462,7 @@ mod tests {
                             [n; 16],
                             vec![n],
                             to,
-                            &alice.signer,
+                            &alice.device,
                             OpType::Message,
                             Wake::Message,
                             0,
@@ -509,13 +508,13 @@ mod tests {
     async fn a_first_send_waits_for_a_keypackage_but_other_setup_errors_fail() {
         let (alice, bob, dht) = (Device::new(5), Device::new(6), FakeDhtClient::default());
         let ctx = alice.ctx(&dht);
-        let start = || lazy_create_group(&ctx, &alice.ipk, &alice.signer, &bob.ipk);
+        let start = || lazy_create_group(&ctx, &alice.ipk, &alice.device, &bob.ipk);
         assert!(awaits_keypackage(&start().await.unwrap_err()));
 
         *dht.fetch_error.lock() = Some(DhtClientError::Transport("unreachable".into()));
         assert!(!awaits_keypackage(&start().await.unwrap_err()));
 
-        let mut record = bob.stash.generate_one(&bob.provider, &bob.signer).unwrap();
+        let mut record = bob.stash.generate_one(&bob.provider, &bob.device).unwrap();
         record.owner_sig.0[0] ^= 1;
         dht.publish_keypackages(&[record]).await.unwrap();
         assert!(!awaits_keypackage(&start().await.unwrap_err()));

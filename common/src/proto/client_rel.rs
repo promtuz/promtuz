@@ -46,7 +46,7 @@ pub enum ServerHandshakeResultP {
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub enum CHandshakePacket {
-    Hello { ipk: Bytes<32> },
+    Hello { device: crate::proto::device::DeviceAuth },
     Proof { sig: Bytes<64> },
 }
 
@@ -78,6 +78,8 @@ pub enum QueryResultP {
 pub struct DispatchP {
     pub to:             Bytes<32>,
     pub from:           Bytes<32>,
+    /// The device of `from` that signed; the relay never delivers it back to this device.
+    pub from_device:    crate::proto::device::DeviceAuth,
     /// The recipient dedups on it, so a retry re-sends the same id.
     pub id:             Bytes<16>,
     pub payload:        ByteVec,
@@ -132,6 +134,7 @@ pub struct DeliverP {
     /// Copied from [`DispatchP::id`]; the recipient dedups on `(from, id)`.
     pub id:             Bytes<16>,
     pub from:           Bytes<32>,
+    pub from_device:    crate::proto::device::DeviceAuth,
     pub payload:        ByteVec,
     pub sig:            Bytes<64>,
     /// Origin relay acceptance time, copied unchanged through queues and DHT
@@ -157,6 +160,7 @@ pub const ACTIVITY_SIG_DOMAIN: &[u8] = b"promtuz-activity-v1";
 pub struct ActivityP {
     pub to:           Bytes<32>,
     pub from:         Bytes<32>,
+    pub from_device:  crate::proto::device::DeviceAuth,
     /// The shared MLS group, never a device-local conversation id; signed so a relay cannot move
     /// activity between chats.
     pub group_id:     Bytes<32>,
@@ -339,6 +343,10 @@ pub enum CRelayPacket {
     Profile(crate::proto::profile::Request),
     /// Mandatory queue operation; appended to preserve existing packet ordinals.
     PublishGroup(Box<crate::proto::group_queue::Publication>),
+    /// Replied with [`SRelayPacket::DeviceListAck`] once a home holds it.
+    PublishDeviceList(crate::proto::device::DeviceList),
+    /// Replied with [`SRelayPacket::DeviceList`].
+    FetchDeviceList { ipk: Bytes<32> },
 }
 
 /// Variant ordinals are wire format: append only.
@@ -363,11 +371,10 @@ pub enum SRelayPacket {
         quorum_met:      bool,
     },
 
-    /// `None` covers both `NoStash` and `NotOwner`; `static_hash` is then zero.
+    /// One package per listed device; empty covers both `NoStash` and `NotOwner`.
     KeyPackageFetched {
-        record:      Option<crate::proto::mls_wire::KeyPackageRecord>,
-        remaining:   u32,
-        static_hash: Bytes<32>,
+        records:   Vec<crate::proto::mls_wire::KeyPackageRecord>,
+        remaining: u32,
     },
 
     /// `quorum_met` needs one stored copy with a sole selected home, otherwise two.
@@ -402,6 +409,9 @@ pub enum SRelayPacket {
     Profile(crate::proto::profile::Response),
     /// Ephemeral invalidation; fetch the latest signed state. Never enters a recipient queue.
     ProfileChanged { owner: Bytes<32> },
+    DeviceListAck { accepted: bool },
+    /// The newest list the homes hold.
+    DeviceList(Option<crate::proto::device::DeviceList>),
 }
 
 impl Sender for CRelayPacket {}

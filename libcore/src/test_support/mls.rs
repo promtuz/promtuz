@@ -25,6 +25,9 @@ use openmls_traits::types::SignatureScheme;
 use parking_lot::Mutex;
 use rusqlite::Connection;
 
+use common::proto::device::DeviceId;
+
+use crate::data::device::ThisDevice;
 use crate::db::Stores;
 use crate::mls::GROUP_META_EXTENSION;
 use crate::mls::GroupMeta;
@@ -35,10 +38,11 @@ use crate::mls::PromtuzMlsProvider;
 use crate::mls::credential::bound_credential;
 use crate::mls::group::mls_message_from_bytes;
 
-/// A device: an identity, one leaf signer and its own MLS database.
+/// A device: an identity, its certified device key, one leaf signer and its own MLS database.
 pub struct Party {
     pub ipk:      [u8; 32],
     pub identity: SigningKey,
+    pub device:   ThisDevice,
     pub leaf:     SignatureKeyPair,
     pub db:       Arc<Mutex<Connection>>,
     pub provider: PromtuzMlsProvider,
@@ -46,18 +50,25 @@ pub struct Party {
 
 impl Party {
     pub fn new(seed: u8) -> Self {
+        Self::device(seed, 1)
+    }
+
+    /// Device `id` of the identity seeded by `seed`.
+    pub fn device(seed: u8, id: DeviceId) -> Self {
         let db = Stores::in_memory(String::new()).mls();
         let provider = PromtuzMlsProvider::new(db.clone());
         let identity = SigningKey::from_bytes(&[seed; 32]);
+        let device = super::device(seed, id);
         let leaf = SignatureKeyPair::new(SignatureScheme::ED25519).unwrap();
         leaf.store(provider.storage()).unwrap();
-        Self { ipk: identity.verifying_key().to_bytes(), identity, leaf, db, provider }
+        Self { ipk: identity.verifying_key().to_bytes(), identity, device, leaf, db, provider }
     }
 
-    /// The leaf key under a credential its identity signed.
+    /// The leaf key under a credential from its certified device.
     pub fn credential(&self) -> CredentialWithKey {
+        let credential = bound_credential(&self.device.auth, self.device.key(), self.leaf.public());
         CredentialWithKey {
-            credential:    bound_credential(&self.identity, self.leaf.public()).into(),
+            credential:    credential.into(),
             signature_key: self.leaf.public().into(),
         }
     }
@@ -125,7 +136,8 @@ impl Party {
             epoch,
             branch: branch.into(),
             change,
-            sig: self.identity.sign(&input).to_bytes().into(),
+            device: self.device.auth,
+            sig: self.device.sign(&input).to_bytes().into(),
         }
     }
 
@@ -133,7 +145,7 @@ impl Party {
     pub fn envelope(
         &self, to: &Party, gid: [u8; 32], welcome: MlsMessageOut, kp: &KeyPackage,
     ) -> WelcomeEnvelopeP {
-        let (from, signer) = (self.ipk, &self.identity);
+        let (from, signer) = (self.ipk, &self.device);
         crate::mls::make_welcome_envelope(welcome, gid, from, to.ipk, kp_ref(kp), signer).unwrap()
     }
 }

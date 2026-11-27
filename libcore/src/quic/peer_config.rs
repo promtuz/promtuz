@@ -66,16 +66,6 @@ pub fn extract_peer_tls_pubkey(conn: &quinn::Connection) -> Option<[u8; 32]> {
     extract_ed25519_pubkey_from_cert(cert_der.as_ref())
 }
 
-/// Keep the prefix stable: peers on other versions sign and verify this exact transcript.
-pub fn ipk_binding_message(tls_pubkey: &[u8; 32]) -> [u8; 64] {
-    const PREFIX: &[u8; 32] = b"promtuz-ipk-tls-binding-v1......";
-    debug_assert_eq!(PREFIX.len(), 32);
-    let mut out = [0u8; 64];
-    out[..32].copy_from_slice(PREFIX);
-    out[32..].copy_from_slice(tls_pubkey);
-    out
-}
-
 fn extract_ed25519_pubkey_from_cert(cert_der: &[u8]) -> Option<[u8; 32]> {
     let (_, cert) = X509Certificate::from_der(cert_der).ok()?;
     let spki = cert.public_key();

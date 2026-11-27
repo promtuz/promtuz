@@ -6,6 +6,7 @@ use std::time::Duration;
 use common::node::capability::NodeCapabilities;
 use common::proto::client_rel::*;
 use common::proto::client_res::*;
+use common::proto::device::DeviceAuth;
 use common::proto::dht_p2p::*;
 use common::proto::mls_wire::*;
 use common::proto::pack::*;
@@ -40,6 +41,12 @@ fn node(key: &SigningKey) -> NodeId {
     NodeId::new(public(key))
 }
 
+/// `key` certified as its own device 1, so one key signs as both.
+fn device(key: &SigningKey) -> DeviceAuth {
+    let pk = key.verifying_key().to_bytes();
+    DeviceAuth::certify(key, 1, pk, pk)
+}
+
 fn sign(key: &SigningKey, transcript: &[u8]) -> Bytes<64> {
     Bytes(key.sign(transcript).to_bytes())
 }
@@ -48,6 +55,7 @@ fn dispatch() -> DispatchP {
     DispatchP {
         to:             Bytes([1; 32]),
         from:           Bytes([2; 32]),
+        from_device:    device(&key(2)),
         id:             Bytes([3; 16]),
         payload:        ByteVec(vec![4]),
         sig:            Bytes([5; 64]),
@@ -127,7 +135,11 @@ fn bounded_fields_accept_their_cap_and_refuse_one_more() {
         addr:   "127.0.0.1:1".parse().unwrap(),
         pubkey: Bytes([1; 32]),
     };
-    let approval = GroupMigrationApproval { who: Bytes([3; 32]), signature: Bytes([4; 64]) };
+    let approval = GroupMigrationApproval {
+        who:       Bytes([3; 32]),
+        device:    device(&key(3)),
+        signature: Bytes([4; 64]),
+    };
     let migration = |n| MlsEnvelopeP::GroupMigrationWelcome {
         group:     Bytes([1; 32]),
         branch:    Bytes([2; 32]),
@@ -137,6 +149,7 @@ fn bounded_fields_accept_their_cap_and_refuse_one_more() {
             group_id:      Bytes([1; 32]),
             sender_ipk:    Bytes([2; 32]),
             recipient_ipk: Bytes([3; 32]),
+            sender_device: device(&key(2)),
             welcome_blob:  ByteVec(vec![4]),
             kp_ref_used:   Bytes([5; 32]),
             sender_sig:    Bytes([6; 64]),
@@ -153,8 +166,8 @@ fn bounded_fields_accept_their_cap_and_refuse_one_more() {
         name:     "p".into(),
         stickers: vec![ManifestSticker { id: [5; 32], width: 6, height: 7 }; n],
     };
-    let envelope = |n| ManifestEnvelope::signed(&key(1), [1; 16], 2, 3, vec![4; n]);
-    let blob = |n| StoreRequest::signed_blob(&key(1), [1; 16], 2, [3; 32], vec![4; n]);
+    let envelope = |n| ManifestEnvelope::signed(&device(&key(1)), &key(1), [1; 16], 2, 3, vec![4; n]);
+    let blob = |n| StoreRequest::signed_blob(&device(&key(1)), &key(1), [1; 16], 2, [3; 32], vec![4; n]);
     let wake =
         |n| WakeRequest { pseudonym: Bytes([1; 32]), payload: vec![2; n], class: Wake::Call };
     let receipt = ReceiptEntry { message_id: [1; 16], delivered_at: Some(2), read_at: None };
@@ -210,6 +223,7 @@ fn lease(relay: NodeId, issued: u64, expires: u64) -> PresenceLease {
     let transcript = presence_lease_signing_input(&public(&user), &relay, 1, issued, expires);
     PresenceLease {
         user:          public(&user),
+        device:        device(&user),
         relay_id:      relay,
         version:       1,
         issued_at_ms:  issued,
@@ -305,6 +319,7 @@ fn signed_packets_verify_only_untouched_and_inside_their_clock_window() {
     let transcript = queue_fetch_signing_input(&public(&user), &node(&relay), SIGNED_AT);
     let fetch = QueueFetch {
         user_ipk:           public(&user),
+        device:             device(&user),
         requester_relay_id: node(&relay),
         timestamp:          SIGNED_AT,
         user_sig:           sign(&user, &transcript),
@@ -323,6 +338,7 @@ fn signed_packets_verify_only_untouched_and_inside_their_clock_window() {
     let transcript = queue_fetch_ack_signing_input(&public(&user), &node(&relay), &ids, SIGNED_AT);
     let ack = QueueFetchAck {
         user_ipk:           public(&user),
+        device:             device(&user),
         requester_relay_id: node(&relay),
         delivered_ids:      ids,
         timestamp:          SIGNED_AT,
@@ -342,6 +358,7 @@ fn signed_packets_verify_only_untouched_and_inside_their_clock_window() {
     let transcript = presence_consent_signing_input(&public(&user), &[9; 32], 1, SIGNED_AT, true);
     let consent = PresenceConsent {
         owner:        public(&user),
+        device:       device(&user),
         recipient:    Bytes([9; 32]),
         version:      1,
         issued_at_ms: SIGNED_AT,
@@ -401,7 +418,7 @@ fn signed_packets_verify_only_untouched_and_inside_their_clock_window() {
     );
     check(
         "ManifestEnvelope",
-        ManifestEnvelope::signed(&user, [4; 16], 1, 2, vec![5; 8]),
+        ManifestEnvelope::signed(&device(&user), &user, [4; 16], 1, 2, vec![5; 8]),
         |e, _| accepted(e.verify()),
         None,
         &[
@@ -411,7 +428,7 @@ fn signed_packets_verify_only_untouched_and_inside_their_clock_window() {
     );
     check(
         "PutBlob",
-        StoreRequest::signed_blob(&user, [4; 16], 1, [6; 32], vec![5; 8]),
+        StoreRequest::signed_blob(&device(&user), &user, [4; 16], 1, [6; 32], vec![5; 8]),
         |r, _| accepted(r.verify()),
         None,
         &[

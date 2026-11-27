@@ -105,5 +105,5 @@ pub(crate) fn valid_publish(publish: &PushPseudonymPublish, now_ms: u64) -> bool
     }
     let msg =
         push_pseudonym_signing_input(&publish.user_ipk.0, &publish.pseudonym.0, publish.timestamp);
-    common::crypto::verify_ed25519(&publish.user_ipk.0, &msg, &publish.user_sig.0).is_ok()
+    publish.device.verify_for(&publish.user_ipk.0, &msg, &publish.user_sig.0).is_ok()
 }

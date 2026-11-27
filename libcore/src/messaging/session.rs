@@ -9,9 +9,6 @@ use anyhow::ensure;
 use common::proto::mls_wire::MAX_WELCOME_BYTES;
 use common::proto::mls_wire::PairingP;
 use common::utils::now_ms;
-use ed25519_dalek::Signature;
-use ed25519_dalek::SigningKey;
-use ed25519_dalek::VerifyingKey;
 use log::info;
 use log::warn;
 use openmls::prelude::CredentialWithKey;
@@ -78,11 +75,11 @@ fn decode_keypackage_bytes(kp_bytes: &[u8]) -> Result<KeyPackage, MlsGroupError>
 /// A fresh leaf signing key, distinct from the IPK so a leaf compromise cannot recover it, bound
 /// to the identity by the IPK's signature. The caller stores the key pair before creating a group.
 pub(crate) fn build_self_credential(
-    ipk_signer: &SigningKey,
+    ipk_signer: &crate::data::device::ThisDevice,
 ) -> Result<(openmls_basic_credential::SignatureKeyPair, CredentialWithKey), MlsGroupError> {
     let leaf_kp = openmls_basic_credential::SignatureKeyPair::new(SignatureScheme::ED25519)
         .map_err(|e| MlsGroupError::Internal(format!("leaf signature key: {e:?}")))?;
-    let credential = crate::mls::credential::bound_credential(ipk_signer, leaf_kp.public());
+    let credential = crate::mls::credential::bound_credential(&ipk_signer.auth, ipk_signer.key(), leaf_kp.public());
     let cwk = CredentialWithKey {
         credential:    credential.into(),
         signature_key: leaf_kp.public().into(),
@@ -98,7 +95,7 @@ pub struct MlsContext<'a, C: DhtClient> {
 }
 
 pub async fn lazy_create_group<C: DhtClient>(
-    ctx: &MlsContext<'_, C>, our_ipk: &[u8; 32], ipk_signer: &SigningKey, to: &[u8; 32],
+    ctx: &MlsContext<'_, C>, our_ipk: &[u8; 32], ipk_signer: &crate::data::device::ThisDevice, to: &[u8; 32],
 ) -> Result<MlsGroupHandle> {
     lazy_create_group_paired(ctx, our_ipk, ipk_signer, to, None).await
 }
@@ -106,39 +103,40 @@ pub async fn lazy_create_group<C: DhtClient>(
 /// Returns the KeyPackage with the `kp_ref` naming the consumed record. The `owner_sig` re-check
 /// is defence in depth against a replica forwarding a tampered record.
 pub(crate) async fn fetch_verified_keypackage<C: DhtClient>(
-    ctx: &MlsContext<'_, C>, who: &[u8; 32], strict: bool,
+    ctx: &MlsContext<'_, C>, who: &[u8; 32], _strict: bool,
 ) -> Result<(KeyPackage, [u8; 32])> {
     // Keep `DhtClientError` downcastable, never stringified: callers detect a `NoStash` miss to
     // defer the send.
+    // ponytail: seats one device; phase 2 adds a leaf for every record.
     let record = ctx
         .dht
         .fetch_keypackage_for(who)
         .await
-        .map_err(|e| anyhow::Error::new(e).context("fetch_keypackage_for"))?;
+        .map_err(|e| anyhow::Error::new(e).context("fetch_keypackage_for"))?
+        .swap_remove(0);
     {
         use common::proto::mls_wire::MLS_WIRE_VERSION;
         use common::proto::mls_wire::kp_record_signing_input;
-        let vk = VerifyingKey::from_bytes(&record.ipk.0)
-            .map_err(|e| anyhow!("recipient ipk is not valid Ed25519: {e}"))?;
         if &record.ipk.0 != who {
             bail!("fetched KP's owner ipk does not match the member requested");
         }
-        let sig = Signature::from_bytes(&record.owner_sig.0);
         let msg = kp_record_signing_input(
             MLS_WIRE_VERSION,
             &record.ipk.0,
             &record.kp_ref.0,
             &record.kp_bytes.0,
             record.expires_at_ms,
+            record.last_resort,
         );
-        vk.verify_strict(&msg, &sig).map_err(|e| anyhow!("owner_sig invalid: {e}"))?;
+        (record.device)
+            .verify_for(who, &msg, &record.owner_sig.0)
+            .map_err(|e| anyhow!("owner_sig invalid: {e}"))?;
     }
     let kp = decode_keypackage_bytes(&record.kp_bytes.0)
         .map_err(|e| anyhow!("decode KP: {e}"))?;
-    // The leaf must be bound to `who`. `strict` refuses a legacy leaf: fine for a pair, which the
-    // owner_sig ties to `who`, but group members read the roster off the leaves alone.
-    if crate::mls::credential::leaf_node_ipk(kp.leaf_node(), strict) != Some(*who) {
-        bail!("fetched KP's leaf is not bound to the member requested");
+    // The leaf must be the publishing device's, so one device cannot hand out another's KP.
+    if crate::mls::credential::leaf_node_device(kp.leaf_node()) != Some(record.device) {
+        bail!("fetched KP's leaf is not the device that published it");
     }
     let kp_ref: [u8; 32] = {
         let r = kp.hash_ref(ctx.provider.crypto()).map_err(|e| anyhow!("kp hash_ref: {e:?}"))?;
@@ -153,7 +151,7 @@ pub(crate) async fn fetch_verified_keypackage<C: DhtClient>(
 
 /// Attaches `pairing` to the Welcome so a recipient who is not yet a contact can accept it.
 pub async fn lazy_create_group_paired<C: DhtClient>(
-    ctx: &MlsContext<'_, C>, our_ipk: &[u8; 32], ipk_signer: &SigningKey, to: &[u8; 32],
+    ctx: &MlsContext<'_, C>, our_ipk: &[u8; 32], ipk_signer: &crate::data::device::ThisDevice, to: &[u8; 32],
     pairing: Option<PairingP>,
 ) -> Result<MlsGroupHandle> {
     // A legacy leaf will do: a pair has nobody in it to impersonate.
@@ -216,7 +214,7 @@ pub async fn lazy_create_group_paired<C: DhtClient>(
 /// Lazy-creates the group on a direct chat's first send, under a per-conversation lock so two
 /// concurrent first sends cannot both create one. Group chats are never lazy-created.
 pub(super) async fn group_for_conversation<C: DhtClient>(
-    ctx: &MlsContext<'_, C>, conversation: &[u8; 16], our_ipk: &[u8; 32], ipk_signer: &SigningKey,
+    ctx: &MlsContext<'_, C>, conversation: &[u8; 16], our_ipk: &[u8; 32], ipk_signer: &crate::data::device::ThisDevice,
 ) -> Result<MlsGroupHandle> {
     crate::privacy::require_access(conversation)?;
     ensure!(!crate::requests::is_request_chat(conversation), "Accept the request first");
@@ -281,9 +279,12 @@ pub fn leaf_signer_for_group(
         !group.is_group_chat() || group.group_meta().is_some(),
         "this group's rules are not supported by this app version"
     );
-    let leaf_idx = group
-        .member_index_by_ipk(our_ipk)
-        .ok_or_else(|| anyhow!("our IPK is not a member of group"))?;
+    // This device's own leaf: a sibling device's leaf is ours too but its key isn't here.
+    let leaf_idx = group.own_index();
+    ensure!(
+        group.member_ipk_at(leaf_idx) == Some(*our_ipk),
+        "our IPK is not a member of group"
+    );
     let pub_key: Vec<u8> = group
         .members()
         .find(|m| m.index == leaf_idx)
@@ -306,7 +307,7 @@ pub(super) async fn heal_dead_group<C: DhtClient>(
         return;
     }
     let Some(our_ipk) = Identity::local_ipk() else { return };
-    let Ok(ipk_signer) = crate::data::identity::secret_key_signing(&our_ipk) else { return };
+    let Ok(ipk_signer) = crate::data::device::ThisDevice::for_ipk(&our_ipk) else { return };
 
     let Some(conversation) = Conversation::for_group(dead_gid) else { return };
     if Conversation::peer_of(&conversation) != Some(sender_ipk) { return; }
@@ -362,7 +363,7 @@ mod tests {
         bob.publish_keypackage(&dht).await;
         bob.publish_keypackage(&dht).await;
         let ctx = alice.ctx(&dht);
-        let repair = || group_for_conversation(&ctx, &conversation, &alice.ipk, &alice.signer);
+        let repair = || group_for_conversation(&ctx, &conversation, &alice.ipk, &alice.device);
         let original = repair().await.unwrap();
         let history = Message::save_outgoing(conversation, "Retain this history", None).unwrap();
         // The tree survives; its signing key does not.

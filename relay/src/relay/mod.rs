@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use common::graceful;
+use common::proto::device::DeviceId;
 use common::info;
 use common::quic::config::build_client_cfg;
 use common::quic::config::build_server_cfg_with_alpn_split;
@@ -22,6 +23,66 @@ use crate::storage::db::Store;
 use crate::util::config::AppConfig;
 
 pub type RelayRef = Arc<Relay>;
+
+/// Connected devices by identity. One connection per device; the last one wins.
+#[derive(Debug, Default)]
+pub struct Sessions(HashMap<[u8; 32], Vec<(DeviceId, Connection)>>);
+
+impl Sessions {
+    pub fn get(&self, ipk: &[u8; 32], device: DeviceId) -> Option<&Connection> {
+        self.0.get(ipk)?.iter().find(|(d, _)| *d == device).map(|(_, c)| c)
+    }
+
+    /// Every connected device of `ipk`.
+    pub fn of(&self, ipk: &[u8; 32]) -> Vec<(DeviceId, Connection)> {
+        self.0.get(ipk).cloned().unwrap_or_default()
+    }
+
+    pub fn contains(&self, ipk: &[u8; 32]) -> bool {
+        self.0.contains_key(ipk)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.values().map(Vec::len).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The connection it replaced.
+    pub fn insert(&mut self, ipk: [u8; 32], device: DeviceId, conn: Connection) -> Option<Connection> {
+        let devices = self.0.entry(ipk).or_default();
+        let old = devices.iter().position(|(d, _)| *d == device).map(|i| devices.swap_remove(i).1);
+        devices.push((device, conn));
+        old
+    }
+
+    /// Only if `(ipk, device)` still maps to `owned`, so a stale cleanup spares a newer session.
+    pub fn remove_if_same(&mut self, ipk: &[u8; 32], device: DeviceId, owned: &Connection) -> bool {
+        let Some(devices) = self.0.get_mut(ipk) else { return false };
+        let Some(i) = devices.iter().position(|(d, c)| *d == device && c.stable_id() == owned.stable_id())
+        else {
+            return false;
+        };
+        devices.swap_remove(i);
+        if devices.is_empty() {
+            self.0.remove(ipk);
+        }
+        true
+    }
+
+    /// Sessions of `ipk` whose device `keep` refuses.
+    pub fn drop_unlisted(&mut self, ipk: &[u8; 32], keep: impl Fn(DeviceId) -> bool) -> Vec<Connection> {
+        let Some(devices) = self.0.get_mut(ipk) else { return vec![] };
+        let (kept, gone): (Vec<_>, Vec<_>) = devices.drain(..).partition(|(d, _)| keep(*d));
+        *devices = kept;
+        if devices.is_empty() {
+            self.0.remove(ipk);
+        }
+        gone.into_iter().map(|(_, c)| c).collect()
+    }
+}
 
 #[derive(Debug)]
 pub struct Relay {
@@ -44,8 +105,8 @@ pub struct Relay {
     /// Storage identity exists even when distributed routing is disabled.
     pub node_id: NodeId,
 
-    /// Authenticated clients by IPK, shared with `Dht` for home-side delivery.
-    pub clients: Arc<RwLock<HashMap<[u8; 32], Connection>>>,
+    /// Authenticated devices, shared with `Dht` for home-side delivery.
+    pub clients: Arc<RwLock<Sessions>>,
 
     /// Subscriber IPK to its interest set, removed on disconnect. Consent is stored separately.
     pub presence_subs: RwLock<HashMap<[u8; 32], HashSet<[u8; 32]>>>,
@@ -136,7 +197,7 @@ impl Relay {
 
         endpoint.set_default_client_config(client_cfg);
 
-        let clients = Arc::new(RwLock::new(HashMap::new()));
+        let clients = Arc::new(RwLock::new(Sessions::default()));
         let presence_leases = Arc::new(RwLock::new(HashMap::new()));
 
         let node_id = NodeId::new(signing.verifying_key());

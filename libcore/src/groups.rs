@@ -4,6 +4,7 @@
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
+use anyhow::ensure;
 use common::proto::mls_wire::AppPayload;
 use common::proto::mls_wire::GroupChange;
 use common::proto::mls_wire::GroupRequest;
@@ -15,7 +16,6 @@ use common::proto::mls_wire::group_change_signing_input;
 use common::types::bytes::Bytes;
 use common::utils::now_secs;
 use ed25519_dalek::Signer as _;
-use ed25519_dalek::SigningKey;
 use log::info;
 use log::warn;
 use serde::Deserialize;
@@ -100,7 +100,7 @@ pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 
     if members.contains(&our_ipk) {
         bail!("you are already in the group you are creating");
     }
-    let ipk_signer = crate::data::identity::secret_key_signing(&our_ipk)?;
+    let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
 
     with_mls!(ctx, {
         // Every KeyPackage first: finding a member without one after minting would leave a
@@ -263,6 +263,7 @@ fn permitted(
         epoch:  0,
         branch: [0; 32].into(),
         change: change.clone(),
+        device: common::proto::device::DeviceAuth::from_bytes(&[0; 164]).expect("fixed length"),
         sig:    Bytes([0; 64]),
     };
     policy::apply(&state, members, &state.committer.clone(), &probe).map(|_| ())
@@ -362,27 +363,24 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             let meta = group.group_meta().ok_or_else(|| anyhow!("not a group chat"))?;
             let before = meta.effective();
             let state = group.state_after_change(&our_ipk, &signed).map_err(|e| anyhow!("{e}"))?;
-            if group.member_count() + joiners.len()
-                - usize::from(matches!(signed.change, GroupChange::MemberRequest(_)))
-                > crate::mls::MAX_GROUP_MEMBERS
+            if group.roster().len() + joiners.len() > crate::mls::MAX_GROUP_MEMBERS
             {
                 bail!("a group is limited to {} members", crate::mls::MAX_GROUP_MEMBERS);
             }
-            let removed = match &signed.change {
-                GroupChange::Remove { who } => Some(who.0),
-                GroupChange::Leave { .. } => Some(signed.by.0),
-                GroupChange::MemberRequest(request) => Some(request.who.0),
-                _ => None,
+            // Removing a person takes every one of their devices' leaves.
+            let removes: Vec<_> = match &signed.change {
+                GroupChange::Remove { who } => group.member_indices_by_ipk(&who.0),
+                GroupChange::Leave { .. } => group.member_indices_by_ipk(&signed.by.0),
+                GroupChange::MemberRequest(request) => {
+                    group.member_index_by_ipk(&request.who.0).into_iter().collect()
+                },
+                _ => vec![],
             };
-            let removes = removed
-                .map(|who| {
-                    group
-                        .member_index_by_ipk(&who)
-                        .ok_or_else(|| anyhow!("that member is not in this group"))
-                })
-                .transpose()?
-                .into_iter()
-                .collect();
+            let names_someone = matches!(
+                signed.change,
+                GroupChange::Remove { .. } | GroupChange::Leave { .. } | GroupChange::MemberRequest(_)
+            );
+            ensure!(!names_someone || !removes.is_empty(), "that member is not in this group");
             let recipients: Vec<_> = group.roster().into_iter().filter(|r| *r != our_ipk).collect();
             let title = Conversation::get(&conversation).map(|c| c.title).unwrap_or(meta.title);
             let next = GroupMeta { title, founder: meta.founder, state: Some(state) };
@@ -397,7 +395,7 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             let mut sealed = SealedMessage::from_mls_out(&commit, group_id, group.epoch())?;
             sealed.branch = Some(operation.parent);
             let mut candidate = crate::mls::recovery::Candidate {
-                rank:    before.role(&our_ipk),
+                rank:    before.rank(&our_ipk, Some(&signed.change)),
                 message: sealed.mls_bytes.clone(),
                 change:  Some(signed.clone()),
                 proof:   None,
@@ -515,7 +513,7 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
 
 fn welcome_job(
     welcome: &openmls::prelude::MlsMessageOut, group_id: [u8; 32], from: [u8; 32], who: [u8; 32],
-    kp_ref: [u8; 32], signer: &SigningKey, history: &[u8],
+    kp_ref: [u8; 32], signer: &crate::data::device::ThisDevice, history: &[u8],
 ) -> Result<crate::mls::recovery::DispatchJob> {
     use common::proto::pack::Packer;
     let env =
@@ -579,7 +577,10 @@ pub(crate) fn changed(conversation: [u8; 16], changed: &Changed, ts: u64) -> Res
                 rows.push((SYSTEM_LEFT, hex::encode(request.who.0)));
             }
         },
-        GroupChange::Handover { .. } | GroupChange::Takeover | GroupChange::Upgrade => {},
+        GroupChange::Handover { .. }
+        | GroupChange::Takeover
+        | GroupChange::Upgrade
+        | GroupChange::Devices { .. } => {},
     }
     let id: [u8; 32] = Sha256::digest(postcard::to_allocvec(&changed.signed)?).into();
     if let Some(saved) =
@@ -942,6 +943,7 @@ fn sign(conversation: &[u8; 16], change: GroupChange) -> Result<SignedChange> {
         epoch,
         branch: branch.into(),
         change,
+        device: signer.auth,
         sig: Bytes(sig.to_bytes()),
     })
 }
@@ -1003,7 +1005,7 @@ fn asked_key(conversation: &[u8; 16], who: &[u8; 32]) -> String {
 
 /// `envelope` framed for `who`'s outbox row.
 fn welcome_copy(
-    who: [u8; 32], envelope: &MlsEnvelopeP, me: &[u8; 32], signer: &SigningKey,
+    who: [u8; 32], envelope: &MlsEnvelopeP, me: &[u8; 32], signer: &crate::data::device::ThisDevice,
 ) -> Result<recovery::Copy> {
     use common::proto::pack::Packer;
     let id = crate::data::message::next_dispatch_id();
@@ -1074,9 +1076,9 @@ fn local_ipk() -> Result<[u8; 32]> {
     Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))
 }
 
-fn local_signer() -> Result<([u8; 32], SigningKey)> {
+fn local_signer() -> Result<([u8; 32], crate::data::device::ThisDevice)> {
     let ipk = local_ipk()?;
-    let signer = crate::data::identity::secret_key_signing(&ipk)?;
+    let signer = crate::data::device::ThisDevice::for_ipk(&ipk)?;
     Ok((ipk, signer))
 }
 

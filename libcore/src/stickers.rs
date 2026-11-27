@@ -50,7 +50,7 @@ use crate::platform::Refused;
 use parking_lot::Mutex;
 
 use crate::data::identity::Identity;
-use crate::data::identity::IdentitySigner;
+use crate::data::device::ThisDevice;
 use crate::data::stickers as db;
 use crate::data::stickers::PackRow;
 use crate::data::stickers::StickerRow;
@@ -437,17 +437,16 @@ fn manifest_request(pack: &PackRow, stickers: &[StickerRow]) -> Result<StoreRequ
             .collect(),
     };
     let manifest_blob = seal(&pack.token, &aad_manifest(&pack.pack_id), &manifest.ser()?);
-    let (sig, creator) = IdentitySigner::sign_with_ipk(&manifest_signing_input(
-        &pack.pack_id,
-        pack.store_id,
-        pack.version,
-        &manifest_blob,
-    ))?;
-    anyhow::ensure!(creator == pack.creator, "identity changed during publishing");
+    let device = ThisDevice::for_ipk(&pack.creator)?;
+    let sig = ed25519_dalek::Signer::sign(
+        &device,
+        &manifest_signing_input(&pack.pack_id, pack.store_id, pack.version, &manifest_blob),
+    );
     let env = ManifestEnvelope {
         pack_id: pack.pack_id,
         store: pack.store_id,
-        creator: Bytes(creator),
+        creator: Bytes(pack.creator),
+        device: device.auth,
         version: pack.version,
         manifest_blob,
         sig: Bytes(sig.to_bytes()),
@@ -459,7 +458,10 @@ fn manifest_request(pack: &PackRow, stickers: &[StickerRow]) -> Result<StoreRequ
 }
 
 fn keys_sig(env: &ManifestEnvelope, keys: &[Bytes<32>]) -> Result<Bytes<64>> {
-    Ok(Bytes(IdentitySigner::sign(&manifest_keys_signing_input(env, keys))?.to_bytes()))
+    let device = ThisDevice::for_ipk(&env.creator.0)?;
+    anyhow::ensure!(device.auth == env.device, "this device did not sign the manifest");
+    let input = manifest_keys_signing_input(env, keys);
+    Ok(Bytes(ed25519_dalek::Signer::sign(&device, &input).to_bytes()))
 }
 
 async fn publish(
@@ -497,16 +499,18 @@ async fn publish(
     }
 
     let creator_ipk = Identity::local_ipk().context("no identity")?;
+    let device = ThisDevice::for_ipk(&creator_ipk)?;
     let mut requests = Vec::with_capacity(encoded.len() + 1);
     for (row, blob) in &encoded {
         let key = blob_key(&token, &row.sticker_id);
-        let (sig, creator) =
-            IdentitySigner::sign_with_ipk(&blob_put_signing_input(&pack, store, &key, blob))?;
+        let sig =
+            ed25519_dalek::Signer::sign(&device, &blob_put_signing_input(&pack, store, &key, blob));
         requests.push(StoreRequest::PutBlob {
             pack,
             store,
             key,
-            creator: Bytes(creator),
+            creator: Bytes(creator_ipk),
+            device: device.auth,
             bytes: blob.clone(),
             sig: Bytes(sig.to_bytes()),
         });

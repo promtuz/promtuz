@@ -130,7 +130,7 @@ mod verify_impl {
                 self.issued_at_ms,
                 self.granted,
             );
-            verify_ed25519(&self.owner.0, &msg, &self.user_sig.0).is_ok()
+            self.device.verify_for(&self.owner.0, &msg, &self.user_sig.0).is_ok()
         }
     }
 
@@ -150,7 +150,7 @@ mod verify_impl {
                 self.issued_at_ms,
                 self.expires_at_ms,
             );
-            verify_ed25519(&self.user.0, &msg, &self.user_sig.0).is_ok()
+            self.device.verify_for(&self.user.0, &msg, &self.user_sig.0).is_ok()
         }
     }
 
@@ -197,16 +197,14 @@ mod verify_impl {
 
     impl QueueFetch {
         pub fn verify(&self, now_ms: u64) -> Result<(), QueueFetchVerifyError> {
-            let vk = VerifyingKey::from_bytes(&self.user_ipk.0)
-                .map_err(|_| QueueFetchVerifyError::MalformedField)?;
-
-            let sig = Signature::from_bytes(&self.user_sig.0);
             let msg = queue_fetch_signing_input(
                 &self.user_ipk.0,
                 &self.requester_relay_id,
                 self.timestamp,
             );
-            vk.verify_strict(&msg, &sig).map_err(|_| QueueFetchVerifyError::BadUserSig)?;
+            self.device
+                .verify_for(&self.user_ipk.0, &msg, &self.user_sig.0)
+                .map_err(|_| QueueFetchVerifyError::BadUserSig)?;
 
             if now_ms > self.timestamp && now_ms - self.timestamp > MAX_DHT_HELLO_SKEW_MS {
                 return Err(QueueFetchVerifyError::StaleTimestamp);
@@ -227,17 +225,15 @@ mod verify_impl {
                 return Err(QueueFetchAckVerifyError::TooManyIds);
             }
 
-            let vk = VerifyingKey::from_bytes(&self.user_ipk.0)
-                .map_err(|_| QueueFetchAckVerifyError::MalformedField)?;
-
-            let sig = Signature::from_bytes(&self.user_sig.0);
             let msg = queue_fetch_ack_signing_input(
                 &self.user_ipk.0,
                 &self.requester_relay_id,
                 &self.delivered_ids,
                 self.timestamp,
             );
-            vk.verify_strict(&msg, &sig).map_err(|_| QueueFetchAckVerifyError::BadUserSig)?;
+            self.device
+                .verify_for(&self.user_ipk.0, &msg, &self.user_sig.0)
+                .map_err(|_| QueueFetchAckVerifyError::BadUserSig)?;
 
             if now_ms > self.timestamp && now_ms - self.timestamp > MAX_DHT_HELLO_SKEW_MS {
                 return Err(QueueFetchAckVerifyError::StaleTimestamp);
@@ -294,6 +290,7 @@ pub fn push_pseudonym_signing_input(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushPseudonymPublish {
     pub user_ipk:  Bytes<32>,
+    pub device:    crate::proto::device::DeviceAuth,
     pub pseudonym: Bytes<32>,
     pub timestamp: u64,
     pub user_sig:  Bytes<64>,
@@ -359,6 +356,7 @@ pub struct ActivityForwardResp {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresenceConsent {
     pub owner:        Bytes<32>,
+    pub device:       crate::proto::device::DeviceAuth,
     pub recipient:    Bytes<32>,
     pub version:      u64,
     pub issued_at_ms: u64,
@@ -369,6 +367,7 @@ pub struct PresenceConsent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresenceLease {
     pub user:          Bytes<32>,
+    pub device:        crate::proto::device::DeviceAuth,
     pub relay_id:      crate::types::id::NodeId,
     pub version:       u64,
     pub issued_at_ms:  u64,
@@ -496,6 +495,8 @@ pub const DHT_QUEUE_FETCH_SIG_DOMAIN: &[u8] = b"promtuz-dht-queue-fetch-v1";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueFetch {
     pub user_ipk:           Bytes<32>,
+    /// Drains this device's queue only.
+    pub device:             crate::proto::device::DeviceAuth,
     /// Signed, so a captured `user_sig` cannot be redirected to another requester.
     pub requester_relay_id: crate::types::id::NodeId,
     pub timestamp:          u64,
@@ -533,6 +534,7 @@ pub const DHT_QUEUE_FETCH_ACK_SIG_DOMAIN: &[u8] = b"promtuz-dht-queue-fetch-ack-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueFetchAck {
     pub user_ipk:           Bytes<32>,
+    pub device:             crate::proto::device::DeviceAuth,
     pub requester_relay_id: crate::types::id::NodeId,
     pub delivered_ids:      Vec<[u8; 16]>,
     pub timestamp:          u64,
@@ -627,6 +629,8 @@ pub enum DhtRequest {
     ServiceCapabilities,
     /// Owner authorization bound to the authenticated forwarding relay.
     KeyPackageInventory { request: ByteVec },
+    DeviceListPublish(crate::proto::device::DeviceList),
+    DeviceListFetch { ipk: Bytes<32> },
 }
 
 /// Pairs 1:1 with [`DhtRequest`].
@@ -652,6 +656,8 @@ pub enum DhtResponse {
     ServiceCapabilities { supported: ByteVec },
     /// One bounded home snapshot, encoded as services::key_inventory::Inventory.
     KeyPackageInventory { inventory: ByteVec },
+    DeviceListPublish { accepted: bool },
+    DeviceListFetch { list: Option<crate::proto::device::DeviceList> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -670,6 +676,13 @@ mod tests {
         let relay = NodeId::from_bytes([9; 32]);
         let lease = PresenceLease {
             user:          Bytes([1; 32]),
+            device:        crate::proto::device::DeviceAuth {
+                ipk:       Bytes([1; 32]),
+                device_id: 1,
+                device_pk: Bytes([2; 32]),
+                tls_pk:    Bytes([3; 32]),
+                cert:      Bytes([4; 64]),
+            },
             relay_id:      relay,
             version:       0x0102,
             issued_at_ms:  0x0304,

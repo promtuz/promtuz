@@ -1,8 +1,7 @@
 use anyhow::Result;
 use anyhow::bail;
-use common::crypto::PublicKey;
 use common::crypto::get_nonce;
-use common::crypto::verify_ed25519;
+use common::proto::device::DeviceAuth;
 use common::proto::Sender;
 use common::proto::client_rel::CHandshakePacket;
 use common::proto::client_rel::SHandshakePacket;
@@ -17,7 +16,7 @@ use crate::relay::RelayRef;
 
 pub(super) async fn handle_handshake(
     relay: RelayRef, conn: &Connection,
-) -> Result<PublicKey, anyhow::Error> {
+) -> Result<DeviceAuth, anyhow::Error> {
     use CHandshakePacket::*;
     use SHandshakePacket::*;
 
@@ -26,11 +25,10 @@ pub(super) async fn handle_handshake(
 
     let (mut tx, mut rx) = conn.accept_bi().await?;
 
-    let Hello { ipk } = CHandshakePacket::unpack(&mut rx).await? else {
+    let Hello { device } = CHandshakePacket::unpack(&mut rx).await? else {
         order_mismatch.send(&mut tx).await.err();
         bail!("Packet Mismatch");
     };
-    let ipk = PublicKey::from_bytes(&ipk)?;
 
     let nonce = get_nonce::<32>().into();
 
@@ -41,18 +39,20 @@ pub(super) async fn handle_handshake(
         bail!("Packet Mismatch");
     };
 
-    let ipk_bytes = ipk.to_bytes();
-
+    let ipk_bytes = device.ipk.0;
     let proof = client_auth_message(&nonce, &client_auth_binding(conn)?);
-    if verify_ed25519(&ipk_bytes, &proof, &sig).is_err() {
-        HandshakeResult(ServerHandshakeResultP::Reject { reason: "Invalid Signature".into() })
+    let listed = relay.store.device_list(&ipk_bytes).is_none_or(|list| list.lists(&device));
+    if !device.verify(&proof, &sig) || !listed {
+        let reason = if listed { "Invalid Signature" } else { "Device Removed" };
+        HandshakeResult(ServerHandshakeResultP::Reject { reason: reason.into() })
             .send(&mut tx)
             .await
             .err();
         bail!(
-            "client({}) failed auth for ipk({})",
+            "client({}) failed auth for ipk({}) device {}",
             conn.remote_address(),
-            hex::encode(&ipk_bytes[..4])
+            hex::encode(&ipk_bytes[..4]),
+            device.device_id
         );
     }
 
@@ -71,17 +71,17 @@ pub(super) async fn handle_handshake(
     // Last connection wins: a dead app sends no FIN, so rejecting would lock the user out until
     // the stale entry idles out. The loser's `stable_id`-guarded cleanup spares the new entry.
     {
-        let new_conn = conn.clone();
         let mut clients = relay.clients.write();
-        if let Some(existing) = clients.get(&ipk_bytes)
-            && existing.close_reason().is_none()
-        {
-            CloseReason::Reconnecting.close(existing);
+        if let Some(existing) = clients.insert(ipk_bytes, device.device_id, conn.clone()) {
+            if existing.close_reason().is_none() {
+                CloseReason::Reconnecting.close(&existing);
+            }
+            // A replacement connection starts idle, including a background push wake.
+            // ponytail: activity is per identity, so this also idles a sibling that was active
+            // until its next assertion; key it by device if that shows.
+            relay.active_clients.write().remove(&ipk_bytes);
         }
-        clients.insert(ipk_bytes, new_conn);
-        // A replacement connection starts idle, including a background push wake.
-        relay.active_clients.write().remove(&ipk_bytes);
     }
 
-    Ok(ipk)
+    Ok(device)
 }

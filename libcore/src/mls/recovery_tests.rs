@@ -1,6 +1,10 @@
 //! Signed-group recovery across independent devices with genuine founder-signed histories.
 
 use anyhow::Result;
+use common::proto::device::DeviceEntry;
+use common::proto::device::DeviceId;
+use common::proto::device::DeviceKind;
+use common::proto::device::DeviceList;
 use common::proto::mls_wire::GroupBranch;
 use common::proto::mls_wire::GroupChange;
 use common::proto::mls_wire::GroupMemberAction;
@@ -26,9 +30,10 @@ fn request(who: &Party, gid: &[u8; 32], action: GroupMemberAction) -> GroupMembe
     let input = group_member_request_signing_input(gid, &who.ipk, &nonce, &action);
     GroupMemberRequest {
         who: who.ipk.into(),
+        device: who.device.auth,
         nonce: nonce.into(),
         action,
-        signature: who.identity.sign(&input).to_bytes().into(),
+        signature: who.device.sign(&input).to_bytes().into(),
     }
 }
 
@@ -53,20 +58,26 @@ fn commit(
         let mut meta = tx.group.group_meta().unwrap();
         meta.state =
             Some(tx.group.state_after_change(&by.ipk, signed).map_err(anyhow::Error::msg)?);
-        let removed = match &signed.change {
-            GroupChange::MemberRequest(request) => Some(request.who.0),
-            GroupChange::Remove { who } => Some(who.0),
-            _ => None,
+        let removes = match &signed.change {
+            GroupChange::MemberRequest(request) => {
+                vec![tx.group.member_index_by_ipk(&request.who.0).unwrap()]
+            },
+            GroupChange::Remove { who } => tx.group.member_indices_by_ipk(&who.0),
+            GroupChange::Devices { list, remove, .. } => remove
+                .iter()
+                .filter_map(|d| tx.group.device_index(&list.ipk.0, *d))
+                .collect(),
+            _ => vec![],
         };
-        let removes = removed.map(|who| tx.group.member_index_by_ipk(&who).unwrap());
-        tx.group.commit_meta(&tx.provider, &by.leaf, &meta, adds, removes.into_iter().collect())?
+        tx.group.commit_meta(&tx.provider, &by.leaf, &meta, adds, removes)?
     } else {
         let (message, welcome) = tx.group.add_members(&tx.provider, &by.leaf, &adds)?;
         (message, Some(welcome))
     };
     let bytes = message.tls_serialize_detached()?;
     tx.group.merge_pending_commit(&tx.provider)?;
-    let proof = proof::sign(&tx.group, Some(parent), before.role(&by.ipk), &bytes, &by.identity)?;
+    let rank = before.rank(&by.ipk, signed.as_ref().map(|s| &s.change));
+    let proof = proof::sign(&tx.group, Some(parent), rank, &bytes, &by.device)?;
     let history = journal::next_history(&by.provider, &gid, parent, &proof)?;
     proof::verify_history(&gid, &history, &tx.group)?;
     let sealed = postcard::to_allocvec(&history)?;
@@ -120,7 +131,7 @@ fn founded() -> ([u8; 32], Party, Party, Party) {
     let meta = GroupMeta::founded("Group".into(), a.ipk);
     let group =
         MlsGroupHandle::create(&a.provider, &a.leaf, a.credential(), &gid, Some(&meta)).unwrap();
-    journal::ensure_root(&a.provider, &group, &a.identity).unwrap();
+    journal::ensure_root(&a.provider, &group, &a.device).unwrap();
     let (kb, kc) = (b.kp(), c.kp());
     let initial = commit(&a, gid, None, vec![kb.clone(), kc.clone()]).unwrap();
     for (to, kp) in [(&b, kb), (&c, kc)] {
@@ -316,7 +327,7 @@ async fn live_ingress_rejects_substituted_proof_without_consuming_the_valid_comm
         group_id:    gid.into(),
         epoch:       before.epoch(),
         mls_message: change.bytes.clone().into(),
-        sender_sig:  a.identity.sign(&transcript).to_bytes().into(),
+        sender_sig:  a.device.sign(&transcript).to_bytes().into(),
     };
     let seal = |claimed: &GroupBranch| {
         let parent = journal::Transaction::open(&a.provider, gid, Some(change.parent)).unwrap();
@@ -327,7 +338,7 @@ async fn live_ingress_rejects_substituted_proof_without_consuming_the_valid_comm
     let receive = |sealed| {
         let envelope = envelope.clone();
         crate::groups::recovery::receive(
-            &c.provider, &c.ipk, a.ipk, change.parent, envelope, Some(sealed), [1; 16], 1000,
+            &c.provider, &c.ipk, &a.device.auth, change.parent, envelope, Some(sealed), [1; 16], 1000,
         )
     };
     let mut forged = change.proof.clone();
@@ -345,11 +356,193 @@ async fn live_ingress_rejects_substituted_proof_without_consuming_the_valid_comm
     let epoch = a.group(&gid).epoch();
     let old = SealedMessage { group_id: gid, epoch, mls_bytes: vec![], branch: None, proof: None };
     let Ok(MlsEnvelopeP::Application(old)) =
-        MlsEnvelopeP::deser(&old.address_to(&c.ipk, &a.identity).unwrap())
+        MlsEnvelopeP::deser(&old.address_to(&c.ipk, &a.device).unwrap())
     else {
         panic!("not an application envelope")
     };
     let outcome =
-        crate::messaging::receive::process_application_inbound_for(&ctx, a.ipk, &c.ipk, old, 1000, [2; 16]);
+        crate::messaging::receive::process_application_inbound_for(&ctx, &a.device.auth, &c.ipk, old, 1000, [2; 16]);
     assert!(matches!(outcome.unwrap(), InboundDecoded::ApplicationStale));
+}
+
+fn device_list(owner: &Party, version: u64, devices: &[&Party]) -> DeviceList {
+    let devices: Vec<_> = devices
+        .iter()
+        .map(|d| DeviceEntry {
+            device_id: d.device.id(),
+            device_pk: d.device.auth.device_pk,
+            tls_pk:    d.device.auth.tls_pk,
+            kind:      DeviceKind::Phone,
+            name:      String::new(),
+            added_at:  0,
+        })
+        .collect();
+    let max_id = devices.iter().map(|d| d.device_id).max().unwrap();
+    let mut list = DeviceList {
+        ipk: owner.ipk.into(),
+        version,
+        devices,
+        max_id,
+        issued_at: 0,
+        sig: [0; 64].into(),
+    };
+    list.sig = owner.identity.sign(&list.signing_input()).to_bytes().into();
+    list
+}
+
+fn device_key(p: &Party) -> DeviceId {
+    p.device.id()
+}
+
+/// Another device of `p`'s identity.
+fn sibling(p: &Party, id: DeviceId) -> Party {
+    Party::device(p.identity.to_bytes()[0], id)
+}
+
+/// Alice's second device joins as a second leaf of the same identity. The roster still counts
+/// her once, her second device's messages are hers, and removing her takes both leaves.
+#[test]
+fn a_second_device_is_another_leaf_of_the_same_person() {
+    let (gid, a, b, c) = founded();
+    let a2 = sibling(&a, 2);
+    let kp = a2.kp();
+    let linked = GroupChange::Devices {
+        list:   device_list(&a, 1, &[&a, &a2]),
+        add:    vec![device_key(&a2)],
+        remove: vec![],
+    };
+    let added = commit(&a, gid, Some(linked), vec![kp.clone()]).unwrap();
+    receive(&b, gid, &added).unwrap();
+    receive(&c, gid, &added).unwrap();
+    let env = invitation(&a, &a2, gid, &kp, &added);
+    journal::accept_welcome(&a2.provider, &env, &added.encrypted_history, None, None).unwrap();
+
+    let group = b.group(&gid);
+    assert_eq!(group.member_count(), 4);
+    assert_eq!(group.roster().len(), 3, "Alice is one person with two leaves");
+    let mut sending = a2.group(&gid);
+    let msg = a2.seal(&mut sending, b"from the laptop");
+    let mut reading = c.group(&gid);
+    let inbound = reading.process_incoming(&c.provider, wire(&msg)).unwrap();
+    assert_eq!(inbound.sender, a.ipk);
+
+    // Carol links a second device too; removing her takes both of her leaves.
+    let c2 = sibling(&c, 2);
+    let kp = c2.kp();
+    let linked = GroupChange::Devices {
+        list:   device_list(&c, 1, &[&c, &c2]),
+        add:    vec![device_key(&c2)],
+        remove: vec![],
+    };
+    let carol_linked = commit(&c, gid, Some(linked), vec![kp]).unwrap();
+    receive(&a, gid, &carol_linked).unwrap();
+    receive(&b, gid, &carol_linked).unwrap();
+    let removed = commit(&a, gid, Some(GroupChange::Remove { who: c.ipk.into() }), vec![]).unwrap();
+    receive(&b, gid, &removed).unwrap();
+    let group = b.group(&gid);
+    assert_eq!((group.member_count(), group.roster().len()), (3, 2));
+}
+
+/// Alice's laptop is stolen and her phone signs a list without it. Bob, an admin but not the
+/// committer, evicts the laptop's leaf; the laptop, holding Alice's owner role, races him with a
+/// change of its own and loses the election. An old list can't bring it back.
+#[test]
+fn a_newer_list_evicts_a_stolen_device_even_when_it_races_as_owner() {
+    let (gid, a, b, c) = founded();
+    let a2 = sibling(&a, 2);
+    let kp = a2.kp();
+    let linked = GroupChange::Devices {
+        list:   device_list(&a, 1, &[&a, &a2]),
+        add:    vec![device_key(&a2)],
+        remove: vec![],
+    };
+    let added = commit(&a, gid, Some(linked), vec![kp.clone()]).unwrap();
+    receive(&b, gid, &added).unwrap();
+    receive(&c, gid, &added).unwrap();
+    let env = invitation(&a, &a2, gid, &kp, &added);
+    journal::accept_welcome(&a2.provider, &env, &added.encrypted_history, None, None).unwrap();
+
+    let evict = GroupChange::Devices {
+        list:   device_list(&a, 2, &[&a]),
+        add:    vec![],
+        remove: vec![device_key(&a2)],
+    };
+    let eviction = commit(&b, gid, Some(evict), vec![]).unwrap();
+    assert_eq!(eviction.proof.rank, policy::RANK_EVICTION);
+    let raced = commit(&a2, gid, Some(GroupChange::Remove { who: c.ipk.into() }), vec![]).unwrap();
+    assert_eq!(raced.proof.rank, policy::ROLE_OWNER);
+
+    receive(&c, gid, &raced).unwrap();
+    receive(&c, gid, &eviction).unwrap();
+    receive(&a, gid, &raced).unwrap();
+    receive(&a, gid, &eviction).unwrap();
+    for r in [&a, &c] {
+        let group = r.group(&gid);
+        assert_eq!(group.branch_id(), b.group(&gid).branch_id(), "the eviction wins");
+        assert_eq!((group.member_count(), group.roster().len()), (3, 3));
+    }
+
+    // The old list from before the theft can't re-add the laptop.
+    let a3 = sibling(&a, 2);
+    let replay = GroupChange::Devices {
+        list:   device_list(&a, 1, &[&a, &a2]),
+        add:    vec![device_key(&a2)],
+        remove: vec![],
+    };
+    let mut tx = journal::Transaction::open(&a.provider, gid, None).unwrap().unwrap();
+    let signed = a3.sign(&tx.group, replay);
+    assert_eq!(tx.group.state_after_change(&a.ipk, &signed), Err("an older device list"));
+    tx.group.clear_pending_commit(&a.provider);
+
+    // Nor can anyone else remove a device the newest list still names.
+    let forged = GroupChange::Devices {
+        list:   device_list(&a, 3, &[&a]),
+        add:    vec![],
+        remove: vec![device_key(&a)],
+    };
+    let signed = b.sign(&b.group(&gid), forged);
+    assert_eq!(
+        b.group(&gid).state_after_change(&b.ipk, &signed),
+        Err("removes a device its list still names")
+    );
+}
+
+/// A pair on group machinery: Alice founds it and commits, Bob is an admin. Both link a device at
+/// the same moment; Alice's commit outranks Bob's, and Bob redoes his on the winning head.
+#[test]
+fn a_pair_on_group_machinery_settles_two_people_linking_at_once() {
+    let (a, b) = (Party::new(111), Party::new(112));
+    let gid = [211; 32];
+    let meta = GroupMeta::founded(String::new(), a.ipk);
+    let group =
+        MlsGroupHandle::create(&a.provider, &a.leaf, a.credential(), &gid, Some(&meta)).unwrap();
+    journal::ensure_root(&a.provider, &group, &a.device).unwrap();
+    let kb = b.kp();
+    let initial = commit(&a, gid, None, vec![kb.clone()]).unwrap();
+    let env = invitation(&a, &b, gid, &kb, &initial);
+    journal::accept_welcome(&b.provider, &env, &initial.encrypted_history, None, None).unwrap();
+    let admin = commit(&a, gid, Some(GroupChange::Role { who: b.ipk.into(), role: policy::ROLE_ADMIN }), vec![]).unwrap();
+    receive(&b, gid, &admin).unwrap();
+
+    let (a2, b2) = (sibling(&a, 2), sibling(&b, 2));
+    let link = |owner: &Party, device: &Party| GroupChange::Devices {
+        list:   device_list(owner, 1, &[owner, device]),
+        add:    vec![device_key(device)],
+        remove: vec![],
+    };
+    let (ka2, kb2) = (a2.kp(), b2.kp());
+    let alices = commit(&a, gid, Some(link(&a, &a2)), vec![ka2]).unwrap();
+    let bobs = commit(&b, gid, Some(link(&b, &b2)), vec![kb2.clone()]).unwrap();
+    assert!(alices.proof.rank > bobs.proof.rank);
+    receive(&a, gid, &bobs).unwrap();
+    receive(&b, gid, &alices).unwrap();
+    assert_eq!(a.group(&gid).branch_id(), b.group(&gid).branch_id(), "Alice's link wins");
+    assert_eq!(b.group(&gid).member_count(), 3, "Bob's laptop isn't in yet");
+
+    // Bob's reconcile sees his laptop missing on the winning head and adds it again.
+    let kb2 = b2.kp();
+    let redo = commit(&b, gid, Some(link(&b, &b2)), vec![kb2]).unwrap();
+    receive(&a, gid, &redo).unwrap();
+    let group = a.group(&gid);
+    assert_eq!((group.member_count(), group.roster().len()), (4, 2));
 }

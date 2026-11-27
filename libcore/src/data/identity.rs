@@ -3,14 +3,12 @@ use anyhow::anyhow;
 use common::crypto::PublicKey;
 use common::crypto::SecretKey;
 use common::crypto::get_signing_key;
-use common::crypto::sign::derive_p2p_tls_key;
 use common::crypto::verify_ed25519;
 use common::proto::mls_wire::Invite;
 use common::proto::mls_wire::MLS_WIRE_VERSION;
 use common::proto::mls_wire::WELCOME_LIFETIME_MS;
 use common::proto::mls_wire::invite_signing_input;
 use common::utils::now_ms;
-use ed25519_dalek::Signature;
 use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
 use parking_lot::RwLock;
@@ -30,7 +28,7 @@ pub(crate) struct CachedIsk {
     secret: Zeroizing<[u8; 32]>,
 }
 
-fn cached_or_open(
+pub(super) fn cached_or_open(
     cache: &RwLock<Option<CachedIsk>>,
     current_ipk: [u8; 32],
     open: impl FnOnce() -> Result<[u8; 32]>,
@@ -124,7 +122,9 @@ impl Identity {
     pub fn details(&self) -> crate::data::peer_profile::Profile {
         crate::data::peer_profile::Profile {
             name: self.name(), bio: self.inner.bio.clone(),
-            card: secret_key_signing(&self.ipk()).and_then(|key| crate::contact_card::make_card(&key, self.name())).unwrap_or_default(),
+            card: super::device::ThisDevice::for_ipk(&self.ipk())
+                .and_then(|d| crate::contact_card::make_card(&d, self.name()))
+                .unwrap_or_default(),
         }
     }
 
@@ -178,7 +178,7 @@ impl Identity {
         let expiry_ms = now_ms() + INVITE_TTL_MS;
 
         let msg = invite_signing_input(MLS_WIRE_VERSION, &id, expiry_ms);
-        let sig = IdentitySigner::sign(&msg)?;
+        let sig = super::device::ThisDevice::get()?.sign(&msg);
 
         Ok(Invite { id: id.into(), expiry_ms, sig: sig.to_bytes().into() })
     }
@@ -197,8 +197,12 @@ impl Identity {
         if Self::invite_is_spent(&invite.id.0) {
             return false;
         }
+        // Only our own devices read an invite, so the QR carries no certificate.
         let msg = invite_signing_input(MLS_WIRE_VERSION, &invite.id.0, invite.expiry_ms);
-        verify_ed25519(&our_ipk, &msg, &invite.sig.0).is_ok()
+        super::device::own_list().is_some_and(|l| {
+            l.ipk.0 == our_ipk
+                && l.devices.iter().any(|d| verify_ed25519(&d.device_pk.0, &msg, &invite.sig.0).is_ok())
+        })
     }
 
     fn invite_unusable_at(invite: &Invite) -> u64 {
@@ -247,31 +251,6 @@ impl Identity {
     }
 }
 
-#[derive(Debug)]
-pub struct IdentitySigner;
-
-impl IdentitySigner {
-    pub fn sign(message: &[u8]) -> Result<Signature> {
-        let secret = Identity::secret_key_with_manager()?;
-        let key = SigningKey::from_bytes(&secret);
-        Ok(key.sign(message))
-    }
-
-    /// Deterministic sub-key, so TLS transcripts and application messages never share a signer.
-    pub fn tls_subkey() -> Result<SigningKey> {
-        let secret = Identity::secret_key_with_manager()?;
-        let public = SigningKey::from_bytes(&secret).verifying_key();
-        Ok(derive_p2p_tls_key(&secret, public.as_bytes()))
-    }
-
-    pub fn sign_with_ipk(message: &[u8]) -> Result<(Signature, [u8; 32])> {
-        let secret = Identity::secret_key_with_manager()?;
-        let key = SigningKey::from_bytes(&secret);
-        let pub_bytes = key.verifying_key().to_bytes();
-        Ok((key.sign(message), pub_bytes))
-    }
-}
-
 /// X25519 between our identity and `peer`, so both sides derive the same value and nobody else can.
 pub(crate) fn shared_with(peer: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
     let secret = Identity::secret_key_with_manager()?;
@@ -280,14 +259,12 @@ pub(crate) fn shared_with(peer: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
     Ok(Zeroizing::new(theirs.mul_clamped(ours).to_bytes()))
 }
 
-/// The only bare `SigningKey` outside `data`, for sends that sign many times; drop it promptly.
-/// `expected_ipk` stops a caller with stale identity state from signing with another secret.
-pub(crate) fn secret_key_signing(expected_ipk: &[u8; 32]) -> Result<SigningKey> {
+// ponytail: profile reader keys still derive from the ISK, so only main publishes and reads
+// profiles; phase 1 step 6 moves them to a reader secret every device holds.
+pub(crate) fn profile_signing_key(expected_ipk: &[u8; 32]) -> Result<SigningKey> {
     let secret = Identity::secret_key_with_manager()?;
     let key = SigningKey::from_bytes(&secret);
-    if &key.verifying_key().to_bytes() != expected_ipk {
-        return Err(anyhow!("identity secret does not match expected IPK"));
-    }
+    anyhow::ensure!(&key.verifying_key().to_bytes() == expected_ipk, "identity mismatch");
     Ok(key)
 }
 

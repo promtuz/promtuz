@@ -216,9 +216,10 @@ fn envelope_group(envelope: &common::proto::mls_wire::MlsEnvelopeP) -> Option<[u
 /// private. Inspect messages first, release that mutex, then acquire the MLS operation lock.
 pub(crate) fn prepare_direct_envelope(
     provider: &super::PromtuzMlsProvider, envelope: &common::proto::mls_wire::MlsEnvelopeP,
-    sender: &[u8; 32],
+    device: &common::proto::device::DeviceAuth,
 ) -> Result<()> {
     use common::proto::mls_wire::MlsEnvelopeP;
+    let sender = &device.ipk.0;
     if !core().db.owns_mls_connection(&provider.storage().connection()) {
         return Ok(());
     }
@@ -279,7 +280,7 @@ pub(crate) fn prepare_direct_envelope(
             MlsEnvelopeP::Application(e) => &e.sender_sig.0,
             _ => unreachable!(),
         };
-        common::crypto::verify_ed25519(sender, &transcript, signature)
+        (device.verify_for(sender, &transcript, signature))
             .map_err(|_| anyhow::anyhow!("private session envelope signature failed"))?;
         let _operation = super::recovery::operation_lock(&gid).lock();
         install(&gid, &conv, &public, &salt, &wrapped)?;
@@ -322,8 +323,9 @@ pub(crate) fn prepare_outgoing_direct(
 /// are rechecked when draining. A full inbox is a storage failure so delivery stays unacknowledged.
 pub(crate) fn maybe_buffer(
     provider: &super::PromtuzMlsProvider, envelope: &common::proto::mls_wire::MlsEnvelopeP,
-    sender: &[u8; 32], payload: &[u8], accepted: u64, id: &[u8; 16],
+    device: &common::proto::device::DeviceAuth, payload: &[u8], accepted: u64, id: &[u8; 16],
 ) -> Result<bool> {
+    let sender = &device.ipk.0;
     let Some(gid) = envelope_group(envelope) else { return Ok(false) };
     if !provider.storage().with_conn(|conn| metadata(conn, &gid, false))?.is_some() {
         return Ok(false);
@@ -345,7 +347,9 @@ pub(crate) fn maybe_buffer(
         }
         // A replacement Welcome may still have an unconsumed, ordinary KeyPackage. Wrap the
         // entire envelope in the code boundary as well, so that package cannot bypass the code.
-        let mut protected=crate::privacy::seal_with_public(&conv,&public,payload)?;
+        // The sender's device rides along, since the replay checks its signatures again.
+        let signed = zeroize::Zeroizing::new([&device.to_bytes()[..], payload].concat());
+        let mut protected=crate::privacy::seal_with_public(&conv,&public,&signed)?;
         if hidden {
             protected=crate::privacy::seal_with_public(&conv,&public,&postcard::to_allocvec(&(sender,protected))?)?;
         }
@@ -412,8 +416,14 @@ async fn drain_generation<C: crate::quic::dht_client::DhtClient>(
             Err(_) if !current() => break,
             Err(error) => return Err(error),
         };
+        let device = common::proto::device::DeviceAuth::from_bytes(
+            payload.get(..common::proto::device::DeviceAuth::LEN).unwrap_or_default(),
+        )
+        .filter(|d| d.ipk.0 == sender)
+        .ok_or_else(|| anyhow::anyhow!("buffered envelope without its device"))?;
+        let payload = &payload[common::proto::device::DeviceAuth::LEN..];
         let result = crate::messaging::receive::process_inbound_envelope(
-            ctx, sender, &payload, accepted, id,
+            ctx, &device, payload, accepted, id,
         )
         .await;
         // A lock interruption re-buffers the same identity. Keep the row, regardless of result.
@@ -514,8 +524,8 @@ mod tests {
             },
         );
         let bytes = envelope.ser().unwrap();
-        assert!(maybe_buffer(&provider, &envelope, &[116; 32], &bytes, 9, &[117; 16]).unwrap());
-        assert!(maybe_buffer(&provider, &envelope, &[116; 32], &bytes, 9, &[117; 16]).unwrap());
+        assert!(maybe_buffer(&provider, &envelope, &crate::test_support::unsigned_device([116; 32]), &bytes, 9, &[117; 16]).unwrap());
+        assert!(maybe_buffer(&provider, &envelope, &crate::test_support::unsigned_device([116; 32]), &bytes, 9, &[117; 16]).unwrap());
         assert_eq!(
             mls.lock()
                 .query_row("SELECT count(*) FROM mls_private_inbox", [], |r| r.get::<_, u32>(0))
@@ -536,7 +546,7 @@ mod tests {
                 .unwrap();
             assert_eq!(open_payload(&db, &gid, &raw).unwrap(), b"old-journal-message");
         }
-        assert!(!maybe_buffer(&provider, &envelope, &[116; 32], &bytes, 9, &[118; 16]).unwrap());
+        assert!(!maybe_buffer(&provider, &envelope, &crate::test_support::unsigned_device([116; 32]), &bytes, 9, &[118; 16]).unwrap());
         crate::api::privacy::lock_private_conversations();
         let db = mls.lock();
         assert!(
@@ -578,6 +588,7 @@ mod transport_tests {
     async fn a_hidden_chat_buffers_real_traffic_and_a_rebind_without_naming_the_sender() {
         let scope = ScopedCore::new();
         let signer = identity(&scope.core.db.identity().lock(), 131);
+        let device = crate::data::device::ThisDevice::get().unwrap();
         let ipk = signer.verifying_key().to_bytes();
         let bob = Device::new(132);
         let dht = FakeDhtClient::default();
@@ -588,7 +599,7 @@ mod transport_tests {
         let buffer = super::super::EpochCatchupBuffer::new(scope.core.db.mls());
         let ctx = MlsContext { provider: &provider, stash: &stash, buffer: &buffer, dht: &dht };
         bob.publish_keypackage(&dht).await;
-        let group = lazy_create_group(&ctx, &ipk, &signer, &bob.ipk).await.unwrap();
+        let group = lazy_create_group(&ctx, &ipk, &device, &bob.ipk).await.unwrap();
         let gid = group.group_id();
         drop(group);
         Conversation::bind_group(&conv, &gid).unwrap();
@@ -600,9 +611,9 @@ mod transport_tests {
         let payload = AppPayload::Post { reply_to: None, body: Body::Text("hidden secret".into()) }.ser().unwrap();
         let bytes = seal_application_message(&bob.provider, &mut remote, &leaf, &payload)
             .unwrap()
-            .address_to(&ipk, &bob.signer)
+            .address_to(&ipk, &bob.device)
             .unwrap();
-        process_inbound_envelope(&ctx, bob.ipk, &bytes, 1000, [133; 16]).await.unwrap();
+        process_inbound_envelope(&ctx, &bob.device.auth, &bytes, 1000, [133; 16]).await.unwrap();
         let named = |scope: &ScopedCore| -> u32 {
             scope.core.db.mls().lock().query_row("SELECT count(*) FROM mls_private_inbox WHERE sender=?1", [bob.ipk], |r| r.get(0)).unwrap()
         };
@@ -611,13 +622,13 @@ mod transport_tests {
 
         // Bob starts over from his side: the Welcome is filed into the vault, not a request.
         use crate::quic::dht_client::DhtClient;
-        dht.publish_keypackages(&[stash.generate_one(&provider, &signer).unwrap()]).await.unwrap();
-        let next = lazy_create_group(&bob.ctx(&dht), &bob.ipk, &bob.signer, &ipk).await.unwrap();
+        dht.publish_keypackages(&[stash.generate_one(&provider, &device).unwrap()]).await.unwrap();
+        let next = lazy_create_group(&bob.ctx(&dht), &bob.ipk, &bob.device, &ipk).await.unwrap();
         let next_gid = next.group_id();
         drop(next);
         let welcome = dht.welcomes_pending.lock().pop().unwrap();
         let bytes = common::proto::mls_wire::MlsEnvelopeP::Welcome(welcome.envelope).ser().unwrap();
-        process_inbound_envelope(&ctx, bob.ipk, &bytes, 2000, [134; 16]).await.unwrap();
+        process_inbound_envelope(&ctx, &bob.device.auth, &bytes, 2000, [134; 16]).await.unwrap();
         assert_eq!(named(&scope), 0);
         assert!(!Contact::exists(&bob.ipk));
         assert!(crate::api::messaging::list_conversations().iter().all(|c| c.id != conv));
@@ -637,6 +648,7 @@ mod transport_tests {
     async fn private_real_transport_buffers_then_decrypts_and_relocks() {
         let scope = ScopedCore::new();
         let signer = identity(&scope.core.db.identity().lock(), 121);
+        let device = crate::data::device::ThisDevice::get().unwrap();
         let ipk = signer.verifying_key().to_bytes();
         let bob = Device::new(122);
         let dht = FakeDhtClient::default();
@@ -647,7 +659,7 @@ mod transport_tests {
         let buffer = super::super::EpochCatchupBuffer::new(scope.core.db.mls());
         let ctx = MlsContext { provider: &provider, stash: &stash, buffer: &buffer, dht: &dht };
         bob.publish_keypackage(&dht).await;
-        let group = lazy_create_group(&ctx, &ipk, &signer, &bob.ipk).await.unwrap();
+        let group = lazy_create_group(&ctx, &ipk, &device, &bob.ipk).await.unwrap();
         let gid = group.group_id();
         drop(group);
         Conversation::bind_group(&conv, &gid).unwrap();
@@ -661,9 +673,9 @@ mod transport_tests {
                 .unwrap();
         let bytes = seal_application_message(&bob.provider, &mut remote, &leaf, &payload)
             .unwrap()
-            .address_to(&ipk, &bob.signer)
+            .address_to(&ipk, &bob.device)
             .unwrap();
-        process_inbound_envelope(&ctx, bob.ipk, &bytes, 1000, [123; 16]).await.unwrap();
+        process_inbound_envelope(&ctx, &bob.device.auth, &bytes, 1000, [123; 16]).await.unwrap();
         assert!(Message::get_messages(&conv, 100, "").is_empty());
         assert_eq!(
             scope
@@ -703,7 +715,7 @@ mod transport_tests {
         crate::privacy::unlock("transport-code").unwrap();
         let replacement = [124u8; 32];
         prepare_outgoing_direct(&provider, &bob.ipk, &replacement).unwrap();
-        let (leaf, credential) = crate::messaging::session::build_self_credential(&signer).unwrap();
+        let (leaf, credential) = crate::messaging::session::build_self_credential(&device).unwrap();
         leaf.store(provider.storage()).unwrap();
         let g =
             crate::mls::MlsGroupHandle::create(&provider, &leaf, credential, &replacement, None)
@@ -715,13 +727,13 @@ mod transport_tests {
         // A fresh Welcome for a hidden contact is code-wrapped before its ordinary,
         // unconsumed KeyPackage can be used. Unlock drains Welcome before later traffic.
         use crate::quic::dht_client::DhtClient;
-        dht.publish_keypackages(&[stash.generate_one(&provider,&signer).unwrap()]).await.unwrap();
-        let next = lazy_create_group(&bob.ctx(&dht),&bob.ipk,&bob.signer,&ipk).await.unwrap();
+        dht.publish_keypackages(&[stash.generate_one(&provider,&device).unwrap()]).await.unwrap();
+        let next = lazy_create_group(&bob.ctx(&dht),&bob.ipk,&bob.device,&ipk).await.unwrap();
         let next_gid=next.group_id();drop(next);
         let welcome=dht.welcomes_pending.lock().pop().unwrap();
         let bytes=common::proto::mls_wire::MlsEnvelopeP::Welcome(welcome.envelope).ser().unwrap();
         crate::api::privacy::lock_private_conversations();
-        process_inbound_envelope(&ctx,bob.ipk,&bytes,2000,[125;16]).await.unwrap();
+        process_inbound_envelope(&ctx,&bob.device.auth,&bytes,2000,[125;16]).await.unwrap();
         let raw:Vec<u8>=scope.core.db.mls().lock().query_row("SELECT envelope FROM mls_private_inbox WHERE group_id=?1",[next_gid],|r|r.get(0)).unwrap();
         assert!(sealed(&raw));assert_ne!(raw,bytes);
         assert!(crate::mls::MlsGroupHandle::load(&provider,&next_gid).unwrap().is_none());
@@ -764,7 +776,7 @@ mod group_transport_tests {
         };
         let bytes=message.tls_serialize_detached().unwrap();
         tx.group.merge_pending_commit(&tx.provider).unwrap();
-        let branch=proof::sign(&tx.group,Some(tx.parent),before.role(&by.ipk),&bytes,&by.identity).unwrap();
+        let branch=proof::sign(&tx.group,Some(tx.parent),before.role(&by.ipk),&bytes,&by.device).unwrap();
         let history=journal::next_history(&by.provider,&gid,tx.parent,&branch).unwrap();
         let encrypted=proof::seal(&tx.provider,&tx.group,proof::INVITATION_LABEL,&postcard::to_allocvec(&history).unwrap()).unwrap();
         tx.publish(Some(journal::Candidate{rank:branch.rank,message:bytes,change:signed,proof:Some(branch)}),&[],None,None).unwrap();
@@ -776,7 +788,7 @@ mod group_transport_tests {
         let payload=postcard::to_allocvec(&GroupMessage{id:id.into(),payload:payload.into()}).unwrap();
         let mut sealed=seal_application_message(&tx.provider,&mut tx.group,&by.leaf,&payload).unwrap();
         sealed.branch=Some(tx.parent);
-        let bytes=sealed.address_to(to,&by.identity).unwrap();
+        let bytes=sealed.address_to(to,&by.device).unwrap();
         tx.publish(None,&[],None,None).unwrap();
         bytes
     }
@@ -785,17 +797,18 @@ mod group_transport_tests {
     async fn signed_group_lock_buffers_real_traffic_and_reset_recovers_only_fresh_membership() {
         let scope=ScopedCore::new();
         let signer=crate::test_support::data::identity(&scope.core.db.identity().lock(),141);
+        let device = crate::data::device::ThisDevice::get().unwrap();
         let ipk=signer.verifying_key().to_bytes();
-        let (leaf,_)=crate::messaging::session::build_self_credential(&signer).unwrap();
+        let (leaf,_)=crate::messaging::session::build_self_credential(&device).unwrap();
         let provider=super::super::PromtuzMlsProvider::shared();
         leaf.store(provider.storage()).unwrap();
-        let local=Party{ipk,identity:signer,leaf,db:scope.core.db.mls(),provider};
+        let local=Party{ipk,identity:signer,device,leaf,db:scope.core.db.mls(),provider};
         let remote=Party::new(142);
         crate::data::contact::Contact::save(remote.ipk,"Member".into()).unwrap();
         let gid=[143;32];
         let meta=GroupMeta::founded("Private signed group".into(),ipk);
         let group=MlsGroupHandle::create(&local.provider,&local.leaf,local.credential(),&gid,Some(&meta)).unwrap();
-        journal::ensure_root(&local.provider,&group,&local.identity).unwrap();
+        journal::ensure_root(&local.provider,&group,&local.device).unwrap();
         drop(group);
         let kp=remote.kp();
         let (welcome,history)=commit(&local,gid,None,vec![kp.clone()]);
@@ -824,8 +837,8 @@ mod group_transport_tests {
         if let common::proto::mls_wire::MlsEnvelopeP::GroupApplication{message,..}=&mut invalid {
             message.sender_sig.0[0]^=1;
         } else {unreachable!()}
-        process_inbound_envelope(&ctx,remote.ipk,&invalid.ser().unwrap(),1999,[148;16]).await.unwrap();
-        process_inbound_envelope(&ctx,remote.ipk,&first,2000,[145;16]).await.unwrap();
+        process_inbound_envelope(&ctx,&remote.device.auth,&invalid.ser().unwrap(),1999,[148;16]).await.unwrap();
+        process_inbound_envelope(&ctx,&remote.device.auth,&first,2000,[145;16]).await.unwrap();
         assert!(crate::api::messaging::get_messages(conv.to_vec(),100,"".into()).is_err());
         assert_eq!(scope.core.db.messages().lock().query_row("SELECT count(*) FROM messages WHERE conversation_id=?1",[conv],|r|r.get::<_,u32>(0)).unwrap(),1);
         assert!(crate::privacy::unlock("incorrect-code").unwrap().is_none());
@@ -864,20 +877,20 @@ mod group_transport_tests {
         // buffered dispatch or old Welcome can restore the discarded historical ratchets.
         let kp=local.kp();
         let (welcome,history)=commit(&remote,gid,Some(GroupChange::MemberRequest(request)),vec![kp.clone()]);
-        let envelope=crate::mls::make_welcome_envelope(welcome,gid,remote.ipk,ipk,kp_ref(&kp),&remote.identity).unwrap();
-        let recovery=crate::groups::recovery::welcome_envelope(envelope,&history,&remote.identity).unwrap().ser().unwrap();
+        let envelope=crate::mls::make_welcome_envelope(welcome,gid,remote.ipk,ipk,kp_ref(&kp),&remote.device).unwrap();
+        let recovery=crate::groups::recovery::welcome_envelope(envelope,&history,&remote.device).unwrap().ser().unwrap();
         scope.core.db.mls().lock().execute_batch("CREATE TRIGGER refuse_recovery_welcome BEFORE INSERT ON mls_storage WHEN length(NEW.group_id)>0 BEGIN SELECT RAISE(ABORT,'injected Welcome storage failure'); END").unwrap();
-        let failure=process_inbound_envelope(&ctx,remote.ipk,&recovery,3000,[146;16]).await.unwrap_err();
+        let failure=process_inbound_envelope(&ctx,&remote.device.auth,&recovery,3000,[146;16]).await.unwrap_err();
         assert!(crate::utils::is_storage_error(&failure));
         assert!(MlsGroupHandle::load(&local.provider,&gid).unwrap().is_none());
         assert!(crate::groups::member_requests::refresh_request(&gid).is_some());
         scope.core.db.mls().lock().execute_batch("DROP TRIGGER refuse_recovery_welcome").unwrap();
-        process_inbound_envelope(&ctx,remote.ipk,&recovery,3000,[146;16]).await.unwrap();
+        process_inbound_envelope(&ctx,&remote.device.auth,&recovery,3000,[146;16]).await.unwrap();
         assert!(MlsGroupHandle::load(&local.provider,&gid).unwrap().is_some());
         assert!(Message::get_messages(&conv,100,"").is_empty());
         assert!(crate::groups::member_requests::refresh_request(&gid).is_none());
         let next=post(&remote,gid,&ipk,[147;16],"only new history");
-        process_inbound_envelope(&ctx,remote.ipk,&next,4000,[147;16]).await.unwrap();
+        process_inbound_envelope(&ctx,&remote.device.auth,&next,4000,[147;16]).await.unwrap();
         assert_eq!(Message::get_messages(&conv,100,"").iter().filter(|m|m.system==0).map(|m|m.content.as_str()).collect::<Vec<_>>(),["only new history"]);
     }
 }

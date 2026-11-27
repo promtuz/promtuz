@@ -1,6 +1,5 @@
 //! MLS Welcome queue at a home relay: publish, fetch and ack over the `dht_welcome` keyspace.
 
-use common::crypto::verify_ed25519;
 use common::proto::mls_wire::MAX_WELCOME_ACK_IDS;
 use common::proto::mls_wire::MAX_WELCOME_BYTES;
 use common::proto::mls_wire::MAX_WELCOMES_PER_RECIPIENT;
@@ -119,7 +118,8 @@ fn verify_welcome_envelope(env: &WelcomeEnvelopeP) -> Result<(), WelcomeVerifyEr
         &env.kp_ref_used.0,
         &env.welcome_blob.0,
     );
-    verify_ed25519(&env.sender_ipk.0, &msg, &env.sender_sig.0)
+    env.sender_device
+        .verify_for(&env.sender_ipk.0, &msg, &env.sender_sig.0)
         .map_err(|_| WelcomeVerifyError::BadSig)
 }
 
@@ -262,7 +262,7 @@ pub(crate) fn handle_welcome_fetch(
         &req.requester_relay_id,
         req.timestamp,
     );
-    if verify_ed25519(&req.user_ipk.0, &msg, &req.user_sig.0).is_err() {
+    if req.device.verify_for(&req.user_ipk.0, &msg, &req.user_sig.0).is_err() {
         return WelcomeFetchOutcome::BadSig;
     }
 
@@ -313,7 +313,7 @@ pub(crate) fn handle_welcome_ack(
         &ids,
         req.timestamp,
     );
-    if verify_ed25519(&req.user_ipk.0, &msg, &req.user_sig.0).is_err() {
+    if req.device.verify_for(&req.user_ipk.0, &msg, &req.user_sig.0).is_err() {
         return WelcomeAckResp { ok: false };
     }
 
@@ -368,6 +368,7 @@ mod tests {
             let msg = welcome_fetch_signing_input(MLS_WIRE_VERSION, &recipient_ipk, &relay, now);
             let req = WelcomeFetchReq {
                 user_ipk: recipient_ipk.into(),
+                device: crate::test_support::device(&recipient),
                 requester_relay_id: relay,
                 timestamp: now,
                 user_sig: recipient.sign(&msg).to_bytes().into(),
@@ -384,6 +385,7 @@ mod tests {
                 welcome_ack_signing_input(MLS_WIRE_VERSION, &recipient_ipk, &relay, &ids, now);
             let req = WelcomeAckReq {
                 user_ipk: recipient_ipk.into(),
+                device: crate::test_support::device(&recipient),
                 requester_relay_id: relay,
                 welcome_ids: ids.into_iter().map(Into::into).collect(),
                 timestamp: now,

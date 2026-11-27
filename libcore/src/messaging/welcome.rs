@@ -76,7 +76,7 @@ pub(crate) async fn pair_with_consent(
     to: [u8; 32], peer_name: String, pairing: Option<PairingP>,
 ) -> Result<()> {
     let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
-    let ipk_signer = crate::data::identity::secret_key_signing(&our_ipk)?;
+    let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
 
     let client = core()
         .session()
@@ -374,6 +374,12 @@ pub async fn poll_welcomes<C: DhtClient>(ctx: &MlsContext<'_, C>) -> Result<usiz
     let mut ack_ids: Vec<[u8; 8]> = Vec::with_capacity(entries.len());
     let mut count = 0usize;
     for entry in entries {
+        // Made for a sibling's KeyPackage: acking would delete it before that device fetches it.
+        // ponytail: siblings' Welcomes are refetched each poll; name the device in the envelope
+        // for a per-device prefix if that volume matters.
+        if !ctx.stash.holds(&entry.envelope.kp_ref_used.0) {
+            continue;
+        }
         // A queued Welcome has no verified dispatch around it: the envelope's own `sender_ipk`,
         // checked by `process_welcome`'s signature verification, is the authentication.
         let sender_ipk = entry.envelope.sender_ipk.0;
@@ -492,13 +498,13 @@ mod tests {
         ) -> WelcomeEnvelopeP {
             let fetched = fetch_verified_keypackage(&from.ctx(dht), &to.ipk, false).await;
             let (kp, kp_ref) = fetched.unwrap();
-            let (leaf, credential) = build_self_credential(&from.signer).unwrap();
+            let (leaf, credential) = build_self_credential(&from.device).unwrap();
             leaf.store(from.provider.storage()).unwrap();
             let (provider, leaf) = (&from.provider, &leaf);
             let mut group = MlsGroupHandle::create(provider, leaf, credential, &gid, meta).unwrap();
             let (_, welcome) = group.add_members(provider, leaf, &[kp]).unwrap();
             group.merge_pending_commit(provider).unwrap();
-            make_welcome_envelope(welcome, gid, from.ipk, to.ipk, kp_ref, &from.signer).unwrap()
+            make_welcome_envelope(welcome, gid, from.ipk, to.ipk, kp_ref, &from.device).unwrap()
         }
         let scope = ScopedCore::new();
         let (bob, alice, mallory) = (Device::new(0xB1), Device::new(0xA1), Device::new(0xE1));

@@ -1,11 +1,10 @@
-//! What ties an MLS leaf to a promtuz identity. A leaf signs with its own key, so a leaf compromise
-//! is not an identity compromise, and its credential `ipk ‖ Sig_ipk(DOMAIN ‖ leaf signature key)`
-//! proves which identity chose that key. Without the proof any member could claim any IPK.
-//!
-//! Leaves minted before the binding carry the bare 32-byte IPK. Only a pair group accepts them,
-//! and a pair Welcome must seat exactly its signed sender and recipient.
+//! What ties an MLS leaf to a device of a promtuz identity. The credential is
+//! `DeviceAuth ‖ Sig_device(DOMAIN ‖ leaf signature key)`: the identity certified the device, and
+//! the device chose this leaf key. Self-contained, so a joiner validates a whole tree without
+//! fetching anyone's device list. Whether the device is still listed is checked separately.
 
-use common::crypto::verify_ed25519;
+use common::proto::device::DeviceAuth;
+use common::proto::device::DeviceId;
 use ed25519_dalek::Signer as _;
 use ed25519_dalek::SigningKey;
 use openmls::prelude::BasicCredential;
@@ -13,90 +12,80 @@ use openmls::prelude::Credential;
 use openmls::prelude::LeafNode;
 use openmls::prelude::Member;
 
-const DOMAIN: &[u8] = b"promtuz-mls-leaf-v1";
-const BOUND_LEN: usize = 32 + 64;
+const DOMAIN: &[u8] = b"promtuz-mls-leaf-v2";
+const LEN: usize = DeviceAuth::LEN + 64;
 
 fn binding_input(leaf_signature_key: &[u8]) -> Vec<u8> {
     [DOMAIN, leaf_signature_key].concat()
 }
 
-pub fn bound_credential(ipk_signer: &SigningKey, leaf_signature_key: &[u8]) -> BasicCredential {
-    let sig = ipk_signer.sign(&binding_input(leaf_signature_key));
-    let mut bytes = Vec::with_capacity(BOUND_LEN);
-    bytes.extend_from_slice(&ipk_signer.verifying_key().to_bytes());
+pub fn bound_credential(
+    auth: &DeviceAuth, device_key: &SigningKey, leaf_signature_key: &[u8],
+) -> BasicCredential {
+    let sig = device_key.sign(&binding_input(leaf_signature_key));
+    let mut bytes = Vec::with_capacity(LEN);
+    bytes.extend_from_slice(&auth.to_bytes());
     bytes.extend_from_slice(&sig.to_bytes());
     BasicCredential::new(bytes)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LeafIdentity {
-    /// Signed over the leaf's own signature key.
-    Bound([u8; 32]),
-    /// The bare IPK of a leaf minted before the binding existed.
-    Legacy([u8; 32]),
-}
-
-impl LeafIdentity {
-    pub fn ipk(self) -> [u8; 32] {
-        match self {
-            Self::Bound(k) | Self::Legacy(k) => k,
-        }
-    }
-
-    /// Under `strict`, only a bound leaf is anyone.
-    pub fn ipk_if(self, strict: bool) -> Option<[u8; 32]> {
-        match self {
-            Self::Bound(k) => Some(k),
-            Self::Legacy(k) if !strict => Some(k),
-            Self::Legacy(_) => None,
-        }
-    }
-}
-
-/// `None` unless the credential is a valid binding for this leaf key or the bare legacy form.
-pub fn leaf_identity(credential: &Credential, leaf_signature_key: &[u8]) -> Option<LeafIdentity> {
+/// `None` unless the device is cert-valid and signed for this leaf key.
+pub fn leaf_device(credential: &Credential, leaf_signature_key: &[u8]) -> Option<DeviceAuth> {
     let bytes = credential.serialized_content();
-    match bytes.len() {
-        32 => Some(LeafIdentity::Legacy(bytes.try_into().ok()?)),
-        BOUND_LEN => {
-            let ipk: [u8; 32] = bytes[..32].try_into().ok()?;
-            let sig = bytes[32..].try_into().ok()?;
-            verify_ed25519(&ipk, &binding_input(leaf_signature_key), sig).ok()?;
-            Some(LeafIdentity::Bound(ipk))
-        },
-        _ => None,
+    if bytes.len() != LEN {
+        return None;
     }
+    let auth = DeviceAuth::from_bytes(&bytes[..DeviceAuth::LEN])?;
+    let sig = bytes[DeviceAuth::LEN..].try_into().ok()?;
+    auth.verify(&binding_input(leaf_signature_key), sig).then_some(auth)
 }
 
-pub fn member_ipk(m: &Member, strict: bool) -> Option<[u8; 32]> {
-    leaf_identity(&m.credential, &m.signature_key)?.ipk_if(strict)
+pub fn member_device(m: &Member) -> Option<DeviceAuth> {
+    leaf_device(&m.credential, &m.signature_key)
 }
 
-pub fn leaf_node_ipk(leaf: &LeafNode, strict: bool) -> Option<[u8; 32]> {
-    leaf_identity(leaf.credential(), leaf.signature_key().as_slice())?.ipk_if(strict)
+pub fn member_ipk(m: &Member) -> Option<[u8; 32]> {
+    member_device(m).map(|a| a.ipk.0)
+}
+
+pub fn leaf_node_device(leaf: &LeafNode) -> Option<DeviceAuth> {
+    leaf_device(leaf.credential(), leaf.signature_key().as_slice())
+}
+
+pub fn leaf_node_ipk(leaf: &LeafNode) -> Option<[u8; 32]> {
+    leaf_node_device(leaf).map(|a| a.ipk.0)
+}
+
+/// Which device of which identity a leaf belongs to.
+pub fn member_who(m: &Member) -> Option<([u8; 32], DeviceId)> {
+    member_device(m).map(|a| (a.ipk.0, a.device_id))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A credential naming Alice without her signature over that leaf key is nobody; her bare
-    /// legacy form is nobody in a group but still the peer in a pair.
+    fn device(isk: &SigningKey, id: DeviceId, key: &SigningKey) -> DeviceAuth {
+        let pk = key.verifying_key().to_bytes();
+        DeviceAuth::certify(isk, id, pk, pk)
+    }
+
+    /// A leaf is someone's only through a device their identity certified, signing that leaf key.
     #[test]
-    fn a_claimed_ipk_without_her_signature_is_nobody() {
-        let alice = SigningKey::from_bytes(&[1; 32]);
-        let mallory = SigningKey::from_bytes(&[2; 32]);
-        let ipk = alice.verifying_key().to_bytes();
+    fn a_leaf_is_a_certified_device_of_its_identity() {
+        let (alice, mallory) = (SigningKey::from_bytes(&[1; 32]), SigningKey::from_bytes(&[2; 32]));
+        let laptop = SigningKey::from_bytes(&[3; 32]);
         let leaf = [7; 32];
-        let bound: Credential = bound_credential(&alice, &leaf).into();
-        assert_eq!(leaf_identity(&bound, &leaf), Some(LeafIdentity::Bound(ipk)));
-        assert_eq!(leaf_identity(&bound, &[8; 32]), None, "another leaf key is not hers");
+        let auth = device(&alice, 2, &laptop);
+        let bound: Credential = bound_credential(&auth, &laptop, &leaf).into();
+        assert_eq!(leaf_device(&bound, &leaf), Some(auth));
+        assert_eq!(leaf_device(&bound, &[8; 32]), None, "another leaf key");
 
-        let mut claimed = ipk.to_vec();
-        claimed.extend_from_slice(&mallory.sign(&binding_input(&leaf)).to_bytes());
-        assert_eq!(leaf_identity(&BasicCredential::new(claimed).into(), &leaf), None);
-
-        let bare = leaf_identity(&BasicCredential::new(ipk.to_vec()).into(), &leaf).unwrap();
-        assert_eq!((bare.ipk_if(true), bare.ipk_if(false)), (None, Some(ipk)));
+        let mut claimed = device(&mallory, 2, &laptop);
+        claimed.ipk = auth.ipk;
+        let forged: Credential = bound_credential(&claimed, &laptop, &leaf).into();
+        assert_eq!(leaf_device(&forged, &leaf), None, "a cert Alice never signed");
+        let stolen: Credential = bound_credential(&auth, &mallory, &leaf).into();
+        assert_eq!(leaf_device(&stolen, &leaf), None, "Alice's cert without her device key");
     }
 }

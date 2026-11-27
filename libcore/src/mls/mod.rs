@@ -38,11 +38,15 @@ pub use welcome::process_welcome;
 pub use welcome::seal_welcome_blob;
 
 /// Per-group ceiling on stored MLS state. The last line of defence against a runaway Add chain;
-/// [`MAX_GROUP_MEMBERS`] should refuse it first.
-pub const MLS_GROUP_STATE_BUDGET_BYTES: u64 = 1024 * 1024;
+/// [`MAX_GROUP_LEAVES`] should refuse it first. A full group stores about 2.2 MB and needs as
+/// much again while a commit is pending.
+pub const MLS_GROUP_STATE_BUDGET_BYTES: u64 = 6 * 1024 * 1024;
 
 /// Enforced when joining from a Welcome and when merging a commit.
 pub const MAX_GROUP_MEMBERS: usize = 256;
+
+/// Enforced alongside [`MAX_GROUP_MEMBERS`]: every device is its own leaf.
+pub const MAX_GROUP_LEAVES: usize = MAX_GROUP_MEMBERS * 10;
 
 /// Plaintext is padded to a multiple of this, so ciphertext length reveals only a bucket, not the
 /// message length. openmls strips the padding on decrypt.

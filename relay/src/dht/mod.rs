@@ -4,6 +4,7 @@
 
 pub(crate) mod bootstrap;
 pub mod config;
+pub(crate) mod device_list;
 pub(crate) mod forward;
 pub(crate) mod handler;
 pub(crate) mod home;
@@ -101,7 +102,7 @@ pub struct Dht {
     pub(crate) gateway_conns: RwLock<HashMap<RelayId, Connection>>,
 }
 
-pub(crate) type ClientsMap = Arc<RwLock<HashMap<[u8; 32], Connection>>>;
+pub(crate) type ClientsMap = Arc<RwLock<crate::relay::Sessions>>;
 pub(crate) type PresenceLeases = Arc<RwLock<HashMap<[u8; 32], common::proto::dht_p2p::PresenceLease>>>;
 
 pub(crate) type PushGateways = Arc<RwLock<Vec<GatewayDescriptor>>>;
@@ -156,7 +157,7 @@ impl Dht {
         self.endpoint = Some(endpoint);
     }
 
-    pub fn attach_clients(&mut self, clients: Arc<RwLock<HashMap<[u8; 32], Connection>>>) {
+    pub fn attach_clients(&mut self, clients: ClientsMap) {
         self.clients = Some(clients);
     }
 
@@ -230,7 +231,7 @@ mod tests {
             let owner = key(seed + 2);
             let records = vec![kp_record(&owner, [seed; 32], now + HOUR)];
             let sig = kp_sig(&owner, &records, now);
-            let published = originate_publish(&dht, ipk(seed + 2), records, now, sig).await;
+            let published = originate_publish(&dht, crate::test_support::device(&owner), records, now, sig).await;
             assert_eq!((published.homes_succeeded, published.quorum_met), (1, quorum));
 
             let invite = welcome(&key(seed + 3), ipk(seed + 4), seed);
@@ -247,18 +248,18 @@ mod tests {
         let owner_ipk = owner.verifying_key().to_bytes();
         let packages =
             vec![kp_record(&owner, [1; 32], now + HOUR), kp_record(&owner, [2; 32], now + HOUR)];
-        let unsigned = originate_publish(&dht, owner_ipk, packages.clone(), now, [0; 64]).await;
+        let unsigned = originate_publish(&dht, crate::test_support::device(&owner), packages.clone(), now, [0; 64]).await;
         assert_eq!((unsigned.homes_succeeded, unsigned.quorum_met), (0, false));
-        assert!(originate_fetch(&dht, owner_ipk, now).await.record.is_none());
+        assert!(originate_fetch(&dht, owner_ipk, now).await.records.is_empty());
         let sig = kp_sig(&owner, &packages, now);
-        assert!(originate_publish(&dht, owner_ipk, packages, now, sig).await.quorum_met);
+        assert!(originate_publish(&dht, crate::test_support::device(&owner), packages, now, sig).await.quorum_met);
         let mut vended = Vec::new();
         for _ in 0..2 {
-            vended.push(originate_fetch(&dht, owner_ipk, now).await.record.unwrap().kp_ref.0[0]);
+            vended.push(originate_fetch(&dht, owner_ipk, now).await.records[0].kp_ref.0[0]);
         }
         vended.sort();
         assert_eq!(vended, [1, 2], "each package is vended once");
-        assert!(originate_fetch(&dht, owner_ipk, now).await.record.is_none());
+        assert!(originate_fetch(&dht, owner_ipk, now).await.records.is_empty());
 
         let recipient = key(4);
         let recipient_ipk = recipient.verifying_key().to_bytes();
@@ -271,13 +272,13 @@ mod tests {
                 welcome_fetch_signing_input(MLS_WIRE_VERSION, &recipient_ipk, &dht.node_id, now);
             recipient.sign(&msg).to_bytes()
         };
-        let entries = originate_welcome_fetch(&dht, recipient_ipk, now, fetch_sig()).await;
+        let entries = originate_welcome_fetch(&dht, crate::test_support::device(&recipient), now, fetch_sig()).await;
         let ids: Vec<[u8; 8]> = entries.iter().map(|entry| entry.welcome_id.0).collect();
         assert_eq!(ids.len(), 1);
         let msg =
             welcome_ack_signing_input(MLS_WIRE_VERSION, &recipient_ipk, &dht.node_id, &ids, now);
-        originate_welcome_ack(&dht, recipient_ipk, ids, now, recipient.sign(&msg).to_bytes()).await;
-        assert!(originate_welcome_fetch(&dht, recipient_ipk, now, fetch_sig()).await.is_empty());
+        originate_welcome_ack(&dht, crate::test_support::device(&recipient), ids, now, recipient.sign(&msg).to_bytes()).await;
+        assert!(originate_welcome_fetch(&dht, crate::test_support::device(&recipient), now, fetch_sig()).await.is_empty());
     }
 
     /// RLY-05: keys are free to mint, so every keyed limiter must forget a key once its bucket

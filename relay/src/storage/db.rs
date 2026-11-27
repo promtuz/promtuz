@@ -15,6 +15,9 @@ use std::time::Instant;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use common::proto::device::DeviceList;
+use common::proto::pack::Packer as _;
+use common::proto::pack::Unpacker as _;
 use common::utils::now_ms;
 use fjall::Database;
 use fjall::Keyspace;
@@ -34,6 +37,7 @@ pub const KS_PRESENCE_CONSENT: &str = "presence_consent";
 pub const KS_PRESENCE_STATE: &str = "presence_state";
 pub const KS_PRESENCE_LEASE: &str = "presence_lease";
 pub const KS_DHT_PUSH_PSEUDONYM: &str = "dht_push_pseudonym";
+pub const KS_DEVICE_LISTS: &str = "device_lists";
 pub const KS_DHT_PUSH_PENDING: &str = "dht_push_pending";
 
 const PRESENCE_STATE_TTL_MS: u64 = 600_000;
@@ -49,6 +53,7 @@ const IDLE_IDENTITY_TTL_MS: u64 = 90 * 24 * 60 * 60 * 1000;
 /// `presence_consent` takes writes for any `(owner, recipient)` pair a DHT peer can sign for,
 /// so its size does not follow this relay's own user count.
 const MAX_PRESENCE_CONSENT_ROWS: usize = 1_000_000;
+const MAX_DEVICE_LIST_ROWS: usize = 1_000_000;
 const MAX_LAST_SEEN_ROWS: usize = 1_000_000;
 
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
@@ -74,6 +79,8 @@ pub struct Store {
     pub presence_lease: Keyspace,
     pub push_pseudonym: Keyspace,
     pub push_pending: Keyspace,
+    /// IPK -> its newest signed device list.
+    pub device_lists: Keyspace,
     /// Striped by the row's owner, so a cap or version check sees every earlier write.
     admission: [parking_lot::Mutex<()>; 64],
     maintenance: Arc<Maintenance>,
@@ -115,6 +122,7 @@ impl Store {
         let presence_lease = open(KS_PRESENCE_LEASE)?;
         let push_pseudonym = open(KS_DHT_PUSH_PSEUDONYM)?;
         let push_pending = open(KS_DHT_PUSH_PENDING)?;
+        let device_lists = open(KS_DEVICE_LISTS)?;
 
         let maintenance = Arc::new(Maintenance::default());
         let targets = vec![
@@ -150,6 +158,7 @@ impl Store {
             presence_lease,
             push_pseudonym,
             push_pending,
+            device_lists,
             admission: std::array::from_fn(|_| parking_lot::Mutex::new(())),
             maintenance,
             worker: Some(worker),
@@ -251,6 +260,28 @@ impl Store {
         value.push(consent.granted as u8);
         self.put_sync(&self.presence_consent, key, value)?;
         Ok(true)
+    }
+
+    /// Keeps `list` when it verifies and replaces an older one. True when it was new.
+    // ponytail: rows never expire; sweep them with idle identities if the keyspace grows.
+    pub fn put_device_list(&self, list: &DeviceList) -> fjall::Result<bool> {
+        if !list.verify() {
+            return Ok(false);
+        }
+        let _admission = self.admission(&list.ipk.0);
+        let stored = self.device_list(&list.ipk.0);
+        if stored.as_ref().is_some_and(|old| !list.newer_than(old))
+            || (stored.is_none() && self.device_lists.approximate_len() >= MAX_DEVICE_LIST_ROWS)
+        {
+            return Ok(false);
+        }
+        let Ok(bytes) = list.ser() else { return Ok(false) };
+        self.put_sync(&self.device_lists, list.ipk.0, bytes)?;
+        Ok(true)
+    }
+
+    pub fn device_list(&self, ipk: &[u8; 32]) -> Option<DeviceList> {
+        DeviceList::deser(&self.device_lists.get(ipk).ok().flatten()?).ok()
     }
 
     pub fn has_presence_consent(&self, ipk: &[u8; 32], contact: &[u8; 32]) -> bool {
@@ -430,6 +461,7 @@ impl Store {
             &self.presence_lease,
             &self.push_pseudonym,
             &self.push_pending,
+            &self.device_lists,
         ] {
             n += ks.len().context("count keyspace")?;
             ks.clear().context("clear keyspace")?;
@@ -694,6 +726,7 @@ mod tests {
             store.put_last_seen(&[1; 32], 100).unwrap();
             let consent = PresenceConsent {
                 owner: [1; 32].into(),
+                device: crate::storage::device(),
                 recipient: [2; 32].into(),
                 version: 9,
                 issued_at_ms: 1,
@@ -720,6 +753,7 @@ mod tests {
             !store
                 .put_presence_consent(&PresenceConsent {
                     owner: [1; 32].into(),
+                device: crate::storage::device(),
                     recipient: [2; 32].into(),
                     version: 8,
                     issued_at_ms: 1,
@@ -785,6 +819,7 @@ mod tests {
         let store = Store::open_empty(dir.path());
         let consent = |version, granted| PresenceConsent {
             owner: [1; 32].into(),
+                device: crate::storage::device(),
             recipient: [2; 32].into(),
             version,
             issued_at_ms: 1,
@@ -838,6 +873,7 @@ mod tests {
                 for version in 1..=8 {
                     let consent = PresenceConsent {
                         owner: [round; 32].into(),
+                        device: crate::storage::device(),
                         recipient: [2; 32].into(),
                         version,
                         issued_at_ms: 1,

@@ -36,10 +36,10 @@ pub trait DhtClient: Send + Sync + 'static {
         &self, records: &[KeyPackageRecord],
     ) -> impl Future<Output = DhtClientResult<()>> + Send;
 
-    /// Fetch one of `target_ipk`'s published KeyPackages.
+    /// One published KeyPackage per listed device of `target_ipk`, never empty.
     fn fetch_keypackage_for(
         &self, target_ipk: &[u8; 32],
-    ) -> impl Future<Output = DhtClientResult<KeyPackageRecord>> + Send;
+    ) -> impl Future<Output = DhtClientResult<Vec<KeyPackageRecord>>> + Send;
 
     /// Push a Welcome to its recipient over the dispatch path: live when they
     /// are online, queued otherwise.

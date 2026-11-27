@@ -7,7 +7,12 @@ use common::proto::pack::MAX_FRAME_BYTES;
 use common::quic::id::NodeId;
 
 use super::Dht;
+use common::proto::device::DeviceId;
+
+use crate::storage::ANY_DEVICE;
 use crate::storage::MessageKey;
+use crate::storage::device_prefix;
+use crate::storage::admit_for_devices;
 use crate::storage::queue::QueueAdmission;
 use crate::storage::queued_dispatch;
 
@@ -64,19 +69,18 @@ pub(crate) fn enqueue_for_home(
     if dispatch.to.0 != *user_ipk {
         return ForwardOutcome::BadSig;
     }
-    match dht.store.queue.admit(dispatch, now_ms) {
-        Ok(QueueAdmission::Insert | QueueAdmission::AlreadyQueued) => {},
-        Ok(QueueAdmission::Full(_)) => return ForwardOutcome::QueueFull,
-        Ok(QueueAdmission::IdTakenByOther) | Err(_) => return ForwardOutcome::BadSig,
+    match admit_for_devices(&dht.store, &dht.store.queue, dispatch, now_ms) {
+        Ok(QueueAdmission::Insert | QueueAdmission::AlreadyQueued) => ForwardOutcome::Stored,
+        Ok(QueueAdmission::Full(_)) => ForwardOutcome::QueueFull,
+        Ok(QueueAdmission::IdTakenByOther) | Err(_) => ForwardOutcome::BadSig,
     }
-
-    ForwardOutcome::Stored
 }
 
 /// Also returns whether the batch covers every drainable row. Rows too big to frame or past their
 /// sender-declared life are deleted rather than left at the head of the queue.
+/// `device`'s queue, then the rows left for any device.
 pub(crate) fn queue_batch_for_user(
-    dht: &Dht, user_ipk: &[u8; 32], max: usize, now_ms: u64,
+    dht: &Dht, user_ipk: &[u8; 32], device: DeviceId, max: usize, now_ms: u64,
 ) -> (Vec<(MessageKey, DispatchP)>, bool) {
     let mut out: Vec<(MessageKey, DispatchP)> = Vec::new();
     if max == 0 {
@@ -88,7 +92,11 @@ pub(crate) fn queue_batch_for_user(
     let mut oversize = 0usize;
     let mut exhausted = true;
 
-    for guard in dht.store.queue.prefix(user_ipk) {
+    let rows = [device, ANY_DEVICE]
+        .into_iter()
+        .take(if device == ANY_DEVICE { 1 } else { 2 })
+        .flat_map(|d| dht.store.queue.prefix(device_prefix(user_ipk, d)));
+    for guard in rows {
         let (key_bytes, _) = match guard.into_inner() {
             Ok(kv) => kv,
             Err(_) => {
@@ -137,7 +145,7 @@ pub(crate) fn queue_batch_for_user(
 
 /// Not fsynced: a delete lost in a crash only redelivers, and the client dedupes by id.
 pub(crate) fn delete_queue_entries(
-    dht: &Dht, user_ipk: &[u8; 32], dispatch_ids: &[[u8; 16]],
+    dht: &Dht, user_ipk: &[u8; 32], device: DeviceId, dispatch_ids: &[[u8; 16]],
 ) -> usize {
     if dispatch_ids.is_empty() {
         return 0;
@@ -146,8 +154,10 @@ pub(crate) fn delete_queue_entries(
     let target: std::collections::HashSet<[u8; 16]> = dispatch_ids.iter().copied().collect();
     let mut keys = Vec::new();
     for id in target {
-        let Ok(found) = dht.store.queue.keys_for(user_ipk, &id) else { continue };
-        keys.extend(found.into_iter().map(|key| key.as_bytes().into()));
+        for d in [device, ANY_DEVICE] {
+            let Ok(found) = dht.store.queue.keys_for(user_ipk, Some(d), &id) else { continue };
+            keys.extend(found.into_iter().map(|key| key.as_bytes().into()));
+        }
     }
     dht.store.queue.remove_many(&keys).unwrap_or(0)
 }
@@ -176,10 +186,60 @@ mod tests {
         id
     }
 
-    /// On-disk format that survives deploys: recipient, big-endian acceptance time, then id, so
-    /// a prefix scan drains one user's queue oldest first.
+    /// Each listed device gets its own copy and acks only that copy; a self-send skips the
+    /// sending device; a newer list without a device drops its queue.
     #[test]
-    fn queue_rows_are_keyed_by_recipient_then_big_endian_time_then_id() {
+    fn every_listed_device_drains_and_acks_its_own_copy() {
+        use common::proto::device::DeviceAuth;
+        use common::proto::device::DeviceEntry;
+        use common::proto::device::DeviceKind;
+        use common::proto::device::DeviceList;
+        use ed25519_dalek::Signer;
+
+        let (_dir, dht) = dht(NodeId::from_bytes([1; 32]));
+        let alice = key(2);
+        let to = alice.verifying_key().to_bytes();
+        let laptop = key(3);
+        let entry = |id, pk: [u8; 32]| DeviceEntry {
+            device_id: id,
+            device_pk: pk.into(),
+            tls_pk:    pk.into(),
+            kind:      DeviceKind::Phone,
+            name:      String::new(),
+            added_at:  0,
+        };
+        let list = |version, devices| {
+            let mut list =
+                DeviceList { ipk: to.into(), version, devices, max_id: 2, issued_at: 0, sig: [0; 64].into() };
+            list.sig = alice.sign(&list.signing_input()).to_bytes().into();
+            list
+        };
+        let laptop_pk = laptop.verifying_key().to_bytes();
+        let both = list(1, vec![entry(1, to), entry(2, laptop_pk)]);
+        assert!(crate::dht::device_list::keep(&dht.store, None, &both));
+
+        let ids = |device| -> Vec<[u8; 16]> {
+            queue_batch_for_user(&dht, &to, device, MAX_FETCH_QUEUE_BATCH, NOW).0.iter().map(|(_, d)| d.id.0).collect()
+        };
+        let from_bob = dispatch(&key(4), to, [0xB0; 16], b"hi");
+        assert_eq!(enqueue_for_home(&dht, &to, &from_bob, NOW), ForwardOutcome::Stored);
+        assert_eq!((ids(1), ids(2)), (vec![[0xB0; 16]], vec![[0xB0; 16]]));
+        assert_eq!(delete_queue_entries(&dht, &to, 1, &[[0xB0; 16]]), 1);
+        assert_eq!((ids(1), ids(2)), (vec![], vec![[0xB0; 16]]), "the phone's ack leaves the laptop's copy");
+
+        let mut to_self = dispatch(&alice, to, [0xA0; 16], b"note");
+        to_self.from_device = DeviceAuth::certify(&alice, 2, laptop_pk, laptop_pk);
+        assert_eq!(enqueue_for_home(&dht, &to, &to_self, NOW), ForwardOutcome::Stored);
+        assert_eq!((ids(1), ids(2)), (vec![[0xA0; 16]], vec![[0xB0; 16]]), "never back to its sender");
+
+        assert!(crate::dht::device_list::keep(&dht.store, None, &list(2, vec![entry(1, to)])));
+        assert_eq!((ids(1), ids(2)), (vec![[0xA0; 16]], vec![]), "a removed device's queue goes");
+    }
+
+    /// On-disk format that survives deploys: recipient, device, big-endian acceptance time, then
+    /// id, so a prefix scan drains one device's queue oldest first.
+    #[test]
+    fn queue_rows_are_keyed_by_recipient_then_device_then_big_endian_time_then_id() {
         let (_dir, dht) = dht(NodeId::from_bytes([1; 32]));
         let to = ipk(2);
         let later = dispatch(&key(3), to, [0xBB; 16], b"later");
@@ -195,7 +255,7 @@ mod tests {
                 (key.to_vec(), DispatchP::deser(&value).unwrap())
             })
             .collect();
-        let key_of = |at: u64, id: [u8; 16]| [&to[..], &at.to_be_bytes(), &id].concat();
+        let key_of = |at: u64, id: [u8; 16]| [&to[..], &[0; 4], &at.to_be_bytes(), &id].concat();
         assert_eq!(
             rows,
             [(key_of(1_000, [0xAA; 16]), earlier), (key_of(2_000, [0xBB; 16]), later)]
@@ -211,7 +271,7 @@ mod tests {
         for n in 0..MAX_QUEUED_PER_RECIPIENT {
             dht.store
                 .queue
-                .insert(MessageKey::new(&full, NOW + n as u64, &id(n)).as_bytes(), b"x")
+                .insert(MessageKey::new(&full, 0, NOW + n as u64, &id(n)).as_bytes(), b"x")
                 .unwrap();
         }
         let overflow = dispatch(&key(11), full, [0xFF; 16], b"overflow");
@@ -235,15 +295,15 @@ mod tests {
             let row = dispatch(&hog, to, id(n), b"hog");
             dht.store
                 .messages
-                .insert(MessageKey::new(&to, NOW + n as u64, &id(n)).as_bytes(), row.ser().unwrap())
+                .insert(MessageKey::new(&to, 0, NOW + n as u64, &id(n)).as_bytes(), row.ser().unwrap())
                 .unwrap();
         }
         assert!(matches!(
-            dht.store.messages.admit(&dispatch(&hog, to, [0xEE; 16], b"hog"), NOW).unwrap(),
+            dht.store.messages.admit(&dispatch(&hog, to, [0xEE; 16], b"hog"), 0, NOW).unwrap(),
             QueueAdmission::Full(_)
         ));
         assert!(matches!(
-            dht.store.messages.admit(&dispatch(&legit, to, [0xEF; 16], b"legit"), NOW).unwrap(),
+            dht.store.messages.admit(&dispatch(&legit, to, [0xEF; 16], b"legit"), 0, NOW).unwrap(),
             QueueAdmission::Insert
         ));
 
@@ -287,11 +347,11 @@ mod tests {
         for n in 0..3 {
             put_queued(&dht, &to, NOW + n as u64, &dispatch(&key(31), to, id(n), &big));
         }
-        let (batch, exhausted) = queue_batch_for_user(&dht, &to, MAX_FETCH_QUEUE_BATCH, NOW);
+        let (batch, exhausted) = queue_batch_for_user(&dht, &to, 0, MAX_FETCH_QUEUE_BATCH, NOW);
         assert_eq!((batch.len(), exhausted), (1, false), "a second row would overrun the frame");
 
         let to = ipk(32);
-        let unframable = MessageKey::new(&to, 1, &[0; 16]);
+        let unframable = MessageKey::new(&to, 0, 1, &[0; 16]);
         dht.store.queue.insert(unframable.as_bytes(), vec![0; QUEUE_BATCH_MAX_BYTES + 1]).unwrap();
         for n in 1..=MAX_FETCH_QUEUE_BATCH {
             let mut ring = dispatch(&key(31), to, id(n), b"ring");
@@ -299,7 +359,7 @@ mod tests {
             put_queued(&dht, &to, 1 + n as u64, &ring);
         }
         put_queued(&dht, &to, NOW, &dispatch(&key(31), to, [0xFF; 16], b"live"));
-        let (batch, exhausted) = queue_batch_for_user(&dht, &to, MAX_FETCH_QUEUE_BATCH, NOW);
+        let (batch, exhausted) = queue_batch_for_user(&dht, &to, 0, MAX_FETCH_QUEUE_BATCH, NOW);
         assert_eq!(batch.iter().map(|(_, d)| d.id.0).collect::<Vec<_>>(), [[0xFF; 16]]);
         assert!(exhausted);
         assert_eq!(queued(&dht, &to), [[0xFF; 16]], "dead rows are deleted, not skipped");

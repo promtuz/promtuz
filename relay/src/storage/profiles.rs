@@ -70,7 +70,7 @@ impl Profiles {
             publication.grants.windows(2).all(|g| g[0].reader.0 < g[1].reader.0),
             "readers must be unique and sorted"
         );
-        verify_ed25519(owner, &value.input(), &value.signature.0)?;
+        ensure!(value.signed(), "profile signature invalid");
         let _guard = self.write.lock();
         if self.reader_key(owner)?.is_none() {
             return Ok(false);
@@ -162,6 +162,7 @@ pub(crate) mod tests {
             object: [33; 32].into(),
             version,
             ciphertext: vec![version as u8; 40].into(),
+            device: common::proto::device::DeviceAuth::certify(&key, 1, owner, owner),
             signature: [0; 64].into(),
         };
         value.signature = key.sign(&value.input()).to_bytes().into();

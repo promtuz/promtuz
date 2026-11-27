@@ -16,7 +16,6 @@ use common::proto::pack::Unpacker;
 use common::types::bytes::ByteVec;
 use common::types::bytes::Bytes;
 use common::utils::now_ms;
-use ed25519_dalek::SigningKey;
 use log::debug;
 use log::info;
 use log::warn;
@@ -350,7 +349,7 @@ async fn reconcile_in(outbox: &Mutex<Connection>, session: &Session) {
 /// Signs and sends one dispatch of opaque bytes. With `outbox`, the framed bytes are persisted and
 /// re-sent until a durable ack; `None` sends once.
 pub(crate) async fn dispatch_envelope(
-    session: Option<&Session>, to: [u8; 32], our_ipk: [u8; 32], ipk_signer: &SigningKey,
+    session: Option<&Session>, to: [u8; 32], our_ipk: [u8; 32], ipk_signer: &crate::data::device::ThisDevice,
     env_bytes: Vec<u8>, wake: Wake, outbox: Option<OpType>,
 ) -> Result<()> {
     let id = crate::data::message::next_dispatch_id();
@@ -362,6 +361,7 @@ pub(crate) async fn dispatch_envelope(
     let fwd = DispatchP {
         to:             Bytes(to),
         from:           Bytes(our_ipk),
+        from_device:    ipk_signer.auth,
         id:             Bytes(id),
         payload:        ByteVec(env_bytes),
         sig:            Bytes(sig),
@@ -400,7 +400,7 @@ pub(crate) async fn dispatch_envelope(
 /// inviter marks us rejected and fails the messages it sent while pending.
 pub async fn send_pair_decline(to: [u8; 32], reason: u8) -> Result<()> {
     let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
-    let ipk_signer = crate::data::identity::secret_key_signing(&our_ipk)?;
+    let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
     let ts = now_ms();
     let sig = {
         use ed25519_dalek::Signer;
@@ -427,8 +427,19 @@ pub async fn send_pair_decline(to: [u8; 32], reason: u8) -> Result<()> {
     .await
 }
 
+/// Our list to `to`, after it changes. Signed by the identity key, so no device signature of its own.
+pub async fn send_device_list(to: [u8; 32]) -> Result<()> {
+    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    let device = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
+    let list = crate::data::device::own_list().ok_or_else(|| anyhow!("no device list"))?;
+    let env_bytes = MlsEnvelopeP::DeviceListUpdate(list).ser().map_err(|e| anyhow!("encode list: {e}"))?;
+    let session = core().session();
+    dispatch_envelope(session.as_deref(), to, our_ipk, &device, env_bytes, Wake::No, Some(OpType::Control))
+        .await
+}
+
 pub(crate) fn prepare_dispatch(
-    to: &[u8; 32], our_ipk: &[u8; 32], ipk_signer: &SigningKey, id: &[u8; 16], payload: Vec<u8>,
+    to: &[u8; 32], our_ipk: &[u8; 32], ipk_signer: &crate::data::device::ThisDevice, id: &[u8; 16], payload: Vec<u8>,
     wake: Wake, ttl_ms: u64,
 ) -> Result<Vec<u8>> {
     let sig_message = dispatch_sig_message(common::PROTOCOL_VERSION, to, our_ipk, id, &payload);
@@ -439,6 +450,7 @@ pub(crate) fn prepare_dispatch(
     let fwd = DispatchP {
         to:             Bytes(*to),
         from:           Bytes(*our_ipk),
+        from_device:    ipk_signer.auth,
         id:             Bytes(*id),
         payload:        ByteVec(payload),
         sig:            Bytes(sig),
@@ -457,7 +469,7 @@ pub(crate) fn prepare_dispatch(
 ///
 pub(crate) async fn dispatch_to_member(
     (to_id, from_id): (&[u8; 32], &[u8; 32]), //  (ReceiverID, SenderID)
-    signer: &SigningKey,
+    signer: &crate::data::device::ThisDevice,
     (id, payload, op, wake, ttl_ms): (
         &[u8; 16], // id
         Vec<u8>,   // payload
@@ -542,7 +554,6 @@ pub(crate) async fn dispatch_queued(
 mod tests {
     use common::proto::client_rel::CRelayPacket;
     use common::proto::client_rel::Wake;
-    use ed25519_dalek::SigningKey;
 
     use super::*;
     use crate::test_support::net;
@@ -662,11 +673,11 @@ mod tests {
         let (ours, relay) = net::connection().await;
         let session = net::session(ours);
         let outbox = outbox();
-        let signer = SigningKey::from_bytes(&[7; 32]);
+        let signer = crate::test_support::device(7, 1);
         let (peer, id) = ([8; 32], [9; 16]);
         let frame = prepare_dispatch(
             &peer,
-            &signer.verifying_key().to_bytes(),
+            &signer.ipk(),
             &signer,
             &id,
             b"control".to_vec(),

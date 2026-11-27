@@ -41,6 +41,17 @@ const MIGRATION_ARRAY: &[M] = &[
     M::up("ALTER TABLE identity ADD COLUMN avatar_revision INTEGER NOT NULL DEFAULT 0;"),
     M::up("ALTER TABLE identity ADD COLUMN bio TEXT NOT NULL DEFAULT ''; ALTER TABLE identity ADD COLUMN profile_revision INTEGER NOT NULL DEFAULT 0;"),
     M::up("ALTER TABLE identity DROP COLUMN avatar_revision; ALTER TABLE identity DROP COLUMN profile_revision;"),
+    // This device's key, its certificate and our newest device list; and every contact's.
+    M::up(
+        "ALTER TABLE identity ADD COLUMN device_auth BLOB;
+         ALTER TABLE identity ADD COLUMN enc_dsk BLOB;
+         ALTER TABLE identity ADD COLUMN device_list BLOB;
+         CREATE TABLE peer_device_list (
+            ipk        BLOB PRIMARY KEY CHECK(length(ipk) = 32),
+            list       BLOB NOT NULL,
+            fetched_at INTEGER NOT NULL
+         );",
+    ),
 ];
 pub(super) const MIGRATIONS: Migrations = Migrations::from_slice(MIGRATION_ARRAY);
 

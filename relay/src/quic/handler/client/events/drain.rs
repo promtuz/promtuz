@@ -17,10 +17,14 @@ use tokio::sync::oneshot;
 
 use crate::quic::handler::client::AckAuthPayload;
 use crate::quic::handler::client::ClientCtxHandle;
+use common::proto::device::DeviceId;
+
 use crate::quic::handler::client::RemoteDrainState;
 use crate::quic::handler::client::events::drain_auth::DrainAuth;
 use crate::quic::handler::client::events::forward::dispatch_to_deliver;
+use crate::storage::ANY_DEVICE;
 use crate::storage::MessageKey;
+use crate::storage::device_prefix;
 use crate::storage::queue::Queue;
 use crate::storage::queued_dispatch;
 
@@ -47,6 +51,7 @@ pub(super) async fn handle_drain_queue(ctx: ClientCtxHandle, tx: &mut SendStream
     stream_keyspace(
         &ctx.relay.store.messages,
         &recipient_arr,
+        ctx.device.device_id,
         now_ms,
         tx,
         &mut batch,
@@ -58,6 +63,7 @@ pub(super) async fn handle_drain_queue(ctx: ClientCtxHandle, tx: &mut SendStream
         let dht_ids = stream_keyspace(
             &dht.store.queue,
             &recipient_arr,
+            ctx.device.device_id,
             now_ms,
             tx,
             &mut batch,
@@ -80,7 +86,7 @@ pub(super) async fn handle_drain_queue(ctx: ClientCtxHandle, tx: &mut SendStream
         if let (Some(auth), Some(dht)) = (auth_snapshot, ctx.relay.dht.as_ref()) {
             remote_msgs = crate::dht::queue_drain::fetch_remote_queues(
                 dht,
-                &recipient_arr,
+                ctx.device,
                 &auth,
                 &remote_homes,
             )
@@ -209,7 +215,7 @@ async fn run_remote_ack_round(
     if let Some(dht) = ctx.relay.dht.as_ref() {
         crate::dht::queue_drain::ack_remote_queues(
             dht,
-            ctx.ipk.as_bytes(),
+            ctx.device,
             ids,
             payload.timestamp,
             payload.sig,
@@ -242,15 +248,27 @@ impl DrainBatch {
     }
 }
 
-/// Page keys before awaiting the network; retire expired rows in bounded storage batches.
+/// `device`'s queue, then rows left for any device. Page keys before awaiting the network;
+/// retire expired rows in bounded storage batches.
 async fn stream_keyspace(
-    ks: &Queue, recipient: &[u8; 32], now_ms: u64, tx: &mut SendStream, batch: &mut DrainBatch,
-    keys: &mut Vec<MessageKey>,
+    ks: &Queue, recipient: &[u8; 32], device: DeviceId, now_ms: u64, tx: &mut SendStream,
+    batch: &mut DrainBatch, keys: &mut Vec<MessageKey>,
 ) -> Result<Vec<[u8; 16]>> {
     let mut sent = Vec::new();
+    for prefix in [device_prefix(recipient, device), device_prefix(recipient, ANY_DEVICE)] {
+        stream_prefix(ks, recipient, &prefix, now_ms, tx, batch, keys, &mut sent).await?;
+    }
+    Ok(sent)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_prefix(
+    ks: &Queue, recipient: &[u8; 32], prefix: &[u8], now_ms: u64, tx: &mut SendStream,
+    batch: &mut DrainBatch, keys: &mut Vec<MessageKey>, sent: &mut Vec<[u8; 16]>,
+) -> Result<()> {
     let mut cursor = None;
     while !batch.is_full() {
-        let page = ks.key_page(recipient, cursor.take())?;
+        let page = ks.key_page(prefix, cursor.take())?;
         if page.is_empty() {
             break;
         }
@@ -283,7 +301,7 @@ async fn stream_keyspace(
         }
         let _ = ks.remove_many(&expired);
     }
-    Ok(sent)
+    Ok(())
 }
 
 #[cfg(test)]

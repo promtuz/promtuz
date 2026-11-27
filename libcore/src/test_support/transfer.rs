@@ -1,7 +1,6 @@
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
-use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
 use tempfile::TempDir;
 
@@ -11,7 +10,6 @@ use crate::data::message::Message;
 use crate::p2p::PeerLink;
 use crate::quic::peer_config::build_peer_client_cfg;
 use crate::quic::peer_config::build_peer_server_cfg;
-use crate::quic::peer_config::ipk_binding_message;
 use crate::state::Core;
 use crate::transfer::store;
 use crate::transfer::wire;
@@ -117,11 +115,8 @@ pub(crate) fn content(seed: u8, chunks: usize) -> Vec<u8> {
 pub(crate) fn identity(id: u8) -> wire::Auth {
     let key = SigningKey::from_bytes(&[id; 32]);
     let tls_pub = SigningKey::from_bytes(&TLS_SEED).verifying_key().to_bytes();
-    wire::Auth {
-        ipk: key.verifying_key().to_bytes(),
-        tls_pub,
-        sig: key.sign(&ipk_binding_message(&tls_pub)).to_bytes(),
-    }
+    let device = common::proto::device::DeviceAuth::certify(&key, 1, [id; 32], tls_pub);
+    wire::Auth { ipk: key.verifying_key().to_bytes(), tls_pub, device }
 }
 
 pub(crate) struct Handshake {

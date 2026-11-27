@@ -15,6 +15,10 @@ use common::proto::client_rel::ServerHandshakeResultP;
 use common::proto::client_rel::Wake;
 use common::proto::client_rel::client_auth_message;
 use common::proto::client_rel::dispatch_sig_message;
+use common::proto::device::DeviceAuth;
+use common::proto::device::DeviceEntry;
+use common::proto::device::DeviceKind;
+use common::proto::device::DeviceList;
 use common::proto::dht_p2p::NodeDescriptor;
 use common::proto::mls_wire::KeyPackageRecord;
 use common::proto::mls_wire::MLS_ENVELOPE_VERSION;
@@ -57,6 +61,34 @@ pub(crate) fn key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
 }
 
+/// `key` as device 1 of its own identity, so one key signs as both.
+pub(crate) fn device(key: &SigningKey) -> DeviceAuth {
+    let pk = key.verifying_key().to_bytes();
+    DeviceAuth::certify(key, 1, pk, pk)
+}
+
+/// The list naming only [`device`].
+pub(crate) fn device_list(key: &SigningKey) -> DeviceList {
+    let auth = device(key);
+    let mut list = DeviceList {
+        ipk:       auth.ipk,
+        version:   1,
+        devices:   vec![DeviceEntry {
+            device_id: 1,
+            device_pk: auth.device_pk,
+            tls_pk:    auth.tls_pk,
+            kind:      DeviceKind::Phone,
+            name:      String::new(),
+            added_at:  0,
+        }],
+        max_id:    1,
+        issued_at: 0,
+        sig:       [0; 64].into(),
+    };
+    list.sig = key.sign(&list.signing_input()).to_bytes().into();
+    list
+}
+
 pub(crate) fn ipk(seed: u8) -> [u8; 32] {
     key(seed).verifying_key().to_bytes()
 }
@@ -83,6 +115,7 @@ pub(crate) fn dispatch(from: &SigningKey, to: [u8; 32], id: [u8; 16], payload: &
     DispatchP {
         to:             to.into(),
         from:           from_ipk.into(),
+        from_device:    device(from),
         id:             id.into(),
         payload:        payload.to_vec().into(),
         sig:            sig.into(),
@@ -94,7 +127,7 @@ pub(crate) fn dispatch(from: &SigningKey, to: [u8; 32], id: [u8; 16], payload: &
 
 /// A home-queue row written directly: no admission scan and no commit.
 pub(crate) fn put_queued(dht: &Dht, user: &[u8; 32], at: u64, row: &DispatchP) {
-    let key = MessageKey::new(user, at, &row.id.0);
+    let key = MessageKey::new(user, 0, at, &row.id.0);
     dht.store.queue.insert(key.as_bytes(), row.ser().unwrap()).unwrap();
 }
 
@@ -112,9 +145,11 @@ pub(crate) fn kp_record(
 ) -> KeyPackageRecord {
     let ipk = owner.verifying_key().to_bytes();
     let kp_bytes = kp_ref.to_vec();
-    let msg = kp_record_signing_input(MLS_WIRE_VERSION, &ipk, &kp_ref, &kp_bytes, expires_at_ms);
+    let msg = kp_record_signing_input(MLS_WIRE_VERSION, &ipk, &kp_ref, &kp_bytes, expires_at_ms, false);
     KeyPackageRecord {
         ipk: ipk.into(),
+        device: device(owner),
+        last_resort: false,
         kp_ref: kp_ref.to_vec().into(),
         kp_bytes: kp_bytes.into(),
         expires_at_ms,
@@ -146,6 +181,7 @@ pub(crate) fn welcome(sender: &SigningKey, recipient: [u8; 32], tag: u8) -> Welc
         version:       MLS_ENVELOPE_VERSION,
         group_id:      group_id.into(),
         sender_ipk:    sender_ipk.into(),
+        sender_device: device(sender),
         recipient_ipk: recipient.into(),
         welcome_blob:  blob.into(),
         kp_ref_used:   kp_ref_used.into(),
@@ -289,7 +325,7 @@ impl Client {
         &self, identity: &SigningKey, proof: &SigningKey, session: &Connection,
     ) -> Option<ServerHandshakeResultP> {
         let (mut send, mut receive) = self.connection.open_bi().await.unwrap();
-        let hello = CHandshakePacket::Hello { ipk: identity.verifying_key().to_bytes().into() };
+        let hello = CHandshakePacket::Hello { device: device(identity) };
         send.write_all(&hello.pack().unwrap()).await.unwrap();
         let Ok(SHandshakePacket::Challenge { nonce }) =
             SHandshakePacket::unpack(&mut receive).await

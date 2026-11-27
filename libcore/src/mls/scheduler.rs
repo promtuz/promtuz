@@ -8,7 +8,6 @@ use anyhow::anyhow;
 use common::proto::mls_wire::KeyPackageRecord;
 use common::proto::pack::Packer;
 use common::utils::now_ms;
-use ed25519_dalek::SigningKey;
 use log::debug;
 use log::warn;
 use tokio_util::sync::CancellationToken;
@@ -28,7 +27,7 @@ pub enum SchedulerOutcome {
 }
 
 pub async fn run_once<C: DhtClient>(
-    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &SigningKey,
+    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &crate::data::device::ThisDevice,
     dht: &C, now_ms: u64,
 ) -> Result<SchedulerOutcome> {
     let (outcome, records) = tick(provider, stash, ipk_signer, now_ms)?;
@@ -38,7 +37,7 @@ pub async fn run_once<C: DhtClient>(
 
 /// What one tick mints, and the records it publishes.
 fn tick(
-    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &SigningKey, now_ms: u64,
+    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &crate::data::device::ThisDevice, now_ms: u64,
 ) -> Result<(SchedulerOutcome, Vec<KeyPackageRecord>)> {
     if stash.should_refill(now_ms) {
         stash
@@ -93,7 +92,7 @@ async fn publish_kp_batch<C: DhtClient>(dht: &C, records: &[KeyPackageRecord]) {
 /// Republishes the stash on connect. Otherwise publishing waits for low water, and a relay that
 /// lost our KeyPackages would never get them back.
 pub async fn ensure_kp_published<C: DhtClient>(
-    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &SigningKey, dht: &C,
+    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &crate::data::device::ThisDevice, dht: &C,
 ) {
     // Purge records peers would reject, so the fill below mints replacements.
     let purged = stash.purge_invalid_records(now_ms());
@@ -124,7 +123,7 @@ pub(crate) async fn run_scheduler_loop(client: Arc<RelayDhtClient>, cancel: Canc
             return;
         },
     };
-    let signing = match crate::data::identity::secret_key_signing(&our_ipk_bytes) {
+    let signing = match crate::data::device::ThisDevice::for_ipk(&our_ipk_bytes) {
         Ok(s) => s,
         Err(e) => {
             warn!("MLS scheduler: signing key unavailable: {e}; loop exiting");
@@ -147,7 +146,7 @@ pub(crate) async fn run_scheduler_loop(client: Arc<RelayDhtClient>, cancel: Canc
 
 async fn run_scheduler_inner<C: crate::quic::dht_client::DhtClient>(
     provider: &crate::mls::PromtuzMlsProvider, stash: &crate::mls::KeyPackageStash,
-    signing: &ed25519_dalek::SigningKey, dht: &C, tick_interval: Duration,
+    signing: &crate::data::device::ThisDevice, dht: &C, tick_interval: Duration,
     cancel: CancellationToken,
 ) {
     loop {
@@ -185,18 +184,18 @@ mod tests {
     fn aged_stash_triggers_rotation() {
         let party = Party::new(0xAA);
         let stash = KeyPackageStash::new(party.db.clone());
-        stash.ensure_stash_full(&party.provider, &party.identity).unwrap();
+        stash.ensure_stash_full(&party.provider, &party.device).unwrap();
         // The stash as it stands a week after minting at time 100.
         let sql = "UPDATE mls_keypackage_stash SET generated_at_ms = 100";
         party.db.lock().execute(sql, []).unwrap();
         let due = 100 + KP_SCHEDULED_ROTATION_MS;
         let at = |now| {
-            let (outcome, records) = tick(&party.provider, &stash, &party.identity, now).unwrap();
+            let (outcome, records) = tick(&party.provider, &stash, &party.device, now).unwrap();
             (outcome, records.len())
         };
         assert_eq!(at(due - 1), (SchedulerOutcome::NoOp, 0));
-        let rotated = SchedulerOutcome::Rotated { count: KP_STASH_TARGET };
-        assert_eq!(at(due), (rotated, KP_STASH_TARGET));
+        let rotated = SchedulerOutcome::Rotated { count: KP_STASH_TARGET + 1 };
+        assert_eq!(at(due), (rotated, KP_STASH_TARGET + 1));
         assert_eq!(at(due), (SchedulerOutcome::NoOp, 0), "the new generation is not due");
     }
 }

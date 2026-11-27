@@ -1,0 +1,273 @@
+//! This device's key and certificate, our device list, and the lists of everyone we talk to.
+
+use anyhow::Result;
+use anyhow::anyhow;
+use common::crypto::get_signing_key;
+use common::crypto::sign::derive_p2p_tls_key;
+use common::proto::Sender as _;
+use common::proto::client_rel::CRelayPacket;
+use common::proto::client_rel::SRelayPacket;
+use common::proto::device::DeviceAuth;
+use common::proto::device::DeviceEntry;
+use common::proto::device::DeviceId;
+use common::proto::device::DeviceKind;
+use common::proto::device::DeviceList;
+use common::proto::pack::Unpacker as _;
+use common::types::bytes::Bytes;
+use common::utils::now_ms;
+use ed25519_dalek::Signature;
+use ed25519_dalek::Signer as _;
+use ed25519_dalek::SigningKey;
+use rusqlite::Connection;
+use rusqlite::OptionalExtension as _;
+
+use super::identity::Identity;
+use super::identity::cached_or_open;
+use crate::state::core;
+
+/// Signs everything except device certificates and the device list.
+pub struct ThisDevice {
+    pub auth: DeviceAuth,
+    key:      SigningKey,
+}
+
+impl ThisDevice {
+    /// Main mints its own device on first use.
+    pub fn get() -> Result<Self> {
+        let stored = Self::auth_tx(&core().db.identity().lock())?;
+        let auth = match stored {
+            Some(auth) => auth,
+            None => mint_main_device()?,
+        };
+        let secret = cached_or_open(&core().dsk, auth.device_pk.0, || {
+            let store = core().secure_store.get().ok_or(anyhow!("API is not initialized"))?;
+            let sealed: Vec<u8> = core().db.identity().lock().query_row(
+                "SELECT enc_dsk FROM identity WHERE id = 0",
+                [],
+                |r| r.get(0),
+            )?;
+            let secret = store.open(sealed).map_err(|e| anyhow!("open failed: {e}"))?;
+            secret.try_into().map_err(|_| anyhow!("device secret has the wrong length"))
+        })?;
+        let key = SigningKey::from_bytes(&secret);
+        anyhow::ensure!(key.verifying_key().to_bytes() == auth.device_pk.0, "device secret mismatch");
+        Ok(Self { auth, key })
+    }
+
+    /// This device, refusing when local state belongs to another identity.
+    pub(crate) fn for_ipk(expected: &[u8; 32]) -> Result<Self> {
+        let device = Self::get()?;
+        anyhow::ensure!(device.ipk() == *expected, "device belongs to another identity");
+        Ok(device)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_parts(auth: DeviceAuth, key: SigningKey) -> Self {
+        Self { auth, key }
+    }
+
+    pub(crate) fn auth_tx(conn: &Connection) -> Result<Option<DeviceAuth>> {
+        let bytes: Option<Vec<u8>> = conn
+            .query_row("SELECT device_auth FROM identity WHERE id = 0", [], |r| r.get(0))
+            .optional()?
+            .flatten();
+        Ok(bytes.and_then(|b| DeviceAuth::from_bytes(&b)))
+    }
+
+    pub fn ipk(&self) -> [u8; 32] {
+        self.auth.ipk.0
+    }
+
+    pub fn id(&self) -> DeviceId {
+        self.auth.device_id
+    }
+
+
+    /// For sends that sign many times; drop it promptly.
+    pub fn key(&self) -> &SigningKey {
+        &self.key
+    }
+
+    /// TLS-only, so rustls never signs with the device key.
+    pub fn tls_key(&self) -> SigningKey {
+        derive_p2p_tls_key(self.key.as_bytes(), &self.auth.device_pk.0)
+    }
+}
+
+fn tls_public(device: &SigningKey) -> [u8; 32] {
+    derive_p2p_tls_key(device.as_bytes(), device.verifying_key().as_bytes()).verifying_key().to_bytes()
+}
+
+/// A certificate for `device` under the identity key, which only main holds.
+pub(crate) fn certify(id: DeviceId, device_pk: [u8; 32], tls_pk: [u8; 32]) -> Result<DeviceAuth> {
+    let secret = Identity::secret_key_with_manager()?;
+    Ok(DeviceAuth::certify(&SigningKey::from_bytes(&secret), id, device_pk, tls_pk))
+}
+
+/// `list` with its signature, by the identity key.
+pub(crate) fn sign_list(mut list: DeviceList) -> Result<DeviceList> {
+    let secret = Identity::secret_key_with_manager()?;
+    let isk = SigningKey::from_bytes(&secret);
+    list.sig = Bytes(isk.sign(&list.signing_input()).to_bytes());
+    Ok(list)
+}
+
+/// Main's own device and the first list, naming only it. Ids continue above any list we hold.
+fn mint_main_device() -> Result<DeviceAuth> {
+    let store = core().secure_store.get().ok_or(anyhow!("API is not initialized"))?;
+    let previous = own_list();
+    let id = previous.as_ref().map_or(1, |l| l.max_id + 1);
+    let device = get_signing_key();
+    let auth = certify(id, device.verifying_key().to_bytes(), tls_public(&device))?;
+    let sealed = store.seal(device.as_bytes().to_vec()).map_err(|e| anyhow!("seal failed: {e}"))?;
+    let list = sign_list(DeviceList {
+        ipk:       auth.ipk,
+        version:   previous.as_ref().map_or(1, |l| l.version + 1),
+        devices:   vec![DeviceEntry {
+            device_id: id,
+            device_pk: auth.device_pk,
+            tls_pk:    auth.tls_pk,
+            kind:      DeviceKind::Phone,
+            name:      String::new(),
+            added_at:  now_ms(),
+        }],
+        max_id:    id,
+        issued_at: now_ms(),
+        sig:       Bytes([0; 64]),
+    })?;
+    core().db.identity().lock().execute(
+        "UPDATE identity SET device_auth = ?1, enc_dsk = ?2, device_list = ?3 WHERE id = 0",
+        rusqlite::params![&auth.to_bytes()[..], sealed, postcard::to_allocvec(&list)?],
+    )?;
+    Ok(auth)
+}
+
+pub fn own_list() -> Option<DeviceList> {
+    own_list_tx(&core().db.identity().lock())
+}
+
+fn own_list_tx(conn: &Connection) -> Option<DeviceList> {
+    let bytes: Vec<u8> = conn
+        .query_row("SELECT device_list FROM identity WHERE id = 0", [], |r| r.get(0))
+        .ok()
+        .flatten()?;
+    postcard::from_bytes(&bytes).ok()
+}
+
+/// Replaces our list when `list` is a newer one of ours.
+pub fn store_own_list(list: &DeviceList) -> Result<bool> {
+    let ours = Identity::local_ipk().ok_or(anyhow!("no identity"))?;
+    if list.ipk.0 != ours || !list.verify() || own_list().is_some_and(|l| !list.newer_than(&l)) {
+        return Ok(false);
+    }
+    core().db.identity().lock().execute(
+        "UPDATE identity SET device_list = ?1 WHERE id = 0",
+        [postcard::to_allocvec(list)?],
+    )?;
+    Ok(true)
+}
+
+pub fn peer_list(ipk: &[u8; 32]) -> Option<DeviceList> {
+    peer_list_tx(&core().db.identity().lock(), ipk)
+}
+
+fn peer_list_tx(conn: &Connection, ipk: &[u8; 32]) -> Option<DeviceList> {
+    if Identity::local_ipk_tx(conn).as_ref() == Some(ipk) {
+        return own_list_tx(conn);
+    }
+    let bytes: Vec<u8> = conn
+        .query_row("SELECT list FROM peer_device_list WHERE ipk = ?1", [ipk], |r| r.get(0))
+        .ok()?;
+    postcard::from_bytes(&bytes).ok()
+}
+
+/// Keeps `list` when it verifies and replaces an older one. True when it was new.
+pub fn store_peer_list(list: &DeviceList) -> Result<bool> {
+    if Identity::local_ipk() == Some(list.ipk.0) {
+        return store_own_list(list);
+    }
+    if !list.verify() || peer_list(&list.ipk.0).is_some_and(|l| !list.newer_than(&l)) {
+        return Ok(false);
+    }
+    core().db.identity().lock().execute(
+        "INSERT INTO peer_device_list(ipk, list, fetched_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(ipk) DO UPDATE SET list = excluded.list, fetched_at = excluded.fetched_at",
+        rusqlite::params![&list.ipk.0[..], postcard::to_allocvec(list)?, now_ms()],
+    )?;
+    Ok(true)
+}
+
+/// Whether `auth` may act now: cert-valid and in the newest list we hold for its identity.
+/// `None` when we hold no list for it, so the caller can fetch one.
+pub fn listed(auth: &DeviceAuth) -> Option<bool> {
+    listed_tx(&core().db.identity().lock(), auth)
+}
+
+pub(crate) fn listed_tx(conn: &Connection, auth: &DeviceAuth) -> Option<bool> {
+    if !auth.cert_valid() {
+        return Some(false);
+    }
+    peer_list_tx(conn, &auth.ipk.0).map(|l| l.lists(auth))
+}
+
+/// So the relay can tell when every device has a message and track removals.
+pub async fn publish_own_list(session: &crate::quic::server::Session) -> Result<bool> {
+    let Some(list) = own_list() else { return Ok(false) };
+    match request(session, CRelayPacket::PublishDeviceList(list)).await? {
+        SRelayPacket::DeviceListAck { accepted } => Ok(accepted),
+        other => anyhow::bail!("unexpected reply to a device list: {other:?}"),
+    }
+}
+
+/// The newest list the relays hold for `ipk`, kept when it is newer than ours.
+pub async fn refresh_peer_list(ipk: [u8; 32]) -> Result<Option<DeviceList>> {
+    let session = core().session().ok_or(anyhow!("offline"))?;
+    let SRelayPacket::DeviceList(list) =
+        request(&session, CRelayPacket::FetchDeviceList { ipk: Bytes(ipk) }).await?
+    else {
+        anyhow::bail!("unexpected reply to a device list fetch");
+    };
+    if let Some(list) = list.as_ref().filter(|l| l.ipk.0 == ipk) {
+        store_peer_list(list)?;
+    }
+    core().db.identity().lock().execute(
+        "UPDATE peer_device_list SET fetched_at = ?2 WHERE ipk = ?1",
+        rusqlite::params![&ipk[..], now_ms()],
+    )?;
+    Ok(peer_list(&ipk))
+}
+
+/// Lists older than a day, so removals spread even when no chat carries them.
+pub async fn refresh_stale_peer_lists() {
+    const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+    let fresh_since = now_ms().saturating_sub(DAY_MS) as i64;
+    for contact in super::contact::Contact::list() {
+        let fresh = core()
+            .db
+            .identity()
+            .lock()
+            .query_row(
+                "SELECT 1 FROM peer_device_list WHERE ipk = ?1 AND fetched_at > ?2",
+                rusqlite::params![&contact.ipk[..], fresh_since],
+                |_| Ok(()),
+            )
+            .is_ok();
+        if !fresh && let Err(e) = refresh_peer_list(contact.ipk).await {
+            log::debug!("DEVICES: refreshing a contact's list failed: {e}");
+            return;
+        }
+    }
+}
+
+async fn request(session: &crate::quic::server::Session, packet: CRelayPacket) -> Result<SRelayPacket> {
+    let (mut tx, mut rx) = session.conn.open_bi().await?;
+    packet.send(&mut tx).await?;
+    let _ = tx.finish();
+    Ok(SRelayPacket::unpack(&mut rx).await?)
+}
+
+impl ed25519_dalek::Signer<Signature> for ThisDevice {
+    fn try_sign(&self, msg: &[u8]) -> std::result::Result<Signature, ed25519_dalek::SignatureError> {
+        self.key.try_sign(msg)
+    }
+}
