@@ -876,6 +876,7 @@ mod group_transport_tests {
         // A new member-owned key is required. No account key, former branch snapshot,
         // buffered dispatch or old Welcome can restore the discarded historical ratchets.
         let kp=local.kp();
+        scope.core.db.mls().lock().execute("INSERT INTO mls_keypackage_stash(kp_ref,generated_at_ms,expires_at_ms) VALUES (?1,0,0)",[&kp_ref(&kp)[..]]).unwrap();
         let (welcome,history)=commit(&remote,gid,Some(GroupChange::MemberRequest(request)),vec![kp.clone()]);
         let envelope=crate::mls::make_welcome_envelope(welcome,gid,remote.ipk,ipk,kp_ref(&kp),&remote.device).unwrap();
         let recovery=crate::groups::recovery::welcome_envelope(envelope,&history,&remote.device).unwrap().ser().unwrap();

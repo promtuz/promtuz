@@ -220,6 +220,10 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
         );
         return Ok(false);
     }
+    // Every device gets each dispatched Welcome; only the one whose KeyPackage it names can join.
+    if !ctx.stash.holds(&env.kp_ref_used.0) {
+        return Ok(false);
+    }
 
     // A stranger's Welcome needs an invite we minted, or opens a message request when allowed. The
     // name is saved only after a successful accept, so a failed one leaves no contact behind.
@@ -291,7 +295,9 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
 
     // A stranger may only open a direct chat, or a signed Welcome could pull a multi-person group
     // into a conversation the user believed was private.
-    if (new_contact_name.is_some() || request)
+    // A direct chat holds exactly its two people, whoever sent it.
+    let pair = group.meta().is_some_and(|m| m.pair);
+    if (new_contact_name.is_some() || request || pair)
         && !valid_initial_pair(&group.roster(), group.group_meta().is_some(), &our_ipk, &sender_ipk)
     {
         let _ = group.delete(ctx.provider);
@@ -441,7 +447,7 @@ mod tests {
     use super::*;
     use crate::messaging::react;
     use crate::messaging::session::build_self_credential;
-    use crate::messaging::session::fetch_verified_keypackage;
+    use crate::messaging::session::fetch_verified_keypackages;
     use crate::mls::GroupMeta;
     use crate::mls::make_welcome_envelope;
     use crate::test_support::ScopedCore;
@@ -496,8 +502,8 @@ mod tests {
             from: &Device, to: &Device, dht: &FakeDhtClient, gid: [u8; 32],
             meta: Option<&GroupMeta>,
         ) -> WelcomeEnvelopeP {
-            let fetched = fetch_verified_keypackage(&from.ctx(dht), &to.ipk, false).await;
-            let (kp, kp_ref) = fetched.unwrap();
+            let fetched = fetch_verified_keypackages(&from.ctx(dht), &to.ipk).await;
+            let (kp, kp_ref) = fetched.unwrap().swap_remove(0);
             let (leaf, credential) = build_self_credential(&from.device).unwrap();
             leaf.store(from.provider.storage()).unwrap();
             let (provider, leaf) = (&from.provider, &leaf);

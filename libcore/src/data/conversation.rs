@@ -371,6 +371,7 @@ impl Conversation {
                     title:   String::new(),
                     founder: founder?,
                     state:   None,
+                    pair:    false,
                 };
                 Some(meta.effective())
             },

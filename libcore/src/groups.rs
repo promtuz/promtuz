@@ -107,10 +107,10 @@ pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 
         // half-built group behind.
         let mut kps = Vec::with_capacity(members.len());
         for m in &members {
-            let (kp, kp_ref) = crate::messaging::session::fetch_verified_keypackage(&ctx, m, true)
+            let fetched = crate::messaging::session::fetch_verified_keypackages(&ctx, m)
                 .await
                 .map_err(|e| no_keys_error(m, e))?;
-            kps.push((*m, kp, kp_ref));
+            kps.extend(fetched.into_iter().map(|(kp, kp_ref)| (*m, kp, kp_ref)));
         }
 
         let group_id = crate::messaging::session::mint_group_id(&our_ipk);
@@ -342,12 +342,27 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             },
             _ => Vec::new(),
         };
+        // A refresh replaces only the asking device's leaf; an add seats every device.
+        let refreshing = match &signed.change {
+            GroupChange::MemberRequest(request)
+                if request.action == common::proto::mls_wire::GroupMemberAction::Refresh =>
+            {
+                Some(request.device.device_id)
+            },
+            _ => None,
+        };
         for w in adding {
-            let (kp, kp_ref) = crate::messaging::session::fetch_verified_keypackage(&ctx, &w.0, true)
+            let fetched = crate::messaging::session::fetch_verified_keypackages(&ctx, &w.0)
                 .await
                 .map_err(|e| no_keys_error(&w.0, e))?;
-            joiners.push((w.0, kp, kp_ref));
+            for (kp, kp_ref) in fetched {
+                let device = crate::mls::credential::leaf_node_device(kp.leaf_node());
+                if refreshing.is_none_or(|id| device.is_some_and(|d| d.device_id == id)) {
+                    joiners.push((w.0, kp, kp_ref));
+                }
+            }
         }
+        ensure!(refreshing.is_none() || !joiners.is_empty(), "no KeyPackage for the refreshing device");
         let copies = {
             let _operation = crate::mls::recovery::operation_lock(&group_id).lock();
             let root = load_group(ctx.provider, &group_id)?;
@@ -363,7 +378,8 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             let meta = group.group_meta().ok_or_else(|| anyhow!("not a group chat"))?;
             let before = meta.effective();
             let state = group.state_after_change(&our_ipk, &signed).map_err(|e| anyhow!("{e}"))?;
-            if group.roster().len() + joiners.len() > crate::mls::MAX_GROUP_MEMBERS
+            let new_people: std::collections::HashSet<_> = joiners.iter().map(|(w, _, _)| *w).collect();
+            if group.roster().len() + new_people.len() > crate::mls::MAX_GROUP_MEMBERS
             {
                 bail!("a group is limited to {} members", crate::mls::MAX_GROUP_MEMBERS);
             }
@@ -371,9 +387,10 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             let removes: Vec<_> = match &signed.change {
                 GroupChange::Remove { who } => group.member_indices_by_ipk(&who.0),
                 GroupChange::Leave { .. } => group.member_indices_by_ipk(&signed.by.0),
-                GroupChange::MemberRequest(request) => {
-                    group.member_index_by_ipk(&request.who.0).into_iter().collect()
+                GroupChange::MemberRequest(request) if refreshing.is_some() => {
+                    group.device_index(&request.who.0, request.device.device_id).into_iter().collect()
                 },
+                GroupChange::MemberRequest(request) => group.member_indices_by_ipk(&request.who.0),
                 _ => vec![],
             };
             let names_someone = matches!(
@@ -383,7 +400,7 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             ensure!(!names_someone || !removes.is_empty(), "that member is not in this group");
             let recipients: Vec<_> = group.roster().into_iter().filter(|r| *r != our_ipk).collect();
             let title = Conversation::get(&conversation).map(|c| c.title).unwrap_or(meta.title);
-            let next = GroupMeta { title, founder: meta.founder, state: Some(state) };
+            let next = GroupMeta { title, founder: meta.founder, state: Some(state), pair: meta.pair };
             let leaf = leaf_for(provider, group, &our_ipk)?;
             let (commit, welcome) = group.commit_meta(
                 provider,

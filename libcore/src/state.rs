@@ -213,6 +213,12 @@ pub(crate) fn owns_stores(db:&crate::db::Stores)->bool {
     #[cfg(not(test))] {std::ptr::eq(db,&core().db)}
 }
 
+/// False only in a test with no `ScopedCore`, where MLS fixtures run without app storage.
+pub(crate) fn has_core() -> bool {
+    #[cfg(test)] {SCOPED.get().is_some()}
+    #[cfg(not(test))] {true}
+}
+
 pub fn core() -> &'static Core {
     #[cfg(test)]
     if let Some(core) = SCOPED.get() {

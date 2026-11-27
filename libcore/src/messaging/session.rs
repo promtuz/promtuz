@@ -9,6 +9,7 @@ use anyhow::ensure;
 use common::proto::mls_wire::MAX_WELCOME_BYTES;
 use common::proto::mls_wire::PairingP;
 use common::utils::now_ms;
+use log::debug;
 use log::info;
 use log::warn;
 use openmls::prelude::CredentialWithKey;
@@ -100,20 +101,44 @@ pub async fn lazy_create_group<C: DhtClient>(
     lazy_create_group_paired(ctx, our_ipk, ipk_signer, to, None).await
 }
 
-/// Returns the KeyPackage with the `kp_ref` naming the consumed record. The `owner_sig` re-check
-/// is defence in depth against a replica forwarding a tampered record.
-pub(crate) async fn fetch_verified_keypackage<C: DhtClient>(
-    ctx: &MlsContext<'_, C>, who: &[u8; 32], _strict: bool,
-) -> Result<(KeyPackage, [u8; 32])> {
+/// One KeyPackage per device of `who`, each with the `kp_ref` naming its consumed record. Devices
+/// the newest list we hold leaves out are skipped. The `owner_sig` re-check is defence in depth
+/// against a replica forwarding a tampered record.
+pub(crate) async fn fetch_verified_keypackages<C: DhtClient>(
+    ctx: &MlsContext<'_, C>, who: &[u8; 32],
+) -> Result<Vec<(KeyPackage, [u8; 32])>> {
     // Keep `DhtClientError` downcastable, never stringified: callers detect a `NoStash` miss to
     // defer the send.
-    // ponytail: seats one device; phase 2 adds a leaf for every record.
-    let record = ctx
+    let records = ctx
         .dht
         .fetch_keypackage_for(who)
         .await
-        .map_err(|e| anyhow::Error::new(e).context("fetch_keypackage_for"))?
-        .swap_remove(0);
+        .map_err(|e| anyhow::Error::new(e).context("fetch_keypackage_for"))?;
+    // Without their list a removed device would be seated, so fetch it first.
+    let has_core = crate::state::has_core();
+    if has_core
+        && crate::data::device::peer_list(who).is_none()
+        && let Err(e) = crate::data::device::refresh_peer_list(*who).await
+    {
+        debug!("DEVICES: no list for {} before seating: {e}", hex::encode(&who[..4]));
+    }
+    let mut out = Vec::with_capacity(records.len());
+    for record in records {
+        if has_core && crate::data::device::listed(&record.device) == Some(false) {
+            continue;
+        }
+        match verify_record(ctx, who, record) {
+            Ok(kp) => out.push(kp),
+            Err(e) => warn!("MLS: skipped a KeyPackage of {}: {e}", hex::encode(&who[..4])),
+        }
+    }
+    ensure!(!out.is_empty(), "no usable KeyPackage for {}", hex::encode(&who[..4]));
+    Ok(out)
+}
+
+fn verify_record<C: DhtClient>(
+    ctx: &MlsContext<'_, C>, who: &[u8; 32], record: common::proto::mls_wire::KeyPackageRecord,
+) -> Result<(KeyPackage, [u8; 32])> {
     {
         use common::proto::mls_wire::MLS_WIRE_VERSION;
         use common::proto::mls_wire::kp_record_signing_input;
@@ -154,8 +179,7 @@ pub async fn lazy_create_group_paired<C: DhtClient>(
     ctx: &MlsContext<'_, C>, our_ipk: &[u8; 32], ipk_signer: &crate::data::device::ThisDevice, to: &[u8; 32],
     pairing: Option<PairingP>,
 ) -> Result<MlsGroupHandle> {
-    // A legacy leaf will do: a pair has nobody in it to impersonate.
-    let (kp, kp_ref_used) = fetch_verified_keypackage(ctx, to, false).await?;
+    let kps = fetch_verified_keypackages(ctx, to).await?;
 
     let group_id = mint_group_id(our_ipk);
     crate::mls::privacy::prepare_outgoing_direct(ctx.provider, to, &group_id)?;
@@ -164,28 +188,32 @@ pub async fn lazy_create_group_paired<C: DhtClient>(
         build_self_credential(ipk_signer).map_err(|e| anyhow!("build credential: {e}"))?;
     leaf_kp.store(ctx.provider.storage()).map_err(|e| anyhow!("store leaf kp: {e:?}"))?;
 
-    let mut group =
-        // No meta: a pairing group is a 1:1, and that absence is exactly how
-        // the far side knows not to open a group chat for it.
-        MlsGroupHandle::create(ctx.provider, &leaf_kp, cwk, &group_id, None)
-            .map_err(|e| anyhow!("create group: {e}"))?;
+    // A pair meta: rules for device changes, while the far side still opens a direct chat.
+    let meta = crate::mls::GroupMeta::pair(*our_ipk, *to);
+    let mut group = MlsGroupHandle::create(ctx.provider, &leaf_kp, cwk, &group_id, Some(&meta))
+        .map_err(|e| anyhow!("create group: {e}"))?;
 
     let (_commit, welcome) = group
-        .add_members(ctx.provider, &leaf_kp, &[kp])
+        .add_members(ctx.provider, &leaf_kp, &kps.iter().map(|(kp, _)| kp.clone()).collect::<Vec<_>>())
         .map_err(|e| anyhow!("add_members: {e}"))?;
 
-    let mut env = make_welcome_envelope(welcome, group_id, *our_ipk, *to, kp_ref_used, ipk_signer)
-        .map_err(|e| anyhow!("make_welcome_envelope: {e}"))?;
-    env.pairing = pairing;
+    // One envelope per device: each joins with its own KeyPackage.
+    let mut envs = Vec::with_capacity(kps.len());
+    for (_, kp_ref) in &kps {
+        let mut env = make_welcome_envelope(welcome.clone(), group_id, *our_ipk, *to, *kp_ref, ipk_signer)
+            .map_err(|e| anyhow!("make_welcome_envelope: {e}"))?;
+        env.pairing = pairing.clone();
+        envs.push(env);
+    }
 
-    if env.welcome_blob.0.len() > MAX_WELCOME_BYTES {
+    if envs[0].welcome_blob.0.len() > MAX_WELCOME_BYTES {
         // Roll back the half-built group so its state does not linger in storage.
         if let Err(de) = group.delete(ctx.provider) {
             warn!("MLS: oversize-welcome rollback failed: {de}");
         }
         bail!(
             "welcome blob {} exceeds MAX_WELCOME_BYTES = {}",
-            env.welcome_blob.0.len(),
+            envs[0].welcome_blob.0.len(),
             MAX_WELCOME_BYTES
         );
     }
@@ -195,7 +223,15 @@ pub async fn lazy_create_group_paired<C: DhtClient>(
     // Only persisted, code-protected state crosses the network await. A lock must not leave
     // an in-memory group ratchet parked inside a suspended delivery future.
     drop(group);
-    if let Err(e) = ctx.dht.deliver_welcome(&env).await {
+    // ponytail: any failed delivery rolls back the pair; deliver per device if partial pairs matter.
+    let mut delivered = Ok(());
+    for env in &envs {
+        if let Err(e) = ctx.dht.deliver_welcome(env).await {
+            delivered = Err(e);
+            break;
+        }
+    }
+    if let Err(e) = delivered {
         if let Ok(Some(mut group)) = MlsGroupHandle::load(ctx.provider, &group_id)
             && let Err(de) = group.delete(ctx.provider) {
             warn!("MLS: welcome-delivery rollback of group state failed: {de}");

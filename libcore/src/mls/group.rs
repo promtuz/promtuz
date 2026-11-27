@@ -44,6 +44,8 @@ pub struct GroupMeta {
     pub founder: [u8; 32],
     /// `None` identifies an unsupported pre-rules group retained for local history.
     pub state:   Option<GroupState>,
+    /// A 1:1 on group machinery: its rules govern device changes, and it opens as a direct chat.
+    pub pair:    bool,
 }
 
 /// The part of [`GroupMeta`] every client reads. The state follows it in the same extension, past
@@ -53,11 +55,19 @@ struct MetaHead {
     title:   String,
     #[serde(with = "serde_bytes")]
     founder: [u8; 32],
+    pair:    bool,
 }
 
 impl GroupMeta {
     pub fn founded(title: String, founder: [u8; 32]) -> Self {
-        Self { title, founder, state: Some(GroupState::founded(founder)) }
+        Self { title, founder, state: Some(GroupState::founded(founder)), pair: false }
+    }
+
+    /// The creator owns and commits; the peer is an admin, so either side can take over.
+    pub fn pair(creator: [u8; 32], peer: [u8; 32]) -> Self {
+        let mut state = GroupState::founded(creator);
+        state.admins.push(peer);
+        Self { title: String::new(), founder: creator, state: Some(state), pair: true }
     }
 
     /// A group without signed rules is managed by its founder alone.
@@ -70,7 +80,7 @@ impl GroupMeta {
     }
 
     fn encode(&self) -> Result<Vec<u8>> {
-        let head = MetaHead { title: self.title.clone(), founder: self.founder };
+        let head = MetaHead { title: self.title.clone(), founder: self.founder, pair: self.pair };
         let mut bytes =
             postcard::to_allocvec(&head).map_err(|e| MlsGroupError::Codec(e.to_string()))?;
         if let Some(state) = &self.state {
@@ -84,7 +94,7 @@ impl GroupMeta {
     fn decode(bytes: &[u8]) -> Option<Self> {
         let (head, rest) = postcard::take_from_bytes::<MetaHead>(bytes).ok()?;
         let state = if rest.is_empty() { None } else { Some(postcard::from_bytes(rest).ok()?) };
-        Some(Self { title: head.title, founder: head.founder, state })
+        Some(Self { title: head.title, founder: head.founder, state, pair: head.pair })
     }
 
     /// Every GroupContextExtensions proposal has to name its extensions as required, so the group
@@ -326,7 +336,7 @@ impl MlsGroupHandle {
                 _ => return Err("commit carries a proposal kind no member may make"),
             }
         }
-        let Some(meta) = self.group_meta() else {
+        let Some(meta) = self.meta() else {
             if self.is_group_chat() {
                 return Err("group rules are not supported");
             }
@@ -349,8 +359,20 @@ impl MlsGroupHandle {
         if next.founder != meta.founder {
             return Err("commit renames the group's founder");
         }
+        if next.pair != meta.pair {
+            return Err("commit turns a chat into a group or back");
+        }
         let state_after = next.state.as_ref().ok_or("commit drops the group's rules")?;
         let signed = state_after.last.clone().ok_or("commit carries no change")?;
+        // A pair only ever changes its two people's devices and who commits.
+        if meta.pair
+            && !matches!(&signed.change,
+                GroupChange::Devices { .. } | GroupChange::Takeover | GroupChange::Handover { .. })
+            && !matches!(&signed.change, GroupChange::MemberRequest(r)
+                if r.action == common::proto::mls_wire::GroupMemberAction::Refresh)
+        {
+            return Err("a direct chat never changes who is in it");
+        }
         let expected = self.state_after_change(&author, &signed)?;
         if *state_after != expected {
             return Err("the group's new rules aren't what the change makes them");
@@ -365,7 +387,9 @@ impl MlsGroupHandle {
                 let mut asked: Vec<_> = who.iter().map(|w| w.0).collect();
                 asked.sort();
                 asked.dedup();
+                // One leaf per device, so a person can arrive several times over.
                 adds.sort();
+                adds.dedup();
                 removes.is_empty() && asked.len() == who.len() && asked == adds
             },
             GroupChange::Remove { who } => adds.is_empty() && all_of(&who.0),
@@ -386,12 +410,16 @@ impl MlsGroupHandle {
                     && kept >= 1
             },
             GroupChange::MemberRequest(request) => {
-                (if request.action == common::proto::mls_wire::GroupMemberAction::Refresh {
-                    adds == [request.who.0]
+                let device = (request.who.0, request.device.device_id);
+                if request.action == common::proto::mls_wire::GroupMemberAction::Refresh {
+                    // One device swaps its own leaf for a fresh one.
+                    added.len() == 1
+                        && removed.len() == 1
+                        && (added[0].ipk.0, added[0].device_id) == device
+                        && (removed[0].ipk.0, removed[0].device_id) == device
                 } else {
-                    adds.is_empty()
-                }) && removes.len() == 1
-                    && removes[0].0 == request.who.0
+                    adds.is_empty() && all_of(&request.who.0)
+                }
             },
             _ => adds.is_empty() && removes.is_empty(),
         };
@@ -411,7 +439,7 @@ impl MlsGroupHandle {
             super::branch_proof::verify_member_request(&self.group_id(), request)
                 .map_err(|_| "invalid member resync authorization")?;
         }
-        let meta = self.group_meta().ok_or("not a group chat")?;
+        let meta = self.meta().ok_or("not a group chat")?;
         let state = meta.state.as_ref().ok_or("unsupported group format")?;
         policy::apply(state, &self.roster(), author, signed)
     }
@@ -503,7 +531,7 @@ impl MlsGroupHandle {
         };
         match verdict {
             Ok(change) => {
-                let before = self.group_meta().map(|m| m.effective());
+                let before = self.meta().map(|m| m.effective());
                 self.merge_staged_commit(provider, staged)?;
                 Ok(CommitOutcome::Merged(
                     change.zip(before).map(|(signed, before)| Changed { signed, before }),
@@ -615,6 +643,11 @@ impl MlsGroupHandle {
 
     /// `None` for a pair, or for a group whose metadata this version cannot read.
     pub fn group_meta(&self) -> Option<GroupMeta> {
+        self.meta().filter(|m| !m.pair)
+    }
+
+    /// The rules of a group chat or a pair; only commit checks treat the two alike.
+    pub fn meta(&self) -> Option<GroupMeta> {
         // Not `export_group_context()`, which exists only under openmls `test-utils`.
         GroupMeta::from_extensions(self.inner.extensions())
     }
@@ -626,7 +659,7 @@ impl MlsGroupHandle {
 
     /// A group chat rather than a pair. Only group chats require bound credentials.
     pub fn is_group_chat(&self) -> bool {
-        declares_group_meta(self.inner.extensions())
+        declares_group_meta(self.inner.extensions()) && !self.meta().is_some_and(|m| m.pair)
     }
 
     /// `None` for a leaf that proves nothing under this group's rule.
@@ -739,7 +772,7 @@ mod tests {
     fn meta_after(g: &MlsGroupHandle, state: GroupState, signed: SignedChange) -> GroupMeta {
         GroupMeta {
             state: Some(GroupState { last: Some(signed), ..state }),
-            ..g.group_meta().unwrap()
+            ..g.meta().unwrap()
         }
     }
 
@@ -808,6 +841,30 @@ mod tests {
         let meta = meta_after(&gb, taken, bob.sign(&gb, GroupChange::Takeover));
         let (commit, _) = gb.commit_meta(&bob.provider, &bob.leaf, &meta, vec![], vec![]).unwrap();
         assert!(judge(&carol, &mut gc, &commit, bob.ipk).is_ok(), "an admin may take over");
+    }
+
+    /// A direct chat runs on group rules, but no commit seats a third person or turns it into a
+    /// group, even from its committer.
+    #[test]
+    fn a_direct_chat_stays_between_its_two_people() {
+        let (alice, bob, carol) = (Party::new(11), Party::new(12), Party::new(13));
+        let meta = GroupMeta::pair(alice.ipk, bob.ipk);
+        let (mut ga, [mut gb]) = found(&alice, [0xAD; 32], Some(&meta), [&bob]);
+        assert!(!ga.is_group_chat() && ga.group_meta().is_none());
+        let mut probe = |change: GroupChange, pair: bool, adds| {
+            let signed = alice.sign(&ga, change);
+            let state = ga.state_after_change(&alice.ipk, &signed).unwrap();
+            let meta = GroupMeta { pair, ..meta_after(&ga, state, signed) };
+            let (commit, _) =
+                ga.commit_meta(&alice.provider, &alice.leaf, &meta, adds, vec![]).unwrap();
+            ga.clear_pending_commit(&alice.provider);
+            judge(&bob, &mut gb, &commit, alice.ipk).is_ok()
+        };
+        let handover = || GroupChange::Handover { to: bob.ipk.into() };
+        assert!(probe(handover(), true, vec![]), "the committer hands over");
+        assert!(!probe(handover(), false, vec![]), "nor turns it into a group");
+        let add = GroupChange::Add { who: vec![carol.ipk.into()] };
+        assert!(!probe(add, true, vec![carol.kp()]), "nobody joins a direct chat");
     }
 
     /// Commits `change` on `party`'s live head through the journal, as its parent and bytes.

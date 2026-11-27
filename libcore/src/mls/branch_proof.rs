@@ -93,6 +93,7 @@ impl PublicState {
             title:   self.title.clone(),
             founder: self.founder,
             state:   self.state.clone(),
+            pair:    false,
         }
         .effective()
     }
@@ -218,6 +219,7 @@ pub fn verify_history(
         title:   state.title.clone(),
         founder: state.founder,
         state:   state.state.as_ref().map(|_| GroupState::founded(state.founder)),
+        pair:    false,
     }
     .effective();
     ensure!(state.effective() == expected, "bootstrap grants unsigned roles");
