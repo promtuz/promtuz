@@ -717,17 +717,17 @@ mod tests {
                 queue_fetch_signing_input(&[1; 32], &relay, 0x0102),
                 queue_fetch_ack_signing_input(&[1; 32], &relay, &[[2; 16], [3; 16]], 0x0102),
             ],
-            "de7cc5f86defdc4c8b69b080d5bc9cb0328bd031125f4fc82f2b0e0b9a7f5fb4
-             a5146050937b414fd2f838104b530f9a6d607c7346a449999cf875168a4e43bc
-             8ae6efcfdd14ace12e760b3fd4ffb285ef9b5cd28ad8bc8cf9f20e3e873c07de
-             7206f677a0fd01bf90f1780fee17deccaf31a78ee003170e91899494c7ac2213
-             215c71962a7a7c75569a969b6cf93b383a366be5c90c5c360be724dc6c86fa7f
-             7924b699846c597518ac331faf94b963d4a2f0221f01273c03a2792ab5f498b0
-             6b609f93523042d4ffb3bc2be1df89e2d1fd45ff9a1e18c0ee8021f4bbe14219
-             774765298f90b9a0b86fe6bf3064700f2ecb7ff6efa6a4411dcefeb355d274dd
-             3ca03e6f87960bdaaea77e2752cc1f758894af75370bf7c7709040c36c7211ca
-             14f65bc686892a837bfc0d3338ad1cd038f576c9ca44ddfac75500bea76781fc
-             870990d721dc880ce06351d15ad60c171d3849bfdc35fb6965e01ddd9a709e61",
+            "d131a7b06f708fadd7979ce3f93aeb4081d24f1c3d4c89104b9e8b10a40468ce
+             4f3c1c36b01fa75cd73adf5d765a7a3293057d19a7fd22327ccbebaba3eeb44a
+             56742dcfa8c1f24a3023977c99db30b84df1a4e008720551c4b6ac4b8c82d1f9
+             33b47f47a27f9b735c7a7af085d9cb271c002f39053f8958c17ac4944a3cd522
+             4573710619c75e69a63fac0d42806feda5d5f9dd08995faaaa1173ffc7feeb5d
+             88d7ec333bb9bf9669601f592b0edcd34e416b07ca153e186488e6bc30cd01cd
+             ae64628211d492082759534875e82d4775e7687397a440a3e0209d8aa52ca534
+             121303d93245e6a3008d66745228dcfebe65c028dcb26a1a9e118c8b9205bce4
+             ccc12127baa181f3b1bffd306cad0658229414cd201ec4e031c9e40fdb6464fa
+             36993b4a855870b51dfca652a8fb7c2fcf90407388d9833bcd8b264ddceabfdf
+             adff294fdbefbd1c4fbb0995dbbef98c6bf0b2e6dd847f87e92ffd53703a393a",
         );
     }
 }

@@ -643,7 +643,19 @@ pub(crate) fn receive_application_content(
                 }
                 return Ok(());
             },
-            // ponytail: own media updates wait for own-device media (phase 4); the Post carries it.
+            // A finished video of ours; its bytes wait for own-device media (phase 4).
+            Ok(AppPayload::Media(common::proto::media::MediaUpdate::Complete(c))) => {
+                ensure!(c.target == dispatch_id, "media completion under another message's id");
+                let from = c.forwarded.map(|f| f.trim().chars().take(64).collect::<String>());
+                let p = c.presentation;
+                receive_own_post(conv, c.target, accepted_at_ms, c.reply_to, c.body, from)?;
+                core().db.messages().lock().execute(
+                    "UPDATE message_media SET width = ?3, height = ?4, duration_ms = ?5
+                     WHERE conversation_id = ?1 AND dispatch_id = ?2",
+                    (conv.as_slice(), c.target.as_slice(), p.width, p.height, p.duration_ms),
+                )?;
+                return Ok(());
+            },
             Ok(AppPayload::React { .. } | AppPayload::System(_) | AppPayload::GroupPicture { .. }
                 | AppPayload::GroupRequest(_) | AppPayload::GroupInvitation { .. }) => {},
             _ => return Ok(()),
@@ -651,6 +663,9 @@ pub(crate) fn receive_application_content(
     }
     match payload {
         Ok(AppPayload::Media(update)) => {
+            if let common::proto::media::MediaUpdate::Complete(c) = &update {
+                ensure!(c.target == dispatch_id, "media completion under another message's id");
+            }
             super::preparation::receive(conv, author, accepted_at_secs(accepted_at_ms), update)?;
         },
         Ok(AppPayload::GroupAdmins { .. }) => {},
@@ -662,6 +677,16 @@ pub(crate) fn receive_application_content(
             };
             let did = dispatch_id;
             let timestamp = accepted_at_secs(accepted_at_ms);
+            if let Some(c) =
+                super::preparation::post_completes(&conv, &author, &did, reply_to, &body, &forwarded)?
+            {
+                return super::preparation::receive(
+                    conv,
+                    author,
+                    timestamp,
+                    common::proto::media::MediaUpdate::Complete(c),
+                );
+            }
             let auto = match &body {
                 Body::Attachment { size, file_id, .. } => Some((*size, *file_id)),
                 _ => None,

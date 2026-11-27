@@ -1,4 +1,4 @@
-//! One message from preparation through completion, including reordered v12 fallback posts.
+//! One message from preparation through completion.
 
 use anyhow::{Result, ensure};
 use common::proto::media::{
@@ -23,10 +23,10 @@ struct Stored {
 pub(super) fn completion_for_post(
     conversation: &[u8; 16], target: &[u8; 16], post: &AppPayload,
 ) -> Result<Option<CompletedMedia>> {
-    let (reply_to, body, mime, file_id) = match post {
-        AppPayload::Post { reply_to, body: body @ Body::Attachment { mime, file_id, .. } } => (*reply_to, body, mime, file_id),
+    let (reply_to, body, mime, file_id, forwarded) = match post {
+        AppPayload::Post { reply_to, body: body @ Body::Attachment { mime, file_id, .. } } => (*reply_to, body, mime, file_id, None),
         // A forward is a new message of ours, so its video completes like one we posted.
-        AppPayload::Forward { body: body @ Body::Attachment { mime, file_id, .. }, .. } => (None, body, mime, file_id),
+        AppPayload::Forward { from, body: body @ Body::Attachment { mime, file_id, .. } } => (None, body, mime, file_id, Some(from.clone())),
         _ => return Ok(None),
     };
     if mime != "video/mp4" {
@@ -47,13 +47,38 @@ pub(super) fn completion_for_post(
         height: media.height,
         duration_ms: media.duration_ms,
     };
-    validate_presentation(presentation)?;
+    if validate_presentation(presentation).is_err() {
+        return Ok(None);
+    }
     Ok(Some(CompletedMedia {
         target: *target,
         attempt: MediaAttempt { generation: 0, id: *target },
         reply_to,
         presentation,
         body: body.clone(),
+        forwarded,
+    }))
+}
+
+/// A plain Post that finishes a video still shown as preparing, when its sender had no
+/// presentation to complete it with.
+pub(super) fn post_completes(
+    conversation: &[u8; 16], author: &[u8; 32], target: &[u8; 16], reply_to: Option<[u8; 16]>,
+    body: &Body, forwarded: &Option<String>,
+) -> Result<Option<CompletedMedia>> {
+    if !matches!(body, Body::Attachment { .. }) {
+        return Ok(None);
+    }
+    let Some(pending) = current(&core().db.messages().lock(), conversation, target, author)? else {
+        return Ok(None);
+    };
+    Ok(Some(CompletedMedia {
+        target: *target,
+        attempt: pending.attempt,
+        reply_to,
+        presentation: pending.presentation,
+        body: body.clone(),
+        forwarded: forwarded.clone(),
     }))
 }
 
@@ -223,7 +248,7 @@ fn prepare(
 fn complete(
     conversation: &[u8; 16], author: &[u8; 32], timestamp: u64, completed: CompletedMedia,
 ) -> Result<Option<Stored>> {
-    let CompletedMedia { target, attempt, reply_to, presentation, body } = completed;
+    let CompletedMedia { target, attempt, reply_to, presentation, body, forwarded } = completed;
     validate_presentation(presentation)?;
     let (caption, media) = super::body::split_body(body);
     let Some(mut media) = media else { anyhow::bail!("media completion has no media") };
@@ -272,11 +297,7 @@ fn complete(
             reply_to,
         )?
         else {
-            // COMPAT(v12): media-completion. A finished Post may outrun its new-style completion.
-            let saved =
-                complete_fallback(&tx, conversation, author, &target, &media, presentation)?;
-            tx.commit()?;
-            return Ok(saved);
+            return Ok(None);
         };
         message
     };
@@ -284,53 +305,12 @@ fn complete(
     media.height = presentation.height;
     media.duration_ms = presentation.duration_ms;
     media::save_tx(&tx, conversation, &target, &media)?;
+    if let Some(from) = forwarded {
+        let from = from.trim().chars().take(64).collect::<String>();
+        Message::set_forwarded_tx(&tx, conversation, &target, &from)?;
+    }
     tx.commit()?;
     Ok(Some(Stored { message, first }))
-}
-
-fn complete_fallback(
-    db: &Connection, conversation: &[u8; 16], author: &[u8; 32], target: &[u8; 16],
-    media: &MediaRow, presentation: MediaPresentation,
-) -> Result<Option<Stored>> {
-    let row = db
-        .query_row(
-            "SELECT * FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2
-         AND sender_ipk = ?3 AND outgoing = 0 AND deleted = 0",
-            (conversation.as_slice(), target.as_slice(), author.as_slice()),
-            MessageRow::from_row,
-        )
-        .optional()?;
-    let Some(row) = row else { return Ok(None) };
-    let existing = db
-        .query_row(
-            "SELECT * FROM message_media WHERE conversation_id = ?1 AND dispatch_id = ?2",
-            (conversation.as_slice(), target.as_slice()),
-            MediaRow::from_row,
-        )
-        .optional()?;
-    let Some(existing) = existing else { return Ok(None) };
-    if existing.kind != media.kind
-        || existing.mime != media.mime
-        || existing.size != media.size
-        || existing.file_id != media.file_id
-        || existing.blob != media.blob
-        || (existing.width, existing.height, existing.duration_ms)
-            == (presentation.width, presentation.height, presentation.duration_ms)
-    {
-        return Ok(None);
-    }
-    db.execute(
-        "UPDATE message_media SET width = ?3, height = ?4, duration_ms = ?5
-                WHERE conversation_id = ?1 AND dispatch_id = ?2",
-        (
-            conversation.as_slice(),
-            target.as_slice(),
-            presentation.width,
-            presentation.height,
-            presentation.duration_ms,
-        ),
-    )?;
-    Ok(Some(Stored { message: Message { inner: row }, first: false }))
 }
 
 #[cfg(test)]
@@ -372,10 +352,11 @@ mod tests {
                 thumb: vec![],
                 file_id: [4; 32],
             },
+            forwarded: None,
         }
     }
 
-    fn fallback() -> Result<Option<(Message, String)>> {
+    fn post() -> Result<Option<(Message, String)>> {
         let completed = completed(0);
         super::super::body::save_inbound_body(
             &CONVERSATION,
@@ -398,7 +379,7 @@ mod tests {
     async fn prepared_video_presentation_is_bound_to_the_exact_post_and_survives_retries() {
         let _scope = ScopedCore::new();
         let finished = completed(0);
-        fallback().unwrap().unwrap();
+        post().unwrap().unwrap();
         let post = AppPayload::Post { reply_to: None, body: finished.body.clone() };
         assert!(completion_for_post(&CONVERSATION, &finished.target, &post).unwrap().is_none(),
             "an original document has no processed presentation");
@@ -414,7 +395,9 @@ mod tests {
         assert_eq!(first.attempt.id, finished.target);
         assert_eq!(first.body, finished.body);
         let forward = AppPayload::Forward { from: "Dana".into(), body: finished.body.clone() };
-        assert_eq!(completion_for_post(&CONVERSATION, &finished.target, &forward).unwrap().as_ref(), Some(&first),
+        let forwarded = completion_for_post(&CONVERSATION, &finished.target, &forward).unwrap().unwrap();
+        assert_eq!(forwarded.forwarded.as_deref(), Some("Dana"), "a forwarded video keeps its label");
+        assert_eq!(CompletedMedia { forwarded: None, ..forwarded }, first,
             "a forwarded video completes like a posted one");
         assert_eq!(Some(first), completion_for_post(&CONVERSATION, &finished.target, &post).unwrap());
         row.file_id = Some(vec![9; 32]);
@@ -424,15 +407,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_preparation_completion_fallback_order_keeps_one_finished_message() {
-        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+    async fn preparation_and_completion_in_either_order_keep_one_finished_message() {
+        for order in [[0, 1], [1, 0]] {
             let _scope = ScopedCore::new();
             let mut id = None;
             for operation in order {
                 let saved = match operation {
                     0 => prepare(&CONVERSATION, &AUTHOR, 100, pending(0)).unwrap(),
-                    1 => complete(&CONVERSATION, &AUTHOR, 200, completed(0)).unwrap(),
-                    _ => fallback().unwrap().map(|(message, _)| Stored { message, first: true }),
+                    _ => complete(&CONVERSATION, &AUTHOR, 200, completed(0)).unwrap(),
                 };
                 if let Some(saved) = saved {
                     if let Some(id) = &id {
@@ -446,8 +428,22 @@ mod tests {
             assert_eq!(media.file_id, Some(vec![4; 32]));
             assert_eq!((media.width, media.height, media.duration_ms), (480, 854, 2_000));
             assert!(complete(&CONVERSATION, &AUTHOR, 400, completed(0)).unwrap().is_none());
-            assert!(fallback().unwrap().is_none());
+            assert!(post().unwrap().is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn a_plain_post_finishes_a_video_left_preparing() {
+        let _scope = ScopedCore::new();
+        prepare(&CONVERSATION, &AUTHOR, 100, pending(0)).unwrap().unwrap();
+        let body = completed(0).body;
+        assert!(post_completes(&CONVERSATION, &[9; 32], &[3; 16], None, &body, &None).unwrap().is_none(),
+            "only the preparing author finishes it");
+        let finish = post_completes(&CONVERSATION, &AUTHOR, &[3; 16], None, &body, &None).unwrap().unwrap();
+        assert!(!complete(&CONVERSATION, &AUTHOR, 200, finish).unwrap().unwrap().first);
+        assert_eq!(counts(), (1, 0));
+        assert_eq!(media::get(&CONVERSATION, &[3; 16]).unwrap().unwrap().file_id, Some(vec![4; 32]));
+        assert!(post_completes(&CONVERSATION, &AUTHOR, &[3; 16], None, &body, &None).unwrap().is_none());
     }
 
     #[tokio::test]
@@ -464,7 +460,7 @@ mod tests {
         conflicting.attempt.id = [9; 16];
         assert!(complete(&CONVERSATION, &AUTHOR, 200, conflicting).is_err());
         assert_eq!(counts(), (1, 1));
-        assert!(fallback().unwrap().is_none());
+        assert!(post().unwrap().is_none());
         let done = complete(&CONVERSATION, &AUTHOR, 200, completed(1)).unwrap().unwrap();
         assert!(!done.first);
         assert_eq!(done.message.inner.id.to_string(), original.message.inner.id.to_string());
@@ -482,7 +478,7 @@ mod tests {
             Message::receive_delete(&CONVERSATION, &pending(0).target, &AUTHOR).unwrap();
             assert!(prepare(&CONVERSATION, &AUTHOR, 100, pending(0)).unwrap().is_none());
             assert!(complete(&CONVERSATION, &AUTHOR, 200, completed(0)).unwrap().is_none());
-            assert!(fallback().unwrap().is_none());
+            assert!(post().unwrap().is_none());
             assert!(media::get(&CONVERSATION, &pending(0).target).unwrap().is_none());
             assert_eq!(counts().1, 0);
         }

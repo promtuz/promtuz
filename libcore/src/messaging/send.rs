@@ -280,25 +280,14 @@ pub(super) async fn send_payload<C: DhtClient>(
             )?);
         }
     }
-    if let Ok(post) = AppPayload::deser(&payload_bytes)
-        && let Some(completed) = super::preparation::completion_for_post(&conversation, &id, &post)?
-    {
-        let control = blake3::hash(&[b"promtuz media completion v1".as_slice(), &id].concat());
-        copies.extend(queue_application(
-            core().db.outbox(),
-            ctx.provider,
-            gid,
-            control.as_bytes()[..16].try_into().expect("16-byte completion id"),
-            AppPayload::Media(common::proto::media::MediaUpdate::Complete(completed)).ser()?,
-            &recipients,
-            &ipk_signer,
-            OpType::Control,
-            Wake::No,
-            0,
-            true,
-        )?);
-    }
-    // COMPAT(v12): media-completion. Old clients still need the unchanged attachment Post.
+    // A finished video goes as its completion, which carries the presentation the Post lacks.
+    let payload_bytes = match AppPayload::deser(&payload_bytes) {
+        Ok(post) => match super::preparation::completion_for_post(&conversation, &id, &post)? {
+            Some(completed) => AppPayload::Media(common::proto::media::MediaUpdate::Complete(completed)).ser()?,
+            None => payload_bytes,
+        },
+        Err(_) => payload_bytes,
+    };
     let queued = queue_application(
         core().db.outbox(),
         ctx.provider,
@@ -380,7 +369,7 @@ mod tests {
     use crate::test_support::net::pair;
 
     #[tokio::test]
-    async fn prepared_video_queues_presentation_and_the_old_post_before_dispatch() {
+    async fn prepared_video_goes_as_its_completion_under_the_message_id() {
         let scope = crate::test_support::ScopedCore::new();
         let signer = crate::test_support::data::identity(&scope.core.db.identity().lock(), 61);
         let bob = Device::new(62);
@@ -407,7 +396,7 @@ mod tests {
             db.prepare("SELECT payload FROM outbox ORDER BY rowid").unwrap()
                 .query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
         };
-        assert_eq!(frames.len(), 2);
+        assert_eq!(frames.len(), 1);
         let mut payloads = Vec::new();
         let mut ids = Vec::new();
         for frame in &frames {
@@ -433,14 +422,12 @@ mod tests {
         };
         assert_eq!(completed.target, target);
         assert_eq!(completed.presentation.duration_ms, 2_000);
-        assert_eq!(payloads[1], AppPayload::Post { reply_to: None, body: completed.body.clone() });
-        assert_eq!(ids[1], target);
-        assert_ne!(ids[0], target);
+        assert_eq!(ids[0], target);
         attempt_send(&ctx, conversation, message).await.unwrap();
         let saved: Vec<Vec<u8>> = scope.core.db.outbox().lock()
             .prepare("SELECT id FROM outbox ORDER BY id").unwrap()
             .query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-        assert_eq!(saved.len(), 2, "retry must reuse both dispatch identities");
+        assert_eq!(saved.len(), 1, "retry must reuse the dispatch identity");
         assert!(ids.iter().all(|id| saved.contains(&id.to_vec())));
     }
 

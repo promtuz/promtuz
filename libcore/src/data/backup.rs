@@ -407,11 +407,9 @@ mod tests {
         };
         let completed = CompletedMedia {
             target: pending.target, attempt: pending.attempt, reply_to: None,
-            presentation: pending.presentation, body: body.clone(),
+            presentation: pending.presentation, body: body.clone(), forwarded: None,
         };
         let payload = AppPayload::Media(MediaUpdate::Complete(completed)).ser().unwrap();
-        receive_application_content(conversation, author, [10; 16], 200_000, &payload).unwrap();
-        let payload = AppPayload::Post { reply_to: None, body }.ser().unwrap();
         receive_application_content(conversation, author, pending.target, 200_000, &payload).unwrap();
         let counts: (u32, u32) = restored.core.db.messages().lock().query_row(
             "SELECT (SELECT count(*) FROM messages), (SELECT count(*) FROM message_media_preparations)",

@@ -68,8 +68,8 @@ pub fn begin(
     Ok(msg)
 }
 
-/// Recipients on protocol 12 show a video as preparing until the completion that every send of an
-/// MP4 already carries. Only an encode is sure to end as one; an original keeps its own format.
+/// Recipients show a video as preparing until its completion arrives. Only an encode is sure to
+/// end as an MP4; an original keeps its own format.
 fn announcement(
     target: [u8; 16], caption: &str, reply_to: Option<[u8; 16]>, group_id: Option<[u8; 16]>, p: &Placeholder,
 ) -> Option<PreparingMedia> {
