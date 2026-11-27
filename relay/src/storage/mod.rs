@@ -78,20 +78,24 @@ pub fn admit_for_devices(
 }
 
 /// Before `acker`'s ack deletes an [`ANY_DEVICE`] copy, which was queued while no list was held,
-/// gives every other listed device its own.
-pub fn claim_unaddressed(store: &db::Store, queue: &queue::Queue, key: &[u8], acker: DeviceId) {
+/// gives every other listed device its own. False when one could not be admitted, so the caller
+/// keeps the unaddressed copy.
+pub fn claim_unaddressed(store: &db::Store, queue: &queue::Queue, key: &[u8], acker: DeviceId) -> bool {
     if key.len() != MessageKey::SIZE || key[32..36] != ANY_DEVICE.to_be_bytes() {
-        return;
+        return true;
     }
     let recipient: [u8; 32] = key[..32].try_into().expect("32-byte recipient");
-    let Some(list) = store.device_list(&recipient) else { return };
-    let Ok(Some(value)) = queue.get(key) else { return };
-    let Some(dispatch) = queued_dispatch(&recipient, &value) else { return };
+    let Some(list) = store.device_list(&recipient) else { return true };
+    let Ok(Some(value)) = queue.get(key) else { return true };
+    let Some(dispatch) = queued_dispatch(&recipient, &value) else { return true };
     let stored_at = u64::from_be_bytes(key[36..44].try_into().expect("8-byte timestamp"));
     let skip = sending_device(&dispatch);
-    for entry in list.devices.iter().filter(|e| e.device_id != acker && Some(e.device_id) != skip) {
-        let _ = queue.admit(&dispatch, entry.device_id, stored_at);
-    }
+    list.devices.iter().filter(|e| e.device_id != acker && Some(e.device_id) != skip).all(|e| {
+        matches!(
+            queue.admit(&dispatch, e.device_id, stored_at),
+            Ok(queue::QueueAdmission::Insert | queue::QueueAdmission::AlreadyQueued)
+        )
+    })
 }
 
 /// `device` may act for `auth.ipk`: it is in the list held here, or none is held yet.

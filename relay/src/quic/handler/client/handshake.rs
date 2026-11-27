@@ -41,14 +41,16 @@ pub(super) async fn handle_handshake(
 
     let ipk_bytes = device.ipk.0;
     let proof = client_auth_message(&nonce, &client_auth_binding(conn)?);
-    // A relay that holds no list asks the homes, so a removed device cannot slip in here.
-    if relay.store.device_list(&ipk_bytes).is_none()
-        && let Some(dht) = relay.dht.clone()
-    {
-        crate::dht::device_list::fetch(dht, ipk_bytes).await;
-    }
-    let listed = crate::storage::listed_here(&relay.store, &device);
-    if !device.verify(&proof, &sig) || !listed {
+    let verified = device.verify(&proof, &sig);
+    // Checked only after the proof, so a stranger cannot make this relay fan out.
+    // ponytail: a non-holder asks the homes on every handshake; a removed device's open session
+    // here lasts until it reconnects, and its siblings still get every message through the homes.
+    let listed = !verified
+        || match relay.dht.as_ref() {
+            Some(dht) => crate::dht::device_list::listed(dht, &device).await,
+            None => crate::storage::listed_here(&relay.store, &device),
+        };
+    if !verified || !listed {
         let reason = if listed { "Invalid Signature" } else { "Device Removed" };
         HandshakeResult(ServerHandshakeResultP::Reject { reason: reason.into() })
             .send(&mut tx)

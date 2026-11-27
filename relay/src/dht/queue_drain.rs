@@ -65,7 +65,7 @@ pub(crate) async fn handle_queue_fetch_rpc(
         return QueueFetchResp { messages: Vec::new(), exhausted: true };
     }
 
-    if !crate::storage::listed_here(&dht.store, &req.device) {
+    if !super::device_list::listed(dht, &req.device).await {
         return QueueFetchResp { messages: Vec::new(), exhausted: true };
     }
     let (batch, exhausted) =
@@ -87,7 +87,7 @@ pub(crate) async fn handle_queue_fetch_ack_rpc(
         return QueueFetchAckResp { ok: false };
     }
     let user_ipk = req.user_ipk.0;
-    if !crate::storage::listed_here(&dht.store, &req.device) {
+    if !super::device_list::listed(dht, &req.device).await {
         return QueueFetchAckResp { ok: false };
     }
     let _deleted = super::store::delete_queue_entries(dht, &user_ipk, req.device.device_id, &req.delivered_ids);

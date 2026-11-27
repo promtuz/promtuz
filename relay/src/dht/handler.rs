@@ -320,7 +320,13 @@ pub(crate) async fn handle_dht_request(
         ),
         DhtRequest::KeyPackagePublish(r) => DhtResponse::KeyPackagePublish(KeyPackagePublishResp {
             outcome: kp::handle_keypackage_publish(
-                dht,
+                // Per-peer RPC limits bound how often a holder without the list asks for it.
+                {
+                    if r.device.cert_valid() {
+                        super::device_list::ensure_held(dht, &r.device.ipk.0).await;
+                    }
+                    dht
+                },
                 &r.device,
                 &r.records,
                 r.timestamp,
@@ -336,10 +342,20 @@ pub(crate) async fn handle_dht_request(
             outcome: welcome::handle_welcome_publish(dht, req, authenticated_peer_id, now_ms()).await,
         }),
         DhtRequest::WelcomeFetch(req) => DhtResponse::WelcomeFetch(WelcomeFetchResp {
-            outcome: welcome::handle_welcome_fetch(dht, req, authenticated_peer_id, now_ms()),
+            outcome: {
+                if req.device.cert_valid() {
+                    super::device_list::ensure_held(dht, &req.device.ipk.0).await;
+                }
+                welcome::handle_welcome_fetch(dht, req, authenticated_peer_id, now_ms())
+            },
         }),
         DhtRequest::WelcomeAck(req) => DhtResponse::WelcomeAck(welcome::handle_welcome_ack(
-            dht,
+            {
+                if req.device.cert_valid() {
+                    super::device_list::ensure_held(dht, &req.device.ipk.0).await;
+                }
+                dht
+            },
             req,
             authenticated_peer_id,
             now_ms(),

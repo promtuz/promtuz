@@ -146,10 +146,11 @@ pub(super) async fn handle_ack_drain(
     keys.retain(|key| stored.contains(&key.id));
     if !keys.is_empty() {
         let store = &ctx.relay.store;
-        for key in &keys {
-            crate::storage::claim_unaddressed(store, &store.messages, key.as_bytes(), ctx.device.device_id);
-            crate::storage::claim_unaddressed(store, &store.queue, key.as_bytes(), ctx.device.device_id);
-        }
+        let device = ctx.device.device_id;
+        keys.retain(|key| {
+            crate::storage::claim_unaddressed(store, &store.messages, key.as_bytes(), device)
+                && crate::storage::claim_unaddressed(store, &store.queue, key.as_bytes(), device)
+        });
         let stored_keys: Vec<_> = keys.iter().map(|key| key.as_bytes().into()).collect();
         ctx.relay.store.messages.remove_many(&stored_keys)?;
         ctx.relay.store.queue.remove_many(&stored_keys)?;

@@ -73,16 +73,16 @@ pub(super) async fn handle_publish_device_list(
     let accepted = if list.ipk.0 != ctx.ipk.to_bytes() || ctx.limits.profile_write.check().is_err() {
         false
     } else {
-        let store = ctx.relay.store.clone();
-        let clients = ctx.relay.clients.clone();
-        let local = list.clone();
-        let held = tokio::task::spawn_blocking(move || {
-            crate::dht::device_list::keep(&store, Some(&clients), &local)
-        })
-        .await?;
         match ctx.relay.dht.clone() {
             Some(dht) => crate::dht::device_list::publish(dht, list).await,
-            None => held,
+            None => {
+                let store = ctx.relay.store.clone();
+                let clients = ctx.relay.clients.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::dht::device_list::keep(&store, Some(&clients), &list)
+                })
+                .await?
+            },
         }
     };
     SRelayPacket::DeviceListAck { accepted }.send(tx).await.map_err(Into::into)

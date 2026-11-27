@@ -79,16 +79,51 @@ pub(crate) async fn publish(dht: Arc<Dht>, list: DeviceList) -> bool {
     held || replies.iter().any(|(_, r)| matches!(r, DhtResponse::DeviceListPublish { accepted: true }))
 }
 
-/// The newest list the homes or this relay hold, kept here too.
-pub(crate) async fn fetch(dht: Arc<Dht>, ipk: [u8; 32]) -> Option<DeviceList> {
+/// The newest list the homes or this relay hold. Kept only on a holder, since only holders get
+/// later publishes; anywhere else a kept copy would go stale. Boxed: the dial spawns the peer
+/// serve loop, which reaches back here.
+pub(crate) fn fetch(
+    dht: Arc<Dht>, ipk: [u8; 32],
+) -> std::pin::Pin<Box<dyn Future<Output = Option<DeviceList>> + Send>> {
+    Box::pin(fetch_inner(dht, ipk))
+}
+
+async fn fetch_inner(dht: Arc<Dht>, ipk: [u8; 32]) -> Option<DeviceList> {
     let (homes, _) = super::routing::homes(&dht, &target(&ipk));
     let req = DhtRequest::DeviceListFetch { ipk: ipk.into() };
+    let mut best = dht.store.device_list(&ipk);
     for (_, reply) in fan_out(&dht, &homes, &req, FORWARD_TIMEOUT_MS).await {
         if let DhtResponse::DeviceListFetch { list: Some(list) } = reply
             && list.ipk.0 == ipk
+            && list.verify()
+            && best.as_ref().is_none_or(|b| list.newer_than(b))
         {
-            keep(&dht.store, dht.clients.as_deref(), &list);
+            best = Some(list);
         }
     }
-    dht.store.device_list(&ipk)
+    if let Some(list) = &best
+        && holds_for(&dht, &ipk)
+    {
+        keep(&dht.store, dht.clients.as_deref(), list);
+    }
+    best
+}
+
+/// A holder missing the list asks the others, so a lost publish cannot leave it open to removed
+/// devices. Call only after the request's signature checks out.
+pub(crate) async fn ensure_held(dht: &Arc<Dht>, ipk: &[u8; 32]) {
+    if dht.store.device_list(ipk).is_none() {
+        fetch(dht.clone(), *ipk).await;
+    }
+}
+
+/// Whether `auth` is listed, judged by a holder's copy: this relay's when it holds one, the
+/// homes' otherwise. No list anywhere means an identity that never published one.
+pub(crate) async fn listed(dht: &Arc<Dht>, auth: &common::proto::device::DeviceAuth) -> bool {
+    let list = if holds_for(dht, &auth.ipk.0) && dht.store.device_list(&auth.ipk.0).is_some() {
+        dht.store.device_list(&auth.ipk.0)
+    } else {
+        fetch(dht.clone(), auth.ipk.0).await
+    };
+    list.is_none_or(|l| l.lists(auth))
 }

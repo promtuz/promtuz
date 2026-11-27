@@ -157,8 +157,9 @@ pub(crate) fn delete_queue_entries(
         for d in [device, ANY_DEVICE] {
             let Ok(found) = dht.store.queue.keys_for(user_ipk, Some(d), &id) else { continue };
             for key in found {
-                crate::storage::claim_unaddressed(&dht.store, &dht.store.queue, key.as_bytes(), device);
-                keys.push(key.as_bytes().into());
+                if crate::storage::claim_unaddressed(&dht.store, &dht.store.queue, key.as_bytes(), device) {
+                    keys.push(key.as_bytes().into());
+                }
             }
         }
     }

@@ -112,9 +112,7 @@ pub(crate) async fn handle_live_forward_rpc(
         || !forward.lease.verify(now_ms)
         || now_ms.abs_diff(forward.timestamp) > common::proto::dht_p2p::MAX_DHT_HELLO_SKEW_MS
         || !verify_dispatch_user_sig(&forward.dispatch)
-        || !dht.clients.as_ref().is_some_and(|c| {
-            c.read().get(&forward.lease.user.0, forward.lease.device.device_id).is_some()
-        })
+        || !dht.clients.as_ref().is_some_and(|c| c.read().contains(&forward.lease.user.0))
     {
         return LiveForwardResp { reached: Vec::new() };
     }
@@ -218,13 +216,18 @@ pub(crate) async fn forward_via_leases(
     dht: &Arc<Dht>, dispatch: &DispatchP, now_ms: u64,
 ) -> Vec<common::proto::device::DeviceId> {
     let mut asked = Vec::new();
-    let mut reached = Vec::new();
+    let mut set = tokio::task::JoinSet::new();
     for lease in dht.store.presence_leases(&dispatch.to.0, now_ms) {
         if lease.relay_id == dht.node_id || asked.contains(&lease.relay_id) {
             continue;
         }
         asked.push(lease.relay_id);
-        reached.extend(forward_via_active_lease(dht, dispatch, lease).await);
+        let (dht, dispatch) = (dht.clone(), dispatch.clone());
+        set.spawn(async move { forward_via_active_lease(&dht, &dispatch, lease).await });
+    }
+    let mut reached = Vec::new();
+    while let Some(Ok(devices)) = set.join_next().await {
+        reached.extend(devices);
     }
     reached
 }
