@@ -556,7 +556,7 @@ fn encodings_match_what_deployed_peers_expect() {
         })),
         P::Forward { from: s(), body: Body::Text(s()) },
         P::LeaseBeat { term: 1 },
-        P::Sync(common::proto::sync::SyncMsg::SnapshotAck { from: 1, to: 2, seq: 3 }),
+        P::Sync(common::proto::sync::SyncMsg::SnapshotAck { from: 1, to: 2, generation: 4, seq: 3, merged: true }),
     ] {
         let bytes = payload.ser().unwrap();
         assert_eq!(P::deser(&bytes).unwrap(), payload);

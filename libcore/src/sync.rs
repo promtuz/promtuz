@@ -19,6 +19,7 @@ pub(crate) mod contacts;
 pub(crate) mod deleted;
 pub(crate) mod invites;
 pub(crate) mod prefs;
+pub(crate) mod snapshot;
 pub(crate) mod stickers;
 
 const DAY_MS: u64 = 24 * 3600 * 1000;
@@ -308,6 +309,8 @@ pub(crate) async fn announce() {
     if let Err(e) = reapply() {
         warn!("SYNC: state not reapplied: {e}");
     }
+    snapshot::check_away(from, now_ms()).await;
+    snapshot::resume();
     let tops = {
         let conn = core().db.messages().lock();
         let now = now_ms();
@@ -336,6 +339,9 @@ pub(crate) async fn announce() {
 /// What a sync message from one of our own devices asks of us.
 pub(crate) async fn receive(msg: SyncMsg) {
     let Some(me) = this_device() else { return };
+    if matches!(msg, SyncMsg::Snapshot { .. } | SyncMsg::SnapshotAck { .. } | SyncMsg::SnapshotAsk { .. } | SyncMsg::LateHistory { .. }) {
+        return snapshot::receive(me, msg).await;
+    }
     let (replies, applied) = {
         let mut conn = core().db.messages().lock();
         let result = (|| {

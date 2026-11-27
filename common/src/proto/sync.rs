@@ -49,4 +49,13 @@ pub enum SyncMsg {
         reply: bool,
         last: bool,
     },
+    /// Blob `seq` of `total` of main's history for device `to` (spec 8.1). A rebuilt snapshot has
+    /// a new `generation`.
+    Snapshot { from: DeviceId, to: DeviceId, generation: u64, seq: u32, total: u32, blob: Vec<u8> },
+    /// `from` merged blob `seq`, or failed to when `merged` is false.
+    SnapshotAck { from: DeviceId, to: DeviceId, generation: u64, seq: u32, merged: bool },
+    /// A device back after its relay queue lapsed asks main for the history again (spec 8.3).
+    SnapshotAsk { from: DeviceId },
+    /// Messages of a chat from before `to` was seated in it, after the snapshot's cut (spec 8.2).
+    LateHistory { from: DeviceId, to: DeviceId, blob: Vec<u8> },
 }

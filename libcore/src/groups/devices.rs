@@ -49,7 +49,7 @@ pub(crate) fn leaves(group: &MlsGroupHandle, ipk: &[u8; 32], ids: &[DeviceId]) -
     ids.iter().filter_map(|id| group.device_index(ipk, *id)).collect()
 }
 
-fn present(group: &MlsGroupHandle, ipk: &[u8; 32]) -> Vec<DeviceId> {
+pub(crate) fn present(group: &MlsGroupHandle, ipk: &[u8; 32]) -> Vec<DeviceId> {
     group
         .members()
         .filter_map(|m| crate::mls::credential::member_who(&m))

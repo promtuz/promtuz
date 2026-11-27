@@ -700,6 +700,14 @@ const MIGRATION_ARRAY: &[M] = &[
     // The relay's stamp as sent, the same on every device of ours; read marks order by it.
     M::up("ALTER TABLE messages ADD COLUMN accepted_at_ms INTEGER;")
         .down("ALTER TABLE messages DROP COLUMN accepted_at_ms;"),
+    // Main: chats a new device wasn't seated in at its snapshot, and the newest message then (8.2).
+    M::up("CREATE TABLE snapshot_cuts (
+        device_id       INTEGER NOT NULL,
+        conversation_id BLOB    NOT NULL,
+        after_id        TEXT    NOT NULL,
+        at_ms           INTEGER NOT NULL,
+        PRIMARY KEY (device_id, conversation_id)
+    ) WITHOUT ROWID;").down("DROP TABLE snapshot_cuts;"),
 ];
 /// A migration's index is its schema version, so the array is append-only: an insert shifts every
 /// later version, and a device already past it runs the wrong statements.

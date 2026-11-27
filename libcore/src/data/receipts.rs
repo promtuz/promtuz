@@ -539,6 +539,27 @@ pub(crate) struct Backup {
     peers: Vec<([u8; 16], [u8; 32])>,
 }
 
+impl Backup {
+    pub(crate) fn retain_chats(&mut self, chats: &std::collections::HashSet<[u8; 16]>) {
+        self.peers.retain(|(c, _)| chats.contains(c));
+    }
+
+    pub(crate) fn remap(&mut self, to: &dyn Fn(&mut [u8; 16])) {
+        self.peers.iter_mut().for_each(|(c, _)| to(c));
+    }
+
+    /// The rows of the messages in `ids`, or with `None` only the per-chat rows.
+    pub(crate) fn part(&self, ids: Option<&std::collections::HashSet<String>>) -> Backup {
+        let Some(ids) = ids else { return Backup { peers: self.peers.clone(), ..Backup::default() } };
+        Backup {
+            audiences: self.audiences.iter().filter(|r| ids.contains(&r.0)).cloned().collect(),
+            recipients: self.recipients.iter().filter(|r| ids.contains(&r.0)).cloned().collect(),
+            incoming: self.incoming.iter().filter(|r| ids.contains(&r.0)).cloned().collect(),
+            peers: vec![],
+        }
+    }
+}
+
 pub(crate) fn dump_tx(conn: &Connection) -> Result<Backup> {
     Ok(Backup {
         audiences:all(conn,"SELECT message_id,complete FROM message_audiences",[],|r|Ok((r.get(0)?,r.get(1)?)))?,

@@ -15,6 +15,8 @@ pub fn lock_conversation(conversation_id: Vec<u8>, code: String) -> Result<(), C
         return Err(anyhow::anyhow!("End the call before locking this chat").into());
     }
     crate::privacy::lock(&conv, &code)?;
+    // A snapshot built for a linked device still carries the chat.
+    crate::sync::snapshot::rebuild_pending();
     settings_changed();
     Ok(())
 }

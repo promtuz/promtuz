@@ -320,6 +320,7 @@ pub async fn await_grant() -> Result<()> {
     ensure!(list.ipk == auth.ipk && list.verify() && list.lists(&auth), "the device list doesn't name this device");
     ensure!(!cancel.is_cancelled(), "linking was cancelled");
     install(&auth, &device, &list, name, bio, avatar, &secrets)?;
+    crate::sync::snapshot::expect_history();
     // Main takes the device back off the list unless this arrives.
     if let Err(err) = channel.send(&LinkMsg::Linked).await {
         core().db.identity().lock().execute("DELETE FROM identity WHERE id = 0", [])?;
@@ -470,15 +471,23 @@ pub async fn decide(approve: bool) -> Result<()> {
         return Err(err);
     }
     channel.tx.finish().ok();
+    crate::sync::snapshot::linked(id);
     // Seat it once it has published KeyPackages; it signs in right after the grant.
-    core().spawn(async {
+    core().spawn(async move {
         // Main commits for the identity while it links, so the new device waits on no other.
         if let Err(e) = crate::groups::lease::take().await {
             log::warn!("LINK: could not take the committer lease: {e}");
         }
-        for wait in [20, 60, 180] {
+        for (i, wait) in [20, 60, 180].into_iter().enumerate() {
             tokio::time::sleep(Duration::from_secs(wait)).await;
             crate::groups::devices::reconcile().await;
+            // History is a snapshot from here; what a chat gets before the device is seated in it
+            // follows once it is (8.2).
+            if i == 0 {
+                crate::sync::snapshot::start(id);
+            } else {
+                crate::sync::snapshot::resume();
+            }
         }
     });
     Ok(())

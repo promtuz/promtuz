@@ -239,11 +239,21 @@ pub(crate) fn private_file_rows_tx(conn:&rusqlite::Connection,file:&[u8;32])->Re
     Ok(found)
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PreparationBackup {
     conversation_id: [u8; 16],
     author: [u8; 32],
     details: Vec<u8>,
+}
+
+impl PreparationBackup {
+    pub(crate) fn conversation(&self) -> [u8; 16] {
+        self.conversation_id
+    }
+
+    pub(crate) fn remap(&mut self, to: &dyn Fn(&mut [u8; 16])) {
+        to(&mut self.conversation_id);
+    }
 }
 
 pub fn dump_preparations_tx(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<PreparationBackup>> {
@@ -530,6 +540,19 @@ pub struct MediaBackupRow {
 const INLINE_MEDIA_BUDGET: usize = 16 << 20;
 
 pub fn dump_all_tx(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<MediaBackupRow>> {
+    dump_where(conn, None)
+}
+
+/// Media of `conversation`'s messages after the local id `after`.
+pub(crate) fn dump_since_tx(
+    conn: &rusqlite::Connection, conversation: &[u8; 16], after: &str,
+) -> rusqlite::Result<Vec<MediaBackupRow>> {
+    dump_where(conn, Some((conversation, after)))
+}
+
+fn dump_where(
+    conn: &rusqlite::Connection, only: Option<(&[u8; 16], &str)>,
+) -> rusqlite::Result<Vec<MediaBackupRow>> {
     let (mut spent, mut dropped) = (0usize, 0usize);
     let rows = all(conn, "SELECT mm.*, hd.mime AS hd_mime, hd.width AS hd_width,
                           hd.height AS hd_height, hd.size AS hd_size, hd.file_id AS hd_file_id
@@ -539,7 +562,9 @@ pub fn dump_all_tx(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<MediaBac
                         AND hd.dispatch_id = mm.dispatch_id
                         AND hd.rendition = 1
                       WHERE NOT EXISTS(SELECT 1 FROM private_conversations pc WHERE pc.conversation_id=mm.conversation_id)
-                      ORDER BY mm.rowid DESC", [], |r| {
+                        AND (?1 IS NULL OR (mm.conversation_id = ?1 AND mm.dispatch_id IN
+                             (SELECT dispatch_id FROM messages WHERE conversation_id = ?1 AND id > ?2)))
+                      ORDER BY mm.rowid DESC", (only.map(|o| o.0.as_slice()), only.map(|o| o.1)), |r| {
         let blob = match r.get::<_, Option<Vec<u8>>>("blob")? {
             Some(b) if spent + b.len() <= INLINE_MEDIA_BUDGET => {
                 spent += b.len();

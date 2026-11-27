@@ -8,7 +8,7 @@ use crate::data::app_prefs;
 
 pub(super) const SETTINGS: [&str; 1] = ["message_requests"];
 
-pub(super) fn collection(key: &str) -> Option<Collection> {
+pub(crate) fn collection(key: &str) -> Option<Collection> {
     if key.starts_with("nickname:") || key.starts_with("blocked:") {
         Some(Collection::Contacts)
     } else if SETTINGS.contains(&key) {
@@ -37,7 +37,7 @@ fn peer(key: &[u8]) -> Option<[u8; 32]> {
 }
 
 /// Whether a key names the person of a locked or hidden chat. Takes the messages lock.
-pub(super) fn private_key(key: &[u8]) -> bool {
+pub(crate) fn private_key(key: &[u8]) -> bool {
     let Some(peer) = peer(key) else { return false };
     if crate::hidden::chat_with(&peer).is_some() {
         return true;
