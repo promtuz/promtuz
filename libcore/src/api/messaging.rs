@@ -1047,3 +1047,9 @@ mod tests {
         assert!(super::edit_message(to_carol.to_vec(), did, "changed".into()).is_err());
     }
 }
+
+/// How far the device clock is from the relay's, in seconds; already corrected for in core.
+#[uniffi::export]
+pub fn clock_offset_secs() -> i64 {
+    common::utils::clock_offset_ms() / 1000
+}

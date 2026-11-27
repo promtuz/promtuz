@@ -81,7 +81,13 @@ fn declares_group_meta(kp_bytes: &[u8]) -> bool {
 
     let Ok(kp_in) = KeyPackageIn::tls_deserialize_exact(kp_bytes) else { return false };
     let crypto = openmls_rust_crypto::RustCrypto::default();
-    let Ok(kp) = kp_in.validate(&crypto, ProtocolVersion::Mls10) else { return false };
+    let kp = match kp_in.validate(&crypto, ProtocolVersion::Mls10) {
+        Ok(kp) => kp,
+        // openmls checks the lifetime against the device clock, which may be far off; ours are
+        // built from the corrected clock, and expiry is tracked on the stash row.
+        Err(openmls::prelude::KeyPackageVerifyError::InvalidLifetime) => return true,
+        Err(_) => return false,
+    };
     kp.leaf_node()
         .capabilities()
         .extensions()
@@ -122,9 +128,11 @@ impl KeyPackageStash {
             signature_key: leaf_kp.public().into(),
         };
 
-        // `Lifetime::new` backdates `not_before` by an hour; `not_after` is now plus the lifetime.
+        // Built from the corrected clock: `Lifetime::new` reads the device's, so a phone an hour
+        // fast would mint packages that aren't valid yet anywhere else. Backdated by an hour.
         let lifetime_secs = KEYPACKAGE_LIFETIME_MS / 1000;
-        let lifetime = Lifetime::new(lifetime_secs);
+        let now = common::utils::now_secs();
+        let lifetime = Lifetime::init(now.saturating_sub(3600), now + lifetime_secs);
         let expires_at_ms = lifetime.not_after().saturating_mul(1000);
 
         // Building also stores the private bundle in openmls storage, keyed by hash_ref.

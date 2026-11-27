@@ -167,7 +167,12 @@ impl Relay {
         let result = authenticate(&conn, ipk).await.map_err(RelayConnError::Error)?;
 
         let (home_node_id, turn_port) = match result {
-            SHSRP::Accept { relay_node_id, assist, turn_port, .. } => {
+            SHSRP::Accept { timestamp, relay_node_id, assist, turn_port } => {
+                let before = common::utils::clock_offset_ms();
+                common::utils::learn_clock(timestamp);
+                if common::utils::clock_offset_ms() != before {
+                    info!("CLOCK: device clock off by {} s; using the relay's", common::utils::clock_offset_ms() / 1000);
+                }
                 // Remembered on the row too, so a later session can pick an
                 // assist-capable relay without being connected to it.
                 self.assist = assist;
@@ -746,7 +751,7 @@ mod tests {
                 )
                 .unwrap();
                 SHSP::HandshakeResult(SHSRP::Accept {
-                    timestamp: now_ms(),
+                    timestamp: common::utils::now_secs(),
                     relay_node_id: None,
                     assist: false,
                     turn_port: None,

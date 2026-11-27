@@ -607,7 +607,7 @@ mod tests {
                     )
                     .unwrap();
                     SHandshakePacket::HandshakeResult(ServerHandshakeResultP::Accept {
-                        timestamp: now_ms(),
+                        timestamp: common::utils::now_secs(),
                         relay_node_id: None,
                         assist: false,
                         turn_port: None,
