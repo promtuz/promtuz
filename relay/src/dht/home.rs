@@ -112,8 +112,9 @@ pub(crate) async fn handle_live_forward_rpc(
         || !forward.lease.verify(now_ms)
         || now_ms.abs_diff(forward.timestamp) > common::proto::dht_p2p::MAX_DHT_HELLO_SKEW_MS
         || !verify_dispatch_user_sig(&forward.dispatch)
-        || dht.presence_leases.as_ref().and_then(|leases| leases.read().get(&forward.lease.user.0).cloned())
-            != Some(forward.lease.clone())
+        || !dht.clients.as_ref().is_some_and(|c| {
+            c.read().get(&forward.lease.user.0, forward.lease.device.device_id).is_some()
+        })
     {
         return LiveForwardResp { reached: Vec::new() };
     }
@@ -165,11 +166,8 @@ pub(crate) async fn handle_forward_rpc(dht: &Arc<Dht>, fwd: Forward, now_ms: u64
         if crate::storage::reached_all(list.as_ref(), skip, &reached) {
             return true;
         }
-        if is_primary_home(dht, &recipient_ipk)
-            && let Some(lease) =
-                dht.store.get_presence_lease(&recipient_ipk).filter(|lease| lease.verify(now_ms))
-        {
-            reached.extend(forward_via_active_lease(dht, &fwd.dispatch, lease).await);
+        if is_primary_home(dht, &recipient_ipk) {
+            reached.extend(forward_via_leases(dht, &fwd.dispatch, now_ms).await);
         }
         crate::storage::reached_all(list.as_ref(), skip, &reached)
     };
@@ -213,6 +211,22 @@ pub(crate) fn forward_via_active_lease<'a>(
             _ => Vec::new(),
         }
     })
+}
+
+/// Each relay a device of the recipient holds a lease on, asked once.
+pub(crate) async fn forward_via_leases(
+    dht: &Arc<Dht>, dispatch: &DispatchP, now_ms: u64,
+) -> Vec<common::proto::device::DeviceId> {
+    let mut asked = Vec::new();
+    let mut reached = Vec::new();
+    for lease in dht.store.presence_leases(&dispatch.to.0, now_ms) {
+        if lease.relay_id == dht.node_id || asked.contains(&lease.relay_id) {
+            continue;
+        }
+        asked.push(lease.relay_id);
+        reached.extend(forward_via_active_lease(dht, dispatch, lease).await);
+    }
+    reached
 }
 
 /// Exactly one home attempts live delivery. Other homes retain durable fallback.

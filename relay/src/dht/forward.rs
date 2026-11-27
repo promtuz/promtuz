@@ -25,7 +25,6 @@ use thiserror::Error;
 use super::Dht;
 use super::config::FORWARD_TIMEOUT_MS;
 use super::config::write_quorum;
-use super::home::forward_via_active_lease;
 use super::home::handle_presence_lease_rpc;
 use super::home::handle_presence_state_rpc;
 use super::rpc::fan_out;
@@ -91,16 +90,11 @@ pub(crate) async fn forward_to_homes(
 
     if self_is_home {
         homes_tried.push(self_id);
-        let outcome = if let Some(lease) = dht
-            .store
-            .get_presence_lease(&user_ipk_bytes)
-            .filter(|lease| lease.verify(now_ms))
-            && crate::storage::reached_all(
-                dht.store.device_list(&user_ipk_bytes).as_ref(),
-                crate::storage::sending_device(&dispatch),
-                &forward_via_active_lease(&dht, &dispatch, lease).await,
-            )
-        {
+        let outcome = if crate::storage::reached_all(
+            dht.store.device_list(&user_ipk_bytes).as_ref(),
+            crate::storage::sending_device(&dispatch),
+            &super::home::forward_via_leases(&dht, &dispatch, now_ms).await,
+        ) {
             ForwardOutcome::Delivered
         } else {
             let stored = super::store::enqueue_for_home(&dht, &user_ipk_bytes, &dispatch, now_ms);

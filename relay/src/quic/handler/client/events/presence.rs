@@ -338,8 +338,9 @@ fn stored_state(relay: &RelayRef, viewer: &[u8; 32], contact: &[u8; 32]) -> Pres
     if relay.dht.is_none()
         || relay
             .store
-            .get_presence_lease(contact)
-            .is_some_and(|lease| lease.relay_id == relay.node_id)
+            .presence_leases(contact, now_ms())
+            .iter()
+            .any(|lease| lease.relay_id == relay.node_id)
     {
         return PresenceState::Offline {
             last_seen: relay.store.get_last_seen(contact).unwrap_or(0),

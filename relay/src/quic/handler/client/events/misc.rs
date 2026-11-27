@@ -56,7 +56,8 @@ pub(super) async fn handle_register_push(
         return Ok(());
     }
     let store = ctx.relay.store.clone();
-    tokio::task::spawn_blocking(move || store.put_push_pseudonym(&ipk, &pseudonym)).await??;
+    let device = ctx.device.device_id;
+    tokio::task::spawn_blocking(move || store.put_push_pseudonym(&ipk, device, &pseudonym)).await??;
     if let Some(dht) = ctx.relay.dht.clone() {
         spawn_tied(&ctx.cancel, crate::dht::push_replication::replicate_to_homes(dht, publish));
     }

@@ -356,7 +356,8 @@ impl Store {
         use common::proto::pack::Unpacker;
 
         let _admission = self.admission(&lease.user.0);
-        if self.presence_lease.get(lease.user.0)?.is_some_and(|v| {
+        let key = super::device_prefix(&lease.user.0, lease.device.device_id);
+        if self.presence_lease.get(key)?.is_some_and(|v| {
             common::proto::dht_p2p::PresenceLease::deser(&v)
                 .ok()
                 .is_some_and(|old| old.version >= lease.version)
@@ -364,31 +365,47 @@ impl Store {
             return Ok(false);
         }
         let Ok(value) = lease.ser() else { return Ok(false) };
-        self.put_sync(&self.presence_lease, lease.user.0, value)?;
+        self.put_sync(&self.presence_lease, key, value)?;
         Ok(true)
     }
 
-    pub fn get_presence_lease(
-        &self, user: &[u8; 32],
-    ) -> Option<common::proto::dht_p2p::PresenceLease> {
+    /// One per device, valid at `now_ms` and named by the list held here, if any.
+    pub fn presence_leases(&self, user: &[u8; 32], now_ms: u64) -> Vec<common::proto::dht_p2p::PresenceLease> {
         use common::proto::pack::Unpacker;
 
-        common::proto::dht_p2p::PresenceLease::deser(&self.presence_lease.get(user).ok().flatten()?)
-            .ok()
+        let list = self.device_list(user);
+        self.presence_lease
+            .prefix(user)
+            .filter_map(|entry| common::proto::dht_p2p::PresenceLease::deser(&entry.into_inner().ok()?.1).ok())
+            .filter(|lease| lease.verify(now_ms) && list.as_ref().is_none_or(|l| l.lists(&lease.device)))
+            .collect()
     }
 
-    /// Value: `pseudonym (32) || refreshed_at_ms (u64 BE)`. The pseudonym reveals no platform
-    /// token without the push gateway's database.
-    pub fn put_push_pseudonym(&self, ipk: &[u8; 32], pseudonym: &[u8; 32]) -> fjall::Result<()> {
+    /// Key `ipk || device`, value `pseudonym (32) || refreshed_at_ms (u64 BE)`. The pseudonym
+    /// reveals no platform token without the push gateway's database.
+    pub fn put_push_pseudonym(
+        &self, ipk: &[u8; 32], device: common::proto::device::DeviceId, pseudonym: &[u8; 32],
+    ) -> fjall::Result<()> {
         let mut value = Vec::with_capacity(40);
         value.extend_from_slice(pseudonym);
         value.extend_from_slice(&now_ms().to_be_bytes());
-        self.put_sync(&self.push_pseudonym, ipk, value)
+        self.put_sync(&self.push_pseudonym, super::device_prefix(ipk, device), value)
     }
 
-    pub fn get_push_pseudonym(&self, ipk: &[u8; 32]) -> Option<[u8; 32]> {
-        let value = self.push_pseudonym.get(ipk).ok().flatten()?;
-        value.get(..32)?.try_into().ok()
+    /// One per device the list held here names, or every one when none is held.
+    pub fn push_pseudonyms(&self, ipk: &[u8; 32]) -> Vec<[u8; 32]> {
+        let list = self.device_list(ipk);
+        self.push_pseudonym
+            .prefix(ipk)
+            .filter_map(|entry| {
+                let (key, value) = entry.into_inner().ok()?;
+                let device = common::proto::device::DeviceId::from_be_bytes(key.get(32..36)?.try_into().ok()?);
+                if list.as_ref().is_some_and(|l| l.entry(device).is_none()) {
+                    return None;
+                }
+                value.get(..32)?.try_into().ok()
+            })
+            .collect()
     }
 
     pub fn put_pending_push(
@@ -397,11 +414,13 @@ impl Store {
         use common::proto::pack::Packer;
 
         let Ok(value) = publish.ser() else { return Ok(()) };
-        self.put_sync(&self.push_pending, publish.user_ipk.0, value)
+        self.put_sync(&self.push_pending, pending_key(publish), value)
     }
 
-    pub fn remove_pending_push(&self, ipk: &[u8; 32]) -> fjall::Result<()> {
-        self.push_pending.remove(ipk)?;
+    pub fn remove_pending_push(
+        &self, publish: &common::proto::dht_p2p::PushPseudonymPublish,
+    ) -> fjall::Result<()> {
+        self.push_pending.remove(pending_key(publish))?;
         self.request_persist();
         Ok(())
     }
@@ -889,4 +908,8 @@ mod tests {
             assert!(!store.has_presence_consent(&[round; 32], &[2; 32]), "round {round}");
         }
     }
+}
+
+pub fn pending_key(publish: &common::proto::dht_p2p::PushPseudonymPublish) -> [u8; 36] {
+    super::device_prefix(&publish.user_ipk.0, publish.device.device_id)
 }
