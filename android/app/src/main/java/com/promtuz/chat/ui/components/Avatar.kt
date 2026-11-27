@@ -114,6 +114,19 @@ fun Avatar(
     }
 }
 
+/** Saved Messages: a bookmark on the accent, in the same squircle as every avatar. */
+@Composable
+fun SavedAvatar(size: Dp = 52.dp, clipRatio: Float = AVATAR_RADIUS_RATIO) {
+    val clip = if (clipRatio == AVATAR_RADIUS_RATIO) SquircleShape else RoundedCornerShape(size / clipRatio)
+    Box(
+        Modifier.size(size).clip(clip).background(Promtuz.colors.accentFill)
+            .semantics { contentDescription = "Saved Messages" },
+        contentAlignment = Alignment.Center,
+    ) {
+        DrawableIcon(com.promtuz.chat.R.drawable.i_bookmark, size = size * 0.46f, tint = Color.White)
+    }
+}
+
 @Composable
 fun GroupAvatar(
     title: String,

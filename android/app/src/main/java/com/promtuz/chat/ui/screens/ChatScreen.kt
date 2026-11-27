@@ -125,6 +125,7 @@ fun ChatScreen(routeName: String, viewModel: ChatVM) {
     val typingMembers by viewModel.typingBubbleMembers.collectAsState()
     val typing = typingMembers.isNotEmpty()
     val isGroup by viewModel.isGroup.collectAsState()
+    val isSaved by viewModel.isSaved.collectAsState()
     // The route's name is a snapshot; a group's live title replaces it, a 1:1 keeps it.
     val title by viewModel.title.collectAsState()
     val name = title.ifEmpty { routeName }
@@ -391,6 +392,11 @@ fun ChatScreen(routeName: String, viewModel: ChatVM) {
             }
 
             }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isSaved && messageSnapshot != null && messages.isEmpty(),
+                modifier = Modifier.align(Alignment.Center),
+                enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut(),
+            ) { SavedEmptyCard() }
             // Drawn after the stage so it fades the messages, not the wallpaper. Sized from
             // the bar's live footprint so it tracks the composer.
             Box(
@@ -601,6 +607,22 @@ private fun HiddenNoticeCard(name: String, modifier: Modifier = Modifier) {
                 style = MaterialTheme.typography.bodyMedium, color = Promtuz.colors.text, textAlign = TextAlign.Center,
             )
         }
+    }
+}
+
+@Composable
+private fun SavedEmptyCard() {
+    Column(
+        Modifier.widthIn(max = 250.dp).clip(RoundedCornerShape(16.dp))
+            .background(Promtuz.colors.card.copy(alpha = 0.92f)).padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        DrawableIcon(R.drawable.i_bookmark, size = 28.dp, tint = Promtuz.colors.accent)
+        Text(
+            "Notes and files you send here show on all your devices.",
+            style = MaterialTheme.typography.bodyMedium, color = Promtuz.colors.text, textAlign = TextAlign.Center,
+        )
     }
 }
 

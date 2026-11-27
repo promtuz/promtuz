@@ -102,7 +102,7 @@ fun HomeChatListItem(
         },
         buildList {
             if (!chat.locked) add(MenuAction("Clear history", R.drawable.oi_broom) { confirmClear = true })
-            add(MenuAction("Delete chat", R.drawable.oi_trash, destructive = true) { confirmDelete = true })
+            if (!chat.isSaved) add(MenuAction("Delete chat", R.drawable.oi_trash, destructive = true) { confirmDelete = true })
         },
     )
 
@@ -160,7 +160,8 @@ fun HomeChatListItem(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (chat.isGroup) GroupAvatar(title = chat.name, members = emptyList(), conversation = chat.conversationHex)
+            if (chat.isSaved) SavedAvatar()
+            else if (chat.isGroup) GroupAvatar(title = chat.name, members = emptyList(), conversation = chat.conversationHex)
             else Avatar(chat.name, identityKey = chat.peerHex ?: chat.conversationHex, statusColor = presenceColor(presence), image = rememberAvatar(chat.peerHex))
 
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -196,7 +197,7 @@ fun HomeChatListItem(
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (chat.lastOutgoing && !typing) {
+                        if (chat.lastOutgoing && !typing && !chat.isSaved) {
                             key(chat.conversationHex, chat.lastMessageId) {
                                 MessageStatusIcon(
                                     status = SendStatus.from(chat.lastStatus),
@@ -280,7 +281,7 @@ private fun statusLine(chat: ChatSummary, typing: Boolean, c: PromtuzColors): Pa
     else -> {
         // A captionless picture or a voice note has no text of its own.
         val preview = chat.lastPreview.orEmpty().ifEmpty { mediaLabel(chat.lastMediaKind, mime = chat.lastMediaMime) }
-        val text = if (chat.lastOutgoing) "You: $preview" else preview
+        val text = if (chat.lastOutgoing && !chat.isSaved) "You: $preview" else preview
         text to c.muted
     }
 }

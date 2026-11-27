@@ -52,7 +52,7 @@ private suspend fun mutedChats(): Map<Boolean, List<MutedChat>> = runCatching {
         val peer = c.peer?.toHex()
         group to MutedChat(
             c.id.toHex(),
-            (if (group) c.displayName else contacts[peer].orEmpty()).ifBlank { "Unknown" },
+            (if (c.kind.toInt() != 0) c.displayName else contacts[peer].orEmpty()).ifBlank { "Unknown" },
             if (group) "group:${c.id.toHex()}" else peer ?: c.id.toHex(),
         )
     }.groupBy({ it.first }, { it.second })

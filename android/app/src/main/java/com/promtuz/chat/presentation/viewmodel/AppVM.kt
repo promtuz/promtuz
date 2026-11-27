@@ -224,6 +224,16 @@ class AppVM(
             sessionId = if (hidden) PrivateChatSession.sessionId else null))
     }
 
+    /** Known before its chat record loads, so the header never starts as a contact's. */
+    var savedHex: String? = null
+        private set
+
+    fun openSavedMessages() = viewModelScope.launch {
+        val conv = runCatching { bridge.savedMessagesId() }.getOrNull() ?: return@launch
+        savedHex = conv.toHex()
+        openChat(conv.toHex(), "Saved Messages")
+    }
+
     fun openChatWith(peerHex: String, name: String) = viewModelScope.launch {
         val conv = runCatching { bridge.conversationWith(peerHex.fromHex()) }.getOrNull() ?: return@launch
         openChat(conv.toHex(), name)
@@ -329,9 +339,11 @@ class AppVM(
             val lastMedia = last?.takeIf { unlocked || it.mediaKind.toInt() == 2 }?.let { bridge.getMessageMedia(c.id, it.dispatchId) }
             // Opened to message someone, then left without writing anything.
             if (c.kind.toInt() == 0 && contact == null && !c.request && last == null) return@mapNotNull null
+            // Saved Messages joins the list with its first message; the menu opens it before then.
+            if (c.kind.toInt() == 2 && last == null) return@mapNotNull null
             ChatSummary(
                 conversationHex = c.id.toHex(),
-                name = if (c.kind.toInt() == 1 || c.request) c.displayName
+                name = if (c.kind.toInt() != 0 || c.request) c.displayName
                        else contact?.name.orEmpty(),
                 kind = c.kind.toInt(),
                 peerHex = c.peer?.toHex(),

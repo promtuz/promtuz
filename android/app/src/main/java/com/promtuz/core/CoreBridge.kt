@@ -310,6 +310,8 @@ object CoreBridge {
     suspend fun listConversations(): List<ConversationRecord> =
         withContext(Dispatchers.IO) { ffiListConversations() }
 
+    suspend fun savedMessagesId(): ByteArray? = withContext(Dispatchers.IO) { uniffi.core.savedMessagesId() }
+
     suspend fun conversation(id: ByteArray): ConversationRecord? =
         withContext(Dispatchers.IO) { ffiGetConversation(id) }
 

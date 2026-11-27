@@ -189,7 +189,7 @@ object PushNotifier {
         val convs = CoreBridge.listConversations()
         senderNames = contacts
         names = convs.associate { c ->
-            c.id.toHex() to (if (c.kind.toInt() == 1) c.displayName else contacts[c.peer?.toHex()].orEmpty())
+            c.id.toHex() to (if (c.kind.toInt() != 0) c.displayName else contacts[c.peer?.toHex()].orEmpty())
                 .ifBlank { "New message" }
         }
         groupConvs = convs.filter { it.kind.toInt() == 1 }.map { it.id.toHex() }.toSet()

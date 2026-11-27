@@ -70,6 +70,7 @@ fun ChatTopBar(name: String, chatVM: ChatVM, haze: HazeState) {
     val typing by chatVM.typing.collectAsState()
     val presence by chatVM.presence.collectAsState()
     val isGroup by chatVM.isGroup.collectAsState()
+    val isSaved by chatVM.isSaved.collectAsState()
     val memberNames by chatVM.memberNames.collectAsState()
     val memberCount by chatVM.memberCount.collectAsState()
     val rawTitle by chatVM.rawTitle.collectAsState()
@@ -141,6 +142,7 @@ fun ChatTopBar(name: String, chatVM: ChatVM, haze: HazeState) {
         typing && isGroup -> typingLine to chatTheme.accent
         typing -> "typing…" to chatTheme.accent
         isGroup -> memberTally(memberCount) to colors.onSurfaceVariant
+        isSaved -> null to colors.onSurfaceVariant
         else -> presenceText(presence, presenceNow) to
             if (presence == Presence.Online) chatTheme.accent else colors.onSurfaceVariant
     }
@@ -154,7 +156,8 @@ fun ChatTopBar(name: String, chatVM: ChatVM, haze: HazeState) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (isGroup) GroupAvatar(
+                if (isSaved) SavedAvatar(40.dp)
+                else if (isGroup) GroupAvatar(
                     title = rawTitle, members = memberNames.values.toList(), size = 40.dp,
                     conversation = chatVM.conversationHex,
                     onPhotoClick = { image ->
@@ -179,7 +182,9 @@ fun ChatTopBar(name: String, chatVM: ChatVM, haze: HazeState) {
                     animateChanges = headerReady,
                     nameIcon = if (summary?.hidden == true) R.drawable.oi_hidden_chat else null,
                     modifier = Modifier.weight(1f, fill = false),
-                    onClick = if (isGroup) {
+                    onClick = if (isSaved) {
+                        { navigator.push(Routes.SharedMedia(chatVM.conversationHex, name)) }
+                    } else if (isGroup) {
                         { navigator.push(Routes.GroupInfo(chatVM.conversationHex)) }
                     } else summary?.peerHex?.let { peer ->
                         { navigator.push(Routes.ContactInfo(chatVM.conversationHex, peer)) }
@@ -207,7 +212,7 @@ fun ChatTopBar(name: String, chatVM: ChatVM, haze: HazeState) {
                                 },
                             )
                             // The dialog needs the summary, so Delete waits for it.
-                            if (summary != null) add(
+                            if (summary != null && !isSaved) add(
                                 MenuAction("Delete chat", R.drawable.oi_trash, destructive = true) {
                                     confirmDelete = true
                                 },
