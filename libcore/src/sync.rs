@@ -222,8 +222,13 @@ fn queue(entry: Entry) {
     }
 }
 
+/// Saved Messages exists from the first launch; sync needs its group, which comes with a second device.
+pub(crate) fn own_group() -> Option<[u8; 16]> {
+    Conversation::own().filter(|c| Conversation::group_of(c).is_some())
+}
+
 async fn send(msg: SyncMsg) {
-    let Some(own) = Conversation::own() else { return };
+    let Some(own) = own_group() else { return };
     if let Err(e) = crate::messaging::send_control(own, AppPayload::Sync(msg)).await {
         warn!("SYNC: not sent: {e}");
     }
@@ -302,7 +307,7 @@ fn reapply() -> Result<()> {
 
 /// Tells our other devices where our state stands; run after the queue drains and hourly.
 pub(crate) async fn announce() {
-    let (Some(_), Some(from)) = (Conversation::own(), this_device()) else { return };
+    let (Some(_), Some(from)) = (own_group(), this_device()) else { return };
     if let Err(e) = seed(from) {
         warn!("SYNC: existing state not seeded: {e}");
     }
@@ -531,12 +536,16 @@ pub(crate) fn chat_key(conn: &Connection, conversation: &[u8; 16], me: Option<[u
     match row.kind {
         crate::data::conversation::KIND_DIRECT => Conversation::peer_of_tx(conn, conversation, me),
         crate::data::conversation::KIND_GROUP => row.mls_group_id.and_then(|g| g.try_into().ok()),
+        crate::data::conversation::KIND_SELF => me,
         _ => None,
     }
 }
 
 /// The chat a shared key names here, if we have it.
 pub(crate) fn chat_of(conn: &Connection, key: &[u8; 32]) -> Option<[u8; 16]> {
+    if crate::data::identity::Identity::local_ipk().as_ref() == Some(key) {
+        return Conversation::own_tx(conn);
+    }
     Conversation::for_group_tx(conn, key).or_else(|| Conversation::find_direct(conn, key).ok().flatten())
 }
 

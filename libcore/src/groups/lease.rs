@@ -90,7 +90,7 @@ pub(crate) async fn take() -> Result<()> {
 pub(crate) async fn found() -> Result<()> {
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ONE.lock().await;
-    if Conversation::own().is_some()
+    if Conversation::own().and_then(|c| Conversation::group_of(&c)).is_some()
         || !crate::data::device::is_main()
         || crate::data::device::own_list().is_none_or(|l| l.devices.len() < 2)
     {
@@ -109,7 +109,8 @@ pub(crate) async fn found() -> Result<()> {
         crate::mls::recovery::ensure_root(ctx.provider, &root, &signer)?;
         let history = crate::mls::recovery::history(ctx.provider, &gid, root.branch_id())?;
         member_requests::anchor(&gid, history[0].branch.0)?;
-        let conversation = Conversation::create_own(&me)?;
+        // Saved Messages already exists, so its history carries on in the group.
+        let conversation = Conversation::ensure_own().ok_or_else(|| anyhow::anyhow!("no Saved Messages row"))?;
         Conversation::bind_group(&conversation, &gid)?;
         heard();
         info!("DEVICES: founded our own group");

@@ -348,6 +348,28 @@ async fn v2_authorization_precedes_metadata_and_is_rechecked_on_existing_link() 
     serving.abort();
 }
 
+/// Another of our devices pulls a file offered to nobody, and only under the device its link claims.
+#[tokio::test]
+async fn our_other_device_pulls_what_we_hold_and_a_wrong_device_claim_gets_nothing() {
+    let (phone, laptop) = (identity(88), crate::test_support::transfer::identity_device(88, 2));
+    let (s, r) = (device(), device());
+    crate::test_support::data::identity(&s.core.db.identity().lock(), 88);
+    let file = s.retain(&content(6, 3), 1024);
+
+    let mut forged = linked(&phone, &laptop).await;
+    forged.server.device = 3;
+    let serving = tokio::spawn(serve_streams(s.core, forged.server.clone(), phone.clone()));
+    assert!(pull(r.core, &forged.client, &file, &laptop).await.is_err(), "the cert names device 2, not 3");
+    assert!(r.partial(&file.file_id()).is_none());
+    serving.abort();
+
+    let link = linked(&phone, &laptop).await;
+    let serving = tokio::spawn(serve_streams(s.core, link.server.clone(), phone.clone()));
+    pull(r.core, &link.client, &file, &laptop).await.unwrap();
+    assert!(r.partial(&file.file_id()).is_some_and(|p| p.is_complete()));
+    serving.abort();
+}
+
 #[tokio::test]
 async fn serving_and_pulling_refuse_before_any_state_or_bytes() {
     let (sender, receiver) = (identity(94), identity(95));

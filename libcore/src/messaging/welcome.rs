@@ -143,15 +143,10 @@ pub(crate) fn home_for_group(group: &MlsGroupHandle, from: &[u8; 32]) -> Result<
         ensure!(roster == [me] && meta.founder == me, "an own group of someone else");
         // A refounded own group (after a restore) replaces the old one, which is purged so it is
         // never homed again.
-        let id = match Conversation::own() {
-            Some(id) => {
-                if let Some(old) = Conversation::group_of(&id) {
-                    crate::api::messaging::purge_mls_group(&old);
-                }
-                id
-            },
-            None => Conversation::create_own(&me)?,
-        };
+        let id = Conversation::ensure_own().ok_or_else(|| anyhow!("no Saved Messages row"))?;
+        if let Some(old) = Conversation::group_of(&id) {
+            crate::api::messaging::purge_mls_group(&old);
+        }
         Conversation::bind_group(&id, &gid)?;
         crate::groups::lease::moved();
         crate::groups::resume(id);

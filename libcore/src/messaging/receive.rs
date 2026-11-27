@@ -618,8 +618,15 @@ fn receive_content(
     {
         return Ok(());
     }
-    // The own group carries only the lease and its own membership.
-    if Conversation::get(&conv).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF) {
+    // The own group carries the lease, its own membership, and Saved Messages from our devices.
+    let saved = crate::data::identity::Identity::local_ipk() == Some(author)
+        && matches!(
+            payload,
+            Ok(AppPayload::Post { .. } | AppPayload::Forward { .. } | AppPayload::Revise { .. }
+                | AppPayload::Delete { .. } | AppPayload::Media(_) | AppPayload::React { .. }
+                | AppPayload::P2pOffer { .. })
+        );
+    if !saved && Conversation::get(&conv).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF) {
         match payload {
             Ok(AppPayload::LeaseBeat { term }) => crate::groups::lease::beat(author, term),
             Ok(AppPayload::Sync(msg)) if crate::data::identity::Identity::local_ipk() == Some(author) => {
@@ -657,7 +664,7 @@ fn receive_content(
                 }
                 return Ok(());
             },
-            // A finished video of ours; its bytes wait for own-device media (phase 4).
+            // A finished video of ours.
             Ok(AppPayload::Media(common::proto::media::MediaUpdate::Complete(c))) => {
                 ensure!(c.target == dispatch_id, "media completion under another message's id");
                 let from = c.forwarded.map(|f| f.trim().chars().take(64).collect::<String>());
@@ -671,7 +678,8 @@ fn receive_content(
                 return Ok(());
             },
             Ok(AppPayload::React { .. } | AppPayload::System(_) | AppPayload::GroupPicture { .. }
-                | AppPayload::GroupRequest(_) | AppPayload::GroupInvitation { .. }) => {},
+                | AppPayload::GroupRequest(_) | AppPayload::GroupInvitation { .. }
+                | AppPayload::P2pOffer { .. }) => {},
             _ => return Ok(()),
         }
     }
@@ -852,6 +860,8 @@ fn receive_content(
             info!("PAIR: confirmed by {}", hex::encode(&author[..4]));
         },
         Ok(AppPayload::P2pOffer {
+            from_device,
+            to_device,
             session,
             in_reply_to,
             expires_at_ms,
@@ -867,7 +877,8 @@ fn receive_content(
                 candidates.len()
             );
             crate::p2p::deliver_offer(
-                author,
+                (author, from_device),
+                to_device,
                 crate::p2p::Offer {
                     session,
                     in_reply_to,
@@ -918,8 +929,23 @@ fn receive_own_post(
 ) -> Result<()> {
     let me = crate::data::identity::Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
     let timestamp = accepted_at_secs(accepted_at_ms);
+    let file = match &body {
+        Body::Attachment { file_id, .. } => Some(*file_id),
+        _ => None,
+    };
     let saved = super::body::save_inbound_body(&conv, &me, &did, timestamp, reply_to, body)?;
     Message::adopt_own(&conv, &did)?;
+    // Moving files between our devices is what Saved Messages is for: fetch on unmetered networks.
+    if let Some(file_id) = file
+        && Conversation::get(&conv).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF)
+        && crate::transfer::sharing::unmetered(core())
+    {
+        core().spawn(async move {
+            if let Err(e) = crate::transfer::download(file_id).await {
+                debug!("MESSAGE: saved file not fetched yet: {e}");
+            }
+        });
+    }
     let Some((saved, content)) = saved else { return Ok(()) };
     if let Some(from) = forwarded {
         let conn = core().db.messages().lock();

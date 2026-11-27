@@ -24,6 +24,7 @@ use super::OFFER_TTL_MS;
 use super::Offer;
 use super::OfferGuard;
 use super::P2pEndpoint;
+use super::Peer;
 use super::PeerLink;
 use super::PokeGuard;
 use super::RouteGuards;
@@ -37,7 +38,6 @@ use super::punch;
 use super::signal;
 use super::socket::Poke;
 use super::tcp;
-use crate::data::identity::Identity;
 use crate::state::core;
 use crate::utils::addr_short;
 use crate::utils::addrs_short;
@@ -51,12 +51,14 @@ const REFLEXIVE_WAIT: Duration = Duration::from_millis(600);
 const REFLEXIVE_MAX_AGE: Duration = Duration::from_secs(60);
 
 /// A public tag derived from the sorted IPKs, so both ends agree on it before any offer.
-fn channel_for(a: &[u8; 32], b: &[u8; 32]) -> [u8; 8] {
+fn channel_for(a: &Peer, b: &Peer) -> [u8; 8] {
     let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"promtuz/p2p/chan");
-    hasher.update(lo);
-    hasher.update(hi);
+    hasher.update(&lo.0);
+    hasher.update(&lo.1.to_be_bytes());
+    hasher.update(&hi.0);
+    hasher.update(&hi.1.to_be_bytes());
     let mut chan = [0u8; 8];
     chan.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
     chan
@@ -173,10 +175,9 @@ async fn punch_upgrade(
 
 pub(super) async fn connect_inner(
     ep: Arc<P2pEndpoint>, generation: u64,
-    peer: [u8; 32], disclosure: Disclosure, answering: Option<[u8; 16]>,
+    peer: Peer, disclosure: Disclosure, answering: Option<[u8; 16]>,
 ) -> Result<PeerLink> {
-    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("no identity"))?;
-    let chan = channel_for(&our_ipk, &peer);
+    let chan = channel_for(&super::me()?, &peer);
 
     // Register the poke route and offer listener before announcing, so nothing races ahead.
     let (poke_tx, poke_rx) = mpsc::channel(64);
@@ -202,7 +203,7 @@ pub(super) async fn connect_inner(
     let (link, route) = match result {
         Ok(v) => v,
         Err(e) => {
-            log::warn!("P2P[{}]: connection failed — {e}", hex::encode(&peer[..4]));
+            log::warn!("P2P[{}]: connection failed — {e}", hex::encode(&peer.0[..4]));
             return Err(e);
         },
     };
@@ -218,13 +219,13 @@ pub(super) async fn connect_inner(
         .map_err(|_| anyhow!("peer verification timed out")).and_then(|r| r)
     {
         diagnostics::record(Event::VerificationFailed);
-        log::warn!("P2P[{}]: link verify failed — {e}", hex::encode(&peer[..4]));
+        log::warn!("P2P[{}]: link verify failed — {e}", hex::encode(&peer.0[..4]));
         link.conn.close(0u32.into(), b"verify failed");
         return Err(e);
     }
     log::info!(
         "P2P[{}]: connected via {route} — {}",
-        hex::encode(&peer[..4]),
+        hex::encode(&peer.0[..4]),
         addr_short(link.remote_address())
     );
     if !link.still_permitted() {
@@ -243,13 +244,13 @@ pub(super) async fn connect_inner(
     });
     // Both ends serve pulls, so a file offered in either direction is fetchable over this link.
     core().spawn(crate::transfer::serve_link(link.clone()));
-    crate::transfer::on_link_ready(peer);
+    crate::transfer::on_link_ready(peer.0);
     Ok(link)
 }
 
 struct Session {
     ep:          Arc<P2pEndpoint>,
-    peer:        [u8; 32],
+    peer:        Peer,
     chan:        [u8; 8],
     id:          [u8; 16],
     answering:   Option<[u8; 16]>,
@@ -262,7 +263,7 @@ struct Session {
 
 impl Session {
     fn short(&self) -> String {
-        hex::encode(&self.peer[..4])
+        hex::encode(&self.peer.0[..4])
     }
 
     async fn next_offer(&mut self) -> Option<Offer> {
@@ -282,7 +283,7 @@ impl Session {
         let disclosure = self.disclosure;
         let direct = disclosure == Disclosure::Direct;
         if !direct { diagnostics::record(Event::RelayOnlyPolicy); }
-        let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("no identity"))?;
+        let me = super::me()?;
 
         // The bridge and disco key in use are the dialer's, so the dialer needs nothing back
         // before it connects. A relay-only session publishes no candidates.
@@ -313,14 +314,14 @@ impl Session {
             return Err(e);
         }
 
-        let dialer = our_ipk < peer;
+        let dialer = me < peer;
 
         if dialer && let Some(tr) = our_relay {
             log::info!("P2P[{}]: dialer, connecting via relay bridge", self.short());
-            let (synth, guards) = open_turn_route(ep.clone(), my_token, tr, peer);
+            let (synth, guards) = open_turn_route(ep.clone(), my_token, tr, peer.0);
             let key = DiscoKey::new(&my_disco_key, self.chan);
             let Session { poke_rx, poke_guard, offer_guard, mut offers, id, answering, .. } = self;
-            let short = hex::encode(&peer[..4]);
+            let short = hex::encode(&peer.0[..4]);
             let upgrade_ep = ep.clone();
             let upgrade = AbortGuard(core().spawn(async move {
                 let _guards = (poke_guard, offer_guard);
@@ -353,7 +354,7 @@ impl Session {
                     "P2P[{short}]: peer offers [{}], punching in background",
                     addrs_short(&offer.candidates)
                 );
-                punch_upgrade(upgrade_ep, poke_rx, key, offer.candidates, my_token, peer).await;
+                punch_upgrade(upgrade_ep, poke_rx, key, offer.candidates, my_token, peer.0).await;
             }));
             let conn = timeout(DIAL_TIMEOUT, ep.endpoint.connect(synth, PEER_SNI)?)
                 .await
@@ -413,7 +414,7 @@ impl Session {
         match offer.relay {
             // Only the holder of the MLS-carried token can produce its synthetic source address.
             Some(tr) => {
-                let (synth, guards) = open_turn_route(ep.clone(), token, tr, peer);
+                let (synth, guards) = open_turn_route(ep.clone(), token, tr, peer.0);
                 routes.push(guards);
                 bridged_tokens.insert(token);
                 sources.push(synth);
@@ -429,13 +430,13 @@ impl Session {
         let (mut inbound, mut inbound_guard) = expect_inbound(ep.clone(), sources);
 
         let Session { poke_rx, poke_guard, mut offers, offer_guard, id, answering, .. } = self;
-        let short = hex::encode(&peer[..4]);
+        let short = hex::encode(&peer.0[..4]);
         let peer_cands = offer.candidates.clone();
         let upgrade_ep = ep.clone();
         let upgrade = AbortGuard(core().spawn(async move {
             let _poke_guard = poke_guard;
             if direct && !peer_cands.is_empty() {
-                punch_upgrade(upgrade_ep, poke_rx, key, peer_cands, token, peer).await;
+                punch_upgrade(upgrade_ep, poke_rx, key, peer_cands, token, peer.0).await;
             }
         }));
         log::info!("P2P[{short}]: acceptor waiting for inbound");
@@ -455,7 +456,7 @@ impl Session {
                     if let Some(tr) = again.relay
                         && bridged_tokens.len() < 3 && bridged_tokens.insert(again.token)
                     {
-                        let (synth, guards) = open_turn_route(ep.clone(), again.token, tr, peer);
+                        let (synth, guards) = open_turn_route(ep.clone(), again.token, tr, peer.0);
                         routes.push(guards);
                         ep.inbound.lock().claim(&[synth], inbound_guard.tx.clone());
                         inbound_guard.addrs.push(synth);

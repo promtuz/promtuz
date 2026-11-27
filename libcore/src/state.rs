@@ -267,7 +267,7 @@ mod tests {
             chat
         };
 
-        assert!(crate::p2p::link(peer).await.is_err(), "no relay carries the offer");
+        assert!(crate::p2p::link_to((peer, 1)).await.is_err(), "no relay carries the offer");
         crate::api::media::download_attachment(file.to_vec()).unwrap();
         let call = [0x65; 16];
         let offer = CallMsg::Offer {

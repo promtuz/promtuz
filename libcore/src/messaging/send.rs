@@ -170,13 +170,27 @@ pub async fn attempt_send<C: DhtClient>(
     send_payload(ctx, conversation, &msg, payload_bytes).await
 }
 
+/// Saved Messages on one device: there is nowhere to send it, so it is sent once stored.
+pub(crate) fn kept_here(conversation: &[u8; 16], msg: &Message) -> Result<bool> {
+    let local = Conversation::get(conversation)
+        .is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF && c.mls_group_id.is_none());
+    if local {
+        let me = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+        crate::data::receipts::send_result(&msg.inner.dispatch_id, Some(me), crate::data::message::STATUS_SENT, Some(now_secs()))?;
+    }
+    Ok(local)
+}
+
 /// Encrypts once and unicasts to every member. One durable acceptance marks the message sent;
 /// delivered and read need every original recipient.
 pub(super) async fn send_payload<C: DhtClient>(
     ctx: &MlsContext<'_, C>, conversation: [u8; 16], msg: &Message, payload_bytes: Vec<u8>,
 ) -> Result<()> {
     let msg_id = msg.inner.id;
-    let current_recipients = Conversation::recipients(&conversation);
+    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    // Saved Messages: our own identity is its one recipient, reached through our other devices.
+    let saved = Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF);
+    let current_recipients = if saved { vec![our_ipk] } else { Conversation::recipients(&conversation) };
     let mut recipients = crate::data::receipts::audience(&msg_id.to_string(), &current_recipients)?;
     if recipients.is_empty() {
         Message::mark_failed(&msg_id);
@@ -189,7 +203,10 @@ pub(super) async fn send_payload<C: DhtClient>(
         return Err(anyhow!("conversation has no members"));
     }
 
-    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    if kept_here(&conversation, msg)? {
+        return Ok(());
+    }
+    let id: [u8; 16] = msg.inner.dispatch_id.as_slice().try_into().expect("dispatch_id is 16 bytes");
     if !crate::groups::may_post(&conversation, &our_ipk) {
         Message::mark_failed(&msg_id);
         MessageEv::Failed {
@@ -221,9 +238,8 @@ pub(super) async fn send_payload<C: DhtClient>(
         return Err(e);
     }
 
-    let id: [u8; 16] = msg.inner.dispatch_id.as_slice().try_into().expect("dispatch_id is 16 bytes");
-
     let sharing = match AppPayload::deser(&payload_bytes) {
+        _ if saved => None,
         Ok(AppPayload::Post { body: Body::Attachment { file_id, size, .. }, .. }
             | AppPayload::Forward { body: Body::Attachment { file_id, size, .. }, .. }) => {
             crate::transfer::sharing::for_outgoing(
@@ -255,7 +271,8 @@ pub(super) async fn send_payload<C: DhtClient>(
     let gid = group.group_id();
     drop(group); // Do not retain plaintext ratchet state across network awaits.
     // Our other devices get the post too (3.5); they are never part of its receipt audience.
-    let with_ours = crate::groups::devices::with_siblings(recipients.clone(), our_ipk);
+    let with_ours =
+        if saved { recipients.clone() } else { crate::groups::devices::with_siblings(recipients.clone(), our_ipk) };
 
     // Queue the whole fan-out before the first network await: once one copy is sent the message is
     // no longer pending, so a restart must find every other copy queued.

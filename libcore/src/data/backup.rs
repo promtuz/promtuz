@@ -499,7 +499,8 @@ pub fn import(blob: &[u8], replace: bool) -> Result<BackupMergeReport> {
 }
 
 /// Conversation ids are this device's own, so a chat the blob shares with one held here, a group by
-/// its MLS group and a direct chat by its peer, takes the local id everywhere in the blob.
+/// its MLS group, a direct chat by its peer and Saved Messages by kind, takes the local id everywhere in
+/// the blob.
 fn remap(
     conn: &rusqlite::Connection, me: Option<[u8; 32]>, p: &mut BackupPayload, s: &mut Suffixes,
 ) -> Result<()> {
@@ -507,6 +508,8 @@ fn remap(
     let mut map: HashMap<[u8; 16], [u8; 16]> = HashMap::new();
     for c in &p.conversations {
         let local = match c.mls_group_id.as_deref().and_then(|g| <[u8; 32]>::try_from(g).ok()) {
+            // Saved Messages is one chat on every device.
+            _ if c.kind == crate::data::conversation::KIND_SELF => Conversation::own_tx(conn),
             Some(g) if c.kind != crate::data::conversation::KIND_DIRECT => Conversation::for_group_tx(conn, &g),
             _ => match p.members.iter().find(|m| m.conversation_id == c.id && Some(m.member_ipk) != me) {
                 Some(peer) if c.kind == crate::data::conversation::KIND_DIRECT => {
@@ -657,6 +660,37 @@ mod tests {
         assert!(crate::privacy::unlock("wrong code").unwrap().is_none());
         crate::privacy::unlock("backup passphrase").unwrap();
         assert_eq!(Message::get_messages(&conv,100,"")[0].content,"code-only backup history");
+    }
+
+    /// Saved Messages works on one device, travels in a backup without its group, and lands in the
+    /// restoring device's own Saved Messages.
+    #[tokio::test]
+    async fn saved_messages_send_alone_and_restore_into_one_chat() {
+        let source = crate::test_support::ScopedCore::new();
+        identity(&source.core.db.identity().lock(), 77);
+        let me = crate::data::identity::Identity::local_ipk();
+        let own = Conversation::ensure_own().unwrap();
+        assert_eq!(Conversation::ensure_own(), Some(own));
+        let msg = Message::save_outgoing_tx(&source.core.db.messages().lock(), own, "wifi: lantern-42", None, me).unwrap();
+        assert!(crate::messaging::send::kept_here(&own, &msg).unwrap());
+        assert_eq!(Message::get_messages(&own, 10, "")[0].status, crate::data::message::STATUS_SENT);
+        Conversation::bind_group(&own, &[9; 32]).unwrap();
+        let key = [80u8; 32];
+        let blob = export_from(&source.core.db, &key).unwrap();
+
+        let dest = crate::test_support::ScopedCore::new();
+        identity(&dest.core.db.identity().lock(), 77);
+        let local = Conversation::ensure_own().unwrap();
+        import_into(&dest.core.db, &key, &blob, false).unwrap();
+        let rows: Vec<(Vec<u8>, Option<Vec<u8>>)> = crate::db::all(
+            &dest.core.db.messages().lock(),
+            "SELECT id, mls_group_id FROM conversations WHERE kind = 2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+        assert_eq!(rows, vec![(local.to_vec(), None)]);
+        assert_eq!(Message::get_messages(&local, 10, "")[0].content, "wifi: lantern-42");
     }
 
     /// A snapshot opens with every chat and its newest message, keeps each blob under budget,

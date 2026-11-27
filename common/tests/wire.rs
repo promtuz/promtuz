@@ -511,6 +511,8 @@ fn encodings_match_what_deployed_peers_expect() {
         P::AvatarSync { known_revision: None, reply: true },
         P::AvatarAck { revision: 1 },
         P::P2pOffer {
+            from_device:   1,
+            to_device:     Some(2),
             session:       id,
             in_reply_to:   None,
             expires_at_ms: 1,

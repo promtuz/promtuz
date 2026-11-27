@@ -44,6 +44,24 @@ pub(crate) use signal::deliver as deliver_offer;
 /// The relay's TTL for an offer and the expiry its receiver checks. Past it the sender gave up.
 pub(crate) const OFFER_TTL_MS: u64 = 15_000;
 
+/// One device of an identity. A person with three devices can hold three links.
+pub(crate) type Peer = ([u8; 32], common::proto::device::DeviceId);
+
+/// This device, as its peers key it.
+pub(crate) fn me() -> Result<Peer> {
+    let d = crate::data::device::ThisDevice::get()?;
+    Ok((d.ipk(), d.id()))
+}
+
+/// Every device of `ipk`, main first, fetching the list when we hold none.
+pub(crate) async fn devices_of(ipk: [u8; 32]) -> Vec<common::proto::device::DeviceId> {
+    let list = match crate::data::device::peer_list(&ipk) {
+        Some(l) => Some(l),
+        None => crate::data::device::refresh_peer_list(ipk).await.ok().flatten(),
+    };
+    list.map(|l| l.devices.iter().map(|d| d.device_id).collect()).unwrap_or_default()
+}
+
 const SIGNAL_TIMEOUT: Duration = Duration::from_secs(8);
 /// Caps the bridge handshake, which quinn would otherwise let run to its idle timeout.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(8);
@@ -63,20 +81,20 @@ pub enum Disclosure {
 #[derive(Default)]
 pub(crate) struct P2p {
     /// Peers with a connect in flight, so a second session cannot race the first.
-    connecting:       Mutex<HashSet<[u8; 32]>>,
+    connecting:       Mutex<HashSet<Peer>>,
     /// Built lazily per network, from the tokio runtime; a network change retires it.
     endpoint:         Mutex<Option<Arc<P2pEndpoint>>>,
-    offer_listeners:  Mutex<HashMap<[u8; 32], mpsc::UnboundedSender<Offer>>>,
+    offer_listeners:  Mutex<HashMap<Peer, mpsc::UnboundedSender<Offer>>>,
     /// Offers that arrived before their session was listening.
-    early_offers:     Mutex<HashMap<[u8; 32], Offer>>,
+    early_offers:     Mutex<HashMap<Peer, Offer>>,
     relay_discovery:  tokio::sync::Mutex<Option<tokio::time::Instant>>,
     discovery_cursor: AtomicUsize,
     diagnostics:      diagnostics::Diagnostics,
 }
 
-struct ConnectingGuard([u8; 32]);
+struct ConnectingGuard(Peer);
 impl ConnectingGuard {
-    fn acquire(peer: [u8; 32]) -> Result<Self> {
+    fn acquire(peer: Peer) -> Result<Self> {
         if !core().p2p.connecting.lock().insert(peer) { bail!("{ALREADY_CONNECTING}"); }
         Ok(Self(peer))
     }
@@ -147,7 +165,7 @@ impl InboundRouter {
 
 struct LinkState {
     generation: u64,
-    links: HashMap<[u8; 32], PeerLink>,
+    links: HashMap<Peer, PeerLink>,
 }
 
 impl LinkState {
@@ -156,7 +174,7 @@ impl LinkState {
             link.conn.close(0u32.into(), b"network changed during setup");
             bail!("network changed before peer link publication");
         }
-        if let Some(previous) = self.links.insert(link.ipk, link.clone())
+        if let Some(previous) = self.links.insert(link.peer(), link.clone())
             && previous.conn.stable_id() != link.conn.stable_id()
         {
             previous.conn.close(0u32.into(), b"peer connection replaced");
@@ -164,7 +182,7 @@ impl LinkState {
         Ok(())
     }
 
-    fn remove_closed(&mut self, peer: &[u8; 32], connection_id: usize) {
+    fn remove_closed(&mut self, peer: &Peer, connection_id: usize) {
         if self.links.get(peer).is_some_and(|l| l.conn.stable_id() == connection_id) {
             self.links.remove(peer);
         }
@@ -293,7 +311,7 @@ impl Drop for PokeGuard {
 }
 
 struct OfferGuard {
-    peer: [u8; 32],
+    peer: Peer,
     tx:   mpsc::UnboundedSender<Offer>,
 }
 impl Drop for OfferGuard {
@@ -309,11 +327,17 @@ pub struct PeerLink {
     dialer: bool,
     disclosure: Disclosure,
     pub ipk: [u8; 32],
+    /// Claimed in the offer; transfer auth refuses a link whose certificate names another device.
+    pub device: common::proto::device::DeviceId,
 }
 
 impl PeerLink {
-    fn new(conn: Connection, dialer: bool, disclosure: Disclosure, ipk: [u8; 32]) -> Self {
-        Self { conn, requests: Arc::new(tokio::sync::Semaphore::new(protocol::STREAMS_PER_LINK)), dialer, disclosure, ipk }
+    fn new(conn: Connection, dialer: bool, disclosure: Disclosure, (ipk, device): Peer) -> Self {
+        Self { conn, requests: Arc::new(tokio::sync::Semaphore::new(protocol::STREAMS_PER_LINK)), dialer, disclosure, ipk, device }
+    }
+
+    pub(crate) fn peer(&self) -> Peer {
+        (self.ipk, self.device)
     }
 
     fn still_permitted(&self) -> bool {
@@ -361,21 +385,21 @@ impl PeerLink {
 /// A direct loopback connection as a link, without the punch choreography.
 #[cfg(test)]
 pub(crate) fn test_link(conn: Connection, ipk: [u8; 32]) -> PeerLink {
-    PeerLink::new(conn, false, Disclosure::RelayOnly, ipk)
+    PeerLink::new(conn, false, Disclosure::RelayOnly, (ipk, 1))
 }
 
 /// `link` matches this error text to wait for the winning dial instead of failing.
 const ALREADY_CONNECTING: &str = "already connecting to that peer";
 
-/// Both peers call this; the lower IPK dials and the higher accepts, so one connection forms.
-pub async fn connect(peer: [u8; 32]) -> Result<PeerLink> {
+/// Both peers call this; the lower device dials and the higher accepts, so one connection forms.
+pub(crate) async fn connect(peer: Peer) -> Result<PeerLink> {
     connect_with(peer, Disclosure::Direct, None).await
 }
 
-pub async fn connect_with(
-    peer: [u8; 32], want: Disclosure, answering: Option<[u8; 16]>,
+pub(crate) async fn connect_with(
+    peer: Peer, want: Disclosure, answering: Option<[u8; 16]>,
 ) -> Result<PeerLink> {
-    let disclosure = match consent::may_connect(&peer) {
+    let disclosure = match consent::may_connect(&peer.0) {
         consent::Decision::No => bail!("consent: not permitted to connect to that peer"),
         consent::Decision::RelayedOnly => Disclosure::RelayOnly,
         consent::Decision::Direct => want,
@@ -392,7 +416,31 @@ pub async fn connect_with(
     }
 }
 
-pub async fn link(peer: [u8; 32]) -> Result<PeerLink> {
+/// A link to any device of `ipk` but this one: a live link, else each device in turn, main first.
+pub async fn link(ipk: [u8; 32]) -> Result<PeerLink> {
+    let ep = core().p2p.endpoint.lock().clone();
+    let live = ep.and_then(|ep| {
+        ep.links.lock().links.values().find(|l| l.ipk == ipk && l.conn.close_reason().is_none()).map(|l| l.peer())
+    });
+    if let Some(peer) = live {
+        return link_to(peer).await;
+    }
+    let me = me()?;
+    // ponytail: tries devices one after another; race them if several are often offline.
+    let mut last = anyhow::anyhow!("no device of that identity to reach");
+    for d in devices_of(ipk).await {
+        if (ipk, d) == me {
+            continue;
+        }
+        match link_to((ipk, d)).await {
+            Ok(l) => return Ok(l),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+pub(crate) async fn link_to(peer: Peer) -> Result<PeerLink> {
     let ep = endpoint()?;
     // Reuse-or-prune under one lock: a separate get-then-remove could evict a link a concurrent
     // dialer just inserted.
@@ -420,7 +468,7 @@ pub async fn link(peer: [u8; 32]) -> Result<PeerLink> {
     }
 }
 
-async fn wait_for_cached_link(ep: Arc<P2pEndpoint>, peer: [u8; 32]) -> Result<PeerLink> {
+async fn wait_for_cached_link(ep: Arc<P2pEndpoint>, peer: Peer) -> Result<PeerLink> {
     let deadline = tokio::time::Instant::now() + SIGNAL_TIMEOUT + DIAL_TIMEOUT + ACCEPT_TIMEOUT;
     loop {
         anyhow::ensure!(*ep.network.borrow() == 0, "network changed while waiting for peer");
@@ -437,20 +485,23 @@ async fn wait_for_cached_link(ep: Arc<P2pEndpoint>, peer: [u8; 32]) -> Result<Pe
             {
                 return Ok(l);
             }
-            bail!("in-flight dial to {} finished without a link", hex::encode(&peer[..4]));
+            bail!("in-flight dial to {} finished without a link", hex::encode(&peer.0[..4]));
         }
         if tokio::time::Instant::now() >= deadline {
-            bail!("timed out waiting for in-flight dial to {}", hex::encode(&peer[..4]));
+            bail!("timed out waiting for in-flight dial to {}", hex::encode(&peer.0[..4]));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
-pub(crate) fn drop_link(peer: &[u8; 32]) {
-    if let Some(ep) = core().p2p.endpoint.lock().clone()
-        && let Some(link) = ep.links.lock().links.remove(peer)
-    {
-        link.conn.close(0u32.into(), b"contact forgotten");
+/// Every device of `ipk`.
+pub(crate) fn drop_link(ipk: &[u8; 32]) {
+    if let Some(ep) = core().p2p.endpoint.lock().clone() {
+        let mut gone = vec![];
+        ep.links.lock().links.retain(|k, l| k.0 != *ipk || { gone.push(l.clone()); false });
+        for link in gone {
+            link.conn.close(0u32.into(), b"contact forgotten");
+        }
     }
 }
 
@@ -482,7 +533,7 @@ mod tests {
     #[tokio::test]
     async fn a_cancelled_attempt_releases_its_peer_slot_and_background_work() {
         let _core = crate::test_support::ScopedCore::new();
-        let peer: [u8; 32] = rand::random();
+        let peer: Peer = (rand::random(), 0);
         let (ready, started) = tokio::sync::oneshot::channel();
         let (finished, background) = tokio::sync::oneshot::channel::<()>();
         let attempt = tokio::spawn(async move {
@@ -504,9 +555,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_stale_generation_cannot_publish_or_remove_a_replacement_link() {
-        let peer = [0xea; 32];
+        let peer = ([0xea; 32], 1);
         let link = |h: &crate::test_support::transfer::Handshake| {
-            test_link(h.dialed.as_ref().unwrap().clone(), peer)
+            test_link(h.dialed.as_ref().unwrap().clone(), peer.0)
         };
         let first = handshake().await;
         let second = handshake().await;

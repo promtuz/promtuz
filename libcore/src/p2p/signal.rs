@@ -41,34 +41,39 @@ impl Offer {
 }
 
 /// The returned sender identifies this listener to [`stop`].
-pub fn listen(peer: [u8; 32]) -> (mpsc::UnboundedReceiver<Offer>, mpsc::UnboundedSender<Offer>) {
+pub(crate) fn listen(peer: super::Peer) -> (mpsc::UnboundedReceiver<Offer>, mpsc::UnboundedSender<Offer>) {
     let (tx, rx) = mpsc::unbounded_channel();
     core().p2p.offer_listeners.lock().insert(peer, tx.clone());
     if let Some(buffered) = core().p2p.early_offers.lock().remove(&peer) {
         if buffered.is_fresh(now_ms()) {
-            log::info!("P2P[{}]: draining buffered offer", hex::encode(&peer[..4]));
+            log::info!("P2P[{}]: draining buffered offer", hex::encode(&peer.0[..4]));
             let _ = tx.send(buffered);
         } else {
-            log::debug!("P2P[{}]: buffered offer expired, dropped", hex::encode(&peer[..4]));
+            log::debug!("P2P[{}]: buffered offer expired, dropped", hex::encode(&peer.0[..4]));
         }
     }
     (rx, tx)
 }
 
-pub fn deliver(from: [u8; 32], mut offer: Offer) {
+/// `to` is the device the offer names; another device of ours leaves it alone.
+pub(crate) fn deliver(from: super::Peer, to: Option<common::proto::device::DeviceId>, mut offer: Offer) {
+    let Ok(me) = super::me() else { return };
+    if from == me || to.is_some_and(|d| d != me.1) || (from.0 == me.0 && to.is_none()) {
+        return;
+    }
     offer.candidates.retain(super::punch::is_punchable);
     offer.candidates.truncate(super::punch::MAX_CANDIDATES);
     if !offer.is_fresh(now_ms()) {
-        log::info!("P2P[{}]: offer expired in transit, dropped", hex::encode(&from[..4]));
+        log::info!("P2P[{}]: offer expired in transit, dropped", hex::encode(&from.0[..4]));
         return;
     }
     let listener = core().p2p.offer_listeners.lock().get(&from).cloned();
     match listener {
         Some(tx) if tx.send(offer.clone()).is_ok() => {},
         _ => {
-            if matches!(crate::p2p::consent::may_connect(&from), crate::p2p::consent::Decision::No)
+            if matches!(crate::p2p::consent::may_connect(&from.0), crate::p2p::consent::Decision::No)
             {
-                log::info!("P2P[{}]: offer denied by consent", hex::encode(&from[..4]));
+                log::info!("P2P[{}]: offer denied by consent", hex::encode(&from.0[..4]));
                 return;
             }
             // Disclosure is reciprocal: a peer who showed us their addresses gets ours; one who
@@ -80,7 +85,7 @@ pub fn deliver(from: [u8; 32], mut offer: Offer) {
             };
             log::info!(
                 "P2P[{}]: offer arrived with no waiting session ({} cands) — answering {}",
-                hex::encode(&from[..4]),
+                hex::encode(&from.0[..4]),
                 offer.candidates.len(),
                 if disclosure == crate::p2p::Disclosure::Direct { "direct" } else { "relayed" }
             );
@@ -89,7 +94,7 @@ pub fn deliver(from: [u8; 32], mut offer: Offer) {
             core().spawn(async move {
                 let r = crate::p2p::connect_with(from, disclosure, Some(session)).await;
                 if let Err(e) = r {
-                    log::debug!("P2P[{}]: answer ended — {e}", hex::encode(&from[..4]));
+                    log::debug!("P2P[{}]: answer ended — {e}", hex::encode(&from.0[..4]));
                 }
             });
         },
@@ -97,29 +102,38 @@ pub fn deliver(from: [u8; 32], mut offer: Offer) {
 }
 
 /// A newer session for the same peer keeps its own listener.
-pub fn stop(peer: [u8; 32], tx: &mpsc::UnboundedSender<Offer>) {
+pub(crate) fn stop(peer: super::Peer, tx: &mpsc::UnboundedSender<Offer>) {
     let mut listeners = core().p2p.offer_listeners.lock();
     if listeners.get(&peer).is_some_and(|t| t.same_channel(tx)) {
         listeners.remove(&peer);
     }
 }
 
-pub async fn send_offer(peer: [u8; 32], offer: &Offer) -> Result<()> {
+pub(crate) async fn send_offer(peer: super::Peer, offer: &Offer) -> Result<()> {
     log::info!(
         "P2P[{}]: sending offer — {} cands [{}], relay {}{}",
-        hex::encode(&peer[..4]),
+        hex::encode(&peer.0[..4]),
         offer.candidates.len(),
         addrs_short(&offer.candidates),
         offer.relay.map(addr_short).unwrap_or_else(|| "none".into()),
         if offer.in_reply_to.is_some() { " (reply)" } else { "" },
     );
     // Only this member, via a shared group when there is no paired direct chat; never a broadcast.
-    let paired = crate::data::contact::Contact::is_paired(&peer);
-    let conversation = crate::data::conversation::Conversation::for_peer_transport(&peer, paired)
-        .ok_or_else(|| anyhow::anyhow!("no shared chat for peer signaling"))?;
+    // Our own devices are reached through Saved Messages' group.
+    let (ipk, device) = peer;
+    let from = super::me()?;
+    let conversation = if ipk == from.0 {
+        crate::sync::own_group()
+    } else {
+        let paired = crate::data::contact::Contact::is_paired(&ipk);
+        crate::data::conversation::Conversation::for_peer_transport(&ipk, paired)
+    }
+    .ok_or_else(|| anyhow::anyhow!("no shared chat for peer signaling"))?;
     crate::messaging::send_control_to(
         conversation,
         AppPayload::P2pOffer {
+            from_device:   from.1,
+            to_device:     Some(device),
             session:       offer.session,
             in_reply_to:   offer.in_reply_to,
             expires_at_ms: offer.expires_at_ms,
@@ -128,7 +142,7 @@ pub async fn send_offer(peer: [u8; 32], offer: &Offer) -> Result<()> {
             token:         offer.token,
             disco_key:     offer.disco_key,
         },
-        peer,
+        ipk,
     )
     .await
 }

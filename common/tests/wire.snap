@@ -12,7 +12,7 @@ AppPayload
  10 Avatar 0a 01 00
  11 AvatarSync 0b 00 01
  12 AvatarAck 0c 01
- 13 P2pOffer 0d 11*16 00 01 00 00 11*16 33*32
+ 13 P2pOffer 0d 01 01 02 11*16 00 01 00 00 11*16 33*32
  14 Call 0e 07 11*16 01
  15 ProfileDetails 0f 01 02 68 69 02 68 69 00
  16 ProfileDetailsSync 10 01 01 00

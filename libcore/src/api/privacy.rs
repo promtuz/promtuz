@@ -8,7 +8,10 @@ pub fn lock_conversation(conversation_id: Vec<u8>, code: String) -> Result<(), C
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     let record = crate::data::conversation::Conversation::get(&conv)
         .ok_or_else(|| anyhow::anyhow!("Chat not found"))?;
-    if record.mls_group_id.is_none() || crate::requests::is_request_chat(&conv) {
+    if record.mls_group_id.is_none()
+        || record.kind == crate::data::conversation::KIND_SELF
+        || crate::requests::is_request_chat(&conv)
+    {
         return Err(anyhow::anyhow!("Only established chats can be locked").into());
     }
     if crate::call::current().is_some_and(|call| call.conversation == conv) {

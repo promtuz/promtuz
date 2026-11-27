@@ -75,7 +75,11 @@ pub enum AppPayload {
     },
     /// `token` and `disco_key` are exchanged, not derived, so both ends agree whatever the epoch.
     /// The answer echoes `session` as `in_reply_to`; an offer past `expires_at_ms` is dropped.
+    /// `to_device` names the one device that answers; the link's transfer auth must then present
+    /// `from_device`'s certificate.
     P2pOffer {
+        from_device:   crate::proto::device::DeviceId,
+        to_device:     Option<crate::proto::device::DeviceId>,
         session:       [u8; 16],
         in_reply_to:   Option<[u8; 16]>,
         expires_at_ms: u64,

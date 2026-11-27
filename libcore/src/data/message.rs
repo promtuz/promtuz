@@ -67,8 +67,7 @@ impl Message {
 
         // Snapshot failure must roll the message back, not freeze an empty
         // audience. Resolve identity before locking this DB at the call site.
-        let recipients =
-            super::conversation::Conversation::recipients_tx(conn, &conversation_id, me)?;
+        let recipients = super::conversation::Conversation::audience_tx(conn, &conversation_id, me)?;
         super::receipts::snapshot_tx(conn, &id.to_string(), &recipients, true)?;
         Ok(Self {
             inner: MessageRow {
@@ -104,7 +103,7 @@ impl Message {
             .optional()?;
         let Some(id) = id else { return Ok(()) };
         tx.execute("DELETE FROM incoming_receipts WHERE message_id = ?1", [&id])?;
-        let recipients = super::conversation::Conversation::recipients_tx(&tx, conversation_id, me)?;
+        let recipients = super::conversation::Conversation::audience_tx(&tx, conversation_id, me)?;
         super::receipts::snapshot_tx(&tx, &id, &recipients, true)?;
         tx.execute("UPDATE message_recipients SET send_status = ?2 WHERE message_id = ?1", (&id, STATUS_SENT))?;
         tx.commit()?;

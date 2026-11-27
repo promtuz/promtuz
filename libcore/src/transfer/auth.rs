@@ -31,6 +31,17 @@ pub fn verify_auth(a: &wire::Auth, expected: [u8; 32], conn_tls_pub: [u8; 32]) -
 #[error("transfer authentication failed: {0}")]
 pub(crate) struct AuthenticationFailed(pub(crate) String);
 
+/// `link`'s device came from its offer, so its certificate must name the same device.
+pub async fn exchange_on(
+    link: &crate::p2p::PeerLink, s: &mut quinn::SendStream, r: &mut quinn::RecvStream, local: &wire::Auth,
+) -> Result<common::proto::device::DeviceAuth> {
+    let device = exchange(&link.conn, s, r, link.ipk, local).await?;
+    if device.device_id != link.device {
+        bail!(AuthenticationFailed("the link was offered by another device".into()));
+    }
+    Ok(device)
+}
+
 pub async fn exchange(
     conn: &quinn::Connection, s: &mut quinn::SendStream, r: &mut quinn::RecvStream,
     expected: [u8; 32], local: &wire::Auth,

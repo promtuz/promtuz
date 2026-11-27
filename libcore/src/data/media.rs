@@ -454,6 +454,22 @@ pub(crate) fn attachment_offer_tx(
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if ordinary.is_some() { return Ok(ordinary) }
+    // Ours, posted on another of our devices, which serve it.
+    let ours: Option<u64> = one(
+        conn,
+        "SELECT mm.size FROM message_media mm
+           JOIN messages m ON m.conversation_id = mm.conversation_id AND m.dispatch_id = mm.dispatch_id
+         WHERE mm.file_id = ?1 AND m.outgoing = 1 AND m.deleted = 0
+         UNION ALL
+         SELECT hd.size FROM message_media_renditions hd
+           JOIN messages m ON m.conversation_id = hd.conversation_id AND m.dispatch_id = hd.dispatch_id
+         WHERE hd.file_id = ?1 AND m.outgoing = 1 AND m.deleted = 0 LIMIT 1",
+        [file_id.as_slice()],
+        |row| row.get(0),
+    )?;
+    if let (Some(size), Some(me)) = (ours, crate::data::identity::Identity::local_ipk()) {
+        return Ok(Some((me, size)));
+    }
     for (conv,did,row) in private_file_rows_tx(conn,file_id)? {
         let sender:Option<[u8;32]>=one(conn,"SELECT sender_ipk FROM messages WHERE conversation_id=?1 AND dispatch_id=?2 AND outgoing=0 AND deleted=0",(conv.as_slice(),did.as_slice()),|r|r.get(0))?.flatten();
         if let Some(sender)=sender { return Ok(Some((sender,if row.file_id.as_deref()==Some(file_id.as_slice()) {row.size}else{row.hd.map(|hd|hd.size).unwrap_or(0)}))) }

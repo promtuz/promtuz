@@ -708,6 +708,9 @@ const MIGRATION_ARRAY: &[M] = &[
         at_ms           INTEGER NOT NULL,
         PRIMARY KEY (device_id, conversation_id)
     ) WITHOUT ROWID;").down("DROP TABLE snapshot_cuts;"),
+    // One Saved Messages chat, however many paths race to make it.
+    M::up("CREATE UNIQUE INDEX idx_conversations_saved ON conversations(kind) WHERE kind = 2;")
+        .down("DROP INDEX idx_conversations_saved;"),
 ];
 /// A migration's index is its schema version, so the array is append-only: an insert shifts every
 /// later version, and a device already past it runs the wrong statements.

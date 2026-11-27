@@ -562,12 +562,18 @@ fn mark_albums(conversation: &[u8; 16], rows: &mut [MessageRecord]) {
     }
 }
 
+/// Saved Messages, made on first use.
+#[uniffi::export]
+pub fn saved_messages_id() -> Option<Vec<u8>> {
+    Conversation::ensure_own().map(|c| c.to_vec())
+}
+
 /// Every conversation, most recently active first.
 #[uniffi::export]
 pub fn list_conversations() -> Vec<ConversationRecord> {
+    Conversation::ensure_own();
     Conversation::list()
         .into_iter()
-        .filter(|c| c.kind != crate::data::conversation::KIND_SELF)
         .filter(|c| !crate::groups::delete_pending(&c.id) && !crate::hidden::is_concealed(&c.id))
         .map(conversation_record)
         .collect()
@@ -626,6 +632,9 @@ fn conversation_record(c: crate::db::messages::ConversationRow) -> ConversationR
 
 /// A group's name can be missing when the rename never reached us, so fall back to its members.
 fn display_name(c: &crate::db::messages::ConversationRow, others: &[[u8; 32]]) -> String {
+    if c.kind == crate::data::conversation::KIND_SELF {
+        return "Saved Messages".into();
+    }
     if !c.title.is_empty() {
         return c.title.clone();
     }
@@ -647,6 +656,9 @@ pub fn delete_conversation(conversation_id: Vec<u8>, force: bool) -> Result<(), 
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     crate::privacy::require_access(&conv)?;
     let Some(row) = Conversation::get(&conv) else { return Ok(()) };
+    if row.kind == crate::data::conversation::KIND_SELF {
+        return Err(anyhow::anyhow!("Saved Messages can't be deleted").into());
+    }
     if crate::groups::is_leaving(&conv) {
         crate::groups::delete_after_leave(&conv)?;
         return Ok(());

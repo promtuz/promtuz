@@ -55,6 +55,9 @@ pub(crate) struct Messaging {
 pub(crate) async fn send_prepared(
     conversation: [u8; 16], msg: &Message, payload_bytes: Vec<u8>,
 ) -> Result<()> {
+    if send::kept_here(&conversation, msg)? {
+        return Ok(());
+    }
     let dht_client = core().session().map(|s| s.dht.clone());
     let provider = PromtuzMlsProvider::shared();
     let stash = KeyPackageStash::new(core().db.mls());
@@ -222,6 +225,10 @@ async fn send_control_inner(
     );
     let own_group =
         Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF);
+    // Saved Messages on one device: nobody else to tell.
+    if own_group && Conversation::group_of(&conversation).is_none() {
+        return Ok(());
+    }
     if own_group || (ours && only.is_none()) {
         recipients = crate::groups::devices::with_siblings(recipients, our_ipk);
     }

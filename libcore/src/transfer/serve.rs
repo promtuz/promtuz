@@ -90,7 +90,7 @@ async fn serve_stream(
 ) -> Result<(), Failure> {
     let mut s = TransferSend::new(s);
     let peer =
-        bounded(CONTROL_TIMEOUT, auth::exchange(&link.conn, &mut s, &mut r, link.ipk, local)).await?;
+        bounded(CONTROL_TIMEOUT, auth::exchange_on(link, &mut s, &mut r, local)).await?;
     // Content is hash-checked, so only the serving side refuses a removed device.
     if crate::data::device::listed_tx(&c.db.identity().lock(), &peer) == Some(false) {
         return Err(Failure::storage(auth::AuthenticationFailed("the device was removed".into())));
@@ -147,6 +147,13 @@ fn can_serve(
     }
 }
 
+/// Any complete copy here: ours as sender whatever its expiry, an unlocked private one, or one we pulled.
+fn held(c: &Core, file_id: &[u8; 32]) -> Option<store::Retention> {
+    store::retention_get_tx(&c.db.transfers().lock(), file_id)
+        .or_else(|| crate::state::owns_stores(&c.db).then(|| crate::private_files::available_retention(file_id).ok().flatten()).flatten())
+        .or_else(|| sharing::completed_copy(c, file_id))
+}
+
 async fn serve_v2_file(
     c: &Core, link: &crate::p2p::PeerLink, local: &wire::Auth, s: &mut TransferSend,
     limits: v2::Limits, file_id: [u8; 32], requested: Option<Vec<ranges::ChunkRange>>, grant: Option<[u8; 32]>,
@@ -157,10 +164,15 @@ async fn serve_v2_file(
     {
         return served;
     }
-    if helper_cancel.is_some_and(|t| t.is_cancelled()) || !can_serve(c, &file_id, &link.ipk, &local.ipk, grant.as_ref()) {
+    // Our own listed devices may pull anything this one holds, received files included (8.4).
+    let own = grant.is_none() && link.ipk == local.ipk;
+    let allowed = || own || can_serve(c, &file_id, &link.ipk, &local.ipk, grant.as_ref());
+    if helper_cancel.is_some_and(|t| t.is_cancelled()) || !allowed() {
         return v2_error(s, v2::ErrorCode::Unavailable).await;
     }
-    let retained = if grant.is_some() {
+    let retained = if own {
+        held(c, &file_id)
+    } else if grant.is_some() {
         sharing::completed_copy(c, &file_id)
     } else {
         let ordinary=store::retention_get_tx(&c.db.transfers().lock(), &file_id);
@@ -202,7 +214,7 @@ async fn serve_v2_file(
     };
     for range in requested {
         for index in range.start..range.end {
-            if helper_cancel.is_some_and(|t| t.is_cancelled()) || !can_serve(c, &file_id, &link.ipk, &local.ipk, grant.as_ref()) {
+            if helper_cancel.is_some_and(|t| t.is_cancelled()) || !allowed() {
                 return v2_error(s, v2::ErrorCode::Unavailable).await;
             }
             let offset = index as u64 * manifest.chunk_size as u64;
