@@ -697,6 +697,9 @@ const MIGRATION_ARRAY: &[M] = &[
         origin     INTEGER NOT NULL,
         PRIMARY KEY (collection, key)
     ) WITHOUT ROWID;").down("DROP TABLE sync_state;"),
+    // The relay's stamp as sent, the same on every device of ours; read marks order by it.
+    M::up("ALTER TABLE messages ADD COLUMN accepted_at_ms INTEGER;")
+        .down("ALTER TABLE messages DROP COLUMN accepted_at_ms;"),
 ];
 /// A migration's index is its schema version, so the array is append-only: an insert shifts every
 /// later version, and a device already past it runs the wrong statements.

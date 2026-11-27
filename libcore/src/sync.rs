@@ -58,7 +58,7 @@ fn this_device() -> Option<DeviceId> {
 fn rank(e: &Entry) -> (Vec<u8>, u64, u8, DeviceId) {
     let live = !e.deleted;
     let primary = match e.collection {
-        // A read or cleared mark is `accepted_at_ms ‖ logical id`; the later mark wins.
+        // A read or cleared mark is `accepted_at_ms ‖ dispatch id`; the later mark wins.
         Collection::ChatState if e.key.starts_with(b"read:") || e.key.starts_with(b"cleared:") => {
             if live { e.value.clone() } else { vec![] }
         },
@@ -278,7 +278,8 @@ fn reapply() -> Result<()> {
     let rest = {
         let mut conn = core().db.messages().lock();
         let tx = conn.transaction()?;
-        for e in &entries(&tx, Collection::ChatState)? {
+        // A read mark applies when merged or when its message arrives; rerunning it is a full scan.
+        for e in entries(&tx, Collection::ChatState)?.iter().filter(|e| !chat_state::is_read_key(&e.key)) {
             chat_state::apply(&tx, e)?;
         }
         let mut rest = entries(&tx, Collection::Contacts)?;

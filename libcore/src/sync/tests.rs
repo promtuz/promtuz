@@ -189,3 +189,49 @@ async fn a_message_deleted_elsewhere_is_refused_when_it_arrives() {
         .unwrap()
         .is_none());
 }
+
+/// A read mark from another device reads what arrived through its message, here in arrival
+/// order whatever the stamps say, and waits for that message if it hasn't arrived. It leaves no
+/// read receipt to send.
+#[tokio::test]
+async fn a_read_mark_reads_through_its_message_in_arrival_order() {
+    let _scope = crate::test_support::ScopedCore::new();
+    let peer = [5; 32];
+    let conversation = Conversation::for_peer(&peer).unwrap();
+    let conn = core().db.messages().lock();
+    let save = |d: u8, ms: u64| {
+        // Arrival order is the ULID's millisecond.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        crate::data::message::Message::save_incoming_tx(&conn, conversation, peer, &[d; 16], "hi", ms / 1000, None)
+            .unwrap();
+        chat_state::arrived(&conn, &conversation, &peer, &[d; 16], ms).unwrap();
+    };
+    let read = |d: u8| -> (bool, Option<u64>) {
+        conn.query_row(
+            "SELECT r.is_read, r.read_at FROM incoming_receipts r JOIN messages m ON m.id = r.message_id WHERE m.dispatch_id = ?1",
+            [[d; 16].as_slice()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    let mark = |d: u8, ms: u64| {
+        let mark = Entry {
+            key: [b"read:".as_slice(), &peer].concat(),
+            value: [ms.to_be_bytes().as_slice(), &[d; 16]].concat(),
+            ..e(Collection::ChatState, "", b"", false, ms, 1)
+        };
+        merge(&conn, &mark).unwrap();
+        chat_state::apply(&conn, &mark).unwrap();
+    };
+    save(1, 100_000);
+    save(2, 300_000);
+    // Stamped earlier by another relay, but arrived after the mark's message.
+    save(3, 200_000);
+    mark(2, 300_000);
+    assert_eq!([read(1), read(2), read(3)], [(true, None), (true, None), (false, None)]);
+    mark(5, 500_000);
+    save(4, 400_000);
+    assert!(!read(4).0, "the mark waits for its own message");
+    save(5, 500_000);
+    assert_eq!([read(3), read(4), read(5)], [(true, None), (true, None), (true, None)]);
+}

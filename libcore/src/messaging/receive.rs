@@ -596,6 +596,17 @@ fn sync_group_from(group: &MlsGroupHandle, group_id: &[u8; 32]) {
 pub(crate) fn receive_application_content(
     conv: [u8; 16], author: [u8; 32], dispatch_id: [u8; 16], accepted_at_ms: u64, plaintext: &[u8],
 ) -> Result<()> {
+    receive_content(conv, author, dispatch_id, accepted_at_ms, plaintext)?;
+    let conn = core().db.messages().lock();
+    if let Err(e) = crate::sync::chat_state::arrived(&conn, &conv, &author, &dispatch_id, accepted_at_ms) {
+        warn!("SYNC: read mark not checked: {e}");
+    }
+    Ok(())
+}
+
+fn receive_content(
+    conv: [u8; 16], author: [u8; 32], dispatch_id: [u8; 16], accepted_at_ms: u64, plaintext: &[u8],
+) -> Result<()> {
     let payload = AppPayload::deser(plaintext);
     if crate::groups::delete_pending(&conv)
         && !matches!(

@@ -344,6 +344,10 @@ pub(crate) fn read(conv: &[u8; 16], upto: &[u8; 16]) -> Result<()> {
     let tx = conn.transaction()?;
     read_tx(&tx, conv, upto, now_secs())?;
     tx.commit()?;
+    drop(conn);
+    if let Err(e) = crate::sync::chat_state::read(conv, upto) {
+        log::warn!("SYNC: read mark not recorded: {e}");
+    }
     Ok(())
 }
 
