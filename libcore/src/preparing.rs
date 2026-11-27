@@ -147,9 +147,15 @@ fn swap(conversation: [u8; 16], dispatch_id: [u8; 16], staged_id: u64) -> Result
         .ok_or_else(|| anyhow!("staged item {staged_id} is not ready"))?;
     let old = crate::data::media::drop_row_tx(&tx, &conversation, &dispatch_id)?;
     crate::data::media::save_tx(&tx, &conversation, &dispatch_id, &row)?;
+    // Others first see it when it goes out, so ours takes that time too. An announced video
+    // already reached them and keeps its time.
     tx.execute(
-        "UPDATE messages SET status = ?1 WHERE conversation_id = ?2 AND dispatch_id = ?3",
-        (STATUS_PENDING, conversation.as_slice(), dispatch_id.as_slice()),
+        "UPDATE messages SET status = ?1,
+           timestamp = CASE WHEN COALESCE((SELECT announced FROM send_jobs
+                                           WHERE conversation_id = ?2 AND dispatch_id = ?3), 0)
+                            THEN timestamp ELSE ?4 END
+         WHERE conversation_id = ?2 AND dispatch_id = ?3",
+        (STATUS_PENDING, conversation.as_slice(), dispatch_id.as_slice(), common::utils::now_secs()),
     )?;
     tx.execute("DELETE FROM send_jobs WHERE conversation_id = ?1 AND dispatch_id = ?2",
         (conversation.as_slice(), dispatch_id.as_slice()))?;
