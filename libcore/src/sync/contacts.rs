@@ -60,8 +60,13 @@ pub(super) fn is_contact_key(key: &[u8]) -> bool {
 /// arrived later catches up. Contacts live in their own database.
 pub(super) fn ensure(e: &Entry) {
     let Some(ipk) = peer(e) else { return };
+    // A locked chat keeps its person here, and a hidden one has no visible row to compare.
+    if private(&ipk) {
+        return;
+    }
     if e.deleted {
-        if Contact::exists(&ipk) {
+        // Their requests since the forget are new; only the contact we shared goes.
+        if Contact::get(&ipk).is_some_and(|c| matches!(c.inner.status, PAIR_STATUS_PENDING | PAIR_STATUS_PAIRED)) {
             core().spawn(async move {
                 if let Err(err) = crate::api::messaging::forget(ipk, false).await {
                     warn!("SYNC: forgotten contact not removed: {err:?}");
@@ -84,6 +89,8 @@ pub(super) fn ensure(e: &Entry) {
     let held = Contact::get(&ipk).map(|c| c.inner);
     // Added before its pair group reached this device.
     if let Some(c) = &held
+        && c.status == PAIR_STATUS_PAIRED
+        && status == PAIR_STATUS_PAIRED
         && c.mls_group_id.is_none()
         && let Some(g) = gid()
     {

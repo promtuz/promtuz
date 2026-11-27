@@ -28,15 +28,17 @@ pub(super) fn held() -> Vec<(Collection, Vec<u8>, Vec<u8>)> {
     db::list_packs().iter().map(|p| (Collection::Stickers, p.pack_id.to_vec(), value(p))).collect()
 }
 
-/// After the commit, and on every announce: fetch a pack installed elsewhere, drop one removed.
 /// Packs fetched or being fetched since start, so the hourly pass doesn't retry a dead one.
 // ponytail: a pack the store refused stays missing here until the app restarts.
 static TRIED: std::sync::Mutex<Vec<[u8; 16]>> = std::sync::Mutex::new(Vec::new());
 
+/// After the commit, and on every announce: fetch a pack installed elsewhere, drop one removed.
 pub(super) fn ensure(e: &Entry) {
     let Ok(pack) = <[u8; 16]>::try_from(e.key.as_slice()) else { return };
     let held = db::get_pack(&pack).is_some();
+    let forget = || TRIED.lock().unwrap_or_else(|p| p.into_inner()).retain(|p| *p != pack);
     if e.deleted {
+        forget();
         if held {
             let _ = crate::stickers::remove_here(&pack);
         }
@@ -62,10 +64,9 @@ pub(super) fn ensure(e: &Entry) {
             .is_ok_and(|x| x.is_some_and(|x| !x.deleted));
         match fetched {
             Ok(_) if !live => {},
-            Ok(view) => {
-                if let Err(err) = db::upsert_pack(&view.pack, &view.stickers) {
-                    warn!("SYNC: sticker pack not saved: {err}");
-                }
+            Ok(view) => match db::upsert_pack(&view.pack, &view.stickers) {
+                Ok(_) => TRIED.lock().unwrap_or_else(|p| p.into_inner()).retain(|p| *p != pack),
+                Err(err) => warn!("SYNC: sticker pack not saved: {err}"),
             },
             Err(err) => warn!("SYNC: sticker pack not fetched: {err}"),
         }
