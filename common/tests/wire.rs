@@ -8,6 +8,7 @@ use common::proto::client_rel::*;
 use common::proto::client_res::*;
 use common::proto::device::DeviceAuth;
 use common::proto::dht_p2p::*;
+use common::proto::media::*;
 use common::proto::mls_wire::*;
 use common::proto::pack::*;
 use common::proto::push::*;
@@ -542,6 +543,20 @@ fn encodings_match_what_deployed_peers_expect() {
         P::GroupAdmins { admins: vec![ipk] },
         P::GroupWelcome { who: ipk, kp_ref: ipk, welcome: vec![1] },
         P::GroupInvitation { who: ipk, kp_ref: ipk, welcome: vec![1], history: vec![2] },
+        P::Media(MediaUpdate::Preparing(PreparingMedia {
+            target: id,
+            attempt: MediaAttempt { generation: 1, id },
+            reply_to: None,
+            caption: s(),
+            group_id: None,
+            mime: s(),
+            name: s(),
+            thumb: vec![],
+            presentation: MediaPresentation { width: 1, height: 2, duration_ms: 3 },
+        })),
+        P::Forward { from: s(), body: Body::Text(s()) },
+        P::LeaseBeat { term: 1 },
+        P::Sync(common::proto::sync::SyncMsg::SnapshotAck { from: 1, to: 2, seq: 3 }),
     ] {
         let bytes = payload.ser().unwrap();
         assert_eq!(P::deser(&bytes).unwrap(), payload);
