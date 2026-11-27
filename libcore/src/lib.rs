@@ -24,6 +24,7 @@ pub mod staging;
 pub mod preparing;
 pub mod state;
 pub mod stickers;
+pub(crate) mod sync;
 pub mod transfer;
 pub mod utils;
 

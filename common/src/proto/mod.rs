@@ -21,6 +21,7 @@ pub mod profile;
 #[cfg(all(feature = "server", feature = "proto"))]
 pub mod relay_res;
 pub mod sticker;
+pub mod sync;
 
 pub type RelayId = NodeId;
 pub type ResolverId = NodeId;

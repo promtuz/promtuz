@@ -687,6 +687,16 @@ const MIGRATION_ARRAY: &[M] = &[
     // Recipients already show it as preparing, so a cancel or failure must reach them too.
     M::up("ALTER TABLE send_jobs ADD COLUMN announced INTEGER NOT NULL DEFAULT 0;")
         .down("ALTER TABLE send_jobs DROP COLUMN announced;"),
+    // The canonical copy of what our devices sync (spec 7.2); app tables are written from it.
+    M::up("CREATE TABLE sync_state (
+        collection INTEGER NOT NULL,
+        key        BLOB    NOT NULL,
+        value      BLOB    NOT NULL,
+        deleted    INTEGER NOT NULL,
+        hlc        INTEGER NOT NULL,
+        origin     INTEGER NOT NULL,
+        PRIMARY KEY (collection, key)
+    ) WITHOUT ROWID;").down("DROP TABLE sync_state;"),
 ];
 /// A migration's index is its schema version, so the array is append-only: an insert shifts every
 /// later version, and a device already past it runs the wrong statements.

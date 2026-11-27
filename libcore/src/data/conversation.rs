@@ -84,7 +84,7 @@ impl Conversation {
         Ok(id)
     }
 
-    fn find_direct(conn: &Connection, peer: &[u8; 32]) -> Result<Option<[u8; 16]>> {
+    pub(crate) fn find_direct(conn: &Connection, peer: &[u8; 32]) -> Result<Option<[u8; 16]>> {
         let found = conn
             .query_row(
                 "SELECT c.id FROM conversations c \
@@ -577,11 +577,13 @@ impl Conversation {
     }
 
     pub fn set_pinned(id: &[u8; 16], on: bool) -> Result<()> {
-        Self::set_flag(id, "pinned", on)
+        Self::set_flag(id, "pinned", on)?;
+        crate::sync::chat_state::changed(id, "pinned")
     }
 
     pub fn set_muted(id: &[u8; 16], on: bool) -> Result<()> {
-        Self::set_flag(id, "muted", on)
+        Self::set_flag(id, "muted", on)?;
+        crate::sync::chat_state::changed(id, "muted")
     }
 
     pub fn set_alerted_at(id: &[u8; 16], ts_secs: u64) -> Result<()> {

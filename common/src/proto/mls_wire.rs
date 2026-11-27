@@ -142,6 +142,8 @@ pub enum AppPayload {
     LeaseBeat {
         term: u64,
     },
+    /// App state between our own devices; only in the identity's own group.
+    Sync(crate::proto::sync::SyncMsg),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

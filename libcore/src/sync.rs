@@ -1,0 +1,442 @@
+//! App-state sync between our own devices (spec 7): collections of `key → (value, stamp, deleted)`
+//! merged by deterministic rules, carried in the own group, healed by bucketed digests.
+
+use anyhow::Result;
+use common::proto::device::DeviceId;
+use common::proto::mls_wire::AppPayload;
+use common::proto::sync::{Collection, Entry, SyncMsg};
+use common::utils::now_ms;
+use log::warn;
+use parking_lot::Mutex;
+use rusqlite::{Connection, OptionalExtension};
+
+use crate::data::app_prefs;
+use crate::data::conversation::Conversation;
+use crate::state::core;
+
+pub(crate) mod chat_state;
+
+const DAY_MS: u64 = 24 * 3600 * 1000;
+/// Tombstones expire this long after their stamp, and a device that last agreed with ours longer
+/// ago than this takes our state wholesale instead of bringing expired deletions back.
+const HORIZON_MS: u64 = 90 * DAY_MS;
+const HLC: &str = "sync_hlc";
+// ponytail: one match time for all peers; per-peer if a long-idle third device needs it.
+const MATCHED: &str = "sync_matched_ms";
+/// Digests and replies are worth nothing late; only mutations wait for an offline device.
+pub(crate) const EXCHANGE_TTL_MS: u64 = 10 * 60 * 1000;
+/// Entries per message, so a large bucket set stays under the MLS frame limit.
+const BATCH: usize = 200;
+
+const ALL: [Collection; 12] = [
+    Collection::ChatState,
+    Collection::Deleted,
+    Collection::Contacts,
+    Collection::Pairs,
+    Collection::Requests,
+    Collection::Stickers,
+    Collection::Settings,
+    Collection::Grants,
+    Collection::Calls,
+    Collection::Invites,
+    Collection::Private,
+    Collection::Drafts,
+];
+
+/// First value byte of a blocked contact, which wins a tie on the clock.
+pub(crate) const CONTACT_BLOCKED: u8 = 2;
+
+fn this_device() -> Option<DeviceId> {
+    crate::data::device::ThisDevice::get().ok().map(|d| d.id())
+}
+
+/// The order merging keeps: the larger entry wins (spec 7.4).
+fn rank(e: &Entry) -> (Vec<u8>, u64, u8, DeviceId) {
+    let live = !e.deleted;
+    let primary = match e.collection {
+        // A read or cleared mark is `accepted_at_ms ‖ logical id`; the later mark wins.
+        Collection::ChatState if e.key.starts_with(b"read:") || e.key.starts_with(b"cleared:") => {
+            if live { e.value.clone() } else { vec![] }
+        },
+        // Delete-for-me never comes back.
+        Collection::Deleted => vec![u8::from(live)],
+        // accepted > declined > pending, as the first value byte.
+        Collection::Requests => vec![if live { e.value.first().copied().unwrap_or(0) } else { 0 }],
+        _ => vec![],
+    };
+    let tie = u8::from(e.collection == Collection::Contacts && live && e.value.first() == Some(&CONTACT_BLOCKED));
+    (primary, e.hlc, tie, e.origin)
+}
+
+fn load(conn: &Connection, c: Collection, key: &[u8]) -> Result<Option<Entry>> {
+    Ok(conn
+        .query_row(
+            "SELECT value, deleted, hlc, origin FROM sync_state WHERE collection = ?1 AND key = ?2",
+            (c as u8, key),
+            |r| {
+                Ok(Entry {
+                    collection: c,
+                    key: key.to_vec(),
+                    value: r.get(0)?,
+                    deleted: r.get(1)?,
+                    hlc: r.get(2)?,
+                    origin: r.get(3)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn entries(conn: &Connection, c: Collection) -> Result<Vec<Entry>> {
+    let mut stmt =
+        conn.prepare("SELECT key, value, deleted, hlc, origin FROM sync_state WHERE collection = ?1")?;
+    let rows = stmt.query_map([c as u8], |r| {
+        Ok(Entry {
+            collection: c,
+            key: r.get(0)?,
+            value: r.get(1)?,
+            deleted: r.get(2)?,
+            hlc: r.get(3)?,
+            origin: r.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn store(conn: &Connection, e: &Entry) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO sync_state (collection, key, value, deleted, hlc, origin)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        (e.collection as u8, &e.key, &e.value, e.deleted, e.hlc, e.origin),
+    )?;
+    Ok(())
+}
+
+/// Keeps `e` if it outranks what we hold. True when it changed our state.
+fn merge(conn: &Connection, e: &Entry) -> Result<bool> {
+    if load(conn, e.collection, &e.key)?.is_some_and(|held| rank(&held) >= rank(e)) {
+        return Ok(false);
+    }
+    store(conn, e)?;
+    Ok(true)
+}
+
+fn expired(e: &Entry, now: u64) -> bool {
+    e.deleted && e.hlc.saturating_add(HORIZON_MS) < now
+}
+
+fn bucket(key: &[u8]) -> u8 {
+    blake3::hash(key).as_bytes()[0]
+}
+
+/// Stamps are left out, so devices that agree on values agree on digests.
+fn entry_digest(e: &Entry) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(&[e.collection as u8]);
+    h.update(&(e.key.len() as u64).to_be_bytes());
+    h.update(&e.key);
+    h.update(&(e.value.len() as u64).to_be_bytes());
+    h.update(&e.value);
+    h.update(&[u8::from(e.deleted)]);
+    *h.finalize().as_bytes()
+}
+
+fn xor(into: &mut [u8; 32], d: &[u8; 32]) {
+    into.iter_mut().zip(d).for_each(|(a, b)| *a ^= b);
+}
+
+fn buckets(conn: &Connection, c: Collection, now: u64) -> Result<Vec<[u8; 32]>> {
+    let mut out = vec![[0u8; 32]; 256];
+    for e in entries(conn, c)?.iter().filter(|e| !expired(e, now)) {
+        xor(&mut out[usize::from(bucket(&e.key))], &entry_digest(e));
+    }
+    Ok(out)
+}
+
+fn top(buckets: &[[u8; 32]]) -> [u8; 32] {
+    let mut t = [0u8; 32];
+    buckets.iter().for_each(|b| xor(&mut t, b));
+    t
+}
+
+fn next_hlc(conn: &Connection) -> Result<u64> {
+    let last = app_prefs::get_tx(conn, HLC).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let hlc = now_ms().max(last + 1);
+    app_prefs::set_tx(conn, HLC, &hlc.to_string())?;
+    Ok(hlc)
+}
+
+fn observe(conn: &Connection, hlc: u64) -> Result<()> {
+    let last = app_prefs::get_tx(conn, HLC).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    if hlc > last {
+        app_prefs::set_tx(conn, HLC, &hlc.to_string())?;
+    }
+    Ok(())
+}
+
+/// Records a local change: `None` deletes the key. The caller has already written the app table.
+pub(crate) fn write(collection: Collection, key: Vec<u8>, value: Option<Vec<u8>>) -> Result<()> {
+    let Some(origin) = this_device() else { return Ok(()) };
+    let entry = {
+        let mut conn = core().db.messages().lock();
+        let tx = conn.transaction()?;
+        let entry = Entry {
+            collection,
+            key,
+            deleted: value.is_none(),
+            value: value.unwrap_or_default(),
+            hlc: next_hlc(&tx)?,
+            origin,
+        };
+        let changed = merge(&tx, &entry)?;
+        tx.commit()?;
+        changed.then_some(entry)
+    };
+    if let Some(entry) = entry {
+        queue(entry);
+    }
+    Ok(())
+}
+
+static PENDING: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+
+/// Batches local changes made close together into one message.
+fn queue(entry: Entry) {
+    let first = {
+        let mut pending = PENDING.lock();
+        pending.push(entry);
+        pending.len() == 1
+    };
+    if first {
+        core().spawn(async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let batch = std::mem::take(&mut *PENDING.lock());
+            send_mutations(batch).await;
+        });
+    }
+}
+
+async fn send(msg: SyncMsg) {
+    let Some(own) = Conversation::own() else { return };
+    if let Err(e) = crate::messaging::send_control(own, AppPayload::Sync(msg)).await {
+        warn!("SYNC: not sent: {e}");
+    }
+}
+
+async fn send_mutations(entries: Vec<Entry>) {
+    for chunk in entries.chunks(BATCH) {
+        send(SyncMsg::Mutations(chunk.to_vec())).await;
+    }
+}
+
+/// Tells our other devices where our state stands; run after the queue drains and hourly.
+pub(crate) async fn announce() {
+    let (Some(_), Some(from)) = (Conversation::own(), this_device()) else { return };
+    let tops = {
+        let conn = core().db.messages().lock();
+        let now = now_ms();
+        let _ = conn.execute(
+            "DELETE FROM sync_state WHERE deleted = 1 AND hlc < ?1",
+            [now.saturating_sub(HORIZON_MS)],
+        );
+        ALL.iter()
+            .map(|c| Ok((*c, top(&buckets(&conn, *c, now)?))))
+            .collect::<Result<Vec<_>>>()
+    };
+    match tops {
+        Ok(tops) => send(SyncMsg::Digests { from, tops }).await,
+        Err(e) => warn!("SYNC: digests not computed: {e}"),
+    }
+}
+
+/// What a sync message from one of our own devices asks of us.
+pub(crate) async fn receive(msg: SyncMsg) {
+    let Some(me) = this_device() else { return };
+    let replies = {
+        let mut conn = core().db.messages().lock();
+        let result = (|| {
+            let tx = conn.transaction()?;
+            let (replies, applied) = handle(&tx, me, msg, now_ms())?;
+            for e in &applied {
+                apply(&tx, e)?;
+            }
+            tx.commit()?;
+            anyhow::Ok(replies)
+        })();
+        match result {
+            Ok(replies) => replies,
+            Err(e) => return warn!("SYNC: message not applied: {e}"),
+        }
+    };
+    for reply in replies {
+        match reply {
+            SyncMsg::Entries { from, to, collection, buckets, entries, reply, .. } => {
+                send_chunks(from, to, collection, buckets, entries, reply).await
+            },
+            other => send(other).await,
+        }
+    }
+}
+
+/// Splits a bucket set across messages; only the last asks for a reply or ends a replacement.
+async fn send_chunks(
+    from: DeviceId, to: DeviceId, collection: Collection, buckets: Vec<u8>, entries: Vec<Entry>, reply: bool,
+) {
+    let chunks: Vec<Vec<Entry>> =
+        if entries.is_empty() { vec![vec![]] } else { entries.chunks(BATCH).map(<[Entry]>::to_vec).collect() };
+    let n = chunks.len();
+    for (i, entries) in chunks.into_iter().enumerate() {
+        let last = i + 1 == n;
+        send(SyncMsg::Entries { from, to, collection, buckets: buckets.clone(), entries, reply: reply && last, last })
+            .await;
+    }
+}
+
+fn stale(conn: &Connection, now: u64) -> bool {
+    app_prefs::get_tx(conn, MATCHED)
+        .and_then(|v| v.parse::<u64>().ok())
+        .is_some_and(|t| now.saturating_sub(t) > HORIZON_MS)
+}
+
+/// Keys a stale device took from each peer during one replacement, until its last chunk.
+static TAKEN: Mutex<Vec<(DeviceId, Collection, Vec<u8>)>> = Mutex::new(Vec::new());
+
+/// Merges or answers one message. Returns the replies and the entries the app tables need.
+fn handle(conn: &Connection, me: DeviceId, msg: SyncMsg, now: u64) -> Result<(Vec<SyncMsg>, Vec<Entry>)> {
+    let mut applied = Vec::new();
+    let mut replies = Vec::new();
+    match msg {
+        SyncMsg::Mutations(incoming) => {
+            for e in incoming {
+                if accept(conn, &e, now)? && merge(conn, &e)? {
+                    applied.push(e);
+                }
+            }
+        },
+        SyncMsg::Digests { from, tops } => {
+            let mut differ = false;
+            for (c, theirs) in tops {
+                let ours = buckets(conn, c, now)?;
+                if top(&ours) != theirs {
+                    differ = true;
+                    replies.push(SyncMsg::Buckets { from: me, to: from, collection: c, digests: ours });
+                }
+            }
+            if !differ {
+                app_prefs::set_tx(conn, MATCHED, &now.to_string())?;
+            }
+        },
+        SyncMsg::Buckets { from, to, collection, digests } if to == me && digests.len() == 256 => {
+            let ours = buckets(conn, collection, now)?;
+            let differ: Vec<u8> =
+                (0..=255u8).filter(|b| ours[usize::from(*b)] != digests[usize::from(*b)]).collect();
+            if differ.is_empty() {
+                app_prefs::set_tx(conn, MATCHED, &now.to_string())?;
+            } else {
+                // A stale device sends nothing first: its expired deletions would come back.
+                let entries = if stale(conn, now) { vec![] } else { in_buckets(conn, collection, &differ, now)? };
+                replies.push(SyncMsg::Entries {
+                    from: me,
+                    to: from,
+                    collection,
+                    buckets: differ,
+                    entries,
+                    reply: true,
+                    last: true,
+                });
+            }
+        },
+        SyncMsg::Entries { from, to, collection, buckets, entries, reply, last } if to == me => {
+            let incoming = entries
+                .into_iter()
+                .filter(|e| e.collection == collection && buckets.contains(&bucket(&e.key)));
+            if stale(conn, now) {
+                // Theirs are the truth for these buckets: take each entry, then drop what they lack.
+                for e in incoming {
+                    if accept(conn, &e, now)? {
+                        TAKEN.lock().push((from, collection, e.key.clone()));
+                        if load(conn, collection, &e.key)?.as_ref() != Some(&e) {
+                            store(conn, &e)?;
+                            applied.push(e);
+                        }
+                    }
+                }
+                if last {
+                    let taken: Vec<Vec<u8>> = {
+                        let mut all = TAKEN.lock();
+                        let (mine, rest) = std::mem::take(&mut *all)
+                            .into_iter()
+                            .partition(|(f, c, _)| *f == from && *c == collection);
+                        *all = rest;
+                        mine.into_iter().map(|(_, _, k)| k).collect()
+                    };
+                    for held in in_buckets(conn, collection, &buckets, now)? {
+                        if !taken.contains(&held.key) {
+                            conn.execute(
+                                "DELETE FROM sync_state WHERE collection = ?1 AND key = ?2",
+                                (collection as u8, &held.key),
+                            )?;
+                            applied.push(Entry { deleted: true, value: vec![], ..held });
+                        }
+                    }
+                }
+            } else {
+                for e in incoming {
+                    if accept(conn, &e, now)? && merge(conn, &e)? {
+                        applied.push(e);
+                    }
+                }
+            }
+            if reply && last {
+                let entries = in_buckets(conn, collection, &buckets, now)?;
+                replies.push(SyncMsg::Entries { from: me, to: from, collection, buckets, entries, reply: false, last: true });
+            }
+        },
+        _ => {},
+    }
+    Ok((replies, applied))
+}
+
+/// Refuses a stamp more than a day ahead, so a fast clock can't win every write.
+fn accept(conn: &Connection, e: &Entry, now: u64) -> Result<bool> {
+    if e.hlc > now.saturating_add(DAY_MS) {
+        warn!("SYNC: refused a {:?} change stamped {} ms ahead", e.collection, e.hlc - now);
+        return Ok(false);
+    }
+    observe(conn, e.hlc)?;
+    Ok(true)
+}
+
+fn in_buckets(conn: &Connection, c: Collection, which: &[u8], now: u64) -> Result<Vec<Entry>> {
+    Ok(entries(conn, c)?
+        .into_iter()
+        .filter(|e| !expired(e, now) && which.contains(&bucket(&e.key)))
+        .collect())
+}
+
+/// Writes a merged entry into the app tables.
+fn apply(conn: &Connection, e: &Entry) -> Result<()> {
+    match e.collection {
+        Collection::ChatState => chat_state::apply(conn, e),
+        // ponytail: the other collections land with their app wiring (spec 7.1).
+        _ => Ok(()),
+    }
+}
+
+/// The key a chat has on every device: its peer for a direct chat, its group for a group chat.
+pub(crate) fn chat_key(conn: &Connection, conversation: &[u8; 16], me: Option<[u8; 32]>) -> Option<[u8; 32]> {
+    let row = Conversation::get_tx(conn, conversation)?;
+    match row.kind {
+        crate::data::conversation::KIND_DIRECT => Conversation::peer_of_tx(conn, conversation, me),
+        crate::data::conversation::KIND_GROUP => row.mls_group_id.and_then(|g| g.try_into().ok()),
+        _ => None,
+    }
+}
+
+/// The chat a shared key names here, if we have it.
+pub(crate) fn chat_of(conn: &Connection, key: &[u8; 32]) -> Option<[u8; 16]> {
+    Conversation::for_group_tx(conn, key).or_else(|| Conversation::find_direct(conn, key).ok().flatten())
+}
+
+#[cfg(test)]
+mod tests;

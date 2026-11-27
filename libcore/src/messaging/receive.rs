@@ -611,6 +611,9 @@ pub(crate) fn receive_application_content(
     if Conversation::get(&conv).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF) {
         match payload {
             Ok(AppPayload::LeaseBeat { term }) => crate::groups::lease::beat(author, term),
+            Ok(AppPayload::Sync(msg)) if crate::data::identity::Identity::local_ipk() == Some(author) => {
+                core().spawn(crate::sync::receive(msg));
+            },
             Ok(AppPayload::GroupRequest(request)) => crate::groups::requested(conv, author, request),
             Ok(AppPayload::GroupInvitation { who, kp_ref, welcome, history }) => {
                 crate::groups::forward_welcome(conv, author, who.0, kp_ref.0, welcome, history)?;
@@ -832,7 +835,7 @@ pub(crate) fn receive_application_content(
             crate::groups::forward_welcome(conv, author, who.0, kp_ref.0, welcome, history)?;
         },
         Ok(AppPayload::GroupWelcome { .. }) => {}, // Retired wire ordinal.
-        Ok(AppPayload::LeaseBeat { .. }) => {},
+        Ok(AppPayload::LeaseBeat { .. } | AppPayload::Sync(_)) => {},
         Ok(AppPayload::PairAck) => {
             // Proof of pair: delivery already marked the contact paired.
             info!("PAIR: confirmed by {}", hex::encode(&author[..4]));

@@ -798,6 +798,7 @@ pub(crate) fn on_reconnect() {
         // After the drain, so a device that lost the lease while away knows before it acts.
         lease::tick().await;
         core().spawn(devices::reconcile());
+        core().spawn(crate::sync::announce());
         if let Err(e) = recovery::finish_clears() {
             warn!("GROUP: replay cleanup remains pending: {e}");
         }
