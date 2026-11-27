@@ -193,8 +193,10 @@ pub fn queue_locked(
     );
     let roster = operation.group.roster();
     ensure!(roster.contains(&me), Refused("you are no longer in this group"));
+    // Our own ipk addresses our other devices, when there are any.
+    let siblings = crate::data::device::own_list().is_some_and(|l| l.devices.len() > 1);
     let recipients: Vec<_> =
-        recipients.iter().copied().filter(|r| roster.contains(r) && *r != me).collect();
+        recipients.iter().copied().filter(|r| roster.contains(r) && (*r != me || siblings)).collect();
     ensure!(!recipients.is_empty(), Refused("no original recipients remain in the group"));
     let leaf = crate::messaging::session::leaf_signer_for_group(&operation.provider, &operation.group, &me)?;
     let bytes = postcard::to_allocvec(&GroupMessage {
