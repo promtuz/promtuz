@@ -160,6 +160,8 @@ pub fn finish_upload(upload: &PendingUpload) -> Result<()> {
     write_pack(&tx, &upload.pack, &upload.stickers)?;
     tx.execute("DELETE FROM sticker_uploads WHERE pack_id = ?1", [upload.pack.pack_id])?;
     tx.commit()?;
+    drop(conn);
+    crate::sync::stickers::installed(&upload.pack);
     Ok(())
 }
 

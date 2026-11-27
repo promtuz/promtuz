@@ -267,11 +267,19 @@ pub async fn preview(r: &StickerRef) -> Result<PackView> {
 pub async fn install(r: &StickerRef) -> Result<()> {
     let view = preview(r).await?;
     db::upsert_pack(&view.pack, &view.stickers)?;
+    crate::sync::stickers::installed(&view.pack);
     Ok(())
 }
 
 /// Cached message images stay available offline.
 pub fn remove(pack: &[u8; 16]) -> Result<()> {
+    remove_here(pack)?;
+    crate::sync::stickers::removed(pack);
+    Ok(())
+}
+
+/// Removed on another of our devices.
+pub(crate) fn remove_here(pack: &[u8; 16]) -> Result<()> {
     db::remove_pack(pack)?;
     core().stickers.refreshed.lock().remove(pack);
     Ok(())

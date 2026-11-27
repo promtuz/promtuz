@@ -836,13 +836,19 @@ pub struct ContactDiag {
 /// idempotent: a failing store is logged and the rest still goes.
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn forget_contact(ipk: Vec<u8>) -> Result<(), CoreError> {
-    let ipk = fixed::<32>(&ipk, "ipk")?;
+    forget(fixed::<32>(&ipk, "ipk")?, true).await
+}
+
+/// `record`: forgotten here, so our other devices forget them too; false when another did.
+pub(crate) async fn forget(ipk: [u8; 32], record: bool) -> Result<(), CoreError> {
     let Some(contact) = Contact::get(&ipk) else { return Ok(()) };
 
     // Queued copies are moot; dropping them before the `Unpaired` notice keeps the notice. It
     // tells a paired contact to start fresh, so their next message arrives as a request.
     crate::delivery::forget_target(&ipk);
-    if contact.inner.status == crate::data::contact::PAIR_STATUS_PAIRED && contact.inner.mls_group_id.is_some()
+    let private = record && crate::sync::contacts::private(&ipk);
+    // Forgotten on another device, which already told them.
+    if record && contact.inner.status == crate::data::contact::PAIR_STATUS_PAIRED && contact.inner.mls_group_id.is_some()
         && let Ok(conv) = Conversation::for_peer(&ipk)
         && let Err(e) = crate::messaging::send_control(conv, common::proto::mls_wire::AppPayload::Unpaired).await
     {
@@ -864,6 +870,9 @@ pub async fn forget_contact(ipk: Vec<u8>) -> Result<(), CoreError> {
     crate::p2p::drop_link(&ipk);
     if let Err(e) = Contact::delete(&ipk) {
         log::error!("FORGET: contact delete failed: {e}");
+    }
+    if record && !private && let Err(e) = crate::sync::contacts::changed(&ipk) {
+        log::warn!("SYNC: forgotten contact not recorded: {e}");
     }
     Ok(())
 }

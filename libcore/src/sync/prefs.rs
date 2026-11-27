@@ -29,7 +29,10 @@ pub(crate) fn changed(key: &str, value: Option<&str>) -> Result<()> {
 }
 
 fn peer(key: &[u8]) -> Option<[u8; 32]> {
-    let hex = key.strip_prefix(b"nickname:").or_else(|| key.strip_prefix(b"blocked:"))?;
+    let hex = key
+        .strip_prefix(b"nickname:")
+        .or_else(|| key.strip_prefix(b"blocked:"))
+        .or_else(|| key.strip_prefix(super::contacts::PREFIX.as_bytes()))?;
     hex::decode(hex).ok()?.try_into().ok()
 }
 

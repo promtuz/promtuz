@@ -223,6 +223,8 @@ impl Identity {
             "INSERT OR IGNORE INTO spent_invite(id, unusable_at_ms) VALUES (?1, ?2)",
             rusqlite::params![&invite.id.0[..], Self::invite_unusable_at(invite)],
         );
+        drop(conn);
+        crate::sync::invites::spent(&invite.id.0, Self::invite_unusable_at(invite));
     }
 
     pub fn public_key() -> rusqlite::Result<PublicKey> {

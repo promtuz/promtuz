@@ -15,8 +15,11 @@ use crate::data::conversation::Conversation;
 use crate::state::core;
 
 pub(crate) mod chat_state;
+pub(crate) mod contacts;
 pub(crate) mod deleted;
+pub(crate) mod invites;
 pub(crate) mod prefs;
+pub(crate) mod stickers;
 
 const DAY_MS: u64 = 24 * 3600 * 1000;
 /// Tombstones expire this long after their stamp, and a device that last agreed with ours longer
@@ -232,20 +235,23 @@ async fn send_mutations(entries: Vec<Entry>) {
 }
 
 const SEEDED: &str = "sync_seeded";
+/// Bumped when a collection joins the seed; seeding only fills keys nobody has.
+const SEED_VERSION: &str = "2";
 
 /// Puts what this device held before sync into sync_state once. Clock 0, so any real change made
 /// elsewhere wins and a seed only fills a key nobody has.
 fn seed(me: DeviceId) -> Result<()> {
     let ipk = crate::data::identity::Identity::local_ipk();
-    let held = {
+    if app_prefs::get(SEEDED).as_deref() == Some(SEED_VERSION) {
+        return Ok(());
+    }
+    let mut held = contacts::held();
+    held.extend(stickers::held());
+    {
         let conn = core().db.messages().lock();
-        if app_prefs::get_tx(&conn, SEEDED).is_some() {
-            return Ok(());
-        }
-        let mut held = prefs::held(&conn)?;
+        held.extend(prefs::held(&conn)?);
         held.extend(chat_state::held(&conn, ipk)?);
-        held
-    };
+    }
     // Checked without the lock: finding a hidden chat's person takes it.
     let held: Vec<_> = held.into_iter().filter(|(_, key, _)| !prefs::private_key(key)).collect();
     let seeded = {
@@ -259,11 +265,36 @@ fn seed(me: DeviceId) -> Result<()> {
                 seeded.push(e);
             }
         }
-        app_prefs::set_tx(&tx, SEEDED, "1")?;
+        app_prefs::set_tx(&tx, SEEDED, SEED_VERSION)?;
         tx.commit()?;
         seeded
     };
     seeded.into_iter().for_each(queue);
+    Ok(())
+}
+
+/// Rewrites app state from sync_state, for rows a crash skipped or chats that arrived later.
+fn reapply() -> Result<()> {
+    let rest = {
+        let mut conn = core().db.messages().lock();
+        let tx = conn.transaction()?;
+        for e in &entries(&tx, Collection::ChatState)? {
+            chat_state::apply(&tx, e)?;
+        }
+        let mut rest = entries(&tx, Collection::Contacts)?;
+        rest.retain(|e| contacts::is_contact_key(&e.key));
+        rest.extend(entries(&tx, Collection::Invites)?);
+        rest.extend(entries(&tx, Collection::Stickers)?);
+        tx.commit()?;
+        rest
+    };
+    for e in &rest {
+        match e.collection {
+            Collection::Invites => invites::ensure(e),
+            Collection::Stickers => stickers::ensure(e),
+            _ => contacts::ensure(e),
+        }
+    }
     Ok(())
 }
 
@@ -273,6 +304,9 @@ pub(crate) async fn announce() {
     if let Err(e) = seed(from) {
         warn!("SYNC: existing state not seeded: {e}");
     }
+    if let Err(e) = reapply() {
+        warn!("SYNC: state not reapplied: {e}");
+    }
     let tops = {
         let conn = core().db.messages().lock();
         let now = now_ms();
@@ -280,6 +314,14 @@ pub(crate) async fn announce() {
             "DELETE FROM sync_state WHERE deleted = 1 AND hlc < ?1",
             [now.saturating_sub(HORIZON_MS)],
         );
+        if let Ok(spent) = entries(&conn, Collection::Invites) {
+            for e in spent.iter().filter(|e| invites::until(e).is_none_or(|t| t <= now)) {
+                let _ = conn.execute(
+                    "DELETE FROM sync_state WHERE collection = ?1 AND key = ?2",
+                    (Collection::Invites as u8, &e.key),
+                );
+            }
+        }
         ALL.iter()
             .map(|c| Ok((*c, top(&buckets(&conn, *c, now)?))))
             .collect::<Result<Vec<_>>>()
@@ -312,7 +354,10 @@ pub(crate) async fn receive(msg: SyncMsg) {
     for e in &applied {
         match e.collection {
             Collection::Deleted => deleted::remove(e),
+            Collection::Contacts if contacts::is_contact_key(&e.key) => contacts::ensure(e),
             Collection::Contacts => prefs::applied(e),
+            Collection::Invites => invites::ensure(e),
+            Collection::Stickers => stickers::ensure(e),
             _ => {},
         }
     }

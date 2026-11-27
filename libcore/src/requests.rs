@@ -52,6 +52,9 @@ pub fn accept_message_request(ipk: Vec<u8>) -> Result<(), CoreError> {
     }
     crate::messaging::welcome::confirm_pair(peer);
     crate::data::receipts::schedule();
+    if let Err(e) = crate::sync::contacts::changed(&peer) {
+        log::warn!("SYNC: accepted request not recorded: {e}");
+    }
     Ok(())
 }
 
