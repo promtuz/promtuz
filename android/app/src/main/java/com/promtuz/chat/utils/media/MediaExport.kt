@@ -149,8 +149,16 @@ suspend fun sharePicture(context: Context, image: ImageBitmap, name: String) {
     shareFile(context, file, "image/jpeg")
 }
 
-fun shareMediaPath(context: Context, path: String, mime: String) {
-    launchMediaShare(context, mediaUri(context, path), mime)
+/** Core names stored files by hash (`<hex>.src`), so a plain file goes out as a named copy. */
+suspend fun shareMediaPath(context: Context, path: String, mime: String, name: String) {
+    if (PrivateMediaAccess.isPrivate(path) || path.startsWith("content://")) {
+        launchMediaShare(context, mediaUri(context, path), mime)
+        return
+    }
+    val named = withContext(Dispatchers.IO) {
+        File(File(context.cacheDir, "images").apply { mkdirs() }, exportName(name, mime)).also { File(path).copyTo(it, overwrite = true) }
+    }
+    shareFile(context, named, mime)
 }
 
 private fun mediaUri(context: Context, path: String): android.net.Uri = when {
