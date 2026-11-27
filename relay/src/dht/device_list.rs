@@ -14,8 +14,26 @@ use super::rpc::fan_out;
 use crate::relay::Sessions;
 use crate::storage::db::Store;
 
+/// The identity's own homes, which also hold its queues, so the list that decides fan-out is there.
 fn target(ipk: &[u8; 32]) -> NodeId {
-    NodeId::from_bytes(common::proto::device::list_record_key(ipk))
+    NodeId::from_bytes(*ipk)
+}
+
+pub(crate) fn is_home(dht: &Dht, ipk: &[u8; 32]) -> bool {
+    super::routing::homes(dht, &target(ipk)).1
+}
+
+/// Queue, KeyPackage and Welcome homes all check devices against the list, so each holds a copy.
+fn holders(ipk: &[u8; 32]) -> [NodeId; 3] {
+    [
+        target(ipk),
+        NodeId::from_bytes(common::proto::mls_wire::key_package_stash_prefix(ipk)),
+        NodeId::from_bytes(super::mls::welcome::stash_prefix(ipk)),
+    ]
+}
+
+fn holds_for(dht: &Dht, ipk: &[u8; 32]) -> bool {
+    holders(ipk).iter().any(|t| super::routing::homes(dht, t).1)
 }
 
 /// Stores `list` here, and drops the queues and sessions of devices it no longer names. True when
@@ -39,7 +57,7 @@ pub(crate) fn keep(store: &Store, sessions: Option<&parking_lot::RwLock<Sessions
 }
 
 pub(crate) fn handle_publish(dht: &Dht, list: DeviceList) -> bool {
-    super::routing::homes(dht, &target(&list.ipk.0)).1 && keep(&dht.store, dht.clients.as_deref(), &list)
+    holds_for(dht, &list.ipk.0) && keep(&dht.store, dht.clients.as_deref(), &list)
 }
 
 pub(crate) fn handle_fetch(dht: &Dht, ipk: &[u8; 32]) -> Option<DeviceList> {
@@ -48,8 +66,15 @@ pub(crate) fn handle_fetch(dht: &Dht, ipk: &[u8; 32]) -> Option<DeviceList> {
 
 /// True once a home holds it.
 pub(crate) async fn publish(dht: Arc<Dht>, list: DeviceList) -> bool {
-    let (homes, self_is_home) = super::routing::homes(&dht, &target(&list.ipk.0));
-    let held = self_is_home && keep(&dht.store, dht.clients.as_deref(), &list);
+    let mut homes = Vec::new();
+    for t in holders(&list.ipk.0) {
+        for home in super::routing::homes(&dht, &t).0 {
+            if !homes.iter().any(|h: &common::proto::dht_p2p::NodeDescriptor| h.id == home.id) {
+                homes.push(home);
+            }
+        }
+    }
+    let held = holds_for(&dht, &list.ipk.0) && keep(&dht.store, dht.clients.as_deref(), &list);
     let replies = fan_out(&dht, &homes, &DhtRequest::DeviceListPublish(list), FORWARD_TIMEOUT_MS).await;
     held || replies.iter().any(|(_, r)| matches!(r, DhtResponse::DeviceListPublish { accepted: true }))
 }

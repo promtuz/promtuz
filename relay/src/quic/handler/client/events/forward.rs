@@ -191,7 +191,16 @@ async fn route_dispatch(fwd: DispatchP, ctx: &ClientCtxHandle) -> Option<Dispatc
     let accepted_at_ms = fwd.accepted_at_ms;
     let recipient = fwd.to;
     let wake = fwd.wake;
-    if deliver_to_devices(&ctx.relay.clients, &ctx.relay.store, &fwd).await {
+    // Only a home's copy of the list is kept current, so elsewhere the homes still get it.
+    let reached = deliver_to_devices(&ctx.relay.clients, &fwd).await;
+    let home = ctx.relay.dht.as_ref().is_none_or(|dht| crate::dht::device_list::is_home(dht, &recipient.0));
+    if home
+        && crate::storage::reached_all(
+            ctx.relay.store.device_list(&recipient.0).as_ref(),
+            crate::storage::sending_device(&fwd),
+            &reached,
+        )
+    {
         debug!(
             "dispatch {}: delivered live to every device of {}",
             hex::encode(&fwd.id.0[..8]),
@@ -272,17 +281,17 @@ pub(crate) async fn send_activity(clients: &RwLock<Sessions>, eph: ActivityP) ->
     !conns.is_empty()
 }
 
-/// Live delivery to every connected device of the recipient but the sending one. True only when
-/// it reached every device the recipient's list names, so no queue copy is still owed.
+/// Live delivery to every connected device of the recipient but the sending one. Returns the
+/// devices it reached; only a home's list can say whether that was all of them.
 pub(crate) async fn deliver_to_devices(
-    clients: &RwLock<Sessions>, store: &Store, dispatch: &DispatchP,
-) -> bool {
+    clients: &RwLock<Sessions>, dispatch: &DispatchP,
+) -> Vec<common::proto::device::DeviceId> {
     let to = dispatch.to.0;
-    let skip = (dispatch.to == dispatch.from).then_some(dispatch.from_device.device_id);
+    let skip = crate::storage::sending_device(dispatch);
     let conns: Vec<_> =
         clients.read().of(&to).into_iter().filter(|(d, _)| Some(*d) != skip).collect();
     if conns.is_empty() {
-        return false;
+        return Vec::new();
     }
     let delivery = dispatch_to_deliver(dispatch.clone());
     let mut set = tokio::task::JoinSet::new();
@@ -300,9 +309,7 @@ pub(crate) async fn deliver_to_devices(
             clients.write().remove_if_same(&to, device, &conn);
         }
     }
-    store.device_list(&to).is_some_and(|list| {
-        list.devices.iter().all(|e| Some(e.device_id) == skip || reached.contains(&e.device_id))
-    })
+    reached
 }
 
 fn ack_for_summary(summary: &ForwardSummary, accepted_at_ms: u64) -> DispatchAckP {

@@ -483,9 +483,11 @@ pub fn live_forward_signing_input(
     .concat()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveForwardResp {
-    pub delivered: bool,
+    /// The devices reached; the asking home judges them against its own list.
+    #[serde(deserialize_with = "crate::proto::pack::bounded_vec::<_, _, { crate::proto::device::MAX_DEVICES }>")]
+    pub reached: Vec<crate::proto::device::DeviceId>,
 }
 
 pub const DHT_QUEUE_FETCH_SIG_DOMAIN: &[u8] = b"promtuz-dht-queue-fetch-v1";

@@ -95,7 +95,11 @@ pub(crate) async fn forward_to_homes(
             .store
             .get_presence_lease(&user_ipk_bytes)
             .filter(|lease| lease.verify(now_ms))
-            && forward_via_active_lease(&dht, &dispatch, lease).await
+            && crate::storage::reached_all(
+                dht.store.device_list(&user_ipk_bytes).as_ref(),
+                crate::storage::sending_device(&dispatch),
+                &forward_via_active_lease(&dht, &dispatch, lease).await,
+            )
         {
             ForwardOutcome::Delivered
         } else {

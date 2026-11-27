@@ -1,7 +1,6 @@
 //! KeyPackage stash RPCs at a home relay: publish and the one-shot fetch.
 
 use common::proto::device::DeviceAuth;
-use common::proto::mls_wire::KP_STASH_TARGET;
 use common::proto::mls_wire::KeyPackageFetchFound;
 use common::proto::mls_wire::KeyPackageFetchOutcome;
 use common::proto::mls_wire::KeyPackageFetchReq;
@@ -152,7 +151,9 @@ pub(crate) async fn handle_keypackage_publish(
     if !common::proto::mls_wire::kp_batch_fits(records) {
         return Outcome::TooMany;
     }
-    if !verify_outer_sig(device, sig, records, timestamp, now_ms) {
+    if !verify_outer_sig(device, sig, records, timestamp, now_ms)
+        || !crate::storage::listed_here(&dht.store, device)
+    {
         return Outcome::BadSig;
     }
     if !crate::dht::routing::homes(dht, &NodeId::from_bytes(key_package_stash_prefix(ipk))).1 {
@@ -230,6 +231,7 @@ mod tests {
     use ed25519_dalek::SigningKey;
 
     use super::*;
+    use common::proto::mls_wire::KP_STASH_TARGET;
     use crate::test_support::dht;
     use crate::test_support::key;
     use crate::test_support::kp_record;

@@ -9,7 +9,6 @@ use crate::{
     state::core,
 };
 use anyhow::{Result, anyhow, bail, ensure};
-use common::proto::device::DeviceAuth;
 use common::{
     contracts::services,
     crypto::get_nonce,
@@ -480,6 +479,7 @@ fn apply(conn: &Connection, value: &Value, content: Option<Content>) -> Result<b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::proto::device::DeviceAuth;
     fn value(field: Field, version: u64) -> Value {
         Value {
             owner: [1; 32].into(),

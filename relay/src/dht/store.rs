@@ -156,7 +156,10 @@ pub(crate) fn delete_queue_entries(
     for id in target {
         for d in [device, ANY_DEVICE] {
             let Ok(found) = dht.store.queue.keys_for(user_ipk, Some(d), &id) else { continue };
-            keys.extend(found.into_iter().map(|key| key.as_bytes().into()));
+            for key in found {
+                crate::storage::claim_unaddressed(&dht.store, &dht.store.queue, key.as_bytes(), device);
+                keys.push(key.as_bytes().into());
+            }
         }
     }
     dht.store.queue.remove_many(&keys).unwrap_or(0)
@@ -216,11 +219,18 @@ mod tests {
         };
         let laptop_pk = laptop.verifying_key().to_bytes();
         let both = list(1, vec![entry(1, to), entry(2, laptop_pk)]);
-        assert!(crate::dht::device_list::keep(&dht.store, None, &both));
-
         let ids = |device| -> Vec<[u8; 16]> {
             queue_batch_for_user(&dht, &to, device, MAX_FETCH_QUEUE_BATCH, NOW).0.iter().map(|(_, d)| d.id.0).collect()
         };
+
+        // Queued before the list arrived: the first device's ack must not take the sibling's copy.
+        let early = dispatch(&key(4), to, [0xE0; 16], b"early");
+        assert_eq!(enqueue_for_home(&dht, &to, &early, NOW), ForwardOutcome::Stored);
+        assert!(crate::dht::device_list::keep(&dht.store, None, &both));
+        assert_eq!(delete_queue_entries(&dht, &to, 1, &[[0xE0; 16]]), 1);
+        assert_eq!((ids(1), ids(2)), (vec![], vec![[0xE0; 16]]));
+        assert_eq!(delete_queue_entries(&dht, &to, 2, &[[0xE0; 16]]), 1);
+
         let from_bob = dispatch(&key(4), to, [0xB0; 16], b"hi");
         assert_eq!(enqueue_for_home(&dht, &to, &from_bob, NOW), ForwardOutcome::Stored);
         assert_eq!((ids(1), ids(2)), (vec![[0xB0; 16]], vec![[0xB0; 16]]));

@@ -42,10 +42,12 @@ impl Sessions {
         self.0.contains_key(ipk)
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.0.values().map(Vec::len).sum()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

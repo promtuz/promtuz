@@ -99,8 +99,9 @@ impl KeyPackageStash {
         self.mint(provider, ipk_signer, false)
     }
 
-    /// A last resort (`consumed = 3`) is never spent, so a burst of invites cannot empty the
-    /// stash: openmls keeps its keys after a join, and the relay vends it only when nothing else is left.
+    /// A last resort (`consumed = 3`) is never spent on the relay, so a burst of invites cannot
+    /// empty the stash. openmls keeps its keys after a join; once one is used it is kept like any
+    /// consumed record and the next refill mints a fresh one.
     fn mint(
         &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::data::device::ThisDevice,
         last_resort: bool,
@@ -286,7 +287,7 @@ impl KeyPackageStash {
     pub fn on_consumed(&self, kp_ref: &[u8]) -> Result<()> {
         let conn = self.db.lock();
         conn.execute(
-            "UPDATE mls_keypackage_stash SET consumed = 1 WHERE kp_ref = ?1 AND consumed != 3",
+            "UPDATE mls_keypackage_stash SET consumed = 1 WHERE kp_ref = ?1",
             params![kp_ref],
         )?;
         Ok(())
@@ -469,9 +470,12 @@ mod tests {
         let last = published[0].clone();
         assert!(last.last_resort && published[1..].iter().all(|r| !r.last_resort));
 
+        // A group joined through it keeps its leaf key past the record's expiry.
         stash.on_consumed(&last.kp_ref.0).unwrap();
         stash.on_consumed(&published[1].kp_ref.0).unwrap();
-        assert_eq!(stash.unconsumed_records(now_ms()).unwrap()[0].kp_ref, last.kp_ref);
-        assert_eq!(stash.ensure_stash_full(&party.provider, &party.device).unwrap().len(), 1);
+        stash.sweep_expired(&party.provider, last.expires_at_ms + 1).unwrap();
+        assert!(stash.holds(&last.kp_ref.0));
+        let refill = stash.ensure_stash_full(&party.provider, &party.device).unwrap();
+        assert_eq!(refill.iter().filter(|r| r.last_resort).count(), 1);
     }
 }

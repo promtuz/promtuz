@@ -77,6 +77,35 @@ pub fn admit_for_devices(
     Ok(outcome)
 }
 
+/// Before `acker`'s ack deletes an [`ANY_DEVICE`] copy, which was queued while no list was held,
+/// gives every other listed device its own.
+pub fn claim_unaddressed(store: &db::Store, queue: &queue::Queue, key: &[u8], acker: DeviceId) {
+    if key.len() != MessageKey::SIZE || key[32..36] != ANY_DEVICE.to_be_bytes() {
+        return;
+    }
+    let recipient: [u8; 32] = key[..32].try_into().expect("32-byte recipient");
+    let Some(list) = store.device_list(&recipient) else { return };
+    let Ok(Some(value)) = queue.get(key) else { return };
+    let Some(dispatch) = queued_dispatch(&recipient, &value) else { return };
+    let stored_at = u64::from_be_bytes(key[36..44].try_into().expect("8-byte timestamp"));
+    let skip = sending_device(&dispatch);
+    for entry in list.devices.iter().filter(|e| e.device_id != acker && Some(e.device_id) != skip) {
+        let _ = queue.admit(&dispatch, entry.device_id, stored_at);
+    }
+}
+
+/// `device` may act for `auth.ipk`: it is in the list held here, or none is held yet.
+pub fn listed_here(store: &db::Store, auth: &common::proto::device::DeviceAuth) -> bool {
+    store.device_list(&auth.ipk.0).is_none_or(|list| list.lists(auth))
+}
+
+/// Every device `list` names but `skip` is in `reached`.
+pub fn reached_all(
+    list: Option<&common::proto::device::DeviceList>, skip: Option<DeviceId>, reached: &[DeviceId],
+) -> bool {
+    list.is_some_and(|l| l.devices.iter().all(|e| Some(e.device_id) == skip || reached.contains(&e.device_id)))
+}
+
 /// The device a dispatch must not come back to.
 pub fn sending_device(dispatch: &DispatchP) -> Option<DeviceId> {
     (dispatch.to == dispatch.from).then_some(dispatch.from_device.device_id)

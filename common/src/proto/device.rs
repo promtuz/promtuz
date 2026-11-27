@@ -171,10 +171,6 @@ impl DeviceList {
     }
 }
 
-/// Where an identity's list lives in the DHT.
-pub fn list_record_key(ipk: &[u8; 32]) -> [u8; 32] {
-    *blake3::hash(&[b"devices:".as_slice(), ipk].concat()).as_bytes()
-}
 
 #[cfg(feature = "crypto")]
 impl DeviceList {

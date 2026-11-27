@@ -41,7 +41,13 @@ pub(super) async fn handle_handshake(
 
     let ipk_bytes = device.ipk.0;
     let proof = client_auth_message(&nonce, &client_auth_binding(conn)?);
-    let listed = relay.store.device_list(&ipk_bytes).is_none_or(|list| list.lists(&device));
+    // A relay that holds no list asks the homes, so a removed device cannot slip in here.
+    if relay.store.device_list(&ipk_bytes).is_none()
+        && let Some(dht) = relay.dht.clone()
+    {
+        crate::dht::device_list::fetch(dht, ipk_bytes).await;
+    }
+    let listed = crate::storage::listed_here(&relay.store, &device);
     if !device.verify(&proof, &sig) || !listed {
         let reason = if listed { "Invalid Signature" } else { "Device Removed" };
         HandshakeResult(ServerHandshakeResultP::Reject { reason: reason.into() })
@@ -81,6 +87,12 @@ pub(super) async fn handle_handshake(
             // until its next assertion; key it by device if that shows.
             relay.active_clients.write().remove(&ipk_bytes);
         }
+    }
+    // A list that removed this device may have landed between the check and the insert.
+    if !crate::storage::listed_here(&relay.store, &device) {
+        relay.clients.write().remove_if_same(&ipk_bytes, device.device_id, &conn);
+        CloseReason::Reconnecting.close(&conn);
+        bail!("device {} was removed during its handshake", device.device_id);
     }
 
     Ok(device)

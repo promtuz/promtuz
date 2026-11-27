@@ -115,10 +115,10 @@ pub(crate) async fn handle_live_forward_rpc(
         || dht.presence_leases.as_ref().and_then(|leases| leases.read().get(&forward.lease.user.0).cloned())
             != Some(forward.lease.clone())
     {
-        return LiveForwardResp { delivered: false };
+        return LiveForwardResp { reached: Vec::new() };
     }
     let Some(sender_pubkey) = resolve_sender_pubkey(dht, &forward.sender_relay_id) else {
-        return LiveForwardResp { delivered: false };
+        return LiveForwardResp { reached: Vec::new() };
     };
     let msg = live_forward_signing_input(
         &forward.dispatch.id.0,
@@ -127,10 +127,10 @@ pub(crate) async fn handle_live_forward_rpc(
         forward.timestamp,
     );
     if verify_ed25519(&sender_pubkey, &msg, &forward.sig.0).is_err() {
-        return LiveForwardResp { delivered: false };
+        return LiveForwardResp { reached: Vec::new() };
     }
-    let Some(clients) = dht.clients.as_ref() else { return LiveForwardResp { delivered: false } };
-    LiveForwardResp { delivered: deliver_to_devices(clients, &dht.store, &forward.dispatch).await }
+    let Some(clients) = dht.clients.as_ref() else { return LiveForwardResp { reached: Vec::new() } };
+    LiveForwardResp { reached: deliver_to_devices(clients, &forward.dispatch).await }
 }
 
 /// Rejections are outcomes in the response, never a connection close, so the sender can attribute
@@ -155,19 +155,23 @@ pub(crate) async fn handle_forward_rpc(dht: &Arc<Dht>, fwd: Forward, now_ms: u64
     }
 
     // Live delivery: locally, or through the relay that holds the user's lease.
+    let list = dht.store.device_list(&recipient_ipk);
+    let skip = crate::storage::sending_device(&fwd.dispatch);
     let live = async {
-        if let Some(clients) = dht.clients.as_ref()
-            && deliver_to_devices(clients, &dht.store, &fwd.dispatch).await
-        {
+        let mut reached = match dht.clients.as_ref() {
+            Some(clients) => deliver_to_devices(clients, &fwd.dispatch).await,
+            None => Vec::new(),
+        };
+        if crate::storage::reached_all(list.as_ref(), skip, &reached) {
             return true;
         }
         if is_primary_home(dht, &recipient_ipk)
             && let Some(lease) =
                 dht.store.get_presence_lease(&recipient_ipk).filter(|lease| lease.verify(now_ms))
         {
-            return forward_via_active_lease(dht, &fwd.dispatch, lease).await;
+            reached.extend(forward_via_active_lease(dht, &fwd.dispatch, lease).await);
         }
-        false
+        crate::storage::reached_all(list.as_ref(), skip, &reached)
     };
     if timeout(Duration::from_millis(FORWARD_LIVE_DELIVERY_MS), live).await.unwrap_or(false) {
         return ForwardResp { outcome: ForwardOutcome::Delivered };
@@ -189,10 +193,10 @@ pub(crate) async fn handle_forward_rpc(dht: &Arc<Dht>, fwd: Forward, now_ms: u64
 /// recipient. Boxed: the dial spawns the peer serve loop, which reaches back here.
 pub(crate) fn forward_via_active_lease<'a>(
     dht: &'a Arc<Dht>, dispatch: &'a DispatchP, lease: PresenceLease,
-) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+) -> Pin<Box<dyn Future<Output = Vec<common::proto::device::DeviceId>> + Send + 'a>> {
     Box::pin(async move {
         let peer = dht.routing.read().get(&lease.relay_id).map(|entry| entry.descriptor());
-        let Some(peer) = peer else { return false };
+        let Some(peer) = peer else { return Vec::new() };
         let timestamp = now_ms();
         let sig = dht.signing_key.sign(&live_forward_signing_input(
             &dispatch.id.0, &lease, &dht.node_id, timestamp,
@@ -204,10 +208,10 @@ pub(crate) fn forward_via_active_lease<'a>(
             timestamp,
             sig: sig.to_bytes().into(),
         });
-        matches!(
-            rpc(dht, &peer, &req, FORWARD_TIMEOUT_MS).await,
-            Some(DhtResponse::LiveForward(LiveForwardResp { delivered: true }))
-        )
+        match rpc(dht, &peer, &req, FORWARD_TIMEOUT_MS).await {
+            Some(DhtResponse::LiveForward(LiveForwardResp { reached })) => reached,
+            _ => Vec::new(),
+        }
     })
 }
 

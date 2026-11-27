@@ -262,7 +262,9 @@ pub(crate) fn handle_welcome_fetch(
         &req.requester_relay_id,
         req.timestamp,
     );
-    if req.device.verify_for(&req.user_ipk.0, &msg, &req.user_sig.0).is_err() {
+    if req.device.verify_for(&req.user_ipk.0, &msg, &req.user_sig.0).is_err()
+        || !crate::storage::listed_here(&dht.store, &req.device)
+    {
         return WelcomeFetchOutcome::BadSig;
     }
 
@@ -313,7 +315,9 @@ pub(crate) fn handle_welcome_ack(
         &ids,
         req.timestamp,
     );
-    if req.device.verify_for(&req.user_ipk.0, &msg, &req.user_sig.0).is_err() {
+    if req.device.verify_for(&req.user_ipk.0, &msg, &req.user_sig.0).is_err()
+        || !crate::storage::listed_here(&dht.store, &req.device)
+    {
         return WelcomeAckResp { ok: false };
     }
 
