@@ -134,6 +134,13 @@ class DevicesVM : ViewModel() {
         }
     }
 
+    fun removeOthers() {
+        viewModelScope.launch {
+            runCatching { CoreBridge.removeOtherDevices() }.onFailure { Timber.tag("Devices").w(it, "remove all failed") }
+            refresh()
+        }
+    }
+
     private fun failure(e: Exception): LinkSheet.Failed {
         val msg = e.message.orEmpty()
         return when {
@@ -161,6 +168,7 @@ fun DevicesScreen(vm: DevicesVM = viewModel()) {
     val sheet by vm.sheet.collectAsState()
     var scanning by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf<OwnDevice?>(null) }
+    var removeAll by remember { mutableStateOf(false) }
     val screenLock = rememberScreenLockCheck()
 
     val context = LocalContext.current
@@ -212,6 +220,12 @@ fun DevicesScreen(vm: DevicesVM = viewModel()) {
                 SettingsCard(header = if (vm.isMain) "Linked devices · ${others.size}" else "Other devices") {
                     others.forEach { d -> DeviceRow(d, onClick = { details = d }) }
                 }
+                if (vm.isMain && others.size > 1) {
+                    CardGap()
+                    SettingsCard {
+                        SettingsRow("Remove all other devices", titleColor = c.danger, onClick = { removeAll = true })
+                    }
+                }
             }
             Text(
                 "Messages are encrypted separately for each device. Removing one signs it out of your account.",
@@ -242,10 +256,23 @@ fun DevicesScreen(vm: DevicesVM = viewModel()) {
         }
     }
 
+    if (removeAll) AppAlertDialog(
+        onDismissRequest = { removeAll = false },
+        title = { Text("Remove ${others.size} devices?") },
+        text = { Text("They will be signed out and stop getting your messages. This phone keeps everything.") },
+        confirmButton = {
+            TextButton({ removeAll = false; screenLock("Remove devices") { vm.removeOthers() } }) {
+                Text("Remove", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton({ removeAll = false }) { Text("Cancel") } },
+    )
+
     details?.let { d ->
         DeviceSheet(
             d,
             isMain = vm.isMain,
+            mainName = mainName,
             onRemove = { vm.remove(d.id); details = null },
             onRename = { vm.rename(d.id, it); details = null },
             onDismiss = { details = null },
@@ -292,10 +319,12 @@ private fun LinkSheetContent(s: LinkSheet, onLink: () -> Unit, onScanAgain: () -
 }
 
 @Composable
-private fun DeviceSheet(d: OwnDevice, isMain: Boolean, onRemove: () -> Unit, onRename: (String) -> Unit, onDismiss: () -> Unit) {
+private fun DeviceSheet(d: OwnDevice, isMain: Boolean, mainName: String, onRemove: () -> Unit, onRename: (String) -> Unit, onDismiss: () -> Unit) {
     val c = Promtuz.colors
     var confirm by remember { mutableStateOf(false) }
+    var loggingOut by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
     AppBottomSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 28.dp, bottom = 24.dp).navigationBarsPadding(),
@@ -315,6 +344,11 @@ private fun DeviceSheet(d: OwnDevice, isMain: Boolean, onRemove: () -> Unit, onR
                     SettingsRow("Rename", onClick = { renaming = deviceName(d) })
                     if (!d.main) SettingsRow("Remove device", titleColor = c.danger, onClick = { confirm = true })
                 }
+            } else if (d.`this`) {
+                CardGap()
+                SettingsCard {
+                    SettingsRow("Log out", titleColor = c.danger, onClick = { loggingOut = true })
+                }
             }
         }
     }
@@ -327,6 +361,17 @@ private fun DeviceSheet(d: OwnDevice, isMain: Boolean, onRemove: () -> Unit, onR
             dismissButton = { TextButton({ renaming = null }) { Text("Cancel") } },
         )
     }
+    if (loggingOut) AppAlertDialog(
+        onDismissRequest = { loggingOut = false },
+        title = { Text("Log out of this device?") },
+        text = { Text("Its chats will be deleted from here. Remove it on $mainName too so it stops getting your messages.") },
+        confirmButton = {
+            TextButton({ context.getSystemService(android.app.ActivityManager::class.java).clearApplicationUserData() }) {
+                Text("Log out", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton({ loggingOut = false }) { Text("Cancel") } },
+    )
     if (confirm) AppAlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text("Remove ${deviceName(d)}?") },

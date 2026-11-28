@@ -539,6 +539,13 @@ pub async fn remove(id: DeviceId) -> Result<()> {
     replace_list(&own, devices, true)
 }
 
+pub async fn remove_others() -> Result<()> {
+    let _edit = LIST_EDIT.lock().await;
+    let own = main_list()?;
+    ensure!(own.devices.len() > 1, "no other devices are linked");
+    replace_list(&own, own.devices[..1].to_vec(), true)
+}
+
 pub async fn rename(id: DeviceId, name: String) -> Result<()> {
     let _edit = LIST_EDIT.lock().await;
     let own = main_list()?;

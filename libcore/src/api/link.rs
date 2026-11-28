@@ -62,6 +62,11 @@ pub async fn remove_device(id: u32) -> Result<(), CoreError> {
 }
 
 #[uniffi::export(async_runtime = "tokio")]
+pub async fn remove_other_devices() -> Result<(), CoreError> {
+    on_runtime(crate::link::remove_others()).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
 pub async fn rename_device(id: u32, name: String) -> Result<(), CoreError> {
     on_runtime(crate::link::rename(id, name)).await
 }
