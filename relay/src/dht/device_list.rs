@@ -120,10 +120,12 @@ pub(crate) async fn ensure_held(dht: &Arc<Dht>, ipk: &[u8; 32]) {
 /// Whether `auth` is listed, judged by a holder's copy: this relay's when it holds one, the
 /// homes' otherwise. No list anywhere means an identity that never published one.
 pub(crate) async fn listed(dht: &Arc<Dht>, auth: &common::proto::device::DeviceAuth) -> bool {
-    let list = if holds_for(dht, &auth.ipk.0) && dht.store.device_list(&auth.ipk.0).is_some() {
-        dht.store.device_list(&auth.ipk.0)
-    } else {
-        fetch(dht.clone(), auth.ipk.0).await
-    };
-    list.is_none_or(|l| l.lists(auth))
+    current(dht, &auth.ipk.0).await.is_none_or(|l| l.lists(auth))
+}
+
+pub(crate) async fn current(dht: &Arc<Dht>, ipk: &[u8; 32]) -> Option<DeviceList> {
+    match dht.store.device_list(ipk) {
+        Some(list) if holds_for(dht, ipk) => Some(list),
+        _ => fetch(dht.clone(), *ipk).await,
+    }
 }

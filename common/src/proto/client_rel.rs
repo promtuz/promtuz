@@ -42,11 +42,17 @@ pub enum ServerHandshakeResultP {
     Reject {
         reason: String,
     },
+    /// The device is not on its identity's list. The signed list lets it tell removal from a
+    /// restore elsewhere.
+    Removed {
+        list: crate::proto::device::DeviceList,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub enum CHandshakePacket {
-    Hello { device: crate::proto::device::DeviceAuth },
+    /// Main sends its list, so a newer one (after a restore) reaches relays that would refuse it.
+    Hello { device: crate::proto::device::DeviceAuth, list: Option<crate::proto::device::DeviceList> },
     Proof { sig: Bytes<64> },
     /// No account: a device waiting to be linked (`join` false), or main reaching it. The relay
     /// joins the two streams and carries only ciphertext.

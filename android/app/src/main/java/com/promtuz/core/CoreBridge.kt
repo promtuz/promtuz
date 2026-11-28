@@ -315,6 +315,7 @@ object CoreBridge {
 
     fun ownDevices(): List<uniffi.core.OwnDevice> = uniffi.core.ownDevices()
     fun isMainDevice(): Boolean = uniffi.core.isMainDevice()
+    fun deviceRemoval(): uniffi.core.Removal? = uniffi.core.deviceRemoval()
     suspend fun removeDevice(id: UInt) = uniffi.core.removeDevice(id)
     suspend fun renameDevice(id: UInt, name: String) = uniffi.core.renameDevice(id, name)
     suspend fun linkScan(code: String): uniffi.core.LinkCandidate = uniffi.core.linkScan(code)

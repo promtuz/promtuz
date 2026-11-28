@@ -165,6 +165,7 @@ impl Identity {
             avatar: None,
             bio: String::new(),
         })?;
+        core().db.identity().lock().execute("UPDATE identity SET restored = 1 WHERE id = 0", [])?;
         Ok(())
     }
 

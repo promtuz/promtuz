@@ -194,11 +194,87 @@ pub fn store_own_list(list: &DeviceList) -> Result<bool> {
     if list.ipk.0 != ours || !list.verify() || own_list().is_some_and(|l| !list.newer_than(&l)) {
         return Ok(false);
     }
+    if note_removal(list) {
+        return Ok(false);
+    }
     core().db.identity().lock().execute(
         "UPDATE identity SET device_list = ?1 WHERE id = 0",
         [postcard::to_allocvec(list)?],
     )?;
     Ok(true)
+}
+
+/// Why this device left the account. `by` is main's name when main removed it; none means the
+/// account was restored on another device.
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct Removal {
+    pub by: Option<String>,
+}
+
+pub fn removal() -> Option<Removal> {
+    core()
+        .db
+        .identity()
+        .lock()
+        .query_row("SELECT removed_by FROM identity WHERE id = 0 AND removed_at IS NOT NULL", [], |r| {
+            Ok(Removal { by: r.get(0)? })
+        })
+        .ok()
+}
+
+/// Records the removal when `list` is a verified, newer list of ours that leaves this device out.
+/// True when it does; the connection then stops for good.
+pub(crate) fn note_removal(list: &DeviceList) -> bool {
+    let Ok(device) = ThisDevice::get() else { return false };
+    if list.ipk.0 == device.ipk() && !list.lists(&device.auth) && list.verify() && adopt_after_restore(list) {
+        return false;
+    }
+    let known = own_list();
+    if list.ipk.0 != device.ipk()
+        || list.lists(&device.auth)
+        || !list.verify()
+        || known.as_ref().is_some_and(|l| !list.newer_than(l))
+    {
+        return false;
+    }
+    // Main still heads the list only when it removed us; anything else is a restore elsewhere.
+    let main = known.as_ref().and_then(|l| l.devices.first()).map(|e| e.device_pk);
+    let by = list
+        .devices
+        .first()
+        .filter(|e| !is_main() && Some(e.device_pk) == main)
+        .map(|e| e.name.clone());
+    log::warn!("DEVICES: this device is no longer on the account ({})", if by.is_some() { "removed" } else { "restored elsewhere" });
+    let _ = core().db.identity().lock().execute(
+        "UPDATE identity SET removed_at = ?1, removed_by = ?2 WHERE id = 0",
+        rusqlite::params![now_ms() as i64, by],
+    );
+    if let Some(session) = core().session() {
+        session.conn.close(quinn::VarInt::from_u32(0), b"device removed");
+    }
+    crate::events::Emittable::emit(crate::events::connection::ConnectionState::Removed);
+    true
+}
+
+/// A phrase restore minted a first list the relays don't know. Starting over above theirs gives this
+/// device a new id and key, and the next handshake carries the newer list. True when it did.
+fn adopt_after_restore(list: &DeviceList) -> bool {
+    let db = core().db.identity().lock();
+    let restored: bool = db.query_row("SELECT restored FROM identity WHERE id = 0", [], |r| r.get(0)).unwrap_or(false);
+    if !restored || own_list_tx(&db).is_some_and(|own| own.newer_than(list)) {
+        return false;
+    }
+    log::info!("DEVICES: restored; starting above the relays' list v{}", list.version);
+    let Ok(bytes) = postcard::to_allocvec(list) else { return false };
+    db.execute(
+        "UPDATE identity SET device_list = ?1, device_auth = NULL, enc_dsk = NULL WHERE id = 0",
+        [bytes],
+    )
+    .is_ok()
+}
+
+fn restore_settled() {
+    let _ = core().db.identity().lock().execute("UPDATE identity SET restored = 0 WHERE id = 0", []);
 }
 
 pub fn peer_list(ipk: &[u8; 32]) -> Option<DeviceList> {
@@ -248,7 +324,14 @@ pub(crate) fn listed_tx(conn: &Connection, auth: &DeviceAuth) -> Option<bool> {
 pub async fn publish_own_list(session: &crate::quic::server::Session) -> Result<bool> {
     let Some(list) = own_list() else { return Ok(false) };
     match request(session, CRelayPacket::PublishDeviceList(list)).await? {
-        SRelayPacket::DeviceListAck { accepted } => Ok(accepted),
+        SRelayPacket::DeviceListAck { accepted } => {
+            // Only a relay that took our list ends a restore; an Accept alone may come from one
+            // that knows no list at all.
+            if accepted {
+                restore_settled();
+            }
+            Ok(accepted)
+        },
         other => anyhow::bail!("unexpected reply to a device list: {other:?}"),
     }
 }

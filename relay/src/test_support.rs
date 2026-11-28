@@ -325,7 +325,7 @@ impl Client {
         &self, identity: &SigningKey, proof: &SigningKey, session: &Connection,
     ) -> Option<ServerHandshakeResultP> {
         let (mut send, mut receive) = self.connection.open_bi().await.unwrap();
-        let hello = CHandshakePacket::Hello { device: device(identity) };
+        let hello = CHandshakePacket::Hello { device: device(identity), list: None };
         send.write_all(&hello.pack().unwrap()).await.unwrap();
         let Ok(SHandshakePacket::Challenge { nonce }) =
             SHandshakePacket::unpack(&mut receive).await

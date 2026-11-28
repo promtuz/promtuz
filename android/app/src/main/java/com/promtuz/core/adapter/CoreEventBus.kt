@@ -74,6 +74,7 @@ object CoreEventBus : CoreEvents {
             FfiConnectionState.CONNECTED -> ConnectionState.Connected
             FfiConnectionState.FAILED -> ConnectionState.Failed
             FfiConnectionState.SYNCING -> ConnectionState.Syncing
+            FfiConnectionState.REMOVED -> ConnectionState.Removed
         }
     }
 

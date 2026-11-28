@@ -105,7 +105,8 @@ async fn authenticate(conn: &quinn::Connection, ipk: VerifyingKey) -> Result<SHS
         let (mut tx, mut rx) = conn.open_bi().await?;
 
         let device = ThisDevice::for_ipk(&ipk.to_bytes())?;
-        CHandshakePacket::Hello { device: device.auth }.send(&mut tx).await?;
+        let list = crate::data::device::is_main().then(crate::data::device::own_list).flatten();
+        CHandshakePacket::Hello { device: device.auth, list }.send(&mut tx).await?;
 
         let SHSP::Challenge { nonce } = SHSP::unpack(&mut rx).await? else {
             bail!("Handshake Packet Order Mismatch");
@@ -184,6 +185,13 @@ impl Relay {
             SHSRP::Reject { reason } => {
                 warn!("relay handshake failed : {reason}");
                 _ = self.record_failure();
+                return Err(RelayConnError::Continue);
+            },
+            // A stale or forged list is ignored like any refusal.
+            SHSRP::Removed { list } => {
+                if !crate::data::device::note_removal(&list) {
+                    warn!("relay {} refused us with a list that doesn't remove us", node_short(&self.id));
+                }
                 return Err(RelayConnError::Continue);
             },
         };
@@ -727,7 +735,7 @@ mod tests {
             let conn = endpoint.accept().await.unwrap().await.unwrap();
             tokio::time::timeout(Duration::from_secs(15), async {
                 let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
-                let CHandshakePacket::Hello { device } = CHandshakePacket::unpack(&mut rx).await.unwrap()
+                let CHandshakePacket::Hello { device, .. } = CHandshakePacket::unpack(&mut rx).await.unwrap()
                 else {
                     panic!("expected hello")
                 };

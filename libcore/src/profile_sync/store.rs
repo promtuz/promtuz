@@ -582,7 +582,7 @@ mod tests {
                 while let Some(incoming) = endpoint.accept().await {
                     let theirs = incoming.await.unwrap();
                     let (mut tx, mut rx) = theirs.accept_bi().await.unwrap();
-                    let CHandshakePacket::Hello { device } =
+                    let CHandshakePacket::Hello { device, .. } =
                         CHandshakePacket::unpack(&mut rx).await.unwrap()
                     else {
                         panic!("hello")

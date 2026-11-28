@@ -45,6 +45,12 @@ pub fn own_devices() -> Vec<OwnDevice> {
     crate::link::own_devices()
 }
 
+/// Set once this device is off the account; the app shows why and offers to wipe.
+#[uniffi::export]
+pub fn device_removal() -> Option<crate::data::device::Removal> {
+    crate::data::device::removal()
+}
+
 #[uniffi::export]
 pub fn is_main_device() -> bool {
     crate::data::device::is_main()

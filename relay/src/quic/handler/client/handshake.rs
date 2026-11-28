@@ -31,8 +31,8 @@ pub(super) async fn handle_handshake(
 
     let (mut tx, mut rx) = conn.accept_bi().await?;
 
-    let device = match CHandshakePacket::unpack(&mut rx).await? {
-        Hello { device } => device,
+    let (device, offered) = match CHandshakePacket::unpack(&mut rx).await? {
+        Hello { device, list } => (device, list),
         Link { rendezvous, join } => {
             return Ok(Handshake::Link { rendezvous: rendezvous.0, join, tx, rx });
         },
@@ -57,17 +57,33 @@ pub(super) async fn handle_handshake(
     // Checked only after the proof, so a stranger cannot make this relay fan out.
     // ponytail: a non-holder asks the homes on every handshake; a removed device's open session
     // here lasts until it reconnects, and its siblings still get every message through the homes.
-    let listed = !verified
-        || match relay.dht.as_ref() {
-            Some(dht) => crate::dht::device_list::listed(dht, &device).await,
-            None => crate::storage::listed_here(&relay.store, &device),
-        };
-    if !verified || !listed {
-        let reason = if listed { "Invalid Signature" } else { "Device Removed" };
-        HandshakeResult(ServerHandshakeResultP::Reject { reason: reason.into() })
-            .send(&mut tx)
-            .await
-            .err();
+    let mut list = match (verified, relay.dht.as_ref()) {
+        (false, _) => None,
+        (true, Some(dht)) => crate::dht::device_list::current(dht, &ipk_bytes).await,
+        (true, None) => relay.store.device_list(&ipk_bytes),
+    };
+    // Only the identity key signs a list, so a newer one here is main's after a restore.
+    if verified
+        && let Some(offered) = offered.filter(|l| {
+            l.ipk.0 == ipk_bytes && l.lists(&device) && list.as_ref().is_none_or(|held| l.newer_than(held)) && l.verify()
+        })
+    {
+        match relay.dht.as_ref() {
+            Some(dht) => _ = crate::dht::device_list::publish(dht.clone(), offered.clone()).await,
+            None => _ = crate::dht::device_list::keep(&relay.store, Some(&relay.clients), &offered),
+        }
+        list = Some(offered);
+    }
+    let result = match list {
+        _ if !verified => Some(ServerHandshakeResultP::Reject { reason: "Invalid Signature".into() }),
+        Some(list) if !list.lists(&device) => Some(ServerHandshakeResultP::Removed { list }),
+        _ => None,
+    };
+    if let Some(result) = result {
+        // Closing at once would drop the refusal in flight; the client reads it, then hangs up.
+        if HandshakeResult(result).send(&mut tx).await.is_ok() && tx.finish().is_ok() {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), tx.stopped()).await;
+        }
         bail!(
             "client({}) failed auth for ipk({}) device {}",
             conn.remote_address(),
