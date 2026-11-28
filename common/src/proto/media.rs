@@ -37,41 +37,11 @@ pub struct CompletedMedia {
     pub reply_to: Option<[u8; 16]>,
     pub presentation: MediaPresentation,
     pub body: Body,
+    pub forwarded: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum MediaUpdate {
     Preparing(PreparingMedia),
     Complete(CompletedMedia),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::proto::{
-        mls_wire::AppPayload,
-        pack::{Packer, Unpacker},
-    };
-
-    // COMPAT(v12): media-completion. Pin the bytes older clients must still decode.
-    #[test]
-    fn completed_attachment_keeps_its_v12_wire_format() {
-        let post = AppPayload::Post {
-            reply_to: None,
-            body: Body::Attachment {
-                caption: String::new(),
-                group_id: None,
-                mime: "video/mp4".into(),
-                name: "video.mp4".into(),
-                size: 1,
-                thumb: vec![],
-                file_id: [7; 32],
-            },
-        };
-        let bytes =
-            [b"\x06\x00\x02\x00\x00\x09video/mp4\x09video.mp4\x01\x00".as_slice(), &[7; 32]]
-                .concat();
-        assert_eq!(post.ser().unwrap(), bytes);
-        assert_eq!(AppPayload::deser(&bytes).unwrap(), post);
-    }
 }

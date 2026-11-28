@@ -13,4 +13,5 @@ enum class ConnectionState(@param:StringRes val text: Int) {
     Connected(R.string.state_connected),
     Failed(R.string.state_failed),
     Syncing(R.string.state_syncing),
+    Removed(R.string.state_removed),
 }

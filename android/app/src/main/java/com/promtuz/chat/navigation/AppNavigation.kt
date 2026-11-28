@@ -43,6 +43,7 @@ fun AppNavigation(
                     koinViewModel<WelcomeVM>(),
                     onEnrolled = { appViewModel.completeOnboarding() },
                     onImport = { appViewModel.navigator.push(Routes.RestorePhrase) },
+                    onLink = { appViewModel.navigator.push(Routes.LinkDevice) },
                 )
             }
             entry<Routes.RestorePhrase> {
@@ -143,6 +144,8 @@ fun AppNavigation(
             entry<Routes.Settings> {
                 SettingsScreen(appViewModel, koinViewModel<ProfileVM>(viewModelStoreOwner = profileOwner))
             }
+            entry<Routes.Devices> { DevicesScreen() }
+            entry<Routes.LinkDevice> { LinkDeviceScreen(onLinked = { appViewModel.completeOnboarding() }) }
             entry<Routes.ChatAppearance> { ChatAppearanceScreen() }
             entry<Routes.About> { AboutScreen(
                 onOpenLicenses = { appViewModel.navigator.push(Routes.OpenSourceLicenses) },

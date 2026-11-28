@@ -48,7 +48,7 @@ impl DhtClient for FakeDhtClient {
 
     async fn fetch_keypackage_for(
         &self, target_ipk: &[u8; 32],
-    ) -> DhtClientResult<KeyPackageRecord> {
+    ) -> DhtClientResult<Vec<KeyPackageRecord>> {
         if let Some(e) = self.fetch_error.lock().take() {
             return Err(e);
         }
@@ -57,7 +57,7 @@ impl DhtClient for FakeDhtClient {
         if stash.is_empty() {
             return Err(DhtClientError::NoStash);
         }
-        Ok(stash.remove(0))
+        Ok(vec![stash.remove(0)])
     }
 
     async fn deliver_welcome(&self, envelope: &WelcomeEnvelopeP) -> DhtClientResult<()> {
@@ -79,9 +79,9 @@ impl DhtClient for FakeDhtClient {
     }
 }
 
-/// One device: its identity key and its own in-memory databases.
+/// One device: its certified device key and its own in-memory databases.
 pub struct Device {
-    pub signer:   SigningKey,
+    pub device:   crate::data::device::ThisDevice,
     pub ipk:      [u8; 32],
     pub db:       Stores,
     pub provider: PromtuzMlsProvider,
@@ -92,12 +92,11 @@ pub struct Device {
 
 impl Device {
     pub fn new(seed: u8) -> Self {
-        let signer = SigningKey::from_bytes(&[seed; 32]);
         let files = tempfile::tempdir().unwrap();
         let db = Stores::in_memory(files.path().to_string_lossy().into_owned());
         Self {
-            ipk: signer.verifying_key().to_bytes(),
-            signer,
+            ipk: SigningKey::from_bytes(&[seed; 32]).verifying_key().to_bytes(),
+            device: super::device(seed, 1),
             provider: PromtuzMlsProvider::new(db.mls()),
             stash: KeyPackageStash::new(db.mls()),
             buffer: EpochCatchupBuffer::new(db.mls()),
@@ -111,7 +110,7 @@ impl Device {
     }
 
     pub async fn publish_keypackage(&self, dht: &FakeDhtClient) {
-        let record = self.stash.generate_one(&self.provider, &self.signer).unwrap();
+        let record = self.stash.generate_one(&self.provider, &self.device).unwrap();
         dht.publish_keypackages(&[record]).await.unwrap();
     }
 }
@@ -122,7 +121,7 @@ pub async fn pair(
 ) -> (MlsGroupHandle, MlsGroupHandle) {
     bob.publish_keypackage(dht).await;
     let group =
-        crate::messaging::session::lazy_create_group(&alice.ctx(dht), &alice.ipk, &alice.signer, &bob.ipk)
+        crate::messaging::session::lazy_create_group(&alice.ctx(dht), &alice.ipk, &alice.device, &bob.ipk)
             .await
             .unwrap();
     let welcome = dht.welcomes_pending.lock().pop().unwrap();

@@ -114,9 +114,9 @@ mod tests {
                 relay_heartbeat_signing_input(&id, &[2; 32], 0x0102),
                 gateway_hello_signing_input(&id, &[2; 32], 0x0102, &[3; 32]),
             ],
-            "e72ed08326a1a7aab1644434653103ce2a102d259c174cf2f246d10b7ad23ed4
-             f1aa3cc1f68e7d103a4be3a67044a70358064840c00fc620c74c2d88d5385da1
-             7954a50cd002e136c8c72ccc04e2a2d05e39d07eac6ce928af33de4123ffa4d9",
+            "827a899259c096a4826d03698660f28e623ed686ebf91333c3cd753f1a431a23
+             5fc9d8f66f52119c67914c3f0b120960198c17d5a1ee1defc54813e67c5f8cb9
+             7fcd3edb6243dd853d365c71e11cd309bb0fd8523e825cffaef94f9c46134755",
         );
     }
 }

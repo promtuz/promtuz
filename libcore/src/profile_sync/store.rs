@@ -222,7 +222,9 @@ pub(super) async fn reconcile() -> Result<()> {
             &session.relay.id,
         )?;
     }
-    let signer = crate::data::identity::secret_key_signing(&owner)?;
+    // ponytail: the reader secret is still the identity key's; linking must share it.
+    let signer = crate::data::identity::profile_signing_key(&owner)?;
+    let device = crate::data::device::ThisDevice::for_ipk(&owner)?;
     session
         .profile_registered
         .get_or_try_init(|| async {
@@ -311,7 +313,7 @@ pub(super) async fn reconcile() -> Result<()> {
                     .checked_add(1)
                     .ok_or_else(|| anyhow!("profile version exhausted"))?;
                 ensure!(version <= i64::MAX as u64, "profile version exhausted");
-                let publication = crypto::seal(&signer, field, object, version, &plain, &readers)?;
+                let publication = crypto::seal(&device.auth, device.key(), field, object, version, &plain, &readers)?;
                 core().db.network().lock().execute("INSERT INTO profile_publication(owner,field,fingerprint,publication) VALUES (?1,?2,?3,?4)
                     ON CONFLICT(owner,field) DO UPDATE SET fingerprint=excluded.fingerprint,publication=excluded.publication",
                     (owner.as_slice(), field.id(), &fingerprint, publication.ser()?))?;
@@ -352,7 +354,7 @@ pub(super) async fn refresh_pending() -> Result<()> {
     let session = session(&owner, Some(&pinned))
         .await?
         .ok_or_else(|| anyhow!("profile relay unavailable"))?;
-    let signer = crate::data::identity::secret_key_signing(&owner)?;
+    let signer = crate::data::identity::profile_signing_key(&owner)?;
     fetch(&session, &signer, &peers).await
 }
 
@@ -477,6 +479,7 @@ fn apply(conn: &Connection, value: &Value, content: Option<Content>) -> Result<b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::proto::device::DeviceAuth;
     fn value(field: Field, version: u64) -> Value {
         Value {
             owner: [1; 32].into(),
@@ -484,6 +487,7 @@ mod tests {
             field,
             version,
             ciphertext: vec![].into(),
+            device: DeviceAuth::from_bytes(&[0; DeviceAuth::LEN]).unwrap(),
             signature: [0; 64].into(),
         }
     }
@@ -528,6 +532,7 @@ mod tests {
         let peer_id = peer.verifying_key().to_bytes();
         Contact::save(peer_id, "Peer".into()).unwrap();
         let their_name = crypto::seal(
+            &DeviceAuth::certify(&peer, 1, peer_id, peer_id),
             &peer,
             Field::Name,
             [73; 32],
@@ -577,7 +582,7 @@ mod tests {
                 while let Some(incoming) = endpoint.accept().await {
                     let theirs = incoming.await.unwrap();
                     let (mut tx, mut rx) = theirs.accept_bi().await.unwrap();
-                    let CHandshakePacket::Hello { ipk } =
+                    let CHandshakePacket::Hello { device, .. } =
                         CHandshakePacket::unpack(&mut rx).await.unwrap()
                     else {
                         panic!("hello")
@@ -593,7 +598,7 @@ mod tests {
                         panic!("proof")
                     };
                     common::crypto::verify_ed25519(
-                        &ipk.0,
+                        &device.device_pk.0,
                         &common::proto::client_rel::client_auth_message(
                             &nonce,
                             &common::quic::client_auth_binding(&theirs).unwrap(),
@@ -602,7 +607,7 @@ mod tests {
                     )
                     .unwrap();
                     SHandshakePacket::HandshakeResult(ServerHandshakeResultP::Accept {
-                        timestamp: now_ms(),
+                        timestamp: common::utils::now_secs(),
                         relay_node_id: None,
                         assist: false,
                         turn_port: None,

@@ -53,10 +53,11 @@ impl Dht {
             debug!("wake({who}) skipped: no DHT endpoint attached");
             return;
         }
-        let Some(pseudonym) = self.store.get_push_pseudonym(recipient_ipk) else {
+        let pseudonyms = self.store.push_pseudonyms(recipient_ipk);
+        if pseudonyms.is_empty() {
             debug!("wake({who}) skipped: no IPK→P mapping (recipient never registered a pseudonym here)");
             return;
-        };
+        }
         if self.wake_limiter.check_key(recipient_ipk).is_err() {
             debug!("wake({who}) skipped: per-recipient wake quota exhausted");
             return;
@@ -66,19 +67,17 @@ impl Dht {
             debug!("wake({who}) skipped: gateway directory empty (is a gateway registered with the resolver?)");
             return;
         }
-        debug!(
-            "wake({who} P={}): dialing {} gateway(s)",
-            hex::encode(&pseudonym[..8]),
-            gateways.len()
-        );
+        debug!("wake({who}): {} device(s), dialing {} gateway(s)", pseudonyms.len(), gateways.len());
 
         let dht = self.clone();
         tokio::spawn(async move {
-            for gateway in &gateways {
-                match timeout(WAKE_TIMEOUT, send_wake(&dht, gateway, pseudonym, class)).await {
-                    Ok(Ok(())) => debug!("wake({who}): delivered to gateway {}", gateway.id),
-                    Ok(Err(e)) => debug!("wake({who}): gateway {} failed: {e}", gateway.id),
-                    Err(_) => debug!("wake({who}): gateway {} timed out", gateway.id),
+            for pseudonym in pseudonyms {
+                for gateway in &gateways {
+                    match timeout(WAKE_TIMEOUT, send_wake(&dht, gateway, pseudonym, class)).await {
+                        Ok(Ok(())) => debug!("wake({who}): delivered to gateway {}", gateway.id),
+                        Ok(Err(e)) => debug!("wake({who}): gateway {} failed: {e}", gateway.id),
+                        Err(_) => debug!("wake({who}): gateway {} timed out", gateway.id),
+                    }
                 }
             }
         });

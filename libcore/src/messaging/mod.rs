@@ -55,6 +55,9 @@ pub(crate) struct Messaging {
 pub(crate) async fn send_prepared(
     conversation: [u8; 16], msg: &Message, payload_bytes: Vec<u8>,
 ) -> Result<()> {
+    if send::kept_here(&conversation, msg)? {
+        return Ok(());
+    }
     let dht_client = core().session().map(|s| s.dht.clone());
     let provider = PromtuzMlsProvider::shared();
     let stash = KeyPackageStash::new(core().db.mls());
@@ -108,8 +111,16 @@ pub async fn delete(conversation: [u8; 16], target: [u8; 16], for_everyone: bool
         // own=true: delete-for-everyone only tombstones our own sent messages.
         Message::apply_delete(&conversation, &target, true, None)
     } else {
-        // Delete-for-me is a local-only hide; any message in our view is fair game.
-        Message::hard_delete(&conversation, &target)
+        // Delete-for-me hides it here and on our other devices; any message in our view is fair game.
+        let row = Message::hard_delete(&conversation, &target);
+        if let Some(row) = &row
+            && let Some(sender) = row.sender_ipk.as_deref().and_then(|s| <[u8; 32]>::try_from(s).ok()).or(Identity::local_ipk())
+        {
+            if let Err(e) = crate::sync::deleted::changed(&conversation, &target, sender) {
+                log::warn!("SYNC: delete-for-me not recorded: {e}");
+            }
+        }
+        row
     };
     if let Some(row) = row {
         MessageEv::Deleted { id: row.id, conversation }.emit();
@@ -192,14 +203,35 @@ async fn send_control_inner(
     let ttl_ms = match &payload {
         AppPayload::P2pOffer { .. } => crate::p2p::OFFER_TTL_MS,
         AppPayload::Call(_) => crate::call::SIGNAL_TTL_MS,
+        // Mutations and late history are durable; the exchange is redone on every announce.
+        AppPayload::Sync(m)
+            if !matches!(m, common::proto::sync::SyncMsg::Mutations(_) | common::proto::sync::SyncMsg::LateHistory { .. }) =>
+        {
+            crate::sync::EXCHANGE_TTL_MS
+        },
         _ => 0,
     };
     let durable = ttl_ms == 0;
     ensure!(!crate::requests::is_request_chat(&conversation), "request not accepted");
     let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
-    let ipk_signer = crate::data::identity::secret_key_signing(&our_ipk)?;
+    let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
 
     let mut recipients = Conversation::recipients(&conversation);
+    // Our other devices see what this one changes in a chat (3.5); the own group reaches only them.
+    let ours = matches!(
+        payload,
+        AppPayload::Revise { .. } | AppPayload::Delete { .. } | AppPayload::React { .. }
+            | AppPayload::System(_) | AppPayload::GroupPicture { .. }
+    );
+    let own_group =
+        Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF);
+    // Saved Messages on one device: nobody else to tell.
+    if own_group && Conversation::group_of(&conversation).is_none() {
+        return Ok(());
+    }
+    if own_group || (ours && only.is_none()) {
+        recipients = crate::groups::devices::with_siblings(recipients, our_ipk);
+    }
     if let Some(one) = only {
         recipients.retain(|r| *r == one);
         if recipients.is_empty() {

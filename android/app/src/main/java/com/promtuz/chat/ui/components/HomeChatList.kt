@@ -1,6 +1,13 @@
 package com.promtuz.chat.ui.components
 
 import com.promtuz.chat.domain.model.ChatSummary
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.promtuz.core.CoreBridge
 import com.promtuz.chat.navigation.LocalNavForeground
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -75,6 +82,7 @@ fun HomeChatList(innerPadding: PaddingValues, appViewModel: AppVM, menuState: Ho
         previousPins = pins
     }
     val presence by appViewModel.presenceByPeer.collectAsState()
+    val clockOff = clockOffLabel()
     val activity by appViewModel.activityByChat.collectAsState()
 
     LazyColumn(
@@ -85,6 +93,14 @@ fun HomeChatList(innerPadding: PaddingValues, appViewModel: AppVM, menuState: Ho
 
         item(key = HomeSearchItemKey) {
             HomeSearchBar { appViewModel.navigator.push(Routes.Search) }
+        }
+        if (clockOff != null) item(key = "clock") {
+            val context = LocalContext.current
+            WarningBanner(
+                R.drawable.i_clock, "Your phone's clock is wrong", "It's $clockOff off. Set the date and time to automatic.",
+                "Open settings", { runCatching { context.startActivity(Intent(Settings.ACTION_DATE_SETTINGS)) } },
+                Modifier.animateItem().padding(horizontal = 16.dp, vertical = 8.dp),
+            )
         }
         if (chats.isEmpty() && requests.isEmpty()) item(key = "empty") {
             HomeEmpty(Modifier.fillParentMaxHeight(0.65f))
@@ -172,5 +188,23 @@ private fun MessageRequestsRow(names: String, count: Int, onClick: () -> Unit) {
             Modifier.defaultMinSize(22.dp, 22.dp).clip(RoundedCornerShape(8.dp)).background(c.switchOff).padding(horizontal = 7.dp),
             contentAlignment = Alignment.Center,
         ) { Text("$count", style = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium), color = c.text) }
+    }
+}
+
+/** Core already runs on the relay's time, so this only asks the user to fix the phone. */
+@Composable
+private fun clockOffLabel(): String? {
+    val connection by CoreBridge.connection.collectAsState()
+    var offset by remember { mutableStateOf(0L) }
+    LaunchedEffect(connection) { offset = CoreBridge.clockOffsetSecs() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { offset = CoreBridge.clockOffsetSecs() }
+    val off = kotlin.math.abs(offset)
+    return when {
+        off < 5 * 60 -> null
+        off < 50 * 60 -> "about ${off / 60} minutes"
+        off < 90 * 60 -> "about an hour"
+        off < 36 * 3600 -> "about ${(off + 1800) / 3600} hours"
+        off < 2 * 86400 -> "about a day"
+        else -> "about ${(off + 43200) / 86400} days"
     }
 }

@@ -36,8 +36,8 @@ use super::config::FORWARD_TIMEOUT_MS;
 use super::forward::activity_is_authentic;
 use super::forward::verify_dispatch_user_sig;
 use super::rpc::rpc;
-use crate::quic::handler::client::events::forward::dispatch_to_deliver;
-use crate::quic::handler::client::events::forward::try_deliver;
+use crate::quic::handler::client::events::forward::deliver_to_devices;
+use crate::quic::handler::client::events::forward::send_activity;
 
 pub(crate) async fn handle_activity_forward_rpc(
     dht: &Arc<Dht>, forward: ActivityForward, now_ms: u64,
@@ -46,14 +46,8 @@ pub(crate) async fn handle_activity_forward_rpc(
     if !activity_is_authentic(&activity, now_ms) {
         return ActivityForwardResp { delivered: false };
     }
-    let conn = dht.clients.as_ref().and_then(|clients| clients.read().get(&activity.to.0).cloned());
-    let Some(conn) = conn else { return ActivityForwardResp { delivered: false } };
-    let delivered = if let Ok((mut tx, _)) = conn.open_bi().await {
-        SRelayPacket::Activity(activity).send(&mut tx).await.is_ok() && tx.finish().is_ok()
-    } else {
-        false
-    };
-    ActivityForwardResp { delivered }
+    let Some(clients) = dht.clients.as_ref() else { return ActivityForwardResp { delivered: false } };
+    ActivityForwardResp { delivered: send_activity(clients, activity).await }
 }
 
 pub(crate) async fn handle_presence_consent_rpc(
@@ -83,17 +77,17 @@ pub(crate) async fn handle_presence_state_rpc(
     ) else {
         return PresenceReplicationResp { accepted: false };
     };
-    if newest
-        && let Some(conn) = dht
-            .clients
-            .as_ref()
-            .and_then(|clients| clients.read().get(&record.recipient.0).cloned())
-        && let Ok((mut tx, _)) = conn.open_bi().await
-    {
-        let _ = SRelayPacket::Presence(vec![PresenceP { who: record.who, state: record.state }])
-            .send(&mut tx)
-            .await;
-        let _ = tx.finish();
+    let devices = match (newest, dht.clients.as_ref()) {
+        (true, Some(clients)) => clients.read().of(&record.recipient.0),
+        _ => vec![],
+    };
+    for (_, conn) in devices {
+        if let Ok((mut tx, _)) = conn.open_bi().await {
+            let _ = SRelayPacket::Presence(vec![PresenceP { who: record.who, state: record.state.clone() }])
+                .send(&mut tx)
+                .await;
+            let _ = tx.finish();
+        }
     }
     PresenceReplicationResp { accepted: true }
 }
@@ -118,13 +112,12 @@ pub(crate) async fn handle_live_forward_rpc(
         || !forward.lease.verify(now_ms)
         || now_ms.abs_diff(forward.timestamp) > common::proto::dht_p2p::MAX_DHT_HELLO_SKEW_MS
         || !verify_dispatch_user_sig(&forward.dispatch)
-        || dht.presence_leases.as_ref().and_then(|leases| leases.read().get(&forward.lease.user.0).cloned())
-            != Some(forward.lease.clone())
+        || !dht.clients.as_ref().is_some_and(|c| c.read().contains(&forward.lease.user.0))
     {
-        return LiveForwardResp { delivered: false };
+        return LiveForwardResp { reached: Vec::new() };
     }
     let Some(sender_pubkey) = resolve_sender_pubkey(dht, &forward.sender_relay_id) else {
-        return LiveForwardResp { delivered: false };
+        return LiveForwardResp { reached: Vec::new() };
     };
     let msg = live_forward_signing_input(
         &forward.dispatch.id.0,
@@ -133,12 +126,10 @@ pub(crate) async fn handle_live_forward_rpc(
         forward.timestamp,
     );
     if verify_ed25519(&sender_pubkey, &msg, &forward.sig.0).is_err() {
-        return LiveForwardResp { delivered: false };
+        return LiveForwardResp { reached: Vec::new() };
     }
-    let conn = dht.clients.as_ref().and_then(|clients| clients.read().get(&forward.dispatch.to.0).cloned());
-    let Some(conn) = conn else { return LiveForwardResp { delivered: false } };
-    let delivery = dispatch_to_deliver(forward.dispatch);
-    LiveForwardResp { delivered: try_deliver(&conn, &delivery).await.is_ok() }
+    let Some(clients) = dht.clients.as_ref() else { return LiveForwardResp { reached: Vec::new() } };
+    LiveForwardResp { reached: deliver_to_devices(clients, &forward.dispatch).await }
 }
 
 /// Rejections are outcomes in the response, never a connection close, so the sender can attribute
@@ -163,21 +154,20 @@ pub(crate) async fn handle_forward_rpc(dht: &Arc<Dht>, fwd: Forward, now_ms: u64
     }
 
     // Live delivery: locally, or through the relay that holds the user's lease.
-    let recipient_conn =
-        dht.clients.as_ref().and_then(|map| map.read().get(&recipient_ipk).cloned());
+    let list = dht.store.device_list(&recipient_ipk);
+    let skip = crate::storage::sending_device(&fwd.dispatch);
     let live = async {
-        if let Some(conn) = recipient_conn
-            && try_deliver(&conn, &dispatch_to_deliver(fwd.dispatch.clone())).await.is_ok()
-        {
+        let mut reached = match dht.clients.as_ref() {
+            Some(clients) => deliver_to_devices(clients, &fwd.dispatch).await,
+            None => Vec::new(),
+        };
+        if crate::storage::reached_all(list.as_ref(), skip, &reached) {
             return true;
         }
-        if is_primary_home(dht, &recipient_ipk)
-            && let Some(lease) =
-                dht.store.get_presence_lease(&recipient_ipk).filter(|lease| lease.verify(now_ms))
-        {
-            return forward_via_active_lease(dht, &fwd.dispatch, lease).await;
+        if is_primary_home(dht, &recipient_ipk) {
+            reached.extend(forward_via_leases(dht, &fwd.dispatch, now_ms).await);
         }
-        false
+        crate::storage::reached_all(list.as_ref(), skip, &reached)
     };
     if timeout(Duration::from_millis(FORWARD_LIVE_DELIVERY_MS), live).await.unwrap_or(false) {
         return ForwardResp { outcome: ForwardOutcome::Delivered };
@@ -199,10 +189,10 @@ pub(crate) async fn handle_forward_rpc(dht: &Arc<Dht>, fwd: Forward, now_ms: u64
 /// recipient. Boxed: the dial spawns the peer serve loop, which reaches back here.
 pub(crate) fn forward_via_active_lease<'a>(
     dht: &'a Arc<Dht>, dispatch: &'a DispatchP, lease: PresenceLease,
-) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+) -> Pin<Box<dyn Future<Output = Vec<common::proto::device::DeviceId>> + Send + 'a>> {
     Box::pin(async move {
         let peer = dht.routing.read().get(&lease.relay_id).map(|entry| entry.descriptor());
-        let Some(peer) = peer else { return false };
+        let Some(peer) = peer else { return Vec::new() };
         let timestamp = now_ms();
         let sig = dht.signing_key.sign(&live_forward_signing_input(
             &dispatch.id.0, &lease, &dht.node_id, timestamp,
@@ -214,11 +204,32 @@ pub(crate) fn forward_via_active_lease<'a>(
             timestamp,
             sig: sig.to_bytes().into(),
         });
-        matches!(
-            rpc(dht, &peer, &req, FORWARD_TIMEOUT_MS).await,
-            Some(DhtResponse::LiveForward(LiveForwardResp { delivered: true }))
-        )
+        match rpc(dht, &peer, &req, FORWARD_TIMEOUT_MS).await {
+            Some(DhtResponse::LiveForward(LiveForwardResp { reached })) => reached,
+            _ => Vec::new(),
+        }
     })
+}
+
+/// Each relay a device of the recipient holds a lease on, asked once.
+pub(crate) async fn forward_via_leases(
+    dht: &Arc<Dht>, dispatch: &DispatchP, now_ms: u64,
+) -> Vec<common::proto::device::DeviceId> {
+    let mut asked = Vec::new();
+    let mut set = tokio::task::JoinSet::new();
+    for lease in dht.store.presence_leases(&dispatch.to.0, now_ms) {
+        if lease.relay_id == dht.node_id || asked.contains(&lease.relay_id) {
+            continue;
+        }
+        asked.push(lease.relay_id);
+        let (dht, dispatch) = (dht.clone(), dispatch.clone());
+        set.spawn(async move { forward_via_active_lease(&dht, &dispatch, lease).await });
+    }
+    let mut reached = Vec::new();
+    while let Some(Ok(devices)) = set.join_next().await {
+        reached.extend(devices);
+    }
+    reached
 }
 
 /// Exactly one home attempts live delivery. Other homes retain durable fallback.

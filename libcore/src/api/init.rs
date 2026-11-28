@@ -223,6 +223,12 @@ async fn relay_loop(seeds: Vec<ResolverSeed>, cancel: CancellationToken) -> Resu
             continue;
         };
 
+        if crate::data::device::removal().is_some() {
+            ConnectionState::Removed.emit();
+            cancel.cancelled().await;
+            return Ok(());
+        }
+
         if core().task_removed.load(Ordering::Relaxed) {
             ConnectionState::Disconnected.emit();
             tokio::select! {

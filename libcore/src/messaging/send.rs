@@ -13,7 +13,6 @@ use common::proto::pack::Packer;
 use common::proto::pack::Unpacker;
 use common::types::bytes::ByteVec;
 use common::utils::now_secs;
-use ed25519_dalek::SigningKey;
 use log::info;
 use log::warn;
 use openmls::prelude::tls_codec::Serialize as _;
@@ -77,7 +76,7 @@ pub fn seal_application_message(
 /// an addressed direct dispatch. Concurrent sends cannot share a ratchet step.
 pub(crate) fn queue_application(
     outbox: &PlMutex<rusqlite::Connection>, provider: &PromtuzMlsProvider, gid: [u8; 32],
-    id: [u8; 16], payload: Vec<u8>, recipients: &[[u8; 32]], signer: &SigningKey, op: OpType,
+    id: [u8; 16], payload: Vec<u8>, recipients: &[[u8; 32]], signer: &crate::data::device::ThisDevice, op: OpType,
     wake: Wake, ttl_ms: u64, durable: bool,
 ) -> Result<Vec<crate::groups::recovery::Copy>> {
     use crate::groups::recovery;
@@ -91,7 +90,7 @@ pub(crate) fn queue_application(
             outbox, provider, gid, id, payload, recipients, signer, op, wake, ttl_ms, durable,
         );
     }
-    let leaf = leaf_signer_for_group(provider, &group, &signer.verifying_key().to_bytes())?;
+    let leaf = leaf_signer_for_group(provider, &group, &signer.ipk())?;
     let sealed = seal_application_message(provider, &mut group, &leaf, &payload)?;
     let mut copies =
         recovery::copies(&recovery::addressed(&sealed, id, recipients, signer, op, wake, ttl_ms)?);
@@ -118,7 +117,7 @@ impl SealedMessage {
 
     /// Cheap: a signature over a transcript, with no MLS state touched.
     pub fn address_to(
-        &self, to: &[u8; 32], ipk_signer: &SigningKey,
+        &self, to: &[u8; 32], ipk_signer: &crate::data::device::ThisDevice,
     ) -> Result<Vec<u8>, MlsGroupError> {
         use ed25519_dalek::Signer;
         let transcript = if let Some(branch) = &self.branch {
@@ -171,13 +170,27 @@ pub async fn attempt_send<C: DhtClient>(
     send_payload(ctx, conversation, &msg, payload_bytes).await
 }
 
+/// Saved Messages on one device: there is nowhere to send it, so it is sent once stored.
+pub(crate) fn kept_here(conversation: &[u8; 16], msg: &Message) -> Result<bool> {
+    let local = Conversation::get(conversation)
+        .is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF && c.mls_group_id.is_none());
+    if local {
+        let me = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+        crate::data::receipts::send_result(&msg.inner.dispatch_id, Some(me), crate::data::message::STATUS_SENT, Some(now_secs()))?;
+    }
+    Ok(local)
+}
+
 /// Encrypts once and unicasts to every member. One durable acceptance marks the message sent;
 /// delivered and read need every original recipient.
 pub(super) async fn send_payload<C: DhtClient>(
     ctx: &MlsContext<'_, C>, conversation: [u8; 16], msg: &Message, payload_bytes: Vec<u8>,
 ) -> Result<()> {
     let msg_id = msg.inner.id;
-    let current_recipients = Conversation::recipients(&conversation);
+    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    // Saved Messages: our own identity is its one recipient, reached through our other devices.
+    let saved = Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF);
+    let current_recipients = if saved { vec![our_ipk] } else { Conversation::recipients(&conversation) };
     let mut recipients = crate::data::receipts::audience(&msg_id.to_string(), &current_recipients)?;
     if recipients.is_empty() {
         Message::mark_failed(&msg_id);
@@ -190,7 +203,10 @@ pub(super) async fn send_payload<C: DhtClient>(
         return Err(anyhow!("conversation has no members"));
     }
 
-    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    if kept_here(&conversation, msg)? {
+        return Ok(());
+    }
+    let id: [u8; 16] = msg.inner.dispatch_id.as_slice().try_into().expect("dispatch_id is 16 bytes");
     if !crate::groups::may_post(&conversation, &our_ipk) {
         Message::mark_failed(&msg_id);
         MessageEv::Failed {
@@ -201,7 +217,7 @@ pub(super) async fn send_payload<C: DhtClient>(
         .emit();
         return Err(anyhow!("only admins can send messages in this group"));
     }
-    let ipk_signer: SigningKey = crate::data::identity::secret_key_signing(&our_ipk)?;
+    let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
 
     let group = match group_for_conversation(ctx, &conversation, &our_ipk, &ipk_signer).await {
         Ok(g) => g,
@@ -222,9 +238,8 @@ pub(super) async fn send_payload<C: DhtClient>(
         return Err(e);
     }
 
-    let id: [u8; 16] = msg.inner.dispatch_id.as_slice().try_into().expect("dispatch_id is 16 bytes");
-
     let sharing = match AppPayload::deser(&payload_bytes) {
+        _ if saved => None,
         Ok(AppPayload::Post { body: Body::Attachment { file_id, size, .. }, .. }
             | AppPayload::Forward { body: Body::Attachment { file_id, size, .. }, .. }) => {
             crate::transfer::sharing::for_outgoing(
@@ -255,6 +270,9 @@ pub(super) async fn send_payload<C: DhtClient>(
     }
     let gid = group.group_id();
     drop(group); // Do not retain plaintext ratchet state across network awaits.
+    // Our other devices get the post too (3.5); they are never part of its receipt audience.
+    let with_ours =
+        if saved { recipients.clone() } else { crate::groups::devices::with_siblings(recipients.clone(), our_ipk) };
 
     // Queue the whole fan-out before the first network await: once one copy is sent the message is
     // no longer pending, so a restart must find every other copy queued.
@@ -279,32 +297,21 @@ pub(super) async fn send_payload<C: DhtClient>(
             )?);
         }
     }
-    if let Ok(post) = AppPayload::deser(&payload_bytes)
-        && let Some(completed) = super::preparation::completion_for_post(&conversation, &id, &post)?
-    {
-        let control = blake3::hash(&[b"promtuz media completion v1".as_slice(), &id].concat());
-        copies.extend(queue_application(
-            core().db.outbox(),
-            ctx.provider,
-            gid,
-            control.as_bytes()[..16].try_into().expect("16-byte completion id"),
-            AppPayload::Media(common::proto::media::MediaUpdate::Complete(completed)).ser()?,
-            &recipients,
-            &ipk_signer,
-            OpType::Control,
-            Wake::No,
-            0,
-            true,
-        )?);
-    }
-    // COMPAT(v12): media-completion. Old clients still need the unchanged attachment Post.
+    // A finished video goes as its completion, which carries the presentation the Post lacks.
+    let payload_bytes = match AppPayload::deser(&payload_bytes) {
+        Ok(post) => match super::preparation::completion_for_post(&conversation, &id, &post)? {
+            Some(completed) => AppPayload::Media(common::proto::media::MediaUpdate::Complete(completed)).ser()?,
+            None => payload_bytes,
+        },
+        Err(_) => payload_bytes,
+    };
     let queued = queue_application(
         core().db.outbox(),
         ctx.provider,
         gid,
         id,
         payload_bytes,
-        &recipients,
+        &with_ours,
         &ipk_signer,
         OpType::Message,
         Wake::Message,
@@ -379,7 +386,7 @@ mod tests {
     use crate::test_support::net::pair;
 
     #[tokio::test]
-    async fn prepared_video_queues_presentation_and_the_old_post_before_dispatch() {
+    async fn prepared_video_goes_as_its_completion_under_the_message_id() {
         let scope = crate::test_support::ScopedCore::new();
         let signer = crate::test_support::data::identity(&scope.core.db.identity().lock(), 61);
         let bob = Device::new(62);
@@ -406,7 +413,7 @@ mod tests {
             db.prepare("SELECT payload FROM outbox ORDER BY rowid").unwrap()
                 .query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
         };
-        assert_eq!(frames.len(), 2);
+        assert_eq!(frames.len(), 1);
         let mut payloads = Vec::new();
         let mut ids = Vec::new();
         for frame in &frames {
@@ -432,14 +439,12 @@ mod tests {
         };
         assert_eq!(completed.target, target);
         assert_eq!(completed.presentation.duration_ms, 2_000);
-        assert_eq!(payloads[1], AppPayload::Post { reply_to: None, body: completed.body.clone() });
-        assert_eq!(ids[1], target);
-        assert_ne!(ids[0], target);
+        assert_eq!(ids[0], target);
         attempt_send(&ctx, conversation, message).await.unwrap();
         let saved: Vec<Vec<u8>> = scope.core.db.outbox().lock()
             .prepare("SELECT id FROM outbox ORDER BY id").unwrap()
             .query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-        assert_eq!(saved.len(), 2, "retry must reuse both dispatch identities");
+        assert_eq!(saved.len(), 1, "retry must reuse the dispatch identity");
         assert!(ids.iter().all(|id| saved.contains(&id.to_vec())));
     }
 
@@ -463,7 +468,7 @@ mod tests {
                             [n; 16],
                             vec![n],
                             to,
-                            &alice.signer,
+                            &alice.device,
                             OpType::Message,
                             Wake::Message,
                             0,
@@ -509,13 +514,13 @@ mod tests {
     async fn a_first_send_waits_for_a_keypackage_but_other_setup_errors_fail() {
         let (alice, bob, dht) = (Device::new(5), Device::new(6), FakeDhtClient::default());
         let ctx = alice.ctx(&dht);
-        let start = || lazy_create_group(&ctx, &alice.ipk, &alice.signer, &bob.ipk);
+        let start = || lazy_create_group(&ctx, &alice.ipk, &alice.device, &bob.ipk);
         assert!(awaits_keypackage(&start().await.unwrap_err()));
 
         *dht.fetch_error.lock() = Some(DhtClientError::Transport("unreachable".into()));
         assert!(!awaits_keypackage(&start().await.unwrap_err()));
 
-        let mut record = bob.stash.generate_one(&bob.provider, &bob.signer).unwrap();
+        let mut record = bob.stash.generate_one(&bob.provider, &bob.device).unwrap();
         record.owner_sig.0[0] ^= 1;
         dht.publish_keypackages(&[record]).await.unwrap();
         assert!(!awaits_keypackage(&start().await.unwrap_err()));

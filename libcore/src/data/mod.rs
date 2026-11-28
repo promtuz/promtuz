@@ -1,4 +1,5 @@
 pub mod contact;
+pub mod device;
 pub mod conversation;
 pub mod identity;
 pub mod idqr;

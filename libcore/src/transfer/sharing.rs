@@ -47,6 +47,9 @@ impl Policy {
 pub(crate) fn set_foreground(c: &Core, active: bool) {
     c.transfers.policy.lock().update(Some(active), None);
 }
+pub(crate) fn unmetered(c: &Core) -> bool {
+    c.transfers.policy.lock().wifi
+}
 pub(crate) fn set_network(c: &Core, unmetered_wifi: bool) {
     c.transfers.policy.lock().update(None, Some(unmetered_wifi));
 }

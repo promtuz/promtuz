@@ -9,6 +9,7 @@ use crate::types::id::NodeId;
 
 pub mod client_rel;
 pub mod client_res;
+pub mod device;
 pub mod dht_p2p;
 pub mod group_queue;
 pub mod media;
@@ -20,6 +21,7 @@ pub mod profile;
 #[cfg(all(feature = "server", feature = "proto"))]
 pub mod relay_res;
 pub mod sticker;
+pub mod sync;
 
 pub type RelayId = NodeId;
 pub type ResolverId = NodeId;

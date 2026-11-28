@@ -56,6 +56,7 @@ pub struct Core {
     pub(crate) presence_idle: AtomicBool,
     pub(crate) presence_update: tokio::sync::Mutex<()>,
     pub(crate) isk: RwLock<Option<CachedIsk>>,
+    pub(crate) dsk: RwLock<Option<CachedIsk>>,
     pub(crate) avatar_generation: AtomicU64,
     pub(crate) kp_publish_ready: AtomicBool,
     pub(crate) mls_operations: [Mutex<()>; 64],
@@ -101,6 +102,7 @@ impl Core {
             presence_idle: AtomicBool::new(true),
             presence_update: tokio::sync::Mutex::new(()),
             isk: RwLock::new(None),
+            dsk: RwLock::new(None),
             avatar_generation: AtomicU64::new(0),
             kp_publish_ready: AtomicBool::new(false),
             mls_operations: [const { Mutex::new(()) }; 64],
@@ -211,6 +213,12 @@ pub(crate) fn owns_stores(db:&crate::db::Stores)->bool {
     #[cfg(not(test))] {std::ptr::eq(db,&core().db)}
 }
 
+/// False only in a test with no `ScopedCore`, where MLS fixtures run without app storage.
+pub(crate) fn has_core() -> bool {
+    #[cfg(test)] {SCOPED.get().is_some()}
+    #[cfg(not(test))] {true}
+}
+
 pub fn core() -> &'static Core {
     #[cfg(test)]
     if let Some(core) = SCOPED.get() {
@@ -259,7 +267,7 @@ mod tests {
             chat
         };
 
-        assert!(crate::p2p::link(peer).await.is_err(), "no relay carries the offer");
+        assert!(crate::p2p::link_to((peer, 1)).await.is_err(), "no relay carries the offer");
         crate::api::media::download_attachment(file.to_vec()).unwrap();
         let call = [0x65; 16];
         let offer = CallMsg::Offer {

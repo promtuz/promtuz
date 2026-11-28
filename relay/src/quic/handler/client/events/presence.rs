@@ -68,7 +68,7 @@ pub(super) async fn handle_subscribe(
     relay.store.persist_barrier().wait().await?;
     {
         let clients = relay.clients.read();
-        if !clients.get(&me).is_some_and(|conn| conn.stable_id() == ctx.conn.stable_id()) {
+        if !clients.get(&me, ctx.device.device_id).is_some_and(|conn| conn.stable_id() == ctx.conn.stable_id()) {
             return Ok(false);
         }
         relay.presence_leases.write().insert(me, sub.lease.clone());
@@ -77,7 +77,7 @@ pub(super) async fn handle_subscribe(
 
     let revoked_targets: Vec<_> = {
         let clients = relay.clients.read();
-        revoked.iter().filter_map(|viewer| clients.get(viewer).cloned()).collect()
+        revoked.iter().flat_map(|viewer| clients.of(viewer)).map(|(_, c)| c).collect()
     };
     let clears = bounded_fanout(
         revoked_targets
@@ -120,7 +120,7 @@ pub(super) async fn handle_subscribe(
                 .iter()
                 .copied()
                 .filter(|c| {
-                    clients.contains_key(c)
+                    clients.contains(c)
                         && active.get(c).is_some_and(|at| {
                             now.saturating_sub(*at) < common::proto::dht_p2p::PRESENCE_LEASE_MAX_MS
                         })
@@ -171,7 +171,7 @@ pub(super) async fn handle_set_presence(mode: PresenceMode, ctx: ClientCtxHandle
             relay.store.persist_barrier().wait().await?;
             {
                 let clients = relay.clients.read();
-                if !clients.get(&me).is_some_and(|conn| conn.stable_id() == ctx.conn.stable_id()) {
+                if !clients.get(&me, ctx.device.device_id).is_some_and(|conn| conn.stable_id() == ctx.conn.stable_id()) {
                     return Ok(false);
                 }
                 relay.active_clients.write().insert(me, now);
@@ -202,7 +202,7 @@ pub(super) async fn handle_set_presence(mode: PresenceMode, ctx: ClientCtxHandle
 
 pub(crate) async fn on_disconnect(relay: &RelayRef, me: &[u8; 32], cancel: &CancellationToken) {
     let _update = relay.presence_update(me).await;
-    if relay.clients.read().contains_key(me) {
+    if relay.clients.read().contains(me) {
         return;
     }
     let now = now_ms();
@@ -243,7 +243,7 @@ async fn announce(
         .collect();
     let targets: Vec<Connection> = {
         let clients = relay.clients.read();
-        viewers.iter().filter_map(|c| clients.get(c).cloned()).collect()
+        viewers.iter().flat_map(|c| clients.of(c)).map(|(_, c)| c).collect()
     };
     let entry = vec![PresenceP { who: Bytes(*me), state: state.clone() }];
     let pushes = bounded_fanout(
@@ -320,7 +320,7 @@ fn is_current(ctx: &ClientCtxHandle) -> bool {
     ctx.relay
         .clients
         .read()
-        .get(&ctx.ipk.to_bytes())
+        .get(&ctx.ipk.to_bytes(), ctx.device.device_id)
         .is_some_and(|conn| conn.stable_id() == ctx.conn.stable_id())
 }
 
@@ -338,8 +338,9 @@ fn stored_state(relay: &RelayRef, viewer: &[u8; 32], contact: &[u8; 32]) -> Pres
     if relay.dht.is_none()
         || relay
             .store
-            .get_presence_lease(contact)
-            .is_some_and(|lease| lease.relay_id == relay.node_id)
+            .presence_leases(contact, now_ms())
+            .iter()
+            .any(|lease| lease.relay_id == relay.node_id)
     {
         return PresenceState::Offline {
             last_seen: relay.store.get_last_seen(contact).unwrap_or(0),
@@ -422,6 +423,7 @@ mod tests {
                 .into_iter()
                 .map(|(recipient, granted)| PresenceConsent {
                     owner: me.into(),
+                    device: crate::test_support::device(owner),
                     recipient: recipient.into(),
                     version,
                     issued_at_ms: now,
@@ -436,6 +438,7 @@ mod tests {
                 .collect(),
             lease: PresenceLease {
                 user: me.into(),
+                device: crate::test_support::device(owner),
                 relay_id,
                 version,
                 issued_at_ms: now,

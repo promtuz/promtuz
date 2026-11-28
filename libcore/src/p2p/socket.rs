@@ -27,7 +27,6 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 
 use super::disco;
-use crate::data::identity::IdentitySigner;
 use crate::quic::peer_config::build_peer_client_cfg;
 use crate::quic::peer_config::build_peer_server_cfg;
 use crate::utils::addr_short;
@@ -507,7 +506,7 @@ pub struct BuiltEndpoint {
 /// `grease_quic_bit(false)` makes quinn drop a stray poke instead of parsing it as QUIC.
 pub fn build_endpoint() -> Result<BuiltEndpoint> {
     let bound = PunchSocket::bind((Ipv6Addr::UNSPECIFIED, 0).into())?;
-    let key = Arc::new(build_self_signed_ed25519_cert(IdentitySigner::tls_subkey()?));
+    let key = Arc::new(build_self_signed_ed25519_cert(crate::data::device::ThisDevice::get()?.tls_key()));
 
     let mut ep_cfg = EndpointConfig::default();
     ep_cfg.grease_quic_bit(false);

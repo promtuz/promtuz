@@ -1,13 +1,11 @@
 //! Welcome envelopes: sealing a Welcome for its recipient, and joining a group from one.
 
-use common::crypto::verify_ed25519;
 use common::proto::mls_wire::MAX_WELCOME_BYTES;
 use common::proto::mls_wire::MLS_ENVELOPE_VERSION;
 use common::proto::mls_wire::MLS_WIRE_VERSION;
 use common::proto::mls_wire::WelcomeEnvelopeP;
 use common::proto::mls_wire::welcome_envelope_signing_input;
 use ed25519_dalek::Signer as DalekSigner;
-use ed25519_dalek::SigningKey;
 use openmls::prelude::MlsGroupJoinConfig;
 use openmls::prelude::MlsMessageBodyIn;
 use openmls::prelude::MlsMessageIn;
@@ -26,7 +24,7 @@ type Result<T> = std::result::Result<T, MlsGroupError>;
 
 pub fn make_welcome_envelope(
     welcome_msg: MlsMessageOut, group_id: [u8; 32], sender_ipk: [u8; 32],
-    recipient_ipk: [u8; 32], kp_ref_used: [u8; 32], signer: &SigningKey,
+    recipient_ipk: [u8; 32], kp_ref_used: [u8; 32], signer: &crate::data::device::ThisDevice,
 ) -> Result<WelcomeEnvelopeP> {
     seal_welcome_blob(
         encode_welcome(&welcome_msg)?,
@@ -47,7 +45,7 @@ pub fn encode_welcome(welcome_msg: &MlsMessageOut) -> Result<Vec<u8>> {
 /// Welcome to someone who knows them but not the founder.
 pub fn seal_welcome_blob(
     welcome_blob: Vec<u8>, group_id: [u8; 32], sender_ipk: [u8; 32],
-    recipient_ipk: [u8; 32], kp_ref_used: [u8; 32], signer: &SigningKey,
+    recipient_ipk: [u8; 32], kp_ref_used: [u8; 32], signer: &crate::data::device::ThisDevice,
 ) -> Result<WelcomeEnvelopeP> {
     if welcome_blob.len() > MAX_WELCOME_BYTES {
         return Err(MlsGroupError::Internal(format!(
@@ -73,6 +71,7 @@ pub fn seal_welcome_blob(
         group_id: group_id.into(),
         sender_ipk: sender_ipk.into(),
         recipient_ipk: recipient_ipk.into(),
+        sender_device: signer.auth,
         welcome_blob: welcome_blob.into(),
         kp_ref_used: kp_ref_used.into(),
         sender_sig: sig.to_bytes().into(),
@@ -93,7 +92,8 @@ pub fn process_welcome(
         &envelope.kp_ref_used.0,
         &envelope.welcome_blob.0,
     );
-    verify_ed25519(&envelope.sender_ipk.0, &transcript, &envelope.sender_sig.0)
+    (envelope.sender_device)
+        .verify_for(&envelope.sender_ipk.0, &transcript, &envelope.sender_sig.0)
         .map_err(|_| MlsGroupError::BadSignature)?;
 
     let mls_msg = MlsMessageIn::tls_deserialize_exact(&envelope.welcome_blob.0)
@@ -148,7 +148,7 @@ pub fn process_welcome(
         let mut saw_recipient = false;
         let mut saw_sender = false;
         for m in staged.members() {
-            let Some(id) = super::credential::member_ipk(&m, is_group_chat) else {
+            let Some(id) = super::credential::member_ipk(&m) else {
                 return Err(MlsGroupError::Internal(
                     "Welcome seats a leaf bound to no identity".into(),
                 ));
@@ -251,7 +251,7 @@ mod tests {
         };
         let pair = |gid| welcome(&alice, alice.credential(), gid, None, std::slice::from_ref(&kp));
         let sealed = |w, gid, from: &Party, to: [u8; 32]| {
-            make_welcome_envelope(w, gid, from.ipk, to, kp_ref(&kp), &from.identity).unwrap()
+            make_welcome_envelope(w, gid, from.ipk, to, kp_ref(&kp), &from.device).unwrap()
         };
         let three = welcome(&alice, alice.credential(), [1; 32], None, &[kp.clone(), carol.kp()]);
         let impostor = welcome(&carol, claiming(dave.ipk, &carol), [2; 32], None, std::slice::from_ref(&kp));

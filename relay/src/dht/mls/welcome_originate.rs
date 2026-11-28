@@ -4,6 +4,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use common::proto::device::DeviceAuth;
+
 use common::proto::dht_p2p::DhtRequest;
 use common::proto::dht_p2p::DhtResponse;
 use common::proto::mls_wire::WelcomeAckReq;
@@ -45,10 +47,12 @@ pub(crate) async fn originate_welcome_publish(
 
 /// Merges the entries of every reachable home, deduped by `(group_id, kp_ref_used)`.
 pub(crate) async fn originate_welcome_fetch(
-    dht: &Arc<Dht>, user_ipk: [u8; 32], timestamp: u64, sig: [u8; 64],
+    dht: &Arc<Dht>, device: DeviceAuth, timestamp: u64, sig: [u8; 64],
 ) -> Vec<WelcomeEntry> {
+    let user_ipk = device.ipk.0;
     let req = DhtRequest::WelcomeFetch(WelcomeFetchReq {
         user_ipk: user_ipk.into(),
+        device,
         requester_relay_id: dht.node_id,
         timestamp,
         user_sig: sig.into(),
@@ -74,10 +78,12 @@ pub(crate) async fn originate_welcome_fetch(
 
 /// Best effort with no quorum: a home that misses the ack returns the welcome on the next fetch.
 pub(crate) async fn originate_welcome_ack(
-    dht: &Arc<Dht>, user_ipk: [u8; 32], welcome_ids: Vec<[u8; 8]>, timestamp: u64, sig: [u8; 64],
+    dht: &Arc<Dht>, device: DeviceAuth, welcome_ids: Vec<[u8; 8]>, timestamp: u64, sig: [u8; 64],
 ) {
+    let user_ipk = device.ipk.0;
     let req = DhtRequest::WelcomeAck(WelcomeAckReq {
         user_ipk: user_ipk.into(),
+        device,
         requester_relay_id: dht.node_id,
         welcome_ids: welcome_ids.into_iter().map(Into::into).collect(),
         timestamp,

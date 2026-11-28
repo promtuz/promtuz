@@ -26,7 +26,7 @@ use common::types::bytes::Bytes;
 use common::utils::now_ms;
 use quinn::Connection;
 
-use crate::data::identity::IdentitySigner;
+use crate::data::device::ThisDevice;
 use crate::quic::dht_client::DhtClient;
 use crate::quic::dht_client::DhtClientError;
 use crate::quic::dht_client::DhtClientResult;
@@ -53,8 +53,8 @@ impl RelayDhtClient {
     }
 
     fn sign(&self, msg: &[u8]) -> DhtClientResult<[u8; 64]> {
-        IdentitySigner::sign(msg)
-            .map(|s| s.to_bytes())
+        ThisDevice::for_ipk(&self.user_ipk)
+            .map(|d| ed25519_dalek::Signer::sign(&d, msg).to_bytes())
             .map_err(|e| DhtClientError::Protocol(format!("sign: {e}")))
     }
 
@@ -104,7 +104,7 @@ impl DhtClient for RelayDhtClient {
 
     async fn fetch_keypackage_for(
         &self, target_ipk: &[u8; 32],
-    ) -> DhtClientResult<KeyPackageRecord> {
+    ) -> DhtClientResult<Vec<KeyPackageRecord>> {
         let timestamp = now_ms();
         let msg = kp_fetch_wrap_signing_input(MLS_WIRE_VERSION, &self.user_ipk, target_ipk, timestamp);
         let sig = self.sign(&msg)?;
@@ -114,8 +114,10 @@ impl DhtClient for RelayDhtClient {
             sig: Bytes(sig),
         };
         match self.rpc(req).await? {
-            SRelayPacket::KeyPackageFetched { record: Some(record), .. } => Ok(record),
-            SRelayPacket::KeyPackageFetched { record: None, .. } => Err(DhtClientError::NoStash),
+            SRelayPacket::KeyPackageFetched { records, .. } if records.is_empty() => {
+                Err(DhtClientError::NoStash)
+            },
+            SRelayPacket::KeyPackageFetched { records, .. } => Ok(records),
             SRelayPacket::DhtUnavailable => Err(dht_unavailable()),
             other => Err(unexpected(&other)),
         }
@@ -141,6 +143,9 @@ impl DhtClient for RelayDhtClient {
         let fwd = DispatchP {
             to:      Bytes(to),
             from:    Bytes(self.user_ipk),
+            from_device: ThisDevice::for_ipk(&self.user_ipk)
+                .map_err(|e| DhtClientError::Protocol(format!("device: {e}")))?
+                .auth,
             id:      Bytes(id),
             payload: ByteVec(payload),
             sig:     Bytes(sig),

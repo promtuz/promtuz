@@ -20,6 +20,7 @@ fun HomeMoreMenu(viewModel: AppVM, modifier: Modifier = Modifier, showSearch: Bo
                 viewModel.navigator.push(Routes.Search)
             }))
             add(listOf(MenuAction("My profile", R.drawable.oi_user_circle) { viewModel.navigator.push(Routes.Profile) }))
+            add(listOf(MenuAction("Saved Messages", R.drawable.oi_bookmark) { viewModel.openSavedMessages() }))
             add(listOf(MenuAction("Settings", R.drawable.oi_settings) { viewModel.navigator.push(Routes.Settings) }))
         }
     }

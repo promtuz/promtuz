@@ -51,7 +51,7 @@ pub(super) async fn handle(
     if reply == Response::Accepted && !notify.is_empty() {
         let connections: Vec<_> = {
             let clients = ctx.relay.clients.read();
-            notify.into_iter().filter_map(|reader| clients.get(&reader).cloned()).collect()
+            notify.into_iter().flat_map(|reader| clients.of(&reader)).map(|(_, c)| c).collect()
         };
         super::spawn_tied(&ctx.cancel, async move {
             let tasks = connections

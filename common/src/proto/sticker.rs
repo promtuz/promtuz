@@ -59,10 +59,11 @@ pub struct ManifestEnvelope {
     pub pack_id: [u8; 16],
     pub store: u16,
     pub creator: Bytes<32>,
+    pub device: crate::proto::device::DeviceAuth,
     pub version: u32,
     #[serde(deserialize_with = "bounded_vec::<_, _, MANIFEST_MAX_BYTES>")]
     pub manifest_blob: Vec<u8>,
-    /// By `creator` over [`manifest_signing_input`].
+    /// By a device of `creator` over [`manifest_signing_input`].
     pub sig: Bytes<64>,
 }
 
@@ -76,9 +77,10 @@ pub enum StoreRequest {
         /// [`blob_key`] of the sticker: the object name, opaque to the gateway.
         key: [u8; 32],
         creator: Bytes<32>,
+        device: crate::proto::device::DeviceAuth,
         #[serde(deserialize_with = "bounded_vec::<_, _, BLOB_MAX_BYTES>")]
         bytes: Vec<u8>,
-        /// By `creator` over [`blob_put_signing_input`].
+        /// By `device` over [`blob_put_signing_input`].
         sig: Bytes<64>,
     },
     /// Publish an append-only roster. It must include every previously
@@ -87,7 +89,7 @@ pub enum StoreRequest {
         env: ManifestEnvelope,
         #[serde(deserialize_with = "bounded_vec::<_, _, PACK_MAX_STICKERS>")]
         keys: Vec<Bytes<32>>,
-        /// By `env.creator` over [`manifest_keys_signing_input`].
+        /// By `env.device` over [`manifest_keys_signing_input`].
         #[serde(deserialize_with = "zero_if_absent")]
         sig: Bytes<64>,
     },
@@ -184,15 +186,16 @@ pub fn blob_put_signing_input(
 #[cfg(feature = "crypto")]
 impl ManifestEnvelope {
     pub fn signed(
-        key: &ed25519_dalek::SigningKey, pack_id: [u8; 16], store: u16, version: u32,
-        manifest_blob: Vec<u8>,
+        device: &crate::proto::device::DeviceAuth, key: &ed25519_dalek::SigningKey,
+        pack_id: [u8; 16], store: u16, version: u32, manifest_blob: Vec<u8>,
     ) -> Self {
         use ed25519_dalek::Signer;
         let sig = key.sign(&manifest_signing_input(&pack_id, store, version, &manifest_blob));
         Self {
             pack_id,
             store,
-            creator: Bytes(key.verifying_key().to_bytes()),
+            creator: device.ipk,
+            device: *device,
             version,
             manifest_blob,
             sig: Bytes(sig.to_bytes()),
@@ -201,7 +204,8 @@ impl ManifestEnvelope {
 
     pub fn verify(&self) -> bool {
         self.manifest_blob.len() <= MANIFEST_MAX_BYTES
-            && crate::crypto::verify_ed25519(
+            && (self.device)
+                .verify_for(
                 &self.creator.0,
                 &manifest_signing_input(
                     &self.pack_id,
@@ -218,8 +222,8 @@ impl ManifestEnvelope {
 #[cfg(feature = "crypto")]
 impl StoreRequest {
     pub fn signed_blob(
-        key: &ed25519_dalek::SigningKey, pack: [u8; 16], store: u16, blob_key: [u8; 32],
-        bytes: Vec<u8>,
+        device: &crate::proto::device::DeviceAuth, key: &ed25519_dalek::SigningKey, pack: [u8; 16],
+        store: u16, blob_key: [u8; 32], bytes: Vec<u8>,
     ) -> Self {
         use ed25519_dalek::Signer;
         let sig = key.sign(&blob_put_signing_input(&pack, store, &blob_key, &bytes));
@@ -227,7 +231,8 @@ impl StoreRequest {
             pack,
             store,
             key: blob_key,
-            creator: Bytes(key.verifying_key().to_bytes()),
+            creator: device.ipk,
+            device: *device,
             bytes,
             sig: Bytes(sig.to_bytes()),
         }
@@ -244,13 +249,13 @@ impl StoreRequest {
     /// Checks signatures only; size caps are the caller's.
     pub fn verify(&self) -> bool {
         match self {
-            Self::PutBlob { pack, store, key, creator, bytes, sig } => {
+            Self::PutBlob { pack, store, key, creator, device, bytes, sig } => {
                 let msg = blob_put_signing_input(pack, *store, key, bytes);
-                crate::crypto::verify_ed25519(&creator.0, &msg, &sig.0).is_ok()
+                device.verify_for(&creator.0, &msg, &sig.0).is_ok()
             },
             Self::PutManifest { env, keys, sig } => {
                 let msg = manifest_keys_signing_input(env, keys);
-                env.verify() && crate::crypto::verify_ed25519(&env.creator.0, &msg, &sig.0).is_ok()
+                env.verify() && env.device.verify_for(&env.creator.0, &msg, &sig.0).is_ok()
             },
         }
     }
@@ -287,6 +292,7 @@ mod tests {
             pack_id: [1; 16],
             store: 0x0102,
             creator: Bytes([0; 32]),
+            device: crate::proto::device::DeviceAuth::from_bytes(&[0; 164]).unwrap(),
             version: 0x03040506,
             manifest_blob: b"manifest".to_vec(),
             sig: Bytes([0; 64]),
@@ -308,7 +314,9 @@ mod tests {
         use crate::proto::pack::Packer;
         use crate::proto::pack::Unpacker;
         let key = crate::crypto::SigningKey::from_bytes(&[1; 32]);
-        let env = ManifestEnvelope::signed(&key, [1; 16], 2, 3, vec![4; 8]);
+        let pk = key.verifying_key().to_bytes();
+        let device = crate::proto::device::DeviceAuth::certify(&key, 1, pk, pk);
+        let env = ManifestEnvelope::signed(&device, &key, [1; 16], 2, 3, vec![4; 8]);
         let bytes = StoreRequest::signed_manifest(&key, env, vec![Bytes([5; 32])]).ser().unwrap();
         // The signature's length byte and its 64 bytes end the encoding.
         let saved = StoreRequest::deser(&bytes[..bytes.len() - 65]).unwrap();

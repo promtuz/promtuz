@@ -14,6 +14,9 @@ pub const ROLE_ADMIN: u8 = 1;
 /// Everything an admin may do, plus choosing owners and whether admins appoint admins. A group
 /// always has one.
 pub const ROLE_OWNER: u8 = 2;
+/// The rank of a commit that removes devices its identity's newer list no longer names. Above
+/// every role, so a stolen owner device can't outrank its own eviction.
+pub const RANK_EVICTION: u8 = 3;
 
 /// Who runs a group and by what rules, signed into its MLS context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +30,10 @@ pub struct GroupState {
     pub rules:     GroupRules,
     /// What the commit that made this state did, and who asked for it.
     pub last:      Option<SignedChange>,
+    /// The newest device list version each member's leaves were changed under.
+    pub lists:     Vec<([u8; 32], u64)>,
+    /// Only in an identity's own group: the device committing for it, and its term.
+    pub lease:     Option<(common::proto::device::DeviceId, u64)>,
 }
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -39,6 +46,8 @@ impl GroupState {
             committer: by,
             rules:     GroupRules::default(),
             last:      None,
+            lists:     Vec::new(),
+            lease:     None,
         }
     }
 
@@ -49,6 +58,18 @@ impl GroupState {
             ROLE_ADMIN
         } else {
             ROLE_MEMBER
+        }
+    }
+
+    pub fn list_version(&self, who: &[u8; 32]) -> u64 {
+        self.lists.iter().find(|(k, _)| k == who).map_or(0, |(_, v)| *v)
+    }
+
+    /// The branch-election rank of `author`'s commit carrying `change`.
+    pub fn rank(&self, author: &[u8; 32], change: Option<&GroupChange>) -> u8 {
+        match change {
+            Some(GroupChange::Devices { list, .. }) if list.ipk.0 != *author => RANK_EVICTION,
+            _ => self.role(author),
         }
     }
 
@@ -102,9 +123,11 @@ pub fn apply(
     let carries_committer_request = matches!(&signed.change, GroupChange::MemberRequest(r)
         if r.who.0 == state.committer
             && *author == by && (state.role(author) >= ROLE_ADMIN || state.owners.len() + state.admins.len() == 1));
+    let own_devices = matches!(&signed.change, GroupChange::Devices { .. }) && *author == by;
     if *author != state.committer
         && signed.change != GroupChange::Takeover
         && !carries_committer_request
+        && !own_devices
     {
         return Err("only the committer changes the group");
     }
@@ -203,6 +226,15 @@ pub fn apply(
             next.committer = by;
         },
         GroupChange::Upgrade => return Err("the group already has signed rules"),
+        GroupChange::Lease { holder, term } => {
+            let (_, current) = state.lease.ok_or("only an own group has a lease")?;
+            if roster != [by].as_slice() || current.checked_add(1) != Some(*term) {
+                return Err("no such lease");
+            }
+            next.lease = Some((*holder, *term));
+        },
+        // Checked below; who is in the group doesn't change.
+        GroupChange::Devices { .. } => {},
         GroupChange::MemberRequest(request) => {
             if !roster.contains(&request.who.0) || request.who.0 == *author {
                 return Err("only another current member can carry this request");
@@ -226,6 +258,37 @@ pub fn apply(
             }
         },
     }
+    if let GroupChange::Devices { list, add, remove } = &signed.change {
+        let owner = list.ipk.0;
+        if !list.verify() {
+            return Err("the device list isn't signed by its identity");
+        }
+        if !roster.contains(&owner) {
+            return Err("changes the devices of someone outside the group");
+        }
+        if add.is_empty() && remove.is_empty() {
+            return Err("changes no device");
+        }
+        let stored = state.list_version(&owner);
+        if by == owner {
+            if list.version < stored {
+                return Err("an older device list");
+            }
+            if add.iter().any(|d| list.entry(*d).is_none()) {
+                return Err("adds a device its list doesn't name");
+            }
+        } else {
+            if list.version <= stored || !add.is_empty() {
+                return Err("only a newer list removes someone else's devices");
+            }
+            if remove.iter().any(|d| list.entry(*d).is_some()) {
+                return Err("removes a device its list still names");
+            }
+        }
+        next.lists.retain(|(k, _)| *k != owner);
+        next.lists.push((owner, list.version));
+        next.lists.sort();
+    }
     next.last = Some(signed.clone());
     next.check(&after)?;
     Ok(next)
@@ -248,6 +311,7 @@ mod tests {
             epoch: 1,
             branch: [0; 32].into(),
             change,
+            device: crate::test_support::unsigned_device([0; 32]),
             sig: Bytes([0; 64]),
         }
     }
@@ -257,6 +321,18 @@ mod tests {
         let mut s = GroupState::founded(A);
         s.admins.push(B);
         (s, vec![A, B, C, D])
+    }
+
+    #[test]
+    fn only_an_own_group_moves_its_lease() {
+        let (s, _) = group();
+        let take = GroupChange::Lease { holder: 2, term: 1 };
+        assert!(apply(&s, &[A], &A, &signed(A, take.clone())).is_err(), "no lease in a group");
+        let own = GroupState { lease: Some((1, 0)), ..GroupState::founded(A) };
+        assert!(apply(&own, &[A, B], &A, &signed(A, take.clone())).is_err(), "only our devices");
+        let next = apply(&own, &[A], &A, &signed(A, take.clone())).unwrap();
+        assert_eq!(next.lease, Some((2, 1)));
+        assert!(apply(&next, &[A], &A, &signed(A, take)).is_err(), "a term is taken once");
     }
 
     #[test]

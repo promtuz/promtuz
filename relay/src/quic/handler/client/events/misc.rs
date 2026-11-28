@@ -2,6 +2,7 @@ use anyhow::Result;
 use common::debug;
 use common::proto::Sender;
 use common::proto::client_rel::QueryP;
+use common::proto::device::DeviceList;
 use common::proto::client_rel::QueryResultP;
 use common::proto::client_rel::SRelayPacket;
 use common::proto::dht_p2p::PushPseudonymPublish;
@@ -46,6 +47,7 @@ pub(super) async fn handle_register_push(
     let ipk = ctx.ipk.to_bytes();
     let publish = PushPseudonymPublish {
         user_ipk: ipk.into(),
+        device: ctx.device,
         pseudonym: pseudonym.into(),
         timestamp,
         user_sig: sig.into(),
@@ -54,10 +56,48 @@ pub(super) async fn handle_register_push(
         return Ok(());
     }
     let store = ctx.relay.store.clone();
-    tokio::task::spawn_blocking(move || store.put_push_pseudonym(&ipk, &pseudonym)).await??;
+    let device = ctx.device.device_id;
+    tokio::task::spawn_blocking(move || store.put_push_pseudonym(&ipk, device, &pseudonym)).await??;
     if let Some(dht) = ctx.relay.dht.clone() {
         spawn_tied(&ctx.cancel, crate::dht::push_replication::replicate_to_homes(dht, publish));
     }
     debug!("client({}) registered push-pseudonym", ctx.conn.remote_address());
     Ok(())
+}
+
+/// Only the session's own list: anyone can forward a signed list, but a relay should not be a
+/// free write path for strangers' records.
+pub(super) async fn handle_publish_device_list(
+    list: DeviceList, ctx: ClientCtxHandle, tx: &mut SendStream,
+) -> Result<()> {
+    let accepted = if list.ipk.0 != ctx.ipk.to_bytes() || ctx.limits.profile_write.check().is_err() {
+        false
+    } else {
+        match ctx.relay.dht.clone() {
+            Some(dht) => crate::dht::device_list::publish(dht, list).await,
+            None => {
+                let store = ctx.relay.store.clone();
+                let clients = ctx.relay.clients.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::dht::device_list::keep(&store, Some(&clients), &list)
+                })
+                .await?
+            },
+        }
+    };
+    SRelayPacket::DeviceListAck { accepted }.send(tx).await.map_err(Into::into)
+}
+
+pub(super) async fn handle_fetch_device_list(
+    ipk: [u8; 32], ctx: ClientCtxHandle, tx: &mut SendStream,
+) -> Result<()> {
+    let list = if ctx.limits.profile_read.check().is_err() {
+        None
+    } else {
+        match ctx.relay.dht.clone() {
+            Some(dht) => crate::dht::device_list::fetch(dht, ipk).await,
+            None => ctx.relay.store.device_list(&ipk),
+        }
+    };
+    SRelayPacket::DeviceList(list).send(tx).await.map_err(Into::into)
 }

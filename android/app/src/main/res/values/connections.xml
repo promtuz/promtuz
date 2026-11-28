@@ -8,4 +8,5 @@
     <string name="state_connected">Connected</string>
     <string name="state_syncing">Syncing…</string>
     <string name="state_failed">Connection failed</string>
+    <string name="state_removed">Not on this account</string>
 </resources>

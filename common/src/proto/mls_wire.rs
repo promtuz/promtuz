@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::proto::RelayId;
+use crate::proto::device::DeviceAuth;
 use crate::types::bytes::ByteVec;
 use crate::types::bytes::Bytes;
 
@@ -74,7 +75,11 @@ pub enum AppPayload {
     },
     /// `token` and `disco_key` are exchanged, not derived, so both ends agree whatever the epoch.
     /// The answer echoes `session` as `in_reply_to`; an offer past `expires_at_ms` is dropped.
+    /// `to_device` names the one device that answers; the link's transfer auth must then present
+    /// `from_device`'s certificate.
     P2pOffer {
+        from_device:   crate::proto::device::DeviceId,
+        to_device:     Option<crate::proto::device::DeviceId>,
         session:       [u8; 16],
         in_reply_to:   Option<[u8; 16]>,
         expires_at_ms: u64,
@@ -137,6 +142,12 @@ pub enum AppPayload {
         from: String,
         body: Body,
     },
+    /// The committer lease holder is still around; sent hourly in the identity's own group.
+    LeaseBeat {
+        term: u64,
+    },
+    /// App state between our own devices; only in the identity's own group.
+    Sync(crate::proto::sync::SyncMsg),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,7 +204,20 @@ pub enum GroupChange {
     /// Replace a member's lost/stale MLS leaf with a fresh identity-bound KP.
     /// The member's separate signature authorizes this across epoch changes.
     MemberRequest(GroupMemberRequest),
+    /// Adds or removes leaves of `list.ipk` to match its device list. Its own devices may do both;
+    /// anyone holding a strictly newer list may remove the leaves it no longer names.
+    Devices {
+        list:   crate::proto::device::DeviceList,
+        add:    Vec<crate::proto::device::DeviceId>,
+        remove: Vec<crate::proto::device::DeviceId>,
+    },
+    /// In an identity's own group: `holder` commits for the identity from term `term` on.
+    Lease {
+        holder: crate::proto::device::DeviceId,
+        term:   u64,
+    },
 }
+
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GroupMemberAction {
@@ -204,6 +228,7 @@ pub enum GroupMemberAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupMemberRequest {
     pub who:       Bytes<32>,
+    pub device:    DeviceAuth,
     pub nonce:     Bytes<16>,
     pub action:    GroupMemberAction,
     pub signature: Bytes<64>,
@@ -245,7 +270,8 @@ pub struct SignedChange {
     pub epoch:  u64,
     pub branch: Bytes<32>,
     pub change: GroupChange,
-    /// Ed25519 by `by`'s identity key over [`group_change_signing_input`].
+    /// A device of `by`, signing [`group_change_signing_input`].
+    pub device: DeviceAuth,
     pub sig:    Bytes<64>,
 }
 
@@ -504,6 +530,12 @@ pub const MAX_WELCOME_BYTES: usize = 256 * 1024;
 /// Cap on one publish batch and on a home's stash.
 pub const KP_STASH_TARGET: usize = 100;
 
+/// A device publishes at most the target plus one last resort.
+pub fn kp_batch_fits(records: &[KeyPackageRecord]) -> bool {
+    let last_resort = records.iter().filter(|r| r.last_resort).count();
+    last_resort <= 1 && records.len() - last_resort <= KP_STASH_TARGET
+}
+
 pub const KP_STASH_LOW_WATER: usize = 20;
 
 pub const KP_PER_FETCH: usize = 1;
@@ -599,11 +631,14 @@ pub enum MlsEnvelopeP {
         history: ByteVec,
         signature: Bytes<64>,
     },
+    /// Not MLS: the identity key signs the list, so who forwards it does not matter.
+    DeviceListUpdate(crate::proto::device::DeviceList),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupMigrationApproval {
     pub who: Bytes<32>,
+    pub device: DeviceAuth,
     pub signature: Bytes<64>,
 }
 
@@ -626,6 +661,7 @@ pub struct GroupBranch {
     pub rank:        u8,
     pub commit_hash: Bytes<32>,
     pub author:      Bytes<32>,
+    pub device:      DeviceAuth,
     pub context:     ByteVec,
     pub signature:   Bytes<64>,
 }
@@ -671,6 +707,7 @@ pub struct WelcomeEnvelopeP {
     pub group_id:      Bytes<32>,
     pub sender_ipk:    Bytes<32>,
     pub recipient_ipk: Bytes<32>,
+    pub sender_device: DeviceAuth,
     /// TLS-encoded `openmls::Welcome`.
     pub welcome_blob:  ByteVec,
     /// The recipient's KeyPackageRef this Welcome consumes.
@@ -770,12 +807,17 @@ pub fn welcome_envelope_signing_input(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyPackageRecord {
     pub ipk:           Bytes<32>,
+    /// The device that holds this KeyPackage's private half.
+    pub device:        DeviceAuth,
     /// MLS KeyPackageRef; the home requires 32 bytes.
     pub kp_ref:        ByteVec,
     /// TLS-encoded `openmls::KeyPackage`.
     pub kp_bytes:      ByteVec,
     /// Records past this are filtered on fetch and refused on store.
     pub expires_at_ms: u64,
+    /// Served without being spent once its device has no other package, so the device stays
+    /// reachable; at most one per device.
+    pub last_resort:   bool,
     /// Also covers `BLAKE3(kp_bytes)`, since the relay cannot derive `kp_ref` from `kp_bytes`.
     pub owner_sig:     Bytes<64>,
 }
@@ -790,6 +832,7 @@ pub fn key_package_stash_prefix(ipk: &[u8;32]) -> [u8;32] {
 
 pub fn kp_record_signing_input(
     protocol_version: u16, ipk: &[u8; 32], kp_ref: &[u8], kp_bytes: &[u8], expires_at_ms: u64,
+    last_resort: bool,
 ) -> Vec<u8> {
     [
         KP_RECORD_DOMAIN,
@@ -799,6 +842,7 @@ pub fn kp_record_signing_input(
         kp_ref,
         blake3::hash(kp_bytes).as_bytes(),
         &expires_at_ms.to_be_bytes(),
+        &[last_resort as u8],
     ]
     .concat()
 }
@@ -810,6 +854,7 @@ pub struct KeyPackagePublishReq {
     pub ipk:       Bytes<32>,
     pub records:   Vec<KeyPackageRecord>,
     pub timestamp: u64,
+    pub device:    DeviceAuth,
     pub sig:       Bytes<64>,
 }
 
@@ -862,6 +907,7 @@ pub fn kp_publish_records_digest(protocol_version: u16, records: &[KeyPackageRec
             &r.kp_ref.0,
             &r.kp_bytes.0,
             r.expires_at_ms,
+            r.last_resort,
         );
         hasher.update(&inp);
     }
@@ -890,10 +936,10 @@ pub enum KeyPackageFetchOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyPackageFetchFound {
-    pub record:      KeyPackageRecord,
-    pub remaining:   u32,
-    /// `BLAKE3(target_ipk || credential_ipk || credential_signing_key)`, compared across replicas.
-    pub static_hash: Bytes<32>,
+    /// One per listed device that has a package.
+    pub records:   Vec<KeyPackageRecord>,
+    /// The fewest any of those devices has left.
+    pub remaining: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -931,6 +977,7 @@ pub struct WelcomePublishResp {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WelcomeFetchReq {
     pub user_ipk:           Bytes<32>,
+    pub device:             DeviceAuth,
     pub requester_relay_id: RelayId,
     pub timestamp:          u64,
     pub user_sig:           Bytes<64>,
@@ -966,6 +1013,7 @@ pub struct WelcomeEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WelcomeAckReq {
     pub user_ipk:           Bytes<32>,
+    pub device:             DeviceAuth,
     pub requester_relay_id: RelayId,
     pub welcome_ids:        Vec<Bytes<8>>,
     pub timestamp:          u64,
@@ -1047,17 +1095,30 @@ mod tests {
             group_id:      Bytes([1; 32]),
             sender_ipk:    Bytes([2; 32]),
             recipient_ipk: Bytes([3; 32]),
+            sender_device: crate::proto::device::DeviceAuth {
+                ipk:       Bytes([1; 32]),
+                device_id: 1,
+                device_pk: Bytes([2; 32]),
+                tls_pk:    Bytes([3; 32]),
+                cert:      Bytes([4; 64]),
+            },
             welcome_blob:  ByteVec(vec![4; 5]),
             kp_ref_used:   Bytes([5; 32]),
             sender_sig:    Bytes([6; 64]),
             pairing:       None,
         };
-        let approval = GroupMigrationApproval { who: Bytes([7; 32]), signature: Bytes([8; 64]) };
+        let approval = GroupMigrationApproval {
+            who:       Bytes([7; 32]),
+            device:    welcome.sender_device,
+            signature: Bytes([8; 64]),
+        };
         let record = KeyPackageRecord {
             ipk:           Bytes([1; 32]),
+            device:        welcome.sender_device,
             kp_ref:        ByteVec(vec![2; 32]),
             kp_bytes:      ByteVec(vec![3; 7]),
             expires_at_ms: 0x0102,
+            last_resort:   true,
             owner_sig:     Bytes([4; 64]),
         };
         let role = GroupChange::Role { who: Bytes([4; 32]), role: 2 };
@@ -1075,7 +1136,7 @@ mod tests {
                 envelope_signing_input(0x0102, &a, &b, 0x0304, b"mls"),
                 invite_signing_input(0x0102, &[1; 16], 0x0304),
                 welcome_envelope_signing_input(0x0102, &a, &b, &c, &[4; 32], b"welcome"),
-                kp_record_signing_input(0x0102, &a, &[2; 3], b"kp", 0x0304),
+                kp_record_signing_input(0x0102, &a, &[2; 3], b"kp", 0x0304, true),
                 kp_publish_records_digest(0x0102, &[record.clone(), record]).to_vec(),
                 kp_publish_signing_input(0x0102, &a, &b, 3, 0x0304),
                 welcome_fetch_signing_input(0x0102, &a, &relay, 0x0304),
@@ -1086,15 +1147,15 @@ mod tests {
             "c003c9200f05436c03b89611c64195d2dfe5c7c88f9765b23aff4f163f4d9f93
              447e21a0fe7d3f063fa37e042e602bd610b1e926f0abbac6c4c453e29049159c
              5c0daa3b4b1fc7ce8b0601fe8a91323fe87be88cf8fdad185c2afd1c27c86dfe
-             21ab0dae5351976e2390a34687fb71a81ca74d12e9aa52e102654b72237384e8
-             e3b3c28c66f9cf79268d6a1c74462aeef5c9bb5e4f2376165289844ea77c1eba
+             77e435cffe50c385644f1c70d8734b643b74533568cd281200b63a901756eedd
+             0a9d76d347527efe50513cd90438c902b6bd8c5b45892f8d7caf4affeb560d2b
              4d6151355d3db96deaf37b129f7482f0555918f626145c64d2cdc1d72788c8e7
              8ed2552c6870458ca26ef2ce32e4cb78918319d84e4d99dcb5c2c111e2016029
              ae03ebdce72bcb2cb14141980138551507b57ade304a19e2632096942ea0147c
              b1d1ed7b3c0210b81d793fdb170fc84e1823cf6cfcaf836ed47491c14d6f2f4b
              eb4d7af44c5973d7613b5250c8e87012d8b203f774ed9e4d5deb87f879eaeb03
-             9640a1a268717fe173fdb5f548e8b25466c5c6a1b761fbf94de1dc7dece04a6f
-             3dc6d271bfbf1e927e9fb80bfdd8b7641c06a9d82909599df01055cdef0a2445
+             e98fc081fad45df7f9681890842ab85fd63e3b6c39ca5ff8951fc876ade9e7b1
+             a327bf46d9fab07ddb116a9a85e5868f1113107d7606cbc9adc33589903b8caa
              45b0cc8e1be92a717f7859aba7b99afa49b1cae95acb497cbbc479e883ade5ac
              aee9979f078b0d299e37f50793049cfa9a2ccd034001770625fce635e6ba5eb1
              f38d8e9f55ce19391e036d7c421bfe3ab4d04da4bc5e90056c0e2f0be74fd8a0

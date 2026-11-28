@@ -42,18 +42,29 @@ pub enum ServerHandshakeResultP {
     Reject {
         reason: String,
     },
+    /// The device is not on its identity's list. The signed list lets it tell removal from a
+    /// restore elsewhere.
+    Removed {
+        list: crate::proto::device::DeviceList,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub enum CHandshakePacket {
-    Hello { ipk: Bytes<32> },
+    /// Main sends its list, so a newer one (after a restore) reaches relays that would refuse it.
+    Hello { device: crate::proto::device::DeviceAuth, list: Option<crate::proto::device::DeviceList> },
     Proof { sig: Bytes<64> },
+    /// No account: a device waiting to be linked (`join` false), or main reaching it. The relay
+    /// joins the two streams and carries only ciphertext.
+    Link { rendezvous: Bytes<32>, join: bool },
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub enum SHandshakePacket {
     Challenge { nonce: Bytes<32> },
     HandshakeResult(ServerHandshakeResultP),
+    /// The other side is here; from now on the stream carries its bytes.
+    LinkJoined,
 }
 
 impl Sender for CHandshakePacket {}
@@ -78,6 +89,8 @@ pub enum QueryResultP {
 pub struct DispatchP {
     pub to:             Bytes<32>,
     pub from:           Bytes<32>,
+    /// The device of `from` that signed; the relay never delivers it back to this device.
+    pub from_device:    crate::proto::device::DeviceAuth,
     /// The recipient dedups on it, so a retry re-sends the same id.
     pub id:             Bytes<16>,
     pub payload:        ByteVec,
@@ -132,6 +145,7 @@ pub struct DeliverP {
     /// Copied from [`DispatchP::id`]; the recipient dedups on `(from, id)`.
     pub id:             Bytes<16>,
     pub from:           Bytes<32>,
+    pub from_device:    crate::proto::device::DeviceAuth,
     pub payload:        ByteVec,
     pub sig:            Bytes<64>,
     /// Origin relay acceptance time, copied unchanged through queues and DHT
@@ -157,6 +171,7 @@ pub const ACTIVITY_SIG_DOMAIN: &[u8] = b"promtuz-activity-v1";
 pub struct ActivityP {
     pub to:           Bytes<32>,
     pub from:         Bytes<32>,
+    pub from_device:  crate::proto::device::DeviceAuth,
     /// The shared MLS group, never a device-local conversation id; signed so a relay cannot move
     /// activity between chats.
     pub group_id:     Bytes<32>,
@@ -339,6 +354,10 @@ pub enum CRelayPacket {
     Profile(crate::proto::profile::Request),
     /// Mandatory queue operation; appended to preserve existing packet ordinals.
     PublishGroup(Box<crate::proto::group_queue::Publication>),
+    /// Replied with [`SRelayPacket::DeviceListAck`] once a home holds it.
+    PublishDeviceList(crate::proto::device::DeviceList),
+    /// Replied with [`SRelayPacket::DeviceList`].
+    FetchDeviceList { ipk: Bytes<32> },
 }
 
 /// Variant ordinals are wire format: append only.
@@ -363,11 +382,10 @@ pub enum SRelayPacket {
         quorum_met:      bool,
     },
 
-    /// `None` covers both `NoStash` and `NotOwner`; `static_hash` is then zero.
+    /// One package per listed device; empty covers both `NoStash` and `NotOwner`.
     KeyPackageFetched {
-        record:      Option<crate::proto::mls_wire::KeyPackageRecord>,
-        remaining:   u32,
-        static_hash: Bytes<32>,
+        records:   Vec<crate::proto::mls_wire::KeyPackageRecord>,
+        remaining: u32,
     },
 
     /// `quorum_met` needs one stored copy with a sole selected home, otherwise two.
@@ -402,6 +420,9 @@ pub enum SRelayPacket {
     Profile(crate::proto::profile::Response),
     /// Ephemeral invalidation; fetch the latest signed state. Never enters a recipient queue.
     ProfileChanged { owner: Bytes<32> },
+    DeviceListAck { accepted: bool },
+    /// The newest list the homes hold.
+    DeviceList(Option<crate::proto::device::DeviceList>),
 }
 
 impl Sender for CRelayPacket {}
@@ -420,9 +441,9 @@ mod tests {
                 dispatch_sig_message(PROTOCOL_VERSION, &[1; 32], &[2; 32], &[3; 16], b"payload"),
                 activity_sig_message(&[1; 32], &[2; 32], &[3; 32], 0x0102, 0x0304),
             ],
-            "ecddaefe015dba7b392756b623203180633a1f2ae079007050fae37c08f2a335
-             23e4d9e325a51d4bf019e22480ba46ed98b152a477547d950fdc1afc6ee6aa77
-             a0d04907f3e941839754172c7e87e004e1daa9bc73d0c56d9e0ab3ae86471a26",
+            "334488932e3ca1358f60af7b932df6d0217716813eecd1870da561d7492ac05c
+             f7b96c1708d724f7261548ecd007ade4955e9bc998b3892170e8104c1e8973e7
+             23ce81e6f628a3f55f8bf604c39b88717bcbdf9a92c33095ab3fc8f9ee46f5c5",
         );
     }
 
@@ -442,7 +463,7 @@ mod tests {
             )
             .is_ok()
         };
-        for (version, accepted) in [(PROTOCOL_VERSION, true), (11, false), (10, false)] {
+        for (version, accepted) in [(PROTOCOL_VERSION, true), (12, false), (11, false)] {
             assert_eq!(verifies(version), accepted, "signed under version {version}");
         }
     }

@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use common::proto::device::DeviceAuth;
+
 use common::proto::dht_p2p::DhtRequest;
 use common::proto::dht_p2p::DhtResponse;
 use common::proto::mls_wire::KeyPackageFetchOutcome;
@@ -29,17 +31,19 @@ pub(crate) struct KpPublishQuorum {
 
 pub(crate) struct KpFetchResult {
     pub unavailable: bool,
-    pub record: Option<KeyPackageRecord>,
+    pub records: Vec<KeyPackageRecord>,
     pub remaining: u32,
-    pub static_hash: [u8; 32],
 }
 
 pub(crate) async fn originate_publish(
-    dht: &Arc<Dht>, ipk: [u8; 32], records: Vec<KeyPackageRecord>, timestamp: u64, sig: [u8; 64],
+    dht: &Arc<Dht>, device: DeviceAuth, records: Vec<KeyPackageRecord>, timestamp: u64,
+    sig: [u8; 64],
 ) -> KpPublishQuorum {
+    let ipk = device.ipk.0;
     let req = DhtRequest::KeyPackagePublish(KeyPackagePublishReq {
         ipk: ipk.into(),
         records,
+        device,
         timestamp,
         sig: sig.into(),
     });
@@ -86,9 +90,8 @@ pub(crate) async fn originate_fetch(
             })) => {
                 return KpFetchResult {
                     unavailable: false,
-                    record: Some(f.record),
+                    records: f.records,
                     remaining: f.remaining,
-                    static_hash: f.static_hash.0,
                 };
             },
             Some(DhtResponse::KeyPackageFetch(KeyPackageFetchResp {
@@ -97,5 +100,5 @@ pub(crate) async fn originate_fetch(
             _ => unavailable = true,
         }
     }
-    KpFetchResult { unavailable, record: None, remaining: 0, static_hash: [0; 32] }
+    KpFetchResult { unavailable, records: Vec::new(), remaining: 0 }
 }

@@ -147,6 +147,7 @@ class LauncherActivity : ComponentActivity() {
                         CameraOverlayHost()
                         InviteBottomSheet(viewModel)
                         RequiredUpdateHost()
+                        com.promtuz.chat.ui.screens.DeviceRemovedHost()
                         MediaAlertHost()
                     }
                 }

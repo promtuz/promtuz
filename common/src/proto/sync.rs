@@ -1,0 +1,61 @@
+//! App-state sync between one identity's devices (spec 7), carried in its own group.
+
+use serde::{Deserialize, Serialize};
+
+use super::device::DeviceId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Collection {
+    ChatState,
+    Deleted,
+    Contacts,
+    Pairs,
+    Requests,
+    Stickers,
+    Settings,
+    Grants,
+    Calls,
+    Invites,
+    Private,
+    Drafts,
+}
+
+/// The full value of one key and the stamp that orders it. Never a diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub collection: Collection,
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+    pub deleted: bool,
+    pub hlc: u64,
+    pub origin: DeviceId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SyncMsg {
+    Mutations(Vec<Entry>),
+    /// Each collection's top digest, sent to every device.
+    Digests { from: DeviceId, tops: Vec<(Collection, [u8; 32])> },
+    /// The 256 bucket digests of a collection whose top digest differed.
+    Buckets { from: DeviceId, to: DeviceId, collection: Collection, digests: Vec<[u8; 32]> },
+    /// Every entry in the buckets that differ, over one or more messages; `last` ends the set.
+    /// `reply` asks for the other side's in return.
+    Entries {
+        from: DeviceId,
+        to: DeviceId,
+        collection: Collection,
+        buckets: Vec<u8>,
+        entries: Vec<Entry>,
+        reply: bool,
+        last: bool,
+    },
+    /// Blob `seq` of `total` of main's history for device `to` (spec 8.1). A rebuilt snapshot has
+    /// a new `generation`.
+    Snapshot { from: DeviceId, to: DeviceId, generation: u64, seq: u32, total: u32, blob: Vec<u8> },
+    /// `from` merged blob `seq`, or failed to when `merged` is false.
+    SnapshotAck { from: DeviceId, to: DeviceId, generation: u64, seq: u32, merged: bool },
+    /// A device back after its relay queue lapsed asks main for the history again (spec 8.3).
+    SnapshotAsk { from: DeviceId },
+    /// Messages of a chat from before `to` was seated in it, after the snapshot's cut (spec 8.2).
+    LateHistory { from: DeviceId, to: DeviceId, blob: Vec<u8> },
+}

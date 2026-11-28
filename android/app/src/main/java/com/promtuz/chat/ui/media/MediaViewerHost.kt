@@ -486,7 +486,7 @@ private fun Viewer(session: MediaSession) {
                     val bytes = item.encoded
                     try {
                         when {
-                            file != null -> com.promtuz.chat.utils.media.shareMediaPath(context, file, item.mime)
+                            file != null -> com.promtuz.chat.utils.media.shareMediaPath(context, file, item.mime, item.shareName)
                             bytes != null -> shareEncodedImage(context, bytes, item.mime, item.shareName)
                             else -> (item.load() ?: item.thumb)?.let { sharePicture(context, it, item.shareName) }
                         }

@@ -188,8 +188,11 @@ async fn download_episode(
     let original = drive_download_inner(c, file_id, peer, offered_size, &local, &lease,
         &RETRY_DELAYS, !helpers.is_empty(),
         || async { crate::p2p::link(peer).await.map_err(Failure::wire) }).await;
-    let needs_help = matches!(original, Ok(true)) || original.as_ref().is_err_and(|e|
-        e.downcast_ref::<Failure>().is_some_and(|e| e.kind == FailureKind::Unavailable));
+    let original = match original {
+        Err(e) if unavailable(&e) => other_devices(c, file_id, peer, offered_size, &local, &lease).await.unwrap_or(Err(e)),
+        other => other,
+    };
+    let needs_help = matches!(original, Ok(true)) || original.as_ref().is_err_and(unavailable);
     let wake_original = matches!(original, Ok(true));
     let helped = if needs_help {
         try_helpers(c, file_id, offered_size, &local, &lease, helpers.clone(), |peer| async move {
@@ -243,6 +246,29 @@ async fn download_episode(
         }
     }
     Ok(())
+}
+
+fn unavailable(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Failure>().is_some_and(|e| e.kind == FailureKind::Unavailable)
+}
+
+/// The sender may have posted from a device that isn't the one we reached; ask the others once.
+/// `None` when none of them had it or answered, so the original outcome stands.
+async fn other_devices(
+    c: &'static Core, file_id: [u8; 32], peer: [u8; 32], size: u64, local: &wire::Auth, lease: &store::ReceiverLease,
+) -> Option<anyhow::Result<bool>> {
+    let me = crate::p2p::me().ok()?;
+    for d in crate::p2p::devices_of(peer).await {
+        if (peer, d) == me {
+            continue;
+        }
+        let r = drive_download_inner(c, file_id, peer, size, local, lease, &[], true,
+            || async move { bounded(Duration::from_secs(30), crate::p2p::link_to((peer, d))).await }).await;
+        if matches!(r, Ok(false)) || r.as_ref().is_err_and(|e| !unavailable(e)) {
+            return Some(r);
+        }
+    }
+    None
 }
 
 pub(super) async fn drive_download_inner<F, Fut>(
@@ -400,7 +426,7 @@ pub(super) async fn open_v2_request(
     let (s, mut r) = bounded(CONTROL_TIMEOUT, link.open_stream()).await?;
     let mut s = TransferSend::new(s);
     s._request = Some(slot);
-    bounded(CONTROL_TIMEOUT, auth::exchange(&link.conn, &mut s, &mut r, link.ipk, local)).await?;
+    bounded(CONTROL_TIMEOUT, auth::exchange_on(link, &mut s, &mut r, local)).await?;
     let limits = bounded(CONTROL_TIMEOUT, v2::exchange_hello(&mut s, &mut r)).await?;
     Ok((s, r, limits))
 }

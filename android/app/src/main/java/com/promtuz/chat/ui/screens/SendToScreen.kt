@@ -56,19 +56,24 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.flow.Flow
 
-data class SendTarget(val conversation: String, val name: String, val group: Boolean, val peer: String?, val members: Int)
+data class SendTarget(val conversation: String, val name: String, val group: Boolean, val peer: String?, val members: Int, val saved: Boolean = false)
 
 /** Chats a message can go to now: unlocked, paired, and not read-only. */
 fun sendTargets(): Flow<List<SendTarget>> = observeQuery(setOf("contacts", "conversations", "conversation_members")) {
     val contacts = CoreBridge.contacts().associateBy { it.ipk.toHex() }
     val hidden = CoreBridge.privateConversationIds().map { it.toHex() }.toSet()
     CoreBridge.listConversations().filter { c -> !c.locked && !c.request && c.id.toHex() !in hidden }.filter { c ->
-        if (c.kind.toInt() == 1) c.canSend else contacts[c.peer?.toHex()]?.status?.toInt() == 1
+        when (c.kind.toInt()) {
+            1 -> c.canSend
+            2 -> true
+            else -> contacts[c.peer?.toHex()]?.status?.toInt() == 1
+        }
     }.map { c ->
         val group = c.kind.toInt() == 1
-        SendTarget(c.id.toHex(), if (group) c.displayName else contacts[c.peer?.toHex()]?.name.orEmpty(),
-            group, c.peer?.toHex(), c.members.size)
-    }
+        val saved = c.kind.toInt() == 2
+        SendTarget(c.id.toHex(), if (group || saved) c.displayName else contacts[c.peer?.toHex()]?.name.orEmpty(),
+            group, c.peer?.toHex(), c.members.size, saved)
+    }.sortedByDescending { it.saved }
 }
 
 /** What is being sent, shown on the bar above the comment field. */
@@ -116,7 +121,7 @@ fun SendToScreen(
                 }
                 items(visible, key = { it.conversation }) { t ->
                     val picked = t.conversation in selected
-                    val status = if (t.group) memberTally(t.members) else presenceText(presence[t.peer], now)
+                    val status = if (t.saved) null else if (t.group) memberTally(t.members) else presenceText(presence[t.peer], now)
                     Row(
                         Modifier.animateItem(placementSpec = null).fillMaxWidth()
                             .semantics { this.selected = picked }
@@ -126,7 +131,8 @@ fun SendToScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         SelectableAvatar(picked, 56.dp, 52.dp) {
-                            if (t.group) GroupAvatar(t.name, emptyList(), conversation = t.conversation)
+                            if (t.saved) SavedAvatar()
+                            else if (t.group) GroupAvatar(t.name, emptyList(), conversation = t.conversation)
                             else Avatar(t.name, identityKey = t.peer ?: t.conversation, image = rememberAvatar(t.peer),
                                 statusColor = when (presence[t.peer]) {
                                     Presence.Online -> c.success

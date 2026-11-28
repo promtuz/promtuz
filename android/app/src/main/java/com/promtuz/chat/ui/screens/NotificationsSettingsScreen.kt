@@ -52,7 +52,7 @@ private suspend fun mutedChats(): Map<Boolean, List<MutedChat>> = runCatching {
         val peer = c.peer?.toHex()
         group to MutedChat(
             c.id.toHex(),
-            (if (group) c.displayName else contacts[peer].orEmpty()).ifBlank { "Unknown" },
+            (if (c.kind.toInt() != 0) c.displayName else contacts[peer].orEmpty()).ifBlank { "Unknown" },
             if (group) "group:${c.id.toHex()}" else peer ?: c.id.toHex(),
         )
     }.groupBy({ it.first }, { it.second })
@@ -265,29 +265,6 @@ fun NotificationsKindScreen(groups: Boolean, openChat: (hex: String, name: Strin
                     }
                 }
             }
-        }
-    }
-}
-
-/** A warm card for a state that stops the feature working, with the one action that fixes it. */
-@Composable
-private fun WarningBanner(icon: Int, title: String, body: String, action: String, onAction: () -> Unit) {
-    val c = Promtuz.colors
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(Radii.card)).background(c.warnBg).padding(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        DrawableIcon(icon, size = 22.dp, tint = c.warn)
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium), color = c.text)
-            Text(body, style = RowSubtitleStyle, color = c.muted)
-            Text(
-                action,
-                Modifier.padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onAction)
-                    .padding(vertical = 4.dp),
-                style = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
-                color = c.warn,
-            )
         }
     }
 }

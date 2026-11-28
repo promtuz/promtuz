@@ -16,6 +16,8 @@ use crate::state::core;
 
 pub const KIND_DIRECT: u8 = 0;
 pub const KIND_GROUP: u8 = 1;
+/// The identity's own group: runs on group machinery, never shown.
+pub const KIND_SELF: u8 = 2;
 
 pub use crate::mls::policy::ROLE_ADMIN;
 pub use crate::mls::policy::ROLE_MEMBER;
@@ -82,7 +84,7 @@ impl Conversation {
         Ok(id)
     }
 
-    fn find_direct(conn: &Connection, peer: &[u8; 32]) -> Result<Option<[u8; 16]>> {
+    pub(crate) fn find_direct(conn: &Connection, peer: &[u8; 32]) -> Result<Option<[u8; 16]>> {
         let found = conn
             .query_row(
                 "SELECT c.id FROM conversations c \
@@ -112,6 +114,33 @@ impl Conversation {
             Self::put_member(&conn, &id, m, ROLE_MEMBER)?;
         }
         Ok(id)
+    }
+
+    fn create_own(me: &[u8; 32]) -> Result<[u8; 16]> {
+        let conn = core().db.messages().lock();
+        let id = mint_conversation_id();
+        conn.execute(
+            "INSERT INTO conversations (id, kind, title, mls_group_id, created_at, created_by) \
+             VALUES (?1, ?2, '', NULL, ?3, ?4)",
+            (id.as_slice(), KIND_SELF, now_secs(), me.as_slice()),
+        )?;
+        Self::put_member(&conn, &id, me, ROLE_OWNER)?;
+        Ok(id)
+    }
+
+    /// Saved Messages, made on first use; a second device later binds its group onto it.
+    pub fn ensure_own() -> Option<[u8; 16]> {
+        static MAKING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        let _one = MAKING.lock();
+        Self::own().or_else(|| Self::create_own(&Identity::local_ipk()?).ok()).or_else(Self::own)
+    }
+
+    pub fn own() -> Option<[u8; 16]> {
+        Self::own_tx(&core().db.messages().lock())
+    }
+
+    pub fn own_tx(conn: &Connection) -> Option<[u8; 16]> {
+        conn.query_row("SELECT id FROM conversations WHERE kind = ?1", [KIND_SELF], |r| r.get(0)).ok()
     }
 
     /// `creator` starts as owner until [`Self::sync_group`] reads the roles off the MLS group.
@@ -273,6 +302,16 @@ impl Conversation {
         )
     }
 
+    /// Who a message here is for. Saved Messages is for ourselves.
+    pub fn audience_tx(conn: &Connection, id: &[u8; 16], me: Option<[u8; 32]>) -> rusqlite::Result<Vec<[u8; 32]>> {
+        let kind: Option<u8> =
+            conn.query_row("SELECT kind FROM conversations WHERE id = ?1", [id.as_slice()], |r| r.get(0)).optional()?;
+        match (kind, me) {
+            (Some(KIND_SELF), Some(me)) => Ok(vec![me]),
+            _ => Self::recipients_tx(conn, id, me),
+        }
+    }
+
     pub fn members(id: &[u8; 16]) -> Vec<MemberRow> {
         all(
             &core().db.messages().lock(),
@@ -361,7 +400,7 @@ impl Conversation {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .ok()?;
-        if kind != KIND_GROUP {
+        if kind != KIND_GROUP && kind != KIND_SELF {
             return None;
         }
         match blob {
@@ -371,6 +410,9 @@ impl Conversation {
                     title:   String::new(),
                     founder: founder?,
                     state:   None,
+                    pair:    false,
+                    own:     false,
+                    replaces: None,
                 };
                 Some(meta.effective())
             },
@@ -551,11 +593,13 @@ impl Conversation {
     }
 
     pub fn set_pinned(id: &[u8; 16], on: bool) -> Result<()> {
-        Self::set_flag(id, "pinned", on)
+        Self::set_flag(id, "pinned", on)?;
+        crate::sync::chat_state::changed(id, "pinned")
     }
 
     pub fn set_muted(id: &[u8; 16], on: bool) -> Result<()> {
-        Self::set_flag(id, "muted", on)
+        Self::set_flag(id, "muted", on)?;
+        crate::sync::chat_state::changed(id, "muted")
     }
 
     pub fn set_alerted_at(id: &[u8; 16], ts_secs: u64) -> Result<()> {
@@ -587,7 +631,16 @@ impl Conversation {
         conn: &Connection,
     ) -> rusqlite::Result<(Vec<ConversationRow>, Vec<MemberRow>)> {
         Ok((
-            all(conn, "SELECT * FROM conversations", [], ConversationRow::from_row)?,
+            // Saved Messages travels; the own group's keys never do, and a restore links again.
+            all(conn, "SELECT * FROM conversations", [], ConversationRow::from_row)?
+                .into_iter()
+                .map(|mut c| {
+                    if c.kind == KIND_SELF {
+                        c.mls_group_id = None;
+                    }
+                    c
+                })
+                .collect(),
             all(conn, "SELECT * FROM conversation_members", [], MemberRow::from_row)?,
         ))
     }

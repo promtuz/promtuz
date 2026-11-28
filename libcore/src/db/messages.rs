@@ -687,6 +687,30 @@ const MIGRATION_ARRAY: &[M] = &[
     // Recipients already show it as preparing, so a cancel or failure must reach them too.
     M::up("ALTER TABLE send_jobs ADD COLUMN announced INTEGER NOT NULL DEFAULT 0;")
         .down("ALTER TABLE send_jobs DROP COLUMN announced;"),
+    // The canonical copy of what our devices sync (spec 7.2); app tables are written from it.
+    M::up("CREATE TABLE sync_state (
+        collection INTEGER NOT NULL,
+        key        BLOB    NOT NULL,
+        value      BLOB    NOT NULL,
+        deleted    INTEGER NOT NULL,
+        hlc        INTEGER NOT NULL,
+        origin     INTEGER NOT NULL,
+        PRIMARY KEY (collection, key)
+    ) WITHOUT ROWID;").down("DROP TABLE sync_state;"),
+    // The relay's stamp as sent, the same on every device of ours; read marks order by it.
+    M::up("ALTER TABLE messages ADD COLUMN accepted_at_ms INTEGER;")
+        .down("ALTER TABLE messages DROP COLUMN accepted_at_ms;"),
+    // Main: chats a new device wasn't seated in at its snapshot, and the newest message then (8.2).
+    M::up("CREATE TABLE snapshot_cuts (
+        device_id       INTEGER NOT NULL,
+        conversation_id BLOB    NOT NULL,
+        after_id        TEXT    NOT NULL,
+        at_ms           INTEGER NOT NULL,
+        PRIMARY KEY (device_id, conversation_id)
+    ) WITHOUT ROWID;").down("DROP TABLE snapshot_cuts;"),
+    // One Saved Messages chat, however many paths race to make it.
+    M::up("CREATE UNIQUE INDEX idx_conversations_saved ON conversations(kind) WHERE kind = 2;")
+        .down("DROP INDEX idx_conversations_saved;"),
 ];
 /// A migration's index is its schema version, so the array is append-only: an insert shifts every
 /// later version, and a device already past it runs the wrong statements.

@@ -15,6 +15,9 @@ use std::time::Instant;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use common::proto::device::DeviceList;
+use common::proto::pack::Packer as _;
+use common::proto::pack::Unpacker as _;
 use common::utils::now_ms;
 use fjall::Database;
 use fjall::Keyspace;
@@ -34,6 +37,7 @@ pub const KS_PRESENCE_CONSENT: &str = "presence_consent";
 pub const KS_PRESENCE_STATE: &str = "presence_state";
 pub const KS_PRESENCE_LEASE: &str = "presence_lease";
 pub const KS_DHT_PUSH_PSEUDONYM: &str = "dht_push_pseudonym";
+pub const KS_DEVICE_LISTS: &str = "device_lists";
 pub const KS_DHT_PUSH_PENDING: &str = "dht_push_pending";
 
 const PRESENCE_STATE_TTL_MS: u64 = 600_000;
@@ -49,6 +53,7 @@ const IDLE_IDENTITY_TTL_MS: u64 = 90 * 24 * 60 * 60 * 1000;
 /// `presence_consent` takes writes for any `(owner, recipient)` pair a DHT peer can sign for,
 /// so its size does not follow this relay's own user count.
 const MAX_PRESENCE_CONSENT_ROWS: usize = 1_000_000;
+const MAX_DEVICE_LIST_ROWS: usize = 1_000_000;
 const MAX_LAST_SEEN_ROWS: usize = 1_000_000;
 
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
@@ -74,6 +79,8 @@ pub struct Store {
     pub presence_lease: Keyspace,
     pub push_pseudonym: Keyspace,
     pub push_pending: Keyspace,
+    /// IPK -> its newest signed device list.
+    pub device_lists: Keyspace,
     /// Striped by the row's owner, so a cap or version check sees every earlier write.
     admission: [parking_lot::Mutex<()>; 64],
     maintenance: Arc<Maintenance>,
@@ -115,6 +122,7 @@ impl Store {
         let presence_lease = open(KS_PRESENCE_LEASE)?;
         let push_pseudonym = open(KS_DHT_PUSH_PSEUDONYM)?;
         let push_pending = open(KS_DHT_PUSH_PENDING)?;
+        let device_lists = open(KS_DEVICE_LISTS)?;
 
         let maintenance = Arc::new(Maintenance::default());
         let targets = vec![
@@ -150,6 +158,7 @@ impl Store {
             presence_lease,
             push_pseudonym,
             push_pending,
+            device_lists,
             admission: std::array::from_fn(|_| parking_lot::Mutex::new(())),
             maintenance,
             worker: Some(worker),
@@ -253,6 +262,28 @@ impl Store {
         Ok(true)
     }
 
+    /// Keeps `list` when it verifies and replaces an older one. True when it was new.
+    // ponytail: rows never expire; sweep them with idle identities if the keyspace grows.
+    pub fn put_device_list(&self, list: &DeviceList) -> fjall::Result<bool> {
+        if !list.verify() {
+            return Ok(false);
+        }
+        let _admission = self.admission(&list.ipk.0);
+        let stored = self.device_list(&list.ipk.0);
+        if stored.as_ref().is_some_and(|old| !list.newer_than(old))
+            || (stored.is_none() && self.device_lists.approximate_len() >= MAX_DEVICE_LIST_ROWS)
+        {
+            return Ok(false);
+        }
+        let Ok(bytes) = list.ser() else { return Ok(false) };
+        self.put_sync(&self.device_lists, list.ipk.0, bytes)?;
+        Ok(true)
+    }
+
+    pub fn device_list(&self, ipk: &[u8; 32]) -> Option<DeviceList> {
+        DeviceList::deser(&self.device_lists.get(ipk).ok().flatten()?).ok()
+    }
+
     pub fn has_presence_consent(&self, ipk: &[u8; 32], contact: &[u8; 32]) -> bool {
         let mut key = [0u8; 64];
         key[..32].copy_from_slice(ipk);
@@ -325,7 +356,8 @@ impl Store {
         use common::proto::pack::Unpacker;
 
         let _admission = self.admission(&lease.user.0);
-        if self.presence_lease.get(lease.user.0)?.is_some_and(|v| {
+        let key = super::device_prefix(&lease.user.0, lease.device.device_id);
+        if self.presence_lease.get(key)?.is_some_and(|v| {
             common::proto::dht_p2p::PresenceLease::deser(&v)
                 .ok()
                 .is_some_and(|old| old.version >= lease.version)
@@ -333,31 +365,47 @@ impl Store {
             return Ok(false);
         }
         let Ok(value) = lease.ser() else { return Ok(false) };
-        self.put_sync(&self.presence_lease, lease.user.0, value)?;
+        self.put_sync(&self.presence_lease, key, value)?;
         Ok(true)
     }
 
-    pub fn get_presence_lease(
-        &self, user: &[u8; 32],
-    ) -> Option<common::proto::dht_p2p::PresenceLease> {
+    /// One per device, valid at `now_ms` and named by the list held here, if any.
+    pub fn presence_leases(&self, user: &[u8; 32], now_ms: u64) -> Vec<common::proto::dht_p2p::PresenceLease> {
         use common::proto::pack::Unpacker;
 
-        common::proto::dht_p2p::PresenceLease::deser(&self.presence_lease.get(user).ok().flatten()?)
-            .ok()
+        let list = self.device_list(user);
+        self.presence_lease
+            .prefix(user)
+            .filter_map(|entry| common::proto::dht_p2p::PresenceLease::deser(&entry.into_inner().ok()?.1).ok())
+            .filter(|lease| lease.verify(now_ms) && list.as_ref().is_none_or(|l| l.lists(&lease.device)))
+            .collect()
     }
 
-    /// Value: `pseudonym (32) || refreshed_at_ms (u64 BE)`. The pseudonym reveals no platform
-    /// token without the push gateway's database.
-    pub fn put_push_pseudonym(&self, ipk: &[u8; 32], pseudonym: &[u8; 32]) -> fjall::Result<()> {
+    /// Key `ipk || device`, value `pseudonym (32) || refreshed_at_ms (u64 BE)`. The pseudonym
+    /// reveals no platform token without the push gateway's database.
+    pub fn put_push_pseudonym(
+        &self, ipk: &[u8; 32], device: common::proto::device::DeviceId, pseudonym: &[u8; 32],
+    ) -> fjall::Result<()> {
         let mut value = Vec::with_capacity(40);
         value.extend_from_slice(pseudonym);
         value.extend_from_slice(&now_ms().to_be_bytes());
-        self.put_sync(&self.push_pseudonym, ipk, value)
+        self.put_sync(&self.push_pseudonym, super::device_prefix(ipk, device), value)
     }
 
-    pub fn get_push_pseudonym(&self, ipk: &[u8; 32]) -> Option<[u8; 32]> {
-        let value = self.push_pseudonym.get(ipk).ok().flatten()?;
-        value.get(..32)?.try_into().ok()
+    /// One per device the list held here names, or every one when none is held.
+    pub fn push_pseudonyms(&self, ipk: &[u8; 32]) -> Vec<[u8; 32]> {
+        let list = self.device_list(ipk);
+        self.push_pseudonym
+            .prefix(ipk)
+            .filter_map(|entry| {
+                let (key, value) = entry.into_inner().ok()?;
+                let device = common::proto::device::DeviceId::from_be_bytes(key.get(32..36)?.try_into().ok()?);
+                if list.as_ref().is_some_and(|l| l.entry(device).is_none()) {
+                    return None;
+                }
+                value.get(..32)?.try_into().ok()
+            })
+            .collect()
     }
 
     pub fn put_pending_push(
@@ -366,11 +414,13 @@ impl Store {
         use common::proto::pack::Packer;
 
         let Ok(value) = publish.ser() else { return Ok(()) };
-        self.put_sync(&self.push_pending, publish.user_ipk.0, value)
+        self.put_sync(&self.push_pending, pending_key(publish), value)
     }
 
-    pub fn remove_pending_push(&self, ipk: &[u8; 32]) -> fjall::Result<()> {
-        self.push_pending.remove(ipk)?;
+    pub fn remove_pending_push(
+        &self, publish: &common::proto::dht_p2p::PushPseudonymPublish,
+    ) -> fjall::Result<()> {
+        self.push_pending.remove(pending_key(publish))?;
         self.request_persist();
         Ok(())
     }
@@ -430,6 +480,7 @@ impl Store {
             &self.presence_lease,
             &self.push_pseudonym,
             &self.push_pending,
+            &self.device_lists,
         ] {
             n += ks.len().context("count keyspace")?;
             ks.clear().context("clear keyspace")?;
@@ -694,6 +745,7 @@ mod tests {
             store.put_last_seen(&[1; 32], 100).unwrap();
             let consent = PresenceConsent {
                 owner: [1; 32].into(),
+                device: crate::storage::device(),
                 recipient: [2; 32].into(),
                 version: 9,
                 issued_at_ms: 1,
@@ -720,6 +772,7 @@ mod tests {
             !store
                 .put_presence_consent(&PresenceConsent {
                     owner: [1; 32].into(),
+                device: crate::storage::device(),
                     recipient: [2; 32].into(),
                     version: 8,
                     issued_at_ms: 1,
@@ -785,6 +838,7 @@ mod tests {
         let store = Store::open_empty(dir.path());
         let consent = |version, granted| PresenceConsent {
             owner: [1; 32].into(),
+                device: crate::storage::device(),
             recipient: [2; 32].into(),
             version,
             issued_at_ms: 1,
@@ -838,6 +892,7 @@ mod tests {
                 for version in 1..=8 {
                     let consent = PresenceConsent {
                         owner: [round; 32].into(),
+                        device: crate::storage::device(),
                         recipient: [2; 32].into(),
                         version,
                         issued_at_ms: 1,
@@ -853,4 +908,8 @@ mod tests {
             assert!(!store.has_presence_consent(&[round; 32], &[2; 32]), "round {round}");
         }
     }
+}
+
+pub fn pending_key(publish: &common::proto::dht_p2p::PushPseudonymPublish) -> [u8; 36] {
+    super::device_prefix(&publish.user_ipk.0, publish.device.device_id)
 }

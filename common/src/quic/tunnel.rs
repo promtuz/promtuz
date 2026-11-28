@@ -2,7 +2,7 @@
 //! (inner QUIC authenticates); assist proves IPK ownership against the fresh TLS exporter.
 
 use anyhow::{Result, anyhow};
-use ed25519_dalek::{Signature, VerifyingKey};
+use crate::proto::device::DeviceAuth;
 use quinn::{AsyncUdpSocket, UdpPoller, udp};
 use rustls::{RootCertStore, pki_types::ServerName};
 use std::{
@@ -49,7 +49,7 @@ pub type Sign = Arc<dyn Fn(&[u8]) -> Result<[u8; 64]> + Send + Sync>;
 
 pub enum Request {
     Control,
-    Assist { token: [u8; 16], ipk: [u8; 32], peer: [u8; 32], sign: Sign },
+    Assist { token: [u8; 16], device: DeviceAuth, peer: [u8; 32], sign: Sign },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +121,8 @@ fn parse_ready(bytes: &[u8]) -> Result<u64> {
     Ok(u64::from_le_bytes(bytes[1..9].try_into().unwrap()))
 }
 
+const ASSIST_LEN: usize = 1 + 16 + DeviceAuth::LEN + 32 + 64;
+
 fn assist_message(
     exporter: &[u8; 32], features: u64, token: &[u8; 16], ipk: &[u8; 32], peer: &[u8; 32],
 ) -> Vec<u8> {
@@ -135,14 +137,15 @@ fn encode_request(request: Request, exporter: &[u8; 32], features: u64) -> Resul
             }
             Ok(vec![2])
         },
-        Request::Assist { token, ipk, peer, sign } => {
+        Request::Assist { token, device, peer, sign } => {
+            let ipk = device.ipk.0;
             if features & FEATURE_ASSIST == 0 || ipk == peer {
                 return Err(invalid("assist tunnel unsupported or self-addressed"));
             }
             let sig = sign(&assist_message(exporter, features, &token, &ipk, &peer))?;
             let mut out = vec![3];
             out.extend_from_slice(&token);
-            out.extend_from_slice(&ipk);
+            out.extend_from_slice(&device.to_bytes());
             out.extend_from_slice(&peer);
             out.extend_from_slice(&sig);
             Ok(out)
@@ -153,17 +156,18 @@ fn encode_request(request: Request, exporter: &[u8; 32], features: u64) -> Resul
 fn decode_request(bytes: &[u8], exporter: &[u8; 32], features: u64) -> Result<AcceptedMode> {
     match bytes.first() {
         Some(2) if bytes.len() == 1 && features & FEATURE_CONTROL != 0 => Ok(AcceptedMode::Control),
-        Some(3) if bytes.len() == 145 && features & FEATURE_ASSIST != 0 => {
+        Some(3) if bytes.len() == ASSIST_LEN && features & FEATURE_ASSIST != 0 => {
+            const D: usize = 17 + DeviceAuth::LEN;
             let token = bytes[1..17].try_into().unwrap();
-            let ipk = bytes[17..49].try_into().unwrap();
-            let peer = bytes[49..81].try_into().unwrap();
+            let device = DeviceAuth::from_bytes(&bytes[17..D]).expect("fixed length");
+            let ipk = device.ipk.0;
+            let peer = bytes[D..D + 32].try_into().unwrap();
             if ipk == peer {
                 return Err(invalid("self-addressed assist route"));
             }
-            let sig = Signature::from_bytes(bytes[81..145].try_into().unwrap());
-            VerifyingKey::from_bytes(&ipk)
-                .map_err(|_| invalid("invalid assist identity"))?
-                .verify_strict(&assist_message(exporter, features, &token, &ipk, &peer), &sig)
+            let sig = bytes[D + 32..].try_into().unwrap();
+            device
+                .verify_for(&ipk, &assist_message(exporter, features, &token, &ipk, &peer), sig)
                 .map_err(|_| invalid("assist identity proof failed"))?;
             Ok(AcceptedMode::Assist { token, ipk, peer })
         },

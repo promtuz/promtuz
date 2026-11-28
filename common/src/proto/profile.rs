@@ -39,6 +39,7 @@ pub struct Value {
     pub field: Field,
     pub version: u64,
     pub ciphertext: ByteVec,
+    pub device: crate::proto::device::DeviceAuth,
     pub signature: Bytes<64>,
 }
 impl Value {
@@ -53,7 +54,14 @@ impl Value {
         .concat()
     }
     pub fn input(&self) -> Vec<u8> {
-        [self.context(), self.ciphertext.0.clone()].concat()
+        [self.context(), self.device.to_bytes().to_vec(), self.ciphertext.0.clone()].concat()
+    }
+}
+#[cfg(feature = "crypto")]
+impl Value {
+    /// Any cert-valid device of the owner may edit.
+    pub fn signed(&self) -> bool {
+        self.device.verify_for(&self.owner.0, &self.input(), &self.signature.0).is_ok()
     }
 }
 

@@ -830,6 +830,7 @@ dependencies = [
  "governor",
  "hex",
  "hkdf 0.13.0",
+ "libc",
  "notify",
  "postcard",
  "quinn",

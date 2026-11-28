@@ -57,6 +57,9 @@ impl Contact {
         }
 
         crate::profile_sync::store::wake();
+        if let Err(e) = crate::sync::contacts::changed(&ipk) {
+            log::warn!("SYNC: new contact not recorded: {e}");
+        }
         Ok(if existed { SaveOutcome::Existed } else { SaveOutcome::Created })
     }
 
@@ -119,6 +122,9 @@ impl Contact {
         Self::save_pending_tx(&core().db.contacts().lock(), ipk, &name, now_secs())?;
         if let Err(e) = crate::data::conversation::Conversation::for_peer(&ipk) {
             log::warn!("CONTACT: could not open a conversation for a pending contact: {e}");
+        }
+        if let Err(e) = crate::sync::contacts::changed(&ipk) {
+            log::warn!("SYNC: new contact not recorded: {e}");
         }
         Ok(())
     }

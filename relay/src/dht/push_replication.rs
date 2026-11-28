@@ -31,7 +31,7 @@ pub(crate) async fn replicate_to_homes(dht: Arc<Dht>, publish: PushPseudonymPubl
     let (homes, self_is_home) =
         super::routing::homes(&dht, &NodeId::from_bytes(publish.user_ipk.0));
     if self_is_home {
-        let _ = dht.store.put_push_pseudonym(&publish.user_ipk.0, &publish.pseudonym.0);
+        let _ = dht.store.put_push_pseudonym(&publish.user_ipk.0, publish.device.device_id, &publish.pseudonym.0);
     }
     let req = DhtRequest::PushPseudonymPublish(publish.clone());
     let replies = fan_out(&dht, &homes, &req, FORWARD_TIMEOUT_MS).await;
@@ -43,12 +43,12 @@ pub(crate) async fn replicate_to_homes(dht: Arc<Dht>, publish: PushPseudonymPubl
             )
         });
     if accepted {
-        let _ = dht.store.remove_pending_push(&publish.user_ipk.0);
+        let _ = dht.store.remove_pending_push(&publish);
     }
 }
 
 fn persist_pending(dht: &Dht, publish: &PushPseudonymPublish) -> bool {
-    let is_new = dht.store.push_pending.get(publish.user_ipk.0).ok().flatten().is_none();
+    let is_new = dht.store.push_pending.get(crate::storage::db::pending_key(publish)).ok().flatten().is_none();
     if is_new
         && dht.store.push_pending.iter().take(MAX_PENDING_PUSHES).count() >= MAX_PENDING_PUSHES
     {
@@ -79,7 +79,7 @@ async fn retry_pending_sweep(dht: Arc<Dht>) {
     for i in 0..pending.len().min(MAX_PENDING_RETRIES_PER_SWEEP) {
         let publish = &pending[start.wrapping_add(i) % pending.len()];
         if now_ms.abs_diff(publish.timestamp) > MAX_DHT_HELLO_SKEW_MS {
-            let _ = dht.store.remove_pending_push(&publish.user_ipk.0);
+            let _ = dht.store.remove_pending_push(&publish);
             continue;
         }
         replicate_to_homes(dht.clone(), publish.clone()).await;
@@ -95,7 +95,7 @@ pub(crate) fn handle_publish(
         return PushPseudonymPublishResp { accepted: false };
     }
     PushPseudonymPublishResp {
-        accepted: dht.store.put_push_pseudonym(&publish.user_ipk.0, &publish.pseudonym.0).is_ok(),
+        accepted: dht.store.put_push_pseudonym(&publish.user_ipk.0, publish.device.device_id, &publish.pseudonym.0).is_ok(),
     }
 }
 
@@ -105,5 +105,5 @@ pub(crate) fn valid_publish(publish: &PushPseudonymPublish, now_ms: u64) -> bool
     }
     let msg =
         push_pseudonym_signing_input(&publish.user_ipk.0, &publish.pseudonym.0, publish.timestamp);
-    common::crypto::verify_ed25519(&publish.user_ipk.0, &msg, &publish.user_sig.0).is_ok()
+    publish.device.verify_for(&publish.user_ipk.0, &msg, &publish.user_sig.0).is_ok()
 }

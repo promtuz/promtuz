@@ -109,6 +109,8 @@ class ChatVM(
 
     private val _isGroup = MutableStateFlow(initialSummary?.isGroup == true)
     val isGroup: StateFlow<Boolean> = _isGroup.asStateFlow()
+    private val _isSaved = MutableStateFlow(initialSummary?.isSaved ?: (app.savedHex == conversationHex))
+    val isSaved: StateFlow<Boolean> = _isSaved.asStateFlow()
 
     /** Live, unlike the route's name, so a rename lands on an open header. */
     private val _title = MutableStateFlow(initialSummary?.name.orEmpty())
@@ -457,6 +459,7 @@ class ChatVM(
         // A transient read failure keeps the last known header instead of clearing it.
         withContext(Dispatchers.Main.immediate) {
             _isGroup.value = record.kind.toInt() == 1
+            _isSaved.value = record.kind.toInt() == 2
             _title.value = record.displayName
             _rawTitle.value = record.title
             _muted.value = record.muted

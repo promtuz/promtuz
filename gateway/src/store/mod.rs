@@ -231,13 +231,18 @@ mod tests {
             .unwrap()
     }
 
+    fn device(key: &SigningKey) -> common::proto::device::DeviceAuth {
+        let pk = key.verifying_key().to_bytes();
+        common::proto::device::DeviceAuth::certify(key, 1, pk, pk)
+    }
+
     fn manifest(key: &SigningKey, pack: [u8; 16], version: u32, keys: &[[u8; 32]]) -> StoreRequest {
-        let env = ManifestEnvelope::signed(key, pack, 1, version, vec![version as u8; 8]);
+        let env = ManifestEnvelope::signed(&device(key), key, pack, 1, version, vec![version as u8; 8]);
         StoreRequest::signed_manifest(key, env, keys.iter().map(|k| Bytes(*k)).collect())
     }
 
     fn blob(key: &SigningKey, pack: [u8; 16], k: [u8; 32]) -> StoreRequest {
-        StoreRequest::signed_blob(key, pack, 1, k, vec![k[0]])
+        StoreRequest::signed_blob(&device(key), key, pack, 1, k, vec![k[0]])
     }
 
     fn stored(dir: &Path, pack: [u8; 16], key: [u8; 32]) -> bool {
@@ -256,7 +261,7 @@ mod tests {
         assert_eq!(s.handle(manifest(&alice, pack, 2, &[[9; 32]])).await, StoreResponse::Ok);
         let older = manifest(&alice, pack, 1, &[[9; 32]]);
         assert_eq!(s.handle(older).await, StoreResponse::Rejected(StaleVersion));
-        let env = ManifestEnvelope::signed(&alice, pack, 1, 2, b"rewritten".to_vec());
+        let env = ManifestEnvelope::signed(&device(&alice), &alice, pack, 1, 2, b"rewritten".to_vec());
         let rewritten = StoreRequest::signed_manifest(&alice, env, vec![Bytes([9; 32])]);
         assert_eq!(s.handle(rewritten).await, StoreResponse::Rejected(StaleVersion));
         let mut forged = manifest(&alice, pack, 3, &[[9; 32]]);

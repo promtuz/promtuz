@@ -310,6 +310,22 @@ object CoreBridge {
     suspend fun listConversations(): List<ConversationRecord> =
         withContext(Dispatchers.IO) { ffiListConversations() }
 
+    suspend fun savedMessagesId(): ByteArray? = withContext(Dispatchers.IO) { uniffi.core.savedMessagesId() }
+    fun clockOffsetSecs(): Long = uniffi.core.clockOffsetSecs()
+
+    fun ownDevices(): List<uniffi.core.OwnDevice> = uniffi.core.ownDevices()
+    fun isMainDevice(): Boolean = uniffi.core.isMainDevice()
+    fun deviceRemoval(): uniffi.core.Removal? = uniffi.core.deviceRemoval()
+    suspend fun removeDevice(id: UInt) = uniffi.core.removeDevice(id)
+    suspend fun removeOtherDevices() = uniffi.core.removeOtherDevices()
+    suspend fun renameDevice(id: UInt, name: String) = uniffi.core.renameDevice(id, name)
+    suspend fun linkScan(code: String): uniffi.core.LinkCandidate = uniffi.core.linkScan(code)
+    suspend fun linkDecide(approve: Boolean) = uniffi.core.linkDecide(approve)
+    suspend fun linkOffer(name: String, kind: UByte): String = uniffi.core.linkOffer(name, kind)
+    suspend fun linkAwaitMain(): uniffi.core.LinkIntro = uniffi.core.linkAwaitMain()
+    suspend fun linkAwaitGrant() = uniffi.core.linkAwaitGrant()
+    fun linkCancel() = uniffi.core.linkCancel()
+
     suspend fun conversation(id: ByteArray): ConversationRecord? =
         withContext(Dispatchers.IO) { ffiGetConversation(id) }
 

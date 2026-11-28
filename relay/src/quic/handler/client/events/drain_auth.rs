@@ -1,8 +1,7 @@
 //! `DrainAuth`: the user's signed permission for this relay to fetch its queue from the homes.
 //! The transcript binds this relay's NodeId but not the home, so one signature serves every home.
 
-use common::crypto::PublicKey;
-use common::crypto::verify_ed25519;
+use common::proto::device::DeviceAuth;
 use common::proto::dht_p2p::MAX_DHT_HELLO_SKEW_MS;
 use common::proto::dht_p2p::queue_fetch_signing_input;
 use common::quic::id::NodeId;
@@ -25,7 +24,7 @@ pub(crate) enum DrainAuthError {
 }
 
 pub(crate) fn verify_drain_auth(
-    user_ipk: &PublicKey, relay_id: &NodeId, now_ms: u64, timestamp: u64, sig: [u8; 64],
+    device: &DeviceAuth, relay_id: &NodeId, now_ms: u64, timestamp: u64, sig: [u8; 64],
 ) -> Result<DrainAuth, DrainAuthError> {
     if now_ms > timestamp && now_ms - timestamp > MAX_DHT_HELLO_SKEW_MS {
         return Err(DrainAuthError::StaleTimestamp);
@@ -36,8 +35,8 @@ pub(crate) fn verify_drain_auth(
 
     // Strict: the pair is forwarded verbatim to every home, so a malleated encoding that
     // validated here would be rejected there.
-    let transcript = queue_fetch_signing_input(user_ipk.as_bytes(), relay_id, timestamp);
-    if verify_ed25519(user_ipk.as_bytes(), &transcript, &sig).is_err() {
+    let transcript = queue_fetch_signing_input(&device.ipk.0, relay_id, timestamp);
+    if !device.verify(&transcript, &sig) {
         return Err(DrainAuthError::BadSig);
     }
 
@@ -55,7 +54,7 @@ pub(crate) async fn handle_drain_auth(
     };
 
     let relay_id = dht.node_id;
-    match verify_drain_auth(&ctx.ipk, &relay_id, now_ms, timestamp, sig) {
+    match verify_drain_auth(&ctx.device, &relay_id, now_ms, timestamp, sig) {
         Ok(auth) => {
             *ctx.drain_auth.lock() = Some(auth);
             trace!("DRAIN_AUTH: accepted (timestamp = {timestamp})");

@@ -1,0 +1,645 @@
+//! Linking a new device to the account (spec section 5). The new device shows a code naming a relay,
+//! a rendezvous id and a key; main scans it and meets the device through that relay. Main
+//! encrypts to the key from the code, so the relay sees only ciphertext and nobody who didn't scan
+//! the code can answer it. Main certifies the device's key, publishes the longer list, and hands
+//! over the certificate, the list, the profile and the account secrets.
+
+use std::net::SocketAddr;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
+use anyhow::ensure;
+use chacha20poly1305::ChaCha20Poly1305;
+use chacha20poly1305::KeyInit as _;
+use chacha20poly1305::aead::Aead as _;
+use common::proto::Sender as _;
+use common::proto::client_rel::CHandshakePacket;
+use common::proto::client_rel::SHandshakePacket;
+use common::proto::device::DeviceAuth;
+use common::proto::device::DeviceEntry;
+use common::proto::device::DeviceId;
+use common::proto::device::DeviceKind;
+use common::proto::device::DeviceList;
+use common::proto::device::MAX_DEVICES;
+use common::proto::device::MAX_DEVICE_NAME_CHARS;
+use common::proto::pack::Unpacker as _;
+use common::types::bytes::Bytes;
+use common::utils::now_ms;
+use ed25519_dalek::SigningKey;
+use ed25519_dalek::VerifyingKey;
+use parking_lot::Mutex;
+use serde::Deserialize;
+use serde::Serialize;
+use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
+
+use crate::data::device::AccountSecrets;
+use crate::data::identity::Identity;
+use crate::state::core;
+
+const SCHEME: &str = "promtuz-link:1";
+const MAX_FRAME: usize = 512 * 1024;
+
+/// What the new device's screen shows as a QR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkCode {
+    rendezvous: [u8; 32],
+    key:        [u8; 32],
+    relay_id:   String,
+    relay_addr: SocketAddr,
+}
+
+impl std::fmt::Display for LinkCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (r, k) = (hex::encode(self.rendezvous), hex::encode(self.key));
+        write!(f, "{SCHEME}|{r}|{k}|{}@{}", self.relay_id, self.relay_addr)
+    }
+}
+
+impl std::str::FromStr for LinkCode {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let mut parts = s.trim().split('|');
+        ensure!(parts.next() == Some(SCHEME), "not a link code");
+        let mut hex32 = || -> Result<[u8; 32]> {
+            let part = parts.next().ok_or(anyhow!("short link code"))?;
+            hex::decode(part)?.try_into().map_err(|_| anyhow!("bad link code"))
+        };
+        let (rendezvous, key) = (hex32()?, hex32()?);
+        let (relay_id, addr) =
+            parts.next().and_then(|r| r.split_once('@')).ok_or(anyhow!("no relay in link code"))?;
+        ensure!(parts.next().is_none(), "long link code");
+        Ok(Self { rendezvous, key, relay_id: relay_id.into(), relay_addr: addr.parse()? })
+    }
+}
+
+/// The messages after the key exchange.
+#[derive(Serialize, Deserialize, Debug)]
+enum LinkMsg {
+    /// Main, so the new device can show whose account it is joining.
+    Intro { ipk: Bytes<32>, name: String, avatar: Option<Vec<u8>> },
+    Request { device_pk: Bytes<32>, tls_pk: Bytes<32>, kind: DeviceKind, name: String },
+    Grant {
+        auth:    DeviceAuth,
+        list:    DeviceList,
+        name:    String,
+        bio:     String,
+        avatar:  Option<Vec<u8>>,
+        secrets: AccountSecrets,
+    },
+    Declined,
+    /// The new device stored the grant.
+    Linked,
+}
+
+impl std::fmt::Debug for AccountSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AccountSecrets(..)")
+    }
+}
+
+/// Both directions of the relay stream, each under its own key.
+struct Channel {
+    _conn:   quinn::Connection,
+    tx:      quinn::SendStream,
+    rx:      quinn::RecvStream,
+    seal:    ChaCha20Poly1305,
+    open:    ChaCha20Poly1305,
+    sent:    u64,
+    opened:  u64,
+}
+
+fn nonce(counter: u64) -> chacha20poly1305::Nonce {
+    let mut n = [0u8; 12];
+    n[4..].copy_from_slice(&counter.to_be_bytes());
+    n.into()
+}
+
+/// X25519 between `ours` and `theirs`, both Ed25519 keys, as `identity::shared_with` does.
+fn exchange(ours: &SigningKey, theirs: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
+    let shared = VerifyingKey::from_bytes(theirs)?.to_montgomery().mul_clamped(ours.to_scalar_bytes());
+    let shared = Zeroizing::new(shared.to_bytes());
+    ensure!(*shared != [0; 32], "a low-order link key");
+    Ok(shared)
+}
+
+/// `(main to new, new to main)`.
+fn keys(shared: &[u8; 32], rendezvous: &[u8; 32], eph: &[u8; 32], key: &[u8; 32]) -> [ChaCha20Poly1305; 2] {
+    let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(rendezvous), shared);
+    let mut okm = Zeroizing::new([0u8; 64]);
+    let info = [b"promtuz-link-v1".as_slice(), eph, key].concat();
+    hk.expand(&info, okm.as_mut()).expect("64 bytes is a valid HKDF length");
+    [
+        ChaCha20Poly1305::new_from_slice(&okm[..32]).expect("32-byte key"),
+        ChaCha20Poly1305::new_from_slice(&okm[32..]).expect("32-byte key"),
+    ]
+}
+
+impl Channel {
+    async fn send(&mut self, msg: &LinkMsg) -> Result<()> {
+        let plain = Zeroizing::new(postcard::to_allocvec(msg)?);
+        let sealed = self.seal.encrypt(&nonce(self.sent), plain.as_slice()).map_err(|_| anyhow!("seal"))?;
+        self.sent += 1;
+        self.tx.write_all(&(sealed.len() as u32).to_be_bytes()).await?;
+        self.tx.write_all(&sealed).await?;
+        Ok(())
+    }
+
+    async fn recv(&mut self) -> Result<LinkMsg> {
+        let mut len = [0u8; 4];
+        self.rx.read_exact(&mut len).await?;
+        let len = u32::from_be_bytes(len) as usize;
+        ensure!(len <= MAX_FRAME, "link frame too large");
+        let mut sealed = vec![0u8; len];
+        self.rx.read_exact(&mut sealed).await?;
+        let plain = self.open.decrypt(&nonce(self.opened), sealed.as_slice()).map_err(|_| anyhow!("open"))?;
+        self.opened += 1;
+        Ok(postcard::from_bytes(&Zeroizing::new(plain))?)
+    }
+}
+
+/// Dials `addr` and joins or opens the rendezvous; returns once both sides are there.
+async fn rendezvous(
+    addr: SocketAddr, relay_id: &str, id: [u8; 32], join: bool,
+) -> Result<(quinn::Connection, quinn::SendStream, quinn::RecvStream)> {
+    let conn = crate::quic::dialer::connect(addr, relay_id).await?;
+    let (mut tx, mut rx) = conn.open_bi().await?;
+    CHandshakePacket::Link { rendezvous: Bytes(id), join }.send(&mut tx).await?;
+    match SHandshakePacket::unpack(&mut rx).await? {
+        SHandshakePacket::LinkJoined => Ok((conn, tx, rx)),
+        SHandshakePacket::HandshakeResult(r) => bail!("the relay refused the link: {r:?}"),
+        other => bail!("unexpected link reply: {other:?}"),
+    }
+}
+
+fn kind_of(kind: u8) -> DeviceKind {
+    match kind {
+        1 => DeviceKind::Tablet,
+        2 => DeviceKind::Desktop,
+        _ => DeviceKind::Phone,
+    }
+}
+
+fn short_name(name: &str) -> String {
+    name.trim().chars().take(MAX_DEVICE_NAME_CHARS).collect()
+}
+
+// ---- The new device ----
+
+struct Waiting {
+    code:   LinkCode,
+    secret: SigningKey,
+    device: SigningKey,
+    kind:   DeviceKind,
+    name:   String,
+}
+
+enum NewSide {
+    Waiting(Waiting),
+    /// Main scanned and introduced itself; our request is sent.
+    Introduced { channel: Channel, device: SigningKey, ipk: Bytes<32> },
+}
+
+/// Never held across a wait; `offer` and `cancel` trip the token to stop one.
+struct NewState {
+    side:   Option<NewSide>,
+    cancel: CancellationToken,
+}
+
+static NEW_SIDE: LazyLock<Mutex<NewState>> =
+    LazyLock::new(|| Mutex::new(NewState { side: None, cancel: CancellationToken::new() }));
+
+fn take_new_side() -> (Option<NewSide>, CancellationToken) {
+    let mut state = NEW_SIDE.lock();
+    (state.side.take(), state.cancel.clone())
+}
+
+async fn unless_cancelled<T>(cancel: &CancellationToken, work: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::select! {
+        result = work => result,
+        _ = cancel.cancelled() => bail!("linking was cancelled"),
+    }
+}
+
+/// Who scanned our code.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LinkIntro {
+    pub ipk:    Vec<u8>,
+    pub name:   String,
+    pub avatar: Option<Vec<u8>>,
+}
+
+/// A fresh code for this device; any earlier one stops working. `kind` is 0 phone, 1 tablet,
+/// 2 desktop.
+pub async fn offer(name: String, kind: u8) -> Result<String> {
+    ensure!(Identity::local_ipk().is_none(), "this device already has an account");
+    cancel();
+    let net = core().net.get().ok_or(anyhow!("not initialized"))?;
+    let relay = match crate::data::relay::Relay::fetch_best() {
+        Ok(relay) => relay,
+        Err(_) => {
+            crate::data::relay::Relay::resolve(&net.seeds).await?;
+            crate::data::relay::Relay::fetch_best()?
+        },
+    };
+    let secret = common::crypto::get_signing_key();
+    let code = LinkCode {
+        rendezvous: common::crypto::get_nonce::<32>(),
+        key:        secret.verifying_key().to_bytes(),
+        relay_id:   relay.id.to_string(),
+        relay_addr: SocketAddr::new(relay.host.parse()?, relay.port),
+    };
+    let text = code.to_string();
+    let waiting =
+        Waiting { code, secret, device: common::crypto::get_signing_key(), kind: kind_of(kind), name: short_name(&name) };
+    let mut state = NEW_SIDE.lock();
+    state.cancel.cancel();
+    *state = NewState { side: Some(NewSide::Waiting(waiting)), cancel: CancellationToken::new() };
+    Ok(text)
+}
+
+/// Stops a pending `await_main` or `await_grant` and drops the code.
+pub fn cancel() {
+    let mut state = NEW_SIDE.lock();
+    state.cancel.cancel();
+    state.side = None;
+}
+
+/// Waits for main to scan the code, then asks it to link us. Times out with the code.
+pub async fn await_main() -> Result<LinkIntro> {
+    let (side, cancel) = take_new_side();
+    let Some(NewSide::Waiting(w)) = side else { bail!("show a link code first") };
+    let (channel, ipk, intro) = unless_cancelled(&cancel, async {
+        let (conn, tx, mut rx) = rendezvous(w.code.relay_addr, &w.code.relay_id, w.code.rendezvous, false).await?;
+        let mut eph = [0u8; 32];
+        rx.read_exact(&mut eph).await?;
+        let shared = exchange(&w.secret, &eph)?;
+        let [open, seal] = keys(&shared, &w.code.rendezvous, &eph, &w.code.key);
+        let mut channel = Channel { _conn: conn, tx, rx, seal, open, sent: 0, opened: 0 };
+        let LinkMsg::Intro { ipk, name, avatar } = channel.recv().await? else {
+            bail!("the other device didn't introduce itself");
+        };
+        let tls_pk = crate::data::device::tls_public(&w.device);
+        let request = LinkMsg::Request {
+            device_pk: Bytes(w.device.verifying_key().to_bytes()),
+            tls_pk:    Bytes(tls_pk),
+            kind:      w.kind,
+            name:      w.name,
+        };
+        channel.send(&request).await?;
+        Ok((channel, ipk, LinkIntro { ipk: ipk.0.to_vec(), name, avatar }))
+    })
+    .await?;
+    let mut state = NEW_SIDE.lock();
+    ensure!(!cancel.is_cancelled(), "linking was cancelled");
+    state.side = Some(NewSide::Introduced { channel, device: w.device, ipk });
+    Ok(intro)
+}
+
+/// Waits for main to approve, then takes on the account as a linked device.
+pub async fn await_grant() -> Result<()> {
+    let (side, cancel) = take_new_side();
+    let Some(NewSide::Introduced { mut channel, device, ipk }) = side else {
+        bail!("wait for the other device first");
+    };
+    let msg = unless_cancelled(&cancel, async {
+        channel.recv().await.map_err(|_| anyhow!("lost the connection to your other device"))
+    })
+    .await?;
+    let LinkMsg::Grant { auth, list, name, bio, avatar, secrets } = msg else {
+        bail!("linking was declined");
+    };
+    ensure!(auth.ipk == ipk, "the grant is for a different account");
+    ensure!(
+        auth.cert_valid() && auth.device_pk.0 == device.verifying_key().to_bytes(),
+        "the certificate isn't for this device"
+    );
+    ensure!(list.ipk == auth.ipk && list.verify() && list.lists(&auth), "the device list doesn't name this device");
+    ensure!(!cancel.is_cancelled(), "linking was cancelled");
+    install(&auth, &device, &list, name, bio, avatar, &secrets)?;
+    crate::sync::snapshot::expect_history();
+    // Main takes the device back off the list unless this arrives.
+    if let Err(err) = channel.send(&LinkMsg::Linked).await {
+        core().db.identity().lock().execute("DELETE FROM identity WHERE id = 0", [])?;
+        bail!("lost the connection to your other device: {err}");
+    }
+    channel.tx.finish().ok();
+    let _ = tokio::time::timeout(Duration::from_secs(5), channel.tx.stopped()).await;
+    log::info!("DEVICES: linked as device {}", auth.device_id);
+    Ok(())
+}
+
+fn install(
+    auth: &DeviceAuth, device: &SigningKey, list: &DeviceList, name: String, bio: String,
+    avatar: Option<Vec<u8>>, secrets: &AccountSecrets,
+) -> Result<()> {
+    let store = core().secure_store.get().ok_or(anyhow!("API is not initialized"))?;
+    let seal = |bytes: Vec<u8>| store.seal(bytes).map_err(|e| anyhow!("seal failed: {e}"));
+    let enc_dsk = seal(device.as_bytes().to_vec())?;
+    let enc_secrets = seal(Zeroizing::new(postcard::to_allocvec(secrets)?).to_vec())?;
+    core().db.identity().lock().execute(
+        "INSERT INTO identity (id, ipk, enc_isk, created_at, name, avatar, bio, device_auth, enc_dsk,
+                               device_list, enc_secrets)
+         VALUES (0, ?1, x'', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        rusqlite::params![
+            &auth.ipk.0[..],
+            now_ms(),
+            name,
+            avatar,
+            bio,
+            &auth.to_bytes()[..],
+            enc_dsk,
+            postcard::to_allocvec(list)?,
+            enc_secrets,
+        ],
+    )?;
+    Ok(())
+}
+
+// ---- Main ----
+
+/// Main must finish before the relay's 300 s pipe limit.
+const DECIDE_WITHIN: Duration = Duration::from_secs(240);
+const ACK_WAIT: Duration = Duration::from_secs(30);
+
+struct Pending {
+    channel:  Channel,
+    request:  (Bytes<32>, Bytes<32>, DeviceKind, String),
+    deadline: tokio::time::Instant,
+}
+
+static MAIN_SIDE: LazyLock<Mutex<Option<Pending>>> = LazyLock::new(|| Mutex::new(None));
+
+/// Every change to our device list reads, bumps and stores it under this, so two never race to
+/// the same version.
+static LIST_EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The device asking to be linked.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LinkCandidate {
+    pub name: String,
+    /// 0 phone, 1 tablet, 2 desktop.
+    pub kind: u8,
+}
+
+/// Main scanned a code: meet the device and learn what it is. Nothing is granted yet.
+pub async fn scan(code: &str) -> Result<LinkCandidate> {
+    ensure!(crate::data::device::is_main(), "only your main device links devices");
+    let code: LinkCode = code.parse()?;
+    let own = crate::data::device::own_list().ok_or(anyhow!("no device list"))?;
+    ensure!(own.devices.len() < MAX_DEVICES, "you have the most devices you can link");
+    let identity = Identity::get().ok_or(anyhow!("no identity"))?;
+    let deadline = tokio::time::Instant::now() + DECIDE_WITHIN;
+    let (conn, mut tx, rx) = rendezvous(code.relay_addr, &code.relay_id, code.rendezvous, true).await?;
+    let eph = common::crypto::get_signing_key();
+    let eph_pub = eph.verifying_key().to_bytes();
+    let shared = exchange(&eph, &code.key)?;
+    let [seal, open] = keys(&shared, &code.rendezvous, &eph_pub, &code.key);
+    tx.write_all(&eph_pub).await?;
+    let mut channel = Channel { _conn: conn, tx, rx, seal, open, sent: 0, opened: 0 };
+    let intro = LinkMsg::Intro {
+        ipk:    Bytes(identity.ipk()),
+        name:   identity.name(),
+        avatar: identity.avatar(),
+    };
+    channel.send(&intro).await?;
+    let LinkMsg::Request { device_pk, tls_pk, kind, name } = channel.recv().await? else {
+        bail!("the other device didn't ask to link");
+    };
+    let name = short_name(&name);
+    let candidate = LinkCandidate { name: name.clone(), kind: kind as u8 };
+    let pending = Pending { channel, request: (device_pk, tls_pk, kind, name), deadline };
+    if let Some(mut replaced) = MAIN_SIDE.lock().replace(pending) {
+        core().spawn(async move {
+            replaced.channel.send(&LinkMsg::Declined).await.ok();
+            replaced.channel.tx.finish().ok();
+        });
+    }
+    Ok(candidate)
+}
+
+/// The user tapped Link (after the device credential prompt) or Cancel.
+pub async fn decide(approve: bool) -> Result<()> {
+    let Some(Pending { mut channel, request: (device_pk, tls_pk, kind, name), deadline }) = MAIN_SIDE.lock().take()
+    else {
+        bail!("scan a link code first");
+    };
+    if !approve {
+        channel.send(&LinkMsg::Declined).await.ok();
+        channel.tx.finish().ok();
+        return Ok(());
+    }
+    ensure!(tokio::time::Instant::now() < deadline, "the link code expired, scan a new one");
+    let session = core().session().ok_or(anyhow!("offline"))?;
+    let _edit = LIST_EDIT.lock().await;
+    let own = crate::data::device::own_list().ok_or(anyhow!("no device list"))?;
+    ensure!(own.devices.len() < MAX_DEVICES, "you have the most devices you can link");
+    ensure!(own.devices.iter().all(|d| d.device_pk != device_pk), "that device is already linked");
+    let id = own.max_id + 1;
+    let auth = crate::data::device::certify(id, device_pk.0, tls_pk.0)?;
+    let mut devices = own.devices.clone();
+    devices.push(DeviceEntry { device_id: id, device_pk, tls_pk, kind, name, added_at: now_ms() });
+    let list = crate::data::device::sign_list(DeviceList {
+        ipk: own.ipk,
+        version: own.version + 1,
+        devices,
+        max_id: id,
+        issued_at: now_ms(),
+        sig: Bytes([0; 64]),
+    })?;
+    ensure!(crate::data::device::store_own_list(&list)?, "the new device list was refused");
+    let granted = tokio::time::timeout_at(deadline, async {
+        // A home must hold the list before the device can sign in or be seated anywhere.
+        ensure!(crate::data::device::publish_own_list(&session).await?, "the relays didn't take the new list");
+        let identity = Identity::get().ok_or(anyhow!("no identity"))?;
+        let grant = LinkMsg::Grant {
+            auth,
+            list: list.clone(),
+            name: identity.name(),
+            bio: identity.details().bio,
+            avatar: identity.avatar(),
+            secrets: AccountSecrets { backup_key: crate::data::backup::account_backup_key()? },
+        };
+        channel.send(&grant).await?;
+        match tokio::time::timeout(ACK_WAIT, channel.recv()).await {
+            Ok(Ok(LinkMsg::Linked)) => Ok(()),
+            _ => bail!("the other device didn't finish linking"),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Err(anyhow!("linking took too long")));
+    if let Err(err) = granted {
+        unlist(&list, &own).await;
+        return Err(err);
+    }
+    channel.tx.finish().ok();
+    crate::sync::snapshot::linked(id);
+    // Seat it once it has published KeyPackages; it signs in right after the grant.
+    core().spawn(async move {
+        // Main commits for the identity while it links, so the new device waits on no other.
+        if let Err(e) = crate::groups::lease::take().await {
+            log::warn!("LINK: could not take the committer lease: {e}");
+        }
+        for (i, wait) in [20, 60, 180].into_iter().enumerate() {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            crate::groups::devices::reconcile().await;
+            // History is a snapshot from here; what a chat gets before the device is seated in it
+            // follows once it is (8.2).
+            if i == 0 {
+                crate::sync::snapshot::start(id);
+            } else {
+                crate::sync::snapshot::resume();
+            }
+        }
+    });
+    Ok(())
+}
+
+/// One of our devices, for Settings › Devices. Main is first.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct OwnDevice {
+    pub id:          u32,
+    pub name:        String,
+    /// 0 phone, 1 tablet, 2 desktop.
+    pub kind:        u8,
+    pub added_at_ms: u64,
+    pub this:        bool,
+    pub main:        bool,
+}
+
+pub fn own_devices() -> Vec<OwnDevice> {
+    let me = crate::data::device::ThisDevice::get().map(|d| d.id()).ok();
+    let Some(list) = crate::data::device::own_list() else { return Vec::new() };
+    list.devices
+        .iter()
+        .enumerate()
+        .map(|(i, d)| OwnDevice {
+            id:          d.device_id,
+            name:        d.name.clone(),
+            kind:        d.kind as u8,
+            added_at_ms: d.added_at,
+            this:        Some(d.device_id) == me,
+            main:        i == 0,
+        })
+        .collect()
+}
+
+/// Main takes a device off the list. Relays stop serving it once they hold the shorter list, and
+/// reconcile removes its leaves. Offline, the list goes out on the next connect.
+pub async fn remove(id: DeviceId) -> Result<()> {
+    let _edit = LIST_EDIT.lock().await;
+    let own = main_list()?;
+    ensure!(own.devices.first().is_some_and(|d| d.device_id != id), "your main device can't be removed");
+    ensure!(own.devices.iter().any(|d| d.device_id == id), "that device isn't linked");
+    let devices = own.devices.iter().filter(|d| d.device_id != id).cloned().collect();
+    replace_list(&own, devices, true)
+}
+
+pub async fn remove_others() -> Result<()> {
+    let _edit = LIST_EDIT.lock().await;
+    let own = main_list()?;
+    ensure!(own.devices.len() > 1, "no other devices are linked");
+    replace_list(&own, own.devices[..1].to_vec(), true)
+}
+
+pub async fn rename(id: DeviceId, name: String) -> Result<()> {
+    let _edit = LIST_EDIT.lock().await;
+    let own = main_list()?;
+    let name = short_name(&name);
+    ensure!(!name.is_empty(), "a device needs a name");
+    let mut devices = own.devices.clone();
+    let entry = devices.iter_mut().find(|d| d.device_id == id).ok_or(anyhow!("that device isn't linked"))?;
+    if entry.name == name {
+        return Ok(());
+    }
+    entry.name = name;
+    replace_list(&own, devices, false)
+}
+
+fn main_list() -> Result<DeviceList> {
+    ensure!(crate::data::device::is_main(), "only your main device changes the device list");
+    crate::data::device::own_list().ok_or(anyhow!("no device list"))
+}
+
+fn replace_list(own: &DeviceList, devices: Vec<DeviceEntry>, removed: bool) -> Result<()> {
+    let list = crate::data::device::sign_list(DeviceList {
+        version: own.version + 1,
+        devices,
+        issued_at: now_ms(),
+        ..own.clone()
+    })?;
+    ensure!(crate::data::device::store_own_list(&list)?, "the new device list was refused");
+    core().spawn(async move {
+        if let Some(session) = core().session() {
+            if !matches!(crate::data::device::publish_own_list(&session).await, Ok(true)) {
+                log::warn!("DEVICES: the new list goes out on the next connect");
+            }
+        }
+        if removed {
+            // The removed device may hold the lease; main always takes it back.
+            if let Err(e) = crate::groups::lease::take().await {
+                log::warn!("DEVICES: could not take the committer lease: {e}");
+            }
+            // A pass already running skips this one, so look again once it is done.
+            crate::groups::devices::reconcile().await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            crate::groups::devices::reconcile().await;
+        }
+    });
+    Ok(())
+}
+
+/// Takes a device that never finished linking back off the list, with a newer version so
+/// relays that took `added` replace it. Its id stays used.
+async fn unlist(added: &DeviceList, before: &DeviceList) {
+    let undo = DeviceList {
+        version: added.version + 1,
+        devices: before.devices.clone(),
+        issued_at: now_ms(),
+        ..added.clone()
+    };
+    let stored = crate::data::device::sign_list(undo).and_then(|l| crate::data::device::store_own_list(&l));
+    if !matches!(stored, Ok(true)) {
+        log::error!("DEVICES: couldn't take an unfinished device off the list: {stored:?}");
+        return;
+    }
+    if let Some(session) = core().session() {
+        if !matches!(crate::data::device::publish_own_list(&session).await, Ok(true)) {
+            log::warn!("DEVICES: the shorter list goes out on the next connect");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The code survives its text form, and main and the new device derive the same keys only
+    /// with the key the code carries.
+    #[test]
+    fn a_code_round_trips_and_only_its_key_opens_the_channel() {
+        let secret = SigningKey::from_bytes(&[7; 32]);
+        let code = LinkCode {
+            rendezvous: [1; 32],
+            key:        secret.verifying_key().to_bytes(),
+            relay_id:   "relay-a".into(),
+            relay_addr: "10.0.0.2:4433".parse().unwrap(),
+        };
+        assert_eq!(code.to_string().parse::<LinkCode>().unwrap(), code);
+        assert!("promtuz-link:2|00|00|a@1.2.3.4:1".parse::<LinkCode>().is_err());
+
+        let eph = SigningKey::from_bytes(&[8; 32]);
+        let eph_pub = eph.verifying_key().to_bytes();
+        let [main_seal, _] = keys(&exchange(&eph, &code.key).unwrap(), &code.rendezvous, &eph_pub, &code.key);
+        let [new_open, _] = keys(&exchange(&secret, &eph_pub).unwrap(), &code.rendezvous, &eph_pub, &code.key);
+        let sealed = main_seal.encrypt(&nonce(0), b"intro".as_slice()).unwrap();
+        assert_eq!(new_open.decrypt(&nonce(0), sealed.as_slice()).unwrap(), b"intro");
+        let stranger = SigningKey::from_bytes(&[9; 32]);
+        let [wrong, _] = keys(&exchange(&stranger, &eph_pub).unwrap(), &code.rendezvous, &eph_pub, &code.key);
+        assert!(wrong.decrypt(&nonce(0), sealed.as_slice()).is_err());
+    }
+}

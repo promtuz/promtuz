@@ -3,7 +3,6 @@
 
 use anyhow::Result;
 use common::proto::Sender;
-use common::proto::mls_wire::KP_STASH_TARGET;
 use common::proto::mls_wire::KeyPackageRecord;
 use common::proto::mls_wire::MAX_KP_SKEW_MS;
 use common::proto::mls_wire::MLS_WIRE_VERSION;
@@ -15,8 +14,7 @@ use common::proto::mls_wire::welcome_ack_signing_input;
 use common::proto::mls_wire::welcome_fetch_signing_input;
 use common::proto::mls_wire::welcome_publish_wrap_signing_input;
 use common::proto::client_rel::SRelayPacket;
-use common::crypto::PublicKey;
-use common::crypto::verify_ed25519;
+use common::proto::device::DeviceAuth;
 use common::quic::id::NodeId;
 use common::trace;
 use common::types::bytes::Bytes;
@@ -27,21 +25,18 @@ use crate::dht::mls::kp_originate;
 use crate::dht::mls::welcome_originate;
 use crate::quic::handler::client::ClientCtxHandle;
 
-fn fresh_and_valid(ipk: &PublicKey, msg: &[u8], sig: &[u8; 64], now_ms: u64, timestamp: u64) -> bool {
-    if now_ms.abs_diff(timestamp) > MAX_KP_SKEW_MS {
-        return false;
-    }
-    verify_ed25519(ipk.as_bytes(), msg, sig).is_ok()
+fn fresh_and_valid(device: &DeviceAuth, msg: &[u8], sig: &[u8; 64], now_ms: u64, timestamp: u64) -> bool {
+    now_ms.abs_diff(timestamp) <= MAX_KP_SKEW_MS && device.verify(msg, sig)
 }
 
 fn verify_publish_keypackage(
-    ipk: &PublicKey, now_ms: u64, records: &[KeyPackageRecord], timestamp: u64, sig: &[u8; 64],
+    device: &DeviceAuth, now_ms: u64, records: &[KeyPackageRecord], timestamp: u64, sig: &[u8; 64],
 ) -> bool {
     let digest = kp_publish_records_digest(MLS_WIRE_VERSION, records);
     let count = records.len() as u32;
     let msg =
-        kp_publish_signing_input(MLS_WIRE_VERSION, &ipk.to_bytes(), &digest, count, timestamp);
-    fresh_and_valid(ipk, &msg, sig, now_ms, timestamp)
+        kp_publish_signing_input(MLS_WIRE_VERSION, &device.ipk.0, &digest, count, timestamp);
+    fresh_and_valid(device, &msg, sig, now_ms, timestamp)
 }
 
 pub(crate) async fn handle_publish_keypackage(
@@ -50,18 +45,18 @@ pub(crate) async fn handle_publish_keypackage(
 ) -> Result<()> {
     // A batch the homes would reject anyway costs one length compare here
     // instead of a K-way reflection of the client's upload.
-    if records.len() > KP_STASH_TARGET {
+    if !common::proto::mls_wire::kp_batch_fits(&records) {
         trace!("MLS publish-kp: batch over KP_STASH_TARGET rejected");
         return Ok(());
     }
     let now_ms = now_ms();
     let dht = &ctx.relay.mls;
-    if !verify_publish_keypackage(&ctx.ipk, now_ms, &records, timestamp, &sig) {
+    if !verify_publish_keypackage(&ctx.device, now_ms, &records, timestamp, &sig) {
         trace!("MLS publish-kp: wrapper sig/skew rejected");
         return Ok(());
     }
     let q =
-        kp_originate::originate_publish(dht, ctx.ipk.to_bytes(), records, timestamp, sig).await;
+        kp_originate::originate_publish(dht, ctx.device, records, timestamp, sig).await;
     SRelayPacket::KeyPackagePublished {
         homes_succeeded: q.homes_succeeded,
         quorum_met: q.quorum_met,
@@ -89,10 +84,10 @@ pub(crate) async fn handle_keypackage_inventory(
 }
 
 fn verify_fetch_keypackage(
-    ipk: &PublicKey, now_ms: u64, target_ipk: &[u8; 32], timestamp: u64, sig: &[u8; 64],
+    device: &DeviceAuth, now_ms: u64, target_ipk: &[u8; 32], timestamp: u64, sig: &[u8; 64],
 ) -> bool {
-    let msg = kp_fetch_wrap_signing_input(MLS_WIRE_VERSION, &ipk.to_bytes(), target_ipk, timestamp);
-    fresh_and_valid(ipk, &msg, sig, now_ms, timestamp)
+    let msg = kp_fetch_wrap_signing_input(MLS_WIRE_VERSION, &device.ipk.0, target_ipk, timestamp);
+    fresh_and_valid(device, &msg, sig, now_ms, timestamp)
 }
 
 pub(crate) async fn handle_fetch_keypackage(
@@ -101,7 +96,7 @@ pub(crate) async fn handle_fetch_keypackage(
 ) -> Result<()> {
     let now_ms = now_ms();
     let dht = &ctx.relay.mls;
-    if !verify_fetch_keypackage(&ctx.ipk, now_ms, &target_ipk, timestamp, &sig) {
+    if !verify_fetch_keypackage(&ctx.device, now_ms, &target_ipk, timestamp, &sig) {
         trace!("MLS fetch-kp: wrapper sig/skew rejected");
         return Ok(());
     }
@@ -116,23 +111,19 @@ pub(crate) async fn handle_fetch_keypackage(
         SRelayPacket::DhtUnavailable.send(tx).await?;
         return Ok(());
     }
-    SRelayPacket::KeyPackageFetched {
-        record: r.record,
-        remaining: r.remaining,
-        static_hash: r.static_hash.into(),
-    }
+    SRelayPacket::KeyPackageFetched { records: r.records, remaining: r.remaining }
     .send(tx)
     .await?;
     Ok(())
 }
 
 fn verify_publish_welcome(
-    ipk: &PublicKey, now_ms: u64, envelope: &WelcomeEnvelopeP, timestamp: u64, sig: &[u8; 64],
+    device: &DeviceAuth, now_ms: u64, envelope: &WelcomeEnvelopeP, timestamp: u64, sig: &[u8; 64],
 ) -> bool {
     let msg = welcome_publish_wrap_signing_input(
-        MLS_WIRE_VERSION, &ipk.to_bytes(), &envelope.welcome_blob.0, timestamp,
+        MLS_WIRE_VERSION, &device.ipk.0, &envelope.welcome_blob.0, timestamp,
     );
-    fresh_and_valid(ipk, &msg, sig, now_ms, timestamp)
+    fresh_and_valid(device, &msg, sig, now_ms, timestamp)
 }
 
 pub(crate) async fn handle_publish_welcome(
@@ -147,7 +138,7 @@ pub(crate) async fn handle_publish_welcome(
     }
     let now_ms = now_ms();
     let dht = &ctx.relay.mls;
-    if !verify_publish_welcome(&ctx.ipk, now_ms, &envelope, timestamp, &sig) {
+    if !verify_publish_welcome(&ctx.device, now_ms, &envelope, timestamp, &sig) {
         trace!("MLS publish-welcome: wrapper sig/skew rejected");
         return Ok(());
     }
@@ -157,10 +148,10 @@ pub(crate) async fn handle_publish_welcome(
 }
 
 fn verify_fetch_welcomes(
-    ipk: &PublicKey, node_id: &NodeId, now_ms: u64, timestamp: u64, sig: &[u8; 64],
+    device: &DeviceAuth, node_id: &NodeId, now_ms: u64, timestamp: u64, sig: &[u8; 64],
 ) -> bool {
-    let msg = welcome_fetch_signing_input(MLS_WIRE_VERSION, &ipk.to_bytes(), node_id, timestamp);
-    fresh_and_valid(ipk, &msg, sig, now_ms, timestamp)
+    let msg = welcome_fetch_signing_input(MLS_WIRE_VERSION, &device.ipk.0, node_id, timestamp);
+    fresh_and_valid(device, &msg, sig, now_ms, timestamp)
 }
 
 pub(crate) async fn handle_fetch_welcomes(
@@ -168,22 +159,22 @@ pub(crate) async fn handle_fetch_welcomes(
 ) -> Result<()> {
     let now_ms = now_ms();
     let dht = &ctx.relay.mls;
-    if !verify_fetch_welcomes(&ctx.ipk, &dht.node_id, now_ms, timestamp, &sig) {
+    if !verify_fetch_welcomes(&ctx.device, &dht.node_id, now_ms, timestamp, &sig) {
         trace!("MLS fetch-welcomes: wrapper sig/skew rejected");
         return Ok(());
     }
     let entries =
-        welcome_originate::originate_welcome_fetch(dht, ctx.ipk.to_bytes(), timestamp, sig).await;
+        welcome_originate::originate_welcome_fetch(dht, ctx.device, timestamp, sig).await;
     SRelayPacket::WelcomesFetched { entries }.send(tx).await?;
     Ok(())
 }
 
 fn verify_ack_welcomes(
-    ipk: &PublicKey, node_id: &NodeId, now_ms: u64, ids: &[[u8; 8]], timestamp: u64,
+    device: &DeviceAuth, node_id: &NodeId, now_ms: u64, ids: &[[u8; 8]], timestamp: u64,
     sig: &[u8; 64],
 ) -> bool {
-    let msg = welcome_ack_signing_input(MLS_WIRE_VERSION, &ipk.to_bytes(), node_id, ids, timestamp);
-    fresh_and_valid(ipk, &msg, sig, now_ms, timestamp)
+    let msg = welcome_ack_signing_input(MLS_WIRE_VERSION, &device.ipk.0, node_id, ids, timestamp);
+    fresh_and_valid(device, &msg, sig, now_ms, timestamp)
 }
 
 pub(crate) async fn handle_ack_welcomes(
@@ -193,11 +184,11 @@ pub(crate) async fn handle_ack_welcomes(
     let now_ms = now_ms();
     let dht = &ctx.relay.mls;
     let ids: Vec<[u8; 8]> = welcome_ids.iter().map(|b| b.0).collect();
-    if !verify_ack_welcomes(&ctx.ipk, &dht.node_id, now_ms, &ids, timestamp, &sig) {
+    if !verify_ack_welcomes(&ctx.device, &dht.node_id, now_ms, &ids, timestamp, &sig) {
         trace!("MLS ack-welcomes: wrapper sig/skew rejected");
         return Ok(());
     }
-    welcome_originate::originate_welcome_ack(dht, ctx.ipk.to_bytes(), ids, timestamp, sig).await;
+    welcome_originate::originate_welcome_ack(dht, ctx.device, ids, timestamp, sig).await;
     SRelayPacket::WelcomesAcked.send(tx).await?;
     Ok(())
 }

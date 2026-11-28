@@ -102,6 +102,7 @@ fn begin(conversation: [u8; 16], action: GroupMemberAction) -> Result<()> {
         let pending = Pending {
             request:    GroupMemberRequest {
                 who:       me.into(),
+                device:    signer.auth,
                 nonce:     nonce.into(),
                 action:    action.clone(),
                 signature: signature.to_bytes().into(),

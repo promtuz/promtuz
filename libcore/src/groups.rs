@@ -4,6 +4,7 @@
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
+use anyhow::ensure;
 use common::proto::mls_wire::AppPayload;
 use common::proto::mls_wire::GroupChange;
 use common::proto::mls_wire::GroupRequest;
@@ -15,14 +16,15 @@ use common::proto::mls_wire::group_change_signing_input;
 use common::types::bytes::Bytes;
 use common::utils::now_secs;
 use ed25519_dalek::Signer as _;
-use ed25519_dalek::SigningKey;
 use log::info;
 use log::warn;
 use serde::Deserialize;
 use serde::Serialize;
 
 use crate::data::conversation::Conversation;
+use crate::data::conversation::KIND_DIRECT;
 use crate::data::conversation::KIND_GROUP;
+use crate::data::conversation::KIND_SELF;
 use crate::data::conversation::ROLE_ADMIN;
 use crate::data::identity::Identity;
 use crate::data::message::Message;
@@ -88,6 +90,11 @@ macro_rules! with_mls {
     }};
 }
 
+// After the macro, which it uses.
+pub(crate) mod devices;
+pub(crate) mod lease;
+pub(crate) mod migration;
+
 /// We become owner and committer. Every invitation is durably queued before this returns.
 pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 16]> {
     if members.is_empty() {
@@ -100,18 +107,39 @@ pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 
     if members.contains(&our_ipk) {
         bail!("you are already in the group you are creating");
     }
-    let ipk_signer = crate::data::identity::secret_key_signing(&our_ipk)?;
+    let meta = GroupMeta::founded(title.clone(), our_ipk);
+    let (group_id, _) = found_group(&meta, &members, false).await?;
+    let conversation = Conversation::create_group(&title, &members)?;
+    bind_founded(conversation, group_id).await?;
+    info!("GROUP: created \"{title}\" with {} members", members.len() + 1);
+    Ok(conversation)
+}
 
+/// Founds a group with `meta` and every device of `members`, queueing their Welcomes. Returns
+/// the group and who was seated; with `skip_unreachable` someone without KeyPackages is left
+/// out instead of failing the whole group.
+async fn found_group(
+    meta: &GroupMeta, members: &[[u8; 32]], skip_unreachable: bool,
+) -> Result<([u8; 32], Vec<[u8; 32]>)> {
+    let (our_ipk, ipk_signer) = local_signer()?;
     with_mls!(ctx, {
         // Every KeyPackage first: finding a member without one after minting would leave a
         // half-built group behind.
         let mut kps = Vec::with_capacity(members.len());
-        for m in &members {
-            let (kp, kp_ref) = crate::messaging::session::fetch_verified_keypackage(&ctx, m, true)
-                .await
-                .map_err(|e| no_keys_error(m, e))?;
-            kps.push((*m, kp, kp_ref));
+        let mut seated = Vec::with_capacity(members.len());
+        for m in members {
+            match crate::messaging::session::fetch_verified_keypackages(&ctx, m).await {
+                Ok(fetched) => {
+                    kps.extend(fetched.into_iter().map(|(kp, kp_ref)| (*m, kp, kp_ref)));
+                    seated.push(*m);
+                },
+                Err(e) if skip_unreachable => {
+                    warn!("GROUP: {} has no keys yet: {e}", hex::encode(&m[..4]));
+                },
+                Err(e) => return Err(no_keys_error(m, e)),
+            }
         }
+        ensure!(!kps.is_empty(), "nobody in the group can be reached yet");
 
         let group_id = crate::messaging::session::mint_group_id(&our_ipk);
         let (leaf_kp, cwk) = crate::messaging::session::build_self_credential(&ipk_signer)
@@ -120,8 +148,7 @@ pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 
 
         // The meta tells joiners this is a group, not a pair, and who runs it. It rides in the MLS
         // group context, so no relay can strip it from the Welcome.
-        let meta = GroupMeta::founded(title.clone(), our_ipk);
-        MlsGroupHandle::create(ctx.provider, &leaf_kp, cwk, &group_id, Some(&meta))
+        MlsGroupHandle::create(ctx.provider, &leaf_kp, cwk, &group_id, Some(meta))
             .map_err(|e| anyhow!("create group: {e}"))?;
         let root = load_group(ctx.provider, &group_id)?;
         crate::mls::recovery::ensure_root(ctx.provider, &root, &ipk_signer)?;
@@ -129,63 +156,56 @@ pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 
             crate::mls::recovery::history(ctx.provider, &group_id, root.branch_id())?;
         member_requests::anchor(&group_id, root_history[0].branch.0)?;
         // The held transaction ends before the network is awaited.
-        {
-            let mut operation = crate::mls::recovery::Transaction::open(ctx.provider, group_id, None)?
-                .ok_or_else(|| anyhow!("group state missing"))?;
-            let (commit, welcome) = operation.group.add_members(
-                &operation.provider,
-                &leaf_kp,
-                &kps.iter().map(|(_, kp, _)| kp.clone()).collect::<Vec<_>>(),
-            )?;
-            let sealed = SealedMessage::from_mls_out(&commit, group_id, operation.group.epoch())?;
-            operation.group.merge_pending_commit(&operation.provider)?;
-            let mut candidate = crate::mls::recovery::Candidate {
-                rank:    policy::ROLE_OWNER,
-                message: sealed.mls_bytes,
-                change:  None,
-                proof:   None,
-            };
-            let proof = crate::mls::branch_proof::sign(
-                &operation.group,
-                Some(operation.parent),
-                candidate.rank,
-                &candidate.message,
-                &ipk_signer,
-            )?;
-            candidate.proof = Some(proof.clone());
-            let history =
-                crate::mls::recovery::next_history(ctx.provider, &group_id, operation.parent, &proof)?;
-            let encrypted_history = crate::mls::branch_proof::seal(
-                &operation.provider,
-                &operation.group,
-                crate::mls::branch_proof::INVITATION_LABEL,
-                &postcard::to_allocvec(&history)?,
-            )?;
-            let jobs = kps
-                .iter()
-                .map(|(member, _, kp_ref)| {
-                    welcome_job(
-                        &welcome,
-                        group_id,
-                        our_ipk,
-                        *member,
-                        *kp_ref,
-                        &ipk_signer,
-                        &encrypted_history,
-                    )
-                })
-                .collect::<Result<Vec<_>>>()?;
-            operation.publish(Some(candidate), &jobs, None, None)?;
-        }
-        let group = load_group(ctx.provider, &group_id)?;
-
-        let conversation = Conversation::create_group(&title, &members)?;
-        Conversation::bind_group(&conversation, &group_id)?;
-        Conversation::sync_group(&conversation, &group.roster(), group.group_meta().as_ref())?;
-        recovery::dispatch(recovery::flush_jobs(ctx.provider, group_id)?).await;
-        info!("GROUP: created \"{title}\" with {} members", members.len() + 1);
-        Ok(conversation)
+        let mut operation = crate::mls::recovery::Transaction::open(ctx.provider, group_id, None)?
+            .ok_or_else(|| anyhow!("group state missing"))?;
+        let (commit, welcome) = operation.group.add_members(
+            &operation.provider,
+            &leaf_kp,
+            &kps.iter().map(|(_, kp, _)| kp.clone()).collect::<Vec<_>>(),
+        )?;
+        let sealed = SealedMessage::from_mls_out(&commit, group_id, operation.group.epoch())?;
+        operation.group.merge_pending_commit(&operation.provider)?;
+        let mut candidate = crate::mls::recovery::Candidate {
+            rank:    policy::ROLE_OWNER,
+            message: sealed.mls_bytes,
+            change:  None,
+            proof:   None,
+        };
+        let proof = crate::mls::branch_proof::sign(
+            &operation.group,
+            Some(operation.parent),
+            candidate.rank,
+            &candidate.message,
+            &ipk_signer,
+        )?;
+        candidate.proof = Some(proof.clone());
+        let history =
+            crate::mls::recovery::next_history(ctx.provider, &group_id, operation.parent, &proof)?;
+        let encrypted_history = crate::mls::branch_proof::seal(
+            &operation.provider,
+            &operation.group,
+            crate::mls::branch_proof::INVITATION_LABEL,
+            &postcard::to_allocvec(&history)?,
+        )?;
+        let jobs = kps
+            .iter()
+            .map(|(member, _, kp_ref)| {
+                welcome_job(&welcome, group_id, our_ipk, *member, *kp_ref, &ipk_signer, &encrypted_history)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        operation.publish(Some(candidate), &jobs, None, None)?;
+        Ok((group_id, seated))
     })
+}
+
+/// Points `conversation` at a group `found_group` made and sends its Welcomes.
+async fn bind_founded(conversation: [u8; 16], group_id: [u8; 32]) -> Result<()> {
+    let provider = PromtuzMlsProvider::shared();
+    let group = load_group(&provider, &group_id)?;
+    Conversation::bind_group(&conversation, &group_id)?;
+    Conversation::sync_group(&conversation, &group.roster(), group.group_meta().as_ref())?;
+    recovery::dispatch(recovery::flush_jobs(&provider, group_id)?).await;
+    Ok(())
 }
 
 /// No pre-join history: forward secrecy means its keys no longer exist. Returns whether it is
@@ -263,12 +283,17 @@ fn permitted(
         epoch:  0,
         branch: [0; 32].into(),
         change: change.clone(),
+        device: common::proto::device::DeviceAuth::from_bytes(&[0; 164]).expect("fixed length"),
         sig:    Bytes([0; 64]),
     };
     policy::apply(&state, members, &state.committer.clone(), &probe).map(|_| ())
 }
 
 pub(crate) fn requested(conversation: [u8; 16], from: [u8; 32], request: GroupRequest) {
+    // Requests reach every device of the committer identity; only the lease holder acts.
+    if !lease::holds() {
+        return;
+    }
     core().spawn(async move {
         let done = match request {
             GroupRequest::Change(signed) => carry_request(conversation, from, signed).await,
@@ -289,6 +314,9 @@ pub(crate) fn requested(conversation: [u8; 16], from: [u8; 32], request: GroupRe
 async fn carry_request(conversation: [u8; 16], from: [u8; 32], signed: SignedChange) -> Result<()> {
     if signed.by.0 != from {
         bail!("the change was signed by someone else");
+    }
+    if Conversation::get(&conversation).is_some_and(|c| c.kind == KIND_DIRECT) {
+        return devices::carry_in_pair(conversation, signed).await;
     }
     let me = local_ipk()?;
     let state = require_state(&conversation)?;
@@ -339,13 +367,24 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             {
                 vec![request.who]
             },
+            GroupChange::Devices { list, add, .. } if !add.is_empty() => vec![list.ipk],
             _ => Vec::new(),
         };
+        // A refresh replaces only the asking device's leaf; an add seats every device.
+        // A refresh replaces only the asking device's leaf and a device change seats only the
+        // devices it names; an add seats every device.
+        let refreshing = matches!(&signed.change, GroupChange::MemberRequest(r)
+            if r.action == common::proto::mls_wire::GroupMemberAction::Refresh);
+        let wanted = match &signed.change {
+            GroupChange::MemberRequest(request) if refreshing => Some(vec![request.device.device_id]),
+            GroupChange::Devices { add, .. } => Some(add.clone()),
+            _ => None,
+        };
         for w in adding {
-            let (kp, kp_ref) = crate::messaging::session::fetch_verified_keypackage(&ctx, &w.0, true)
+            let fetched = crate::messaging::session::fetch_verified_keypackages(&ctx, &w.0)
                 .await
                 .map_err(|e| no_keys_error(&w.0, e))?;
-            joiners.push((w.0, kp, kp_ref));
+            joiners.extend(devices::seat(w.0, fetched, wanted.as_deref())?);
         }
         let copies = {
             let _operation = crate::mls::recovery::operation_lock(&group_id).lock();
@@ -362,30 +401,35 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             let meta = group.group_meta().ok_or_else(|| anyhow!("not a group chat"))?;
             let before = meta.effective();
             let state = group.state_after_change(&our_ipk, &signed).map_err(|e| anyhow!("{e}"))?;
-            if group.member_count() + joiners.len()
-                - usize::from(matches!(signed.change, GroupChange::MemberRequest(_)))
-                > crate::mls::MAX_GROUP_MEMBERS
+            let roster = group.roster();
+            let new_people: std::collections::HashSet<_> =
+                joiners.iter().map(|(w, _, _)| *w).filter(|w| !roster.contains(w)).collect();
+            if group.roster().len() + new_people.len() > crate::mls::MAX_GROUP_MEMBERS
             {
                 bail!("a group is limited to {} members", crate::mls::MAX_GROUP_MEMBERS);
             }
-            let removed = match &signed.change {
-                GroupChange::Remove { who } => Some(who.0),
-                GroupChange::Leave { .. } => Some(signed.by.0),
-                GroupChange::MemberRequest(request) => Some(request.who.0),
-                _ => None,
+            // Removing a person takes every one of their devices' leaves.
+            let removes: Vec<_> = match &signed.change {
+                GroupChange::Remove { who } => group.member_indices_by_ipk(&who.0),
+                GroupChange::Leave { .. } => group.member_indices_by_ipk(&signed.by.0),
+                GroupChange::MemberRequest(request) if refreshing => {
+                    group.device_index(&request.who.0, request.device.device_id).into_iter().collect()
+                },
+                GroupChange::MemberRequest(request) => group.member_indices_by_ipk(&request.who.0),
+                GroupChange::Devices { list, remove, .. } => devices::leaves(group, &list.ipk.0, remove),
+                _ => vec![],
             };
-            let removes = removed
-                .map(|who| {
-                    group
-                        .member_index_by_ipk(&who)
-                        .ok_or_else(|| anyhow!("that member is not in this group"))
-                })
-                .transpose()?
-                .into_iter()
-                .collect();
-            let recipients: Vec<_> = group.roster().into_iter().filter(|r| *r != our_ipk).collect();
+            let names_someone = matches!(
+                signed.change,
+                GroupChange::Remove { .. } | GroupChange::Leave { .. } | GroupChange::MemberRequest(_)
+            );
+            ensure!(!names_someone || !removes.is_empty(), "that member is not in this group");
+            let recipients = devices::with_siblings(
+                group.roster().into_iter().filter(|r| *r != our_ipk).collect(),
+                our_ipk,
+            );
             let title = Conversation::get(&conversation).map(|c| c.title).unwrap_or(meta.title);
-            let next = GroupMeta { title, founder: meta.founder, state: Some(state) };
+            let next = GroupMeta { title, state: Some(state), ..meta };
             let leaf = leaf_for(provider, group, &our_ipk)?;
             let (commit, welcome) = group.commit_meta(
                 provider,
@@ -397,7 +441,7 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             let mut sealed = SealedMessage::from_mls_out(&commit, group_id, group.epoch())?;
             sealed.branch = Some(operation.parent);
             let mut candidate = crate::mls::recovery::Candidate {
-                rank:    before.role(&our_ipk),
+                rank:    before.rank(&our_ipk, Some(&signed.change)),
                 message: sealed.mls_bytes.clone(),
                 change:  Some(signed.clone()),
                 proof:   None,
@@ -515,7 +559,7 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
 
 fn welcome_job(
     welcome: &openmls::prelude::MlsMessageOut, group_id: [u8; 32], from: [u8; 32], who: [u8; 32],
-    kp_ref: [u8; 32], signer: &SigningKey, history: &[u8],
+    kp_ref: [u8; 32], signer: &crate::data::device::ThisDevice, history: &[u8],
 ) -> Result<crate::mls::recovery::DispatchJob> {
     use common::proto::pack::Packer;
     let env =
@@ -545,6 +589,10 @@ pub(crate) fn changed(conversation: [u8; 16], changed: &Changed, ts: u64) -> Res
     use sha2::Digest;
     use sha2::Sha256;
     let Some(me) = Identity::local_ipk() else { return Ok(()) };
+    if let GroupChange::Lease { .. } = &changed.signed.change {
+        lease::moved();
+        return Ok(());
+    }
     let by = match &changed.signed.change {
         GroupChange::MemberRequest(request) => request.who.0,
         _ => changed.signed.by.0,
@@ -579,7 +627,11 @@ pub(crate) fn changed(conversation: [u8; 16], changed: &Changed, ts: u64) -> Res
                 rows.push((SYSTEM_LEFT, hex::encode(request.who.0)));
             }
         },
-        GroupChange::Handover { .. } | GroupChange::Takeover | GroupChange::Upgrade => {},
+        GroupChange::Handover { .. }
+        | GroupChange::Takeover
+        | GroupChange::Upgrade
+        | GroupChange::Devices { .. }
+        | GroupChange::Lease { .. } => {},
     }
     let id: [u8; 32] = Sha256::digest(postcard::to_allocvec(&changed.signed)?).into();
     if let Some(saved) =
@@ -743,6 +795,10 @@ pub(crate) fn on_reconnect() {
     member_requests::resume();
     core().spawn(async move {
         let Ok(me) = local_ipk() else { return };
+        // After the drain, so a device that lost the lease while away knows before it acts.
+        lease::tick().await;
+        core().spawn(devices::reconcile());
+        core().spawn(crate::sync::announce());
         if let Err(e) = recovery::finish_clears() {
             warn!("GROUP: replay cleanup remains pending: {e}");
         }
@@ -763,7 +819,7 @@ pub(crate) fn on_reconnect() {
         let now = now_secs();
         let groups = Conversation::list()
             .into_iter()
-            .filter(|c| c.kind == KIND_GROUP && c.mls_group_id.is_some()
+            .filter(|c| (c.kind == KIND_GROUP || c.kind == KIND_SELF) && c.mls_group_id.is_some()
                 && crate::privacy::require_access(&c.id).is_ok())
             .map(|c| c.id);
         for conversation in groups {
@@ -780,6 +836,7 @@ pub(crate) fn on_reconnect() {
                 && let Some(state) = Conversation::state(&conversation)
                 && state.committer != me
                 && state.role(&me) >= ROLE_ADMIN
+                && lease::holds()
             {
                 info!(
                     "GROUP: taking over {} from a committer that went quiet",
@@ -792,6 +849,9 @@ pub(crate) fn on_reconnect() {
                 if let Err(e) = taken {
                     warn!("GROUP: could not take over: {e}");
                 }
+            }
+            if let Err(e) = migration::refound(conversation).await {
+                warn!("GROUP: could not re-found {}: {e}", hex::encode(&conversation[..4]));
             }
             if let Err(e) = follow_up(conversation).await {
                 warn!("GROUP: could not follow up in {}: {e}", hex::encode(&conversation[..4]));
@@ -931,8 +991,12 @@ fn leave_change(state: &GroupState, me: &[u8; 32]) -> GroupChange {
 }
 
 fn sign(conversation: &[u8; 16], change: GroupChange) -> Result<SignedChange> {
+    sign_in(&require_group(conversation)?, change)
+}
+
+fn sign_in(group_id: &[u8; 32], change: GroupChange) -> Result<SignedChange> {
     let (me, signer) = local_signer()?;
-    let group_id = require_group(conversation)?;
+    let group_id = *group_id;
     let group = load_group(&PromtuzMlsProvider::shared(), &group_id)?;
     let epoch = group.epoch();
     let branch = group.branch_id();
@@ -942,6 +1006,7 @@ fn sign(conversation: &[u8; 16], change: GroupChange) -> Result<SignedChange> {
         epoch,
         branch: branch.into(),
         change,
+        device: signer.auth,
         sig: Bytes(sig.to_bytes()),
     })
 }
@@ -1003,7 +1068,7 @@ fn asked_key(conversation: &[u8; 16], who: &[u8; 32]) -> String {
 
 /// `envelope` framed for `who`'s outbox row.
 fn welcome_copy(
-    who: [u8; 32], envelope: &MlsEnvelopeP, me: &[u8; 32], signer: &SigningKey,
+    who: [u8; 32], envelope: &MlsEnvelopeP, me: &[u8; 32], signer: &crate::data::device::ThisDevice,
 ) -> Result<recovery::Copy> {
     use common::proto::pack::Packer;
     let id = crate::data::message::next_dispatch_id();
@@ -1064,7 +1129,7 @@ fn require_state(conversation: &[u8; 16]) -> Result<GroupState> {
 
 fn require_group(conversation: &[u8; 16]) -> Result<[u8; 32]> {
     let row = Conversation::get(conversation).ok_or_else(|| anyhow!("no such conversation"))?;
-    if row.kind != KIND_GROUP {
+    if row.kind != KIND_GROUP && row.kind != KIND_SELF {
         bail!("membership changes only apply to group conversations");
     }
     Conversation::group_of(conversation).ok_or_else(|| anyhow!("this group has no MLS state"))
@@ -1074,9 +1139,9 @@ fn local_ipk() -> Result<[u8; 32]> {
     Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))
 }
 
-fn local_signer() -> Result<([u8; 32], SigningKey)> {
+fn local_signer() -> Result<([u8; 32], crate::data::device::ThisDevice)> {
     let ipk = local_ipk()?;
-    let signer = crate::data::identity::secret_key_signing(&ipk)?;
+    let signer = crate::data::device::ThisDevice::for_ipk(&ipk)?;
     Ok((ipk, signer))
 }
 

@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use common::proto::client_rel::{DispatchP, Wake};
+use common::proto::device::DeviceId;
 use common::proto::group_queue::Publication;
 use common::proto::pack::{Packer, Unpacker};
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, UserKey, UserValue};
@@ -148,16 +149,13 @@ impl Queue {
     }
 
     /// A small page of keys, with no database iterator retained while the network awaits.
-    pub fn key_page(
-        &self, recipient: &[u8; 32], after: Option<UserKey>,
-    ) -> fjall::Result<Vec<UserKey>> {
+    pub fn key_page(&self, prefix: &[u8], after: Option<UserKey>) -> fjall::Result<Vec<UserKey>> {
         use std::ops::Bound;
-        let start = after
-            .map_or_else(|| Bound::Included(UserKey::from(recipient.as_slice())), Bound::Excluded);
+        let start = after.map_or_else(|| Bound::Included(UserKey::from(prefix)), Bound::Excluded);
         let mut keys = Vec::new();
         for entry in self.ks.range::<UserKey, _>((start, Bound::Unbounded)).take(MUTATION_BATCH) {
             let key = entry.key()?;
-            if !key.starts_with(recipient) {
+            if !key.starts_with(prefix) {
                 break;
             }
             keys.push(key);
@@ -165,9 +163,12 @@ impl Queue {
         Ok(keys)
     }
 
-    pub fn keys_for(&self, recipient: &[u8; 32], id: &[u8; 16]) -> fjall::Result<Vec<MessageKey>> {
+    /// Copies of `id` queued for `device`, or for every device of `recipient`.
+    pub fn keys_for(
+        &self, recipient: &[u8; 32], device: Option<DeviceId>, id: &[u8; 16],
+    ) -> fjall::Result<Vec<MessageKey>> {
         self.index
-            .range(index_range(self.kind, recipient, id))
+            .range(index_range(self.kind, recipient, id, device))
             .map(|entry| {
                 let key = entry.key()?;
                 Ok(storage_key(&key)?.1)
@@ -230,10 +231,14 @@ impl Queue {
 
     /// `stored_at` is the local relay clock. A duplicate needs no serialization, quota writes
     /// or filesystem-size query, but the caller still waits for the persistence barrier.
-    pub fn admit(&self, dispatch: &DispatchP, stored_at: u64) -> anyhow::Result<QueueAdmission> {
+    // ponytail: each device gets an inline copy, at most MAX_DEVICES times the bytes; share one
+    // body through reader references, as `admit_group` does, if multi-device queues grow.
+    pub fn admit(
+        &self, dispatch: &DispatchP, device: DeviceId, stored_at: u64,
+    ) -> anyhow::Result<QueueAdmission> {
         let mut budget = self.budget.lock();
         if let Some(entry) =
-            self.index.range(index_range(self.kind, &dispatch.to.0, &dispatch.id.0)).next()
+            self.index.range(index_range(self.kind, &dispatch.to.0, &dispatch.id.0, Some(device))).next()
         {
             let (_, value) = entry.into_inner()?;
             return Ok(if Row::decode(&value)?.sender == Some(dispatch.from.0) {
@@ -266,7 +271,7 @@ impl Queue {
         if self.disk_full(bytes)? {
             return Ok(QueueAdmission::Full("database bytes"));
         }
-        let key = MessageKey::new(&dispatch.to.0, stored_at, &dispatch.id.0);
+        let key = MessageKey::new(&dispatch.to.0, device, stored_at, &dispatch.id.0);
         change.insert(
             self.kind,
             key.as_bytes(),
@@ -277,10 +282,12 @@ impl Queue {
         Ok(QueueAdmission::Insert)
     }
 
-    /// Atomically accepts a fixed audience. Each reader consumes the normal queue quota;
-    /// the relay budget counts the ciphertext once, plus its small reader references.
+    /// Atomically accepts a fixed audience, one reference per device of each reader that
+    /// `devices` names. Each reference consumes the normal queue quota; the relay budget counts
+    /// the ciphertext once, plus its small reader references.
     pub fn admit_group(
         &self, publication: &Publication, stored_at: u64,
+        devices: impl Fn(&[u8; 32]) -> Vec<DeviceId>,
     ) -> anyhow::Result<QueueAdmission> {
         anyhow::ensure!(
             !publication.recipients.is_empty()
@@ -304,19 +311,26 @@ impl Queue {
                 QueueAdmission::IdTakenByOther
             });
         }
+        let readers: Vec<(usize, &[u8; 32], DeviceId)> = publication
+            .recipients
+            .iter()
+            .enumerate()
+            .flat_map(|(n, r)| devices(&r.to.0).into_iter().map(move |d| (n, &r.to.0, d)))
+            .collect();
+        if readers.is_empty() {
+            return Ok(QueueAdmission::Insert);
+        }
         let first = publication.dispatch(&publication.recipients[0], stored_at)?;
-        let key = MessageKey::new(&first.to.0, stored_at, &first.id.0);
+        let key = MessageKey::new(&first.to.0, readers[0].2, stored_at, &first.id.0);
         let bytes = (MessageKey::SIZE + first.ser()?.len()) as u64;
         let row = Row::new(&key, bytes, Some(&first));
         let mut body = Vec::with_capacity(56 + encoded.len());
         body.extend_from_slice(&stored_at.saturating_add(QUEUED_MESSAGE_TTL_MS).to_be_bytes());
         body.extend_from_slice(&stored_at.to_be_bytes());
-        body.extend_from_slice(&(publication.recipients.len() as u64).to_be_bytes());
+        body.extend_from_slice(&(readers.len() as u64).to_be_bytes());
         body.extend_from_slice(digest.as_ref());
         body.extend_from_slice(&encoded);
-        let physical = (body_key.len()
-            + body.len()
-            + publication.recipients.len() * (MessageKey::SIZE + 68)) as u64;
+        let physical = (body_key.len() + body.len() + readers.len() * (MessageKey::SIZE + 68)) as u64;
         if budget.bytes.saturating_add(physical) > MAX_QUEUE_BYTES {
             return Ok(QueueAdmission::Full("relay bytes"));
         }
@@ -324,25 +338,25 @@ impl Queue {
             return Ok(QueueAdmission::Full("database bytes"));
         }
         let mut change = Change::new(self, &budget);
-        for (n, recipient) in publication.recipients.iter().enumerate() {
+        for recipient in &publication.recipients {
             if self
                 .index
-                .range(index_range(self.kind, &recipient.to.0, &publication.id.0))
+                .range(index_range(self.kind, &recipient.to.0, &publication.id.0, None))
                 .next()
                 .is_some()
             {
                 return Ok(QueueAdmission::IdTakenByOther);
             }
-            if let Some(reason) =
-                change.reader_limit(&recipient.to.0, &publication.from.0, bytes)?
-            {
+        }
+        for (n, to, device) in &readers {
+            if let Some(reason) = change.reader_limit(to, &publication.from.0, bytes)? {
                 return Ok(QueueAdmission::Full(reason));
             }
-            let key = MessageKey::new(&recipient.to.0, stored_at, &publication.id.0);
+            let key = MessageKey::new(to, *device, stored_at, &publication.id.0);
             let mut value = Vec::with_capacity(68);
             value.push(255);
             value.extend_from_slice(&body_key);
-            value.extend_from_slice(&(n as u16).to_be_bytes());
+            value.extend_from_slice(&(*n as u16).to_be_bytes());
             value.extend_from_slice(&row.expires.to_be_bytes());
             value.extend_from_slice(&bytes.to_be_bytes());
             change.insert(
@@ -352,7 +366,7 @@ impl Queue {
                 Some(Row { sender: row.sender, bytes, expires: row.expires }),
             )?;
         }
-        change.usage(body_key.clone())?.count = publication.recipients.len() as u64;
+        change.usage(body_key.clone())?.count = readers.len() as u64;
         change.insert(3, &body_key, &body, None)?;
         change.commit(&mut budget)?;
         Ok(QueueAdmission::Insert)
@@ -447,6 +461,19 @@ impl Queue {
                 return Ok(());
             }
             self.remove_many(&keys)?;
+        }
+    }
+
+    /// A removed device's queue, references released with it.
+    pub fn remove_device(&self, recipient: &[u8; 32], device: DeviceId) -> fjall::Result<usize> {
+        let prefix = super::device_prefix(recipient, device);
+        let mut removed = 0;
+        loop {
+            let keys = self.key_page(&prefix, None)?;
+            if keys.is_empty() {
+                return Ok(removed);
+            }
+            removed += self.remove_many(&keys)?;
         }
     }
 
@@ -642,22 +669,28 @@ pub(super) fn payload_expired(_: &[u8], value: &[u8], now: u64) -> bool {
 fn invalid_metadata() -> fjall::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid queue accounting metadata").into()
 }
-fn index_key(kind: u8, key: &MessageKey) -> [u8; 57] {
-    let mut index = [0; 57];
+const INDEX_LEN: usize = 61;
+
+/// `recipient ‖ kind ‖ id ‖ device ‖ ts`: one id's copies for every device are contiguous.
+fn index_key(kind: u8, key: &MessageKey) -> [u8; INDEX_LEN] {
+    let mut index = [0; INDEX_LEN];
     index[..32].copy_from_slice(&key.recipient);
     index[32] = kind;
     index[33..49].copy_from_slice(&key.id);
-    index[49..].copy_from_slice(&key.ts_be);
+    index[49..53].copy_from_slice(&key.device);
+    index[53..].copy_from_slice(&key.ts_be);
     index
 }
+/// Copies of `id` for `device`, or for every device.
 fn index_range(
-    kind: u8, recipient: &[u8; 32], id: &[u8; 16],
-) -> std::ops::RangeInclusive<[u8; 57]> {
-    index_key(kind, &MessageKey::new(recipient, 0, id))
-        ..=index_key(kind, &MessageKey::new(recipient, u64::MAX, id))
+    kind: u8, recipient: &[u8; 32], id: &[u8; 16], device: Option<DeviceId>,
+) -> std::ops::RangeInclusive<[u8; INDEX_LEN]> {
+    let (low, high) = device.map_or((0, DeviceId::MAX), |d| (d, d));
+    index_key(kind, &MessageKey::new(recipient, low, 0, id))
+        ..=index_key(kind, &MessageKey::new(recipient, high, u64::MAX, id))
 }
 fn storage_key(index: &[u8]) -> fjall::Result<(u8, MessageKey)> {
-    if index.len() != 57 || index[32] > 2 {
+    if index.len() != INDEX_LEN || index[32] > 2 {
         return Err(invalid_metadata());
     }
     Ok((
@@ -665,7 +698,8 @@ fn storage_key(index: &[u8]) -> fjall::Result<(u8, MessageKey)> {
         MessageKey {
             recipient: index[..32].try_into().unwrap(),
             id: index[33..49].try_into().unwrap(),
-            ts_be: index[49..].try_into().unwrap(),
+            device: index[49..53].try_into().unwrap(),
+            ts_be: index[53..].try_into().unwrap(),
         },
     ))
 }
@@ -678,20 +712,19 @@ mod tests {
     use common::utils::now_ms;
 
     #[test]
-    fn legacy_rows_and_an_interrupted_index_build_recover_without_double_accounting() {
+    fn an_interrupted_index_build_recovers_without_double_accounting() {
         let dir = tempfile::tempdir().unwrap();
         let row = dispatch(1, 2, 3, 200);
-        let a = MessageKey::new(&row.to.0, row.accepted_at_ms, &row.id.0);
-        let b = MessageKey::new(&row.to.0, row.accepted_at_ms + 1, &row.id.0);
-        // Simulate an old store and an interrupted upgrade; no READY marker was committed.
+        let a = MessageKey::new(&row.to.0, 0, row.accepted_at_ms, &row.id.0);
+        let b = MessageKey::new(&row.to.0, 0, row.accepted_at_ms + 1, &row.id.0);
+        // An interrupted index build: no READY marker was committed.
         {
             let db = Database::builder(dir.path()).open().unwrap();
             let messages =
                 db.keyspace(super::super::db::KS_MESSAGES, KeyspaceCreateOptions::default).unwrap();
-            let legacy =
-                (row.id, row.from, row.payload.clone(), row.sig, row.accepted_at_ms).ser().unwrap();
-            messages.insert(a.as_bytes(), &legacy).unwrap();
-            messages.insert(b.as_bytes(), &legacy).unwrap();
+            let value = row.ser().unwrap();
+            messages.insert(a.as_bytes(), &value).unwrap();
+            messages.insert(b.as_bytes(), &value).unwrap();
             let usage = db.keyspace(USAGE, KeyspaceCreateOptions::default).unwrap();
             usage.insert(TOTAL, u64::MAX.to_be_bytes()).unwrap();
             let index = db.keyspace(INDEX, KeyspaceCreateOptions::default).unwrap();
@@ -707,9 +740,9 @@ mod tests {
             })
             .sum::<u64>();
         assert_eq!(store.messages.budget.lock().bytes, bytes);
-        assert_eq!(store.messages.keys_for(&row.to.0, &row.id.0).unwrap().len(), 2);
+        assert_eq!(store.messages.keys_for(&row.to.0, None, &row.id.0).unwrap().len(), 2);
         assert_eq!(
-            store.messages.admit(&row, row.accepted_at_ms + 10).unwrap(),
+            store.messages.admit(&row, 0, row.accepted_at_ms + 10).unwrap(),
             QueueAdmission::AlreadyQueued
         );
         drop(store);
@@ -737,10 +770,10 @@ mod tests {
         let a = dispatch(1, 2, 3, 100);
         let b = dispatch(2, 4, 5, 100);
         for row in [&a, &b] {
-            store.messages.admit(row, row.accepted_at_ms).unwrap();
+            store.messages.admit(row, 0, row.accepted_at_ms).unwrap();
         }
         let keys: Vec<UserKey> = [&a, &b]
-            .map(|r| MessageKey::new(&r.to.0, r.accepted_at_ms, &r.id.0).as_bytes().into())
+            .map(|r| MessageKey::new(&r.to.0, 0, r.accepted_at_ms, &r.id.0).as_bytes().into())
             .into();
         let before = store.messages.budget.lock().bytes;
         // Fail while assembling the second deletion, after the first one has been staged.
@@ -793,18 +826,18 @@ mod tests {
         let a = dispatch(1, 2, 3, 100);
         let b = dispatch(2, 2, 3, 100);
         for row in [&a, &b] {
-            store.messages.admit(row, row.accepted_at_ms).unwrap();
+            store.messages.admit(row, 0, row.accepted_at_ms).unwrap();
         }
         store
             .messages
-            .remove(MessageKey::new(&a.to.0, a.accepted_at_ms, &a.id.0).as_bytes())
+            .remove(MessageKey::new(&a.to.0, 0, a.accepted_at_ms, &a.id.0).as_bytes())
             .unwrap();
         let group = publication();
         let at = now_ms();
-        store.messages.admit_group(&group, at).unwrap();
+        store.messages.admit_group(&group, at, |_| vec![0]).unwrap();
         store
             .messages
-            .remove(MessageKey::new(&group.recipients[0].to.0, at, &group.id.0).as_bytes())
+            .remove(MessageKey::new(&group.recipients[0].to.0, 0, at, &group.id.0).as_bytes())
             .unwrap();
         store.messages.db.persist(fjall::PersistMode::SyncAll).unwrap();
         std::process::exit(0);
@@ -813,6 +846,7 @@ mod tests {
     fn publication() -> Publication {
         Publication {
             from: [1; 32].into(),
+            from_device: crate::storage::device(),
             id: [2; 16].into(),
             group: [3; 32].into(),
             branch: [4; 32].into(),
@@ -839,7 +873,7 @@ mod tests {
         let store = Store::open_empty(dir.path());
         std::thread::scope(|scope| {
             let jobs: Vec<_> = (0..8)
-                .map(|_| scope.spawn(|| store.messages.admit_group(&group, at).unwrap()))
+                .map(|_| scope.spawn(|| store.messages.admit_group(&group, at, |_| vec![0]).unwrap()))
                 .collect();
             assert_eq!(
                 jobs.into_iter()
@@ -855,7 +889,7 @@ mod tests {
         let keys: Vec<UserKey> = group
             .recipients
             .iter()
-            .map(|r| MessageKey::new(&r.to.0, at, &group.id.0).as_bytes().into())
+            .map(|r| MessageKey::new(&r.to.0, 0, at, &group.id.0).as_bytes().into())
             .collect();
         for (reader, key) in group.recipients.iter().zip(&keys) {
             let value = store.messages.get(key).unwrap().unwrap();
@@ -874,7 +908,7 @@ mod tests {
         drop(store);
         let store = Store::open(dir.path()).unwrap();
         assert_eq!(
-            store.messages.admit_group(&group, at + 10).unwrap(),
+            store.messages.admit_group(&group, at + 10, |_| vec![0]).unwrap(),
             QueueAdmission::AlreadyQueued
         );
         assert_eq!(store.messages.group_accepted_at(&group).unwrap(), Some(at));
@@ -887,14 +921,14 @@ mod tests {
         drop(store);
         let store = Store::open(dir.path()).unwrap();
         assert_eq!(
-            store.messages.admit_group(&group, at + 20).unwrap(),
+            store.messages.admit_group(&group, at + 20, |_| vec![0]).unwrap(),
             QueueAdmission::AlreadyQueued
         );
         assert_eq!(store.messages.len().unwrap(), 0);
         let mut changed = group.clone();
         changed.message.0[0] ^= 1;
         assert_eq!(
-            store.messages.admit_group(&changed, at).unwrap(),
+            store.messages.admit_group(&changed, at, |_| vec![0]).unwrap(),
             QueueAdmission::IdTakenByOther
         );
         let tombstones: Vec<_> = store.payloads.iter().map(|r| r.key().unwrap()).collect();
@@ -919,19 +953,19 @@ mod tests {
             .insert(last, Usage { count: MAX_QUEUED_PER_RECIPIENT as u64, bytes: 0 }.encode())
             .unwrap();
         assert_eq!(
-            store.messages.admit_group(&group, 50).unwrap(),
+            store.messages.admit_group(&group, 50, |_| vec![0]).unwrap(),
             QueueAdmission::Full("recipient count")
         );
         assert_eq!(store.messages.len().unwrap(), 0);
         assert_eq!(store.payloads.len().unwrap(), 0);
         assert_eq!(store.messages.budget.lock().bytes, 0);
         store.messages.usage.remove(last).unwrap();
-        assert_eq!(store.messages.admit_group(&group, 50).unwrap(), QueueAdmission::Insert);
+        assert_eq!(store.messages.admit_group(&group, 50, |_| vec![0]).unwrap(), QueueAdmission::Insert);
         let baseline = store.messages.budget.lock().bytes;
         let keys: Vec<UserKey> = group
             .recipients
             .iter()
-            .map(|r| MessageKey::new(&r.to.0, 50, &group.id.0).as_bytes().into())
+            .map(|r| MessageKey::new(&r.to.0, 0, 50, &group.id.0).as_bytes().into())
             .collect();
         let sender = [last, group.from.0].concat();
         let saved = store.messages.usage.get(&sender).unwrap().unwrap();
@@ -950,6 +984,7 @@ mod tests {
         DispatchP {
             to: [recipient; 32].into(),
             from: [sender; 32].into(),
+            from_device: crate::storage::device(),
             id: [id; 16].into(),
             payload: vec![0; payload].into(),
             sig: [0; 64].into(),
@@ -967,22 +1002,22 @@ mod tests {
         for id in 0..8 {
             row.id = [id; 16].into();
             let queue = if id % 2 == 0 { &store.messages } else { &store.queue };
-            assert_eq!(queue.admit(&row, row.accepted_at_ms).unwrap(), QueueAdmission::Insert);
+            assert_eq!(queue.admit(&row, 0, row.accepted_at_ms).unwrap(), QueueAdmission::Insert);
         }
         row.id = [8; 16].into();
         assert_eq!(
-            store.queue.admit(&row, row.accepted_at_ms).unwrap(),
+            store.queue.admit(&row, 0, row.accepted_at_ms).unwrap(),
             QueueAdmission::Full("sender bytes")
         );
         // The last queued id remains idempotent at capacity, even with a new ingress time.
         row.id = [7; 16].into();
         assert_eq!(
-            store.queue.admit(&row, row.accepted_at_ms + 1).unwrap(),
+            store.queue.admit(&row, 0, row.accepted_at_ms + 1).unwrap(),
             QueueAdmission::AlreadyQueued
         );
         row.from = [4; 32].into();
         assert_eq!(
-            store.queue.admit(&row, row.accepted_at_ms).unwrap(),
+            store.queue.admit(&row, 0, row.accepted_at_ms).unwrap(),
             QueueAdmission::IdTakenByOther
         );
         for sender in 4..7 {
@@ -990,7 +1025,7 @@ mod tests {
             for id in 0..8 {
                 row.id = [sender * 10 + id; 16].into();
                 assert_eq!(
-                    store.queue.admit(&row, row.accepted_at_ms).unwrap(),
+                    store.queue.admit(&row, 0, row.accepted_at_ms).unwrap(),
                     QueueAdmission::Insert
                 );
             }
@@ -998,19 +1033,19 @@ mod tests {
         row.from = [9; 32].into();
         row.id = [99; 16].into();
         assert_eq!(
-            store.queue.admit(&row, row.accepted_at_ms).unwrap(),
+            store.queue.admit(&row, 0, row.accepted_at_ms).unwrap(),
             QueueAdmission::Full("recipient bytes")
         );
         let key = store.messages.iter().next().unwrap().key().unwrap();
         store.messages.remove(key.clone()).unwrap();
         store.messages.remove(key).unwrap(); // repeated acknowledgements must not subtract twice
-        assert_eq!(store.queue.admit(&row, row.accepted_at_ms).unwrap(), QueueAdmission::Insert);
+        assert_eq!(store.queue.admit(&row, 0, row.accepted_at_ms).unwrap(), QueueAdmission::Insert);
         let before = store.queue.budget.lock().bytes;
         drop(store);
         let reopened = Store::open(dir.path()).unwrap();
         assert_eq!(reopened.queue.budget.lock().bytes, before);
         assert_eq!(
-            reopened.queue.admit(&row, row.accepted_at_ms).unwrap(),
+            reopened.queue.admit(&row, 0, row.accepted_at_ms).unwrap(),
             QueueAdmission::AlreadyQueued
         );
         reopened.clear_all().unwrap();
@@ -1024,10 +1059,10 @@ mod tests {
         let store = Store::open_empty(dir.path());
         let row = dispatch(1, 2, 3, 100);
         let bytes = (MessageKey::SIZE + row.ser().unwrap().len()) as u64;
-        store.messages.admit(&row, row.accepted_at_ms).unwrap();
-        store.queue.admit(&row, row.accepted_at_ms).unwrap();
+        store.messages.admit(&row, 0, row.accepted_at_ms).unwrap();
+        store.queue.admit(&row, 0, row.accepted_at_ms).unwrap();
         assert_eq!(store.queue.budget.lock().bytes, 2 * bytes, "both stored copies cost space");
-        let key = MessageKey::new(&row.to.0, row.accepted_at_ms, &row.id.0);
+        let key = MessageKey::new(&row.to.0, 0, row.accepted_at_ms, &row.id.0);
         store.messages.remove(key.as_bytes()).unwrap();
         assert_eq!(store.queue.budget.lock().bytes, bytes);
         store.queue.remove(key.as_bytes()).unwrap();
@@ -1040,7 +1075,7 @@ mod tests {
                     let mut row = row.clone();
                     row.to = [n; 32].into();
                     let queue = if n % 2 == 0 { &store.messages } else { &store.queue };
-                    scope.spawn(move || queue.admit(&row, row.accepted_at_ms).unwrap())
+                    scope.spawn(move || queue.admit(&row, 0, row.accepted_at_ms).unwrap())
                 })
                 .collect();
             jobs.into_iter()
@@ -1077,15 +1112,15 @@ mod tests {
         stale.accepted_at_ms -= 60_000;
         stale.ttl_ms = 1_000;
         let at = stale.accepted_at_ms;
-        assert_eq!(store.messages.admit(&stale, at).unwrap(), QueueAdmission::Insert);
+        assert_eq!(store.messages.admit(&stale, 0, at).unwrap(), QueueAdmission::Insert);
         let mut missed = stale.clone();
         missed.id = [2; 16].into();
         missed.wake = Wake::Call;
-        assert_eq!(store.queue.admit(&missed, at).unwrap(), QueueAdmission::Insert);
+        assert_eq!(store.queue.admit(&missed, 0, at).unwrap(), QueueAdmission::Insert);
         store.queue.budget.lock().bytes = MAX_QUEUE_BYTES;
         let fresh = dispatch(3, 2, 3, 90);
         assert_eq!(
-            store.queue.admit(&fresh, fresh.accepted_at_ms).unwrap(),
+            store.queue.admit(&fresh, 0, fresh.accepted_at_ms).unwrap(),
             QueueAdmission::Insert
         );
         assert_eq!(store.messages.len().unwrap(), 0);

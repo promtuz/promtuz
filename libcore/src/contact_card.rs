@@ -1,24 +1,25 @@
-//! Contact cards grant discovery, never pairing. The request key they carry is
-//! no longer used, but the owner's signature covers it, so shared cards keep it.
+//! Contact cards grant discovery, never pairing. Any of the owner's devices can make one.
 use crate::data::identity::Identity;
 use anyhow::{Result, anyhow, ensure};
-use common::crypto::verify_ed25519;
+use common::proto::device::DeviceAuth;
 use common::types::bytes::Bytes;
 use common::types::bytes::fixed;
 use ed25519_dalek::{Signer, SigningKey};
+
+use crate::data::device::ThisDevice;
 use hpke_rs::{Hpke, HpkeKeyPair, Mode};
 use hpke_rs_crypto::types::{AeadAlgorithm, KdfAlgorithm, KemAlgorithm};
 use hpke_rs_rust_crypto::HpkeRustCrypto;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-const CARD_DOMAIN: &[u8] = b"promtuz-contact-card-v1";
+const CARD_DOMAIN: &[u8] = b"promtuz-contact-card-v2";
 
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct Card {
     pub ipk: [u8; 32],
     pub name: String,
-    pub request_key: [u8; 32],
+    pub device: DeviceAuth,
     pub signature: Bytes<64>,
 }
 pub(crate) fn hpke() -> Hpke<HpkeRustCrypto> {
@@ -29,9 +30,6 @@ pub(crate) fn hpke() -> Hpke<HpkeRustCrypto> {
         AeadAlgorithm::ChaCha20Poly1305,
     )
 }
-fn keys(signing: &SigningKey) -> Result<HpkeKeyPair> {
-    derive_keys(signing, b"promtuz-contact-request-key-v1")
-}
 pub(crate) fn derive_keys(signing: &SigningKey, domain: &[u8]) -> Result<HpkeKeyPair> {
     let seed = Zeroizing::new(signing.to_bytes());
     let mut ikm = Zeroizing::new([0u8; 32]);
@@ -40,27 +38,26 @@ pub(crate) fn derive_keys(signing: &SigningKey, domain: &[u8]) -> Result<HpkeKey
         .map_err(|_| anyhow!("key derivation"))?;
     hpke().derive_key_pair(ikm.as_ref()).map_err(|e| anyhow!("request key: {e:?}"))
 }
-fn card_input(ipk: &[u8; 32], name: &str, key: &[u8; 32]) -> Result<Vec<u8>> {
+fn card_input(ipk: &[u8; 32], name: &str) -> Result<Vec<u8>> {
     let mut bytes = CARD_DOMAIN.to_vec();
-    bytes.extend(postcard::to_allocvec(&(ipk, name, key))?);
+    bytes.extend(postcard::to_allocvec(&(ipk, name))?);
     Ok(bytes)
 }
-pub(crate) fn make_card(signing: &SigningKey, name: String) -> Result<Vec<u8>> {
-    let ipk = signing.verifying_key().to_bytes();
-    let request_key: [u8; 32] = keys(signing)?.public_key().as_slice().try_into()?;
-    let signature = Bytes(signing.sign(&card_input(&ipk, &name, &request_key)?).to_bytes());
-    Ok(postcard::to_allocvec(&Card { ipk, name, request_key, signature })?)
+pub(crate) fn make_card(device: &ThisDevice, name: String) -> Result<Vec<u8>> {
+    let ipk = device.ipk();
+    let signature = Bytes(device.sign(&card_input(&ipk, &name)?).to_bytes());
+    Ok(postcard::to_allocvec(&Card { ipk, name, device: device.auth, signature })?)
 }
 pub(crate) fn own_card() -> Result<Vec<u8>> {
     let me = Identity::get().ok_or_else(|| anyhow!("no identity"))?;
-    make_card(&crate::data::identity::secret_key_signing(&me.ipk())?, me.name())
+    make_card(&ThisDevice::for_ipk(&me.ipk())?, me.name())
 }
 pub(crate) fn verify_card(bytes: &[u8]) -> Result<Card> {
     ensure!(bytes.len() <= 512, "card too large");
     let card: Card = postcard::from_bytes(bytes)?;
     ensure!(!card.name.trim().is_empty() && card.name.chars().count() <= 32, "invalid name");
-    let input = card_input(&card.ipk, &card.name, &card.request_key)?;
-    verify_ed25519(&card.ipk, &input, &card.signature.0)?;
+    let input = card_input(&card.ipk, &card.name)?;
+    card.device.verify_for(&card.ipk, &input, &card.signature.0)?;
     Ok(card)
 }
 #[derive(uniffi::Record)]
@@ -110,13 +107,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn card_name_and_request_key_cannot_be_replaced_by_the_sharer() {
-        let original = make_card(&SigningKey::from_bytes(&[4; 32]), "Owner".into()).unwrap();
+    fn a_card_is_its_owners_and_names_whom_they_chose() {
+        let (isk, key) = (SigningKey::from_bytes(&[4; 32]), SigningKey::from_bytes(&[5; 32]));
+        let pk = key.verifying_key().to_bytes();
+        let device = ThisDevice::from_parts(DeviceAuth::certify(&isk, 2, pk, pk), key);
+        let original = make_card(&device, "Owner".into()).unwrap();
         let mut card = verify_card(&original).unwrap();
         card.name = "Impersonator".into();
         assert!(verify_card(&postcard::to_allocvec(&card).unwrap()).is_err());
         let mut card = verify_card(&original).unwrap();
-        card.request_key[0] ^= 1;
+        card.ipk = [6; 32];
         assert!(verify_card(&postcard::to_allocvec(&card).unwrap()).is_err());
     }
 }

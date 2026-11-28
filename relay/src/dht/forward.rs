@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use common::crypto::verify_ed25519;
 use common::proto::client_rel::ActivityP;
 use common::proto::client_rel::DispatchP;
 use common::proto::client_rel::activity_sig_message;
@@ -26,7 +25,6 @@ use thiserror::Error;
 use super::Dht;
 use super::config::FORWARD_TIMEOUT_MS;
 use super::config::write_quorum;
-use super::home::forward_via_active_lease;
 use super::home::handle_presence_lease_rpc;
 use super::home::handle_presence_state_rpc;
 use super::rpc::fan_out;
@@ -92,12 +90,11 @@ pub(crate) async fn forward_to_homes(
 
     if self_is_home {
         homes_tried.push(self_id);
-        let outcome = if let Some(lease) = dht
-            .store
-            .get_presence_lease(&user_ipk_bytes)
-            .filter(|lease| lease.verify(now_ms))
-            && forward_via_active_lease(&dht, &dispatch, lease).await
-        {
+        let outcome = if crate::storage::reached_all(
+            dht.store.device_list(&user_ipk_bytes).as_ref(),
+            crate::storage::sending_device(&dispatch),
+            &super::home::forward_via_leases(&dht, &dispatch, now_ms).await,
+        ) {
             ForwardOutcome::Delivered
         } else {
             let stored = super::store::enqueue_for_home(&dht, &user_ipk_bytes, &dispatch, now_ms);
@@ -174,14 +171,10 @@ fn build_signed_forward(dht: &Dht, dispatch: DispatchP, timestamp: u64) -> Forwa
 
 /// Checked at ingress and again at each home: `Forward::verify` covers only the relay's signature.
 pub(crate) fn verify_dispatch_user_sig(dispatch: &DispatchP) -> bool {
-    verify_ed25519(
-        &dispatch.from.0,
-        &dispatch_sig_message(
-            common::PROTOCOL_VERSION, &dispatch.to.0, &dispatch.from.0, &dispatch.id.0, &dispatch.payload,
-        ),
-        &dispatch.sig.0,
-    )
-    .is_ok()
+    let msg = dispatch_sig_message(
+        common::PROTOCOL_VERSION, &dispatch.to.0, &dispatch.from.0, &dispatch.id.0, &dispatch.payload,
+    );
+    dispatch.from_device.verify_for(&dispatch.from.0, &msg, &dispatch.sig.0).is_ok()
 }
 
 pub(crate) fn activity_is_authentic(activity: &ActivityP, now_ms: u64) -> bool {
@@ -195,7 +188,7 @@ pub(crate) fn activity_is_authentic(activity: &ActivityP, now_ms: u64) -> bool {
         activity.activity,
         activity.timestamp,
     );
-    verify_ed25519(&activity.from, &msg, &activity.sig).is_ok()
+    activity.from_device.verify_for(&activity.from, &msg, &activity.sig).is_ok()
 }
 
 #[cfg(test)]

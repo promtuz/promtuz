@@ -8,7 +8,7 @@ use super::{
 use crate::types::bytes::{ByteVec, Bytes};
 use serde::{Deserialize, Serialize};
 
-pub const MAX_RECIPIENTS: usize = 255;
+pub const MAX_RECIPIENTS: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recipient {
@@ -20,6 +20,7 @@ pub struct Recipient {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Publication {
     pub from: Bytes<32>,
+    pub from_device: crate::proto::device::DeviceAuth,
     pub id: Bytes<16>,
     pub group: Bytes<32>,
     pub branch: Bytes<32>,
@@ -51,6 +52,7 @@ impl Publication {
         Ok(DispatchP {
             to: recipient.to,
             from: self.from,
+            from_device: self.from_device,
             id: self.id,
             payload: payload.into(),
             sig: recipient.dispatch_sig,

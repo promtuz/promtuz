@@ -45,6 +45,8 @@ fn main() {
         .arg(&dav1d);
     if target.contains("android") {
         meson.arg("--cross-file").arg(android_cross_file(&out, &target));
+    } else if let Some(sdk) = ios_sdk(&target) {
+        meson.arg("--cross-file").arg(ios_cross_file(&out, &target, sdk));
     }
     run(&mut meson, "Meson is required to build the vendored dav1d decoder");
     run(Command::new("ninja").arg("-C").arg(&dav1d_build), "Ninja is required to build dav1d");
@@ -78,6 +80,14 @@ fn main() {
         .arg(format!("-DRAV1E_LIBRARY={}", rav1e_stub.display()))
         .arg(format!("-DRAV1E_LIBRARIES={}", rav1e_stub.display()));
     configure_android(&mut cmake, &target);
+    if let Some(sdk) = ios_sdk(&target) {
+        cmake
+            .arg("-DCMAKE_SYSTEM_NAME=iOS")
+            .arg(format!("-DCMAKE_OSX_SYSROOT={sdk}"))
+            .arg("-DCMAKE_OSX_ARCHITECTURES=arm64")
+            .arg(format!("-DCMAKE_OSX_DEPLOYMENT_TARGET={IOS_MIN}"))
+            .arg("-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY");
+    }
     run(&mut cmake, "CMake could not configure the vendored libavif decoder");
     run(Command::new("cmake").arg("--build").arg(&avif_build), "CMake could not build libavif");
 
@@ -158,6 +168,39 @@ fn android_cross_file(out: &Path, target: &str) -> PathBuf {
         ),
     )
     .expect("could not write dav1d Android cross file");
+    cross
+}
+
+const IOS_MIN: &str = "17.0";
+
+fn ios_sdk(target: &str) -> Option<&'static str> {
+    match target {
+        "aarch64-apple-ios-sim" => Some("iphonesimulator"),
+        "aarch64-apple-ios" => Some("iphoneos"),
+        _ => None,
+    }
+}
+
+fn ios_cross_file(out: &Path, target: &str, sdk: &str) -> PathBuf {
+    let (triple, subsystem) = if sdk == "iphonesimulator" {
+        (format!("arm64-apple-ios{IOS_MIN}-simulator"), "ios-simulator")
+    } else {
+        (format!("arm64-apple-ios{IOS_MIN}"), "ios")
+    };
+    let tool = |name: &str| format!("['xcrun', '--sdk', '{sdk}', '{name}']");
+    let compiler = |name: &str| format!("['xcrun', '--sdk', '{sdk}', '{name}', '-target', '{triple}']");
+    let cross = out.join(format!("dav1d-{target}.meson"));
+    std::fs::write(
+        &cross,
+        format!(
+            "[binaries]\nc = {}\ncpp = {}\nar = {}\nstrip = {}\n\n[properties]\nneeds_exe_wrapper = true\n\n[host_machine]\nsystem = 'darwin'\nsubsystem = '{subsystem}'\ncpu_family = 'aarch64'\ncpu = 'aarch64'\nendian = 'little'\n",
+            compiler("clang"),
+            compiler("clang++"),
+            tool("ar"),
+            tool("strip"),
+        ),
+    )
+    .expect("could not write dav1d iOS cross file");
     cross
 }
 

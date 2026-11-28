@@ -2,8 +2,8 @@ use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
 use anyhow::ensure;
-use common::crypto::verify_ed25519;
 use common::proto::client_rel::DeliverP;
+use common::proto::device::DeviceAuth;
 use common::proto::client_rel::dispatch_sig_message;
 use common::proto::mls_wire::AppPayload;
 use common::proto::mls_wire::Body;
@@ -58,12 +58,10 @@ pub(crate) fn accepted_at_secs(accepted_at_ms: u64) -> u64 {
 /// The signature covers `to`, `from`, `id` and the payload, so a relay can neither re-address a
 /// captured dispatch at us nor mint one under a contact's IPK.
 fn verify_dispatch_sig(our_ipk: &VerifyingKey, msg: &DeliverP) -> Result<()> {
-    verify_ed25519(
-        &msg.from,
-        &dispatch_sig_message(common::PROTOCOL_VERSION, our_ipk.as_bytes(), &msg.from, &msg.id.0, &msg.payload),
-        &msg.sig.0,
-    )
-        .map_err(|e| anyhow!("dispatch signature: {e}"))
+    let input = dispatch_sig_message(
+        common::PROTOCOL_VERSION, our_ipk.as_bytes(), &msg.from, &msg.id.0, &msg.payload,
+    );
+    msg.from_device.verify_for(&msg.from, &input, &msg.sig.0).map_err(|e| anyhow!("dispatch signature: {e}"))
 }
 
 /// `Ok` means a terminal state: stored, buffered or correctly dropped. `Err` leaves the dispatch
@@ -73,6 +71,18 @@ pub(crate) async fn process_deliver<C: DhtClient>(our_ipk: VerifyingKey, msg: De
     // evicted, and a queued envelope would be redelivered forever.
     if let Err(e) = verify_dispatch_sig(&our_ipk, &msg) {
         warn!("MESSAGE: rejected unsigned/forged dispatch from {}: {e}", hex::encode(&msg.from[..4]));
+        return Ok(());
+    }
+    // A device we do not know may be new, so fetch its list once before dropping.
+    // ponytail: a removed device costs a fetch per dispatch; the relay rate-limits it.
+    if crate::data::device::listed(&msg.from_device) == Some(false)
+        && msg.from_device.cert_valid()
+        && let Err(e) = crate::data::device::refresh_peer_list(msg.from_device.ipk.0).await
+    {
+        debug!("DEVICES: list refresh failed: {e}");
+    }
+    if crate::data::device::listed(&msg.from_device) == Some(false) {
+        warn!("MESSAGE: dropped dispatch from a removed device of {}", hex::encode(&msg.from[..4]));
         return Ok(());
     }
 
@@ -105,7 +115,7 @@ pub(crate) async fn process_deliver<C: DhtClient>(our_ipk: VerifyingKey, msg: De
     };
     let result = process_inbound_envelope(
         &ctx,
-        *msg.from,
+        &msg.from_device,
         &msg.payload,
         msg.accepted_at_ms,
         msg.id.0,
@@ -187,12 +197,13 @@ fn failed_attempts(from: &[u8; 32], id: &[u8; 16]) -> u8 {
     *attempts
 }
 
-/// `sender_ipk` and `dispatch_id` must come from the verified dispatch, whose signature covers
-/// them and the payload.
+/// `sender` and `dispatch_id` must come from the verified dispatch, whose signature covers them
+/// and the payload.
 pub async fn process_inbound_envelope<C: DhtClient>(
-    ctx: &MlsContext<'_, C>, sender_ipk: [u8; 32], payload: &[u8], accepted_at_ms: u64,
+    ctx: &MlsContext<'_, C>, sender: &DeviceAuth, payload: &[u8], accepted_at_ms: u64,
     dispatch_id: [u8; 16],
 ) -> Result<InboundDecoded> {
+    let sender_ipk = sender.ipk.0;
     let envelope =
         MlsEnvelopeP::deser(payload).map_err(|e| anyhow!("postcard deser MlsEnvelopeP: {e}"))?;
 
@@ -218,12 +229,13 @@ pub async fn process_inbound_envelope<C: DhtClient>(
             }
         },
         MlsEnvelopeP::GroupMemberRequest { .. } | MlsEnvelopeP::PairDecline(_) => {}, /* fixed-size, no cap */
+        MlsEnvelopeP::DeviceListUpdate(_) => {}, /* verify() caps it at MAX_DEVICES */
         MlsEnvelopeP::GroupMigrationReady { .. } => {},
         MlsEnvelopeP::ContactRequest { .. } => {},
     }
 
-    crate::mls::privacy::prepare_direct_envelope(ctx.provider, &envelope, &sender_ipk)?;
-    if crate::mls::privacy::maybe_buffer(ctx.provider, &envelope, &sender_ipk, payload, accepted_at_ms, &dispatch_id)? {
+    crate::mls::privacy::prepare_direct_envelope(ctx.provider, &envelope, sender)?;
+    if crate::mls::privacy::maybe_buffer(ctx.provider, &envelope, sender, payload, accepted_at_ms, &dispatch_id)? {
         return Ok(InboundDecoded::ApplicationBuffered);
     }
     let result = async {
@@ -241,7 +253,7 @@ pub async fn process_inbound_envelope<C: DhtClient>(
                 "invitation history too long"
             );
             let input = common::proto::mls_wire::group_welcome_signing_input(&welcome, &history.0);
-            verify_ed25519(&sender_ipk, &input, &signature.0)?;
+            sender.verify_for(&sender_ipk, &input, &signature.0)?;
             Ok(if process_welcome_inbound(ctx, sender_ipk, welcome, Some(&history.0))? {
                 InboundDecoded::Welcome
             } else {
@@ -253,7 +265,7 @@ pub async fn process_inbound_envelope<C: DhtClient>(
             Ok(crate::groups::recovery::receive(
                 ctx.provider,
                 &ours,
-                sender_ipk,
+                sender,
                 branch.0,
                 message,
                 proof.map(|p| p.0),
@@ -267,7 +279,7 @@ pub async fn process_inbound_envelope<C: DhtClient>(
             InboundDecoded::WelcomeDropped
         }),
         MlsEnvelopeP::Application(env) => {
-            let decoded = process_application_inbound(ctx, sender_ipk, env, accepted_at_ms, dispatch_id)?;
+            let decoded = process_application_inbound(ctx, sender, env, accepted_at_ms, dispatch_id)?;
             if let InboundDecoded::ApplicationNoGroup { group_id } = &decoded {
                 heal_dead_group(ctx, sender_ipk, group_id).await;
             }
@@ -277,7 +289,14 @@ pub async fn process_inbound_envelope<C: DhtClient>(
         // acknowledges it, so a queued one cannot hold up the drain.
         MlsEnvelopeP::ContactRequest { .. } => Ok(InboundDecoded::WelcomeDropped),
         MlsEnvelopeP::PairDecline(d) => {
-            process_pair_decline_inbound(sender_ipk, d)?;
+            process_pair_decline_inbound(sender, d)?;
+            Ok(InboundDecoded::PairDeclined)
+        },
+        MlsEnvelopeP::DeviceListUpdate(list) => {
+            // Only the sender's own list or ours, so a stranger cannot fill the table.
+            if list.ipk == sender.ipk || Identity::local_ipk() == Some(list.ipk.0) {
+                crate::data::device::store_peer_list(&list)?;
+            }
             Ok(InboundDecoded::PairDeclined)
         },
     }
@@ -286,14 +305,15 @@ pub async fn process_inbound_envelope<C: DhtClient>(
     // refusal into a successful dropped outcome, so check every result before acknowledging.
     // Rebuffering a completed application is safe: dispatch and ratchet identities deduplicate it.
     let envelope = MlsEnvelopeP::deser(payload)?;
-    if crate::mls::privacy::maybe_buffer(ctx.provider, &envelope, &sender_ipk, payload, accepted_at_ms, &dispatch_id)? {
+    if crate::mls::privacy::maybe_buffer(ctx.provider, &envelope, sender, payload, accepted_at_ms, &dispatch_id)? {
         return Ok(InboundDecoded::ApplicationBuffered);
     }
     result
 }
 
 /// Verified so a malicious relay cannot forge a rejection to grief a pair.
-fn process_pair_decline_inbound(sender_ipk: [u8; 32], d: PairDeclineP) -> Result<()> {
+fn process_pair_decline_inbound(sender: &DeviceAuth, d: PairDeclineP) -> Result<()> {
+    let sender_ipk = sender.ipk.0;
     if d.sender_ipk.0 != sender_ipk {
         bail!("pair-decline sender_ipk mismatch");
     }
@@ -302,7 +322,7 @@ fn process_pair_decline_inbound(sender_ipk: [u8; 32], d: PairDeclineP) -> Result
         bail!("pair-decline not addressed to us");
     }
     let msg = pair_decline_signing_input(&sender_ipk, &our_ipk, d.reason, d.timestamp);
-    verify_ed25519(&sender_ipk, &msg, &d.sig.0)
+    (sender.verify_for(&sender_ipk, &msg, &d.sig.0))
         .map_err(|_| anyhow!("pair-decline signature invalid"))?;
     if !Contact::exists(&sender_ipk) {
         bail!("pair-decline from non-contact");
@@ -340,30 +360,28 @@ pub enum InboundDecoded {
     /// No local state for the group: the ciphertext is unrecoverable, so the caller must ack it.
     /// `heal_dead_group` re-establishes a known contact's pair.
     ApplicationNoGroup { group_id: [u8; 32] },
-    /// The invitee declined our pair, already applied; the caller just acks.
+    /// A plain control message (a pair decline or a device list), already applied; the caller just acks.
     PairDeclined,
 }
 
 fn process_application_inbound<C: DhtClient>(
-    ctx: &MlsContext<'_, C>, sender_ipk: [u8; 32], env: MlsApplicationEnvelopeP,
+    ctx: &MlsContext<'_, C>, sender: &DeviceAuth, env: MlsApplicationEnvelopeP,
     accepted_at_ms: u64, dispatch_id: [u8; 16],
 ) -> Result<InboundDecoded> {
     let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
-    process_application_inbound_for(ctx, sender_ipk, &our_ipk, env, accepted_at_ms, dispatch_id)
+    process_application_inbound_for(ctx, sender, &our_ipk, env, accepted_at_ms, dispatch_id)
 }
 
 /// Needs a verified outer dispatch: the inner envelope signature does not cover `dispatch_id`.
 pub fn process_application_inbound_for<C: DhtClient>(
-    ctx: &MlsContext<'_, C>, sender_ipk: [u8; 32], our_ipk: &[u8; 32], env: MlsApplicationEnvelopeP,
+    ctx: &MlsContext<'_, C>, sender: &DeviceAuth, our_ipk: &[u8; 32], env: MlsApplicationEnvelopeP,
     accepted_at_ms: u64, dispatch_id: [u8; 16],
 ) -> Result<InboundDecoded> {
-    verify_ed25519(
-        &sender_ipk,
-        &envelope_signing_input(
-            common::PROTOCOL_VERSION, our_ipk, &env.group_id.0, env.epoch, &env.mls_message.0,
-        ),
-        &env.sender_sig.0,
-    )
+    let sender_ipk = sender.ipk.0;
+    let input = envelope_signing_input(
+        common::PROTOCOL_VERSION, our_ipk, &env.group_id.0, env.epoch, &env.mls_message.0,
+    );
+    sender.verify_for(&sender_ipk, &input, &env.sender_sig.0)
         .map_err(|_| anyhow!("application envelope sig invalid"))?;
 
     // A recovery-enabled group must publish every ratchet and commit through
@@ -578,6 +596,17 @@ fn sync_group_from(group: &MlsGroupHandle, group_id: &[u8; 32]) {
 pub(crate) fn receive_application_content(
     conv: [u8; 16], author: [u8; 32], dispatch_id: [u8; 16], accepted_at_ms: u64, plaintext: &[u8],
 ) -> Result<()> {
+    receive_content(conv, author, dispatch_id, accepted_at_ms, plaintext)?;
+    let conn = core().db.messages().lock();
+    if let Err(e) = crate::sync::chat_state::arrived(&conn, &conv, &author, &dispatch_id, accepted_at_ms) {
+        warn!("SYNC: read mark not checked: {e}");
+    }
+    Ok(())
+}
+
+fn receive_content(
+    conv: [u8; 16], author: [u8; 32], dispatch_id: [u8; 16], accepted_at_ms: u64, plaintext: &[u8],
+) -> Result<()> {
     let payload = AppPayload::deser(plaintext);
     if crate::groups::delete_pending(&conv)
         && !matches!(
@@ -589,8 +618,76 @@ pub(crate) fn receive_application_content(
     {
         return Ok(());
     }
+    // The own group carries the lease, its own membership, and Saved Messages from our devices.
+    let saved = crate::data::identity::Identity::local_ipk() == Some(author)
+        && matches!(
+            payload,
+            Ok(AppPayload::Post { .. } | AppPayload::Forward { .. } | AppPayload::Revise { .. }
+                | AppPayload::Delete { .. } | AppPayload::Media(_) | AppPayload::React { .. }
+                | AppPayload::P2pOffer { .. })
+        );
+    if !saved && Conversation::get(&conv).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF) {
+        match payload {
+            Ok(AppPayload::LeaseBeat { term }) => crate::groups::lease::beat(author, term),
+            Ok(AppPayload::Sync(msg)) if crate::data::identity::Identity::local_ipk() == Some(author) => {
+                core().spawn(crate::sync::receive(msg));
+            },
+            Ok(AppPayload::GroupRequest(request)) => crate::groups::requested(conv, author, request),
+            Ok(AppPayload::GroupInvitation { who, kp_ref, welcome, history }) => {
+                crate::groups::forward_welcome(conv, author, who.0, kp_ref.0, welcome, history)?;
+            },
+            _ => {},
+        }
+        return Ok(());
+    }
+    // Ours, from another of our devices (3.5).
+    if crate::data::identity::Identity::local_ipk() == Some(author) {
+        match payload {
+            Ok(AppPayload::Post { reply_to, body }) => {
+                return receive_own_post(conv, dispatch_id, accepted_at_ms, reply_to, body, None);
+            },
+            Ok(AppPayload::Forward { from, body }) => {
+                let from = from.trim().chars().take(64).collect::<String>();
+                return receive_own_post(conv, dispatch_id, accepted_at_ms, None, body, Some(from));
+            },
+            Ok(AppPayload::Revise { target, body }) => {
+                if let Some((row, content)) = super::body::apply_revise_body(&conv, &target, body, true, None)? {
+                    MessageEv::Edited { id: row.id, conversation: conv, content }.emit();
+                }
+                return Ok(());
+            },
+            Ok(AppPayload::Delete { target }) => {
+                // The tombstone keeps a Post that arrives after its Delete from reappearing.
+                Message::receive_delete(&conv, &target, &author)?;
+                if let Some(row) = Message::apply_delete(&conv, &target, true, None) {
+                    MessageEv::Deleted { id: row.id, conversation: conv }.emit();
+                }
+                return Ok(());
+            },
+            // A finished video of ours.
+            Ok(AppPayload::Media(common::proto::media::MediaUpdate::Complete(c))) => {
+                ensure!(c.target == dispatch_id, "media completion under another message's id");
+                let from = c.forwarded.map(|f| f.trim().chars().take(64).collect::<String>());
+                let p = c.presentation;
+                receive_own_post(conv, c.target, accepted_at_ms, c.reply_to, c.body, from)?;
+                core().db.messages().lock().execute(
+                    "UPDATE message_media SET width = ?3, height = ?4, duration_ms = ?5
+                     WHERE conversation_id = ?1 AND dispatch_id = ?2",
+                    (conv.as_slice(), c.target.as_slice(), p.width, p.height, p.duration_ms),
+                )?;
+                return Ok(());
+            },
+            Ok(AppPayload::React { .. } | AppPayload::System(_) | AppPayload::GroupPicture { .. }
+                | AppPayload::GroupRequest(_) | AppPayload::GroupInvitation { .. }
+                | AppPayload::P2pOffer { .. }) => {},
+            _ => return Ok(()),
+        }
+    }
     match payload {
         Ok(AppPayload::Media(update)) => {
+            if let common::proto::media::MediaUpdate::Complete(c) = &update {
+                ensure!(c.target == dispatch_id, "media completion under another message's id");
+            }
             super::preparation::receive(conv, author, accepted_at_secs(accepted_at_ms), update)?;
         },
         Ok(AppPayload::GroupAdmins { .. }) => {},
@@ -602,6 +699,16 @@ pub(crate) fn receive_application_content(
             };
             let did = dispatch_id;
             let timestamp = accepted_at_secs(accepted_at_ms);
+            if let Some(c) =
+                super::preparation::post_completes(&conv, &author, &did, reply_to, &body, &forwarded)?
+            {
+                return super::preparation::receive(
+                    conv,
+                    author,
+                    timestamp,
+                    common::proto::media::MediaUpdate::Complete(c),
+                );
+            }
             let auto = match &body {
                 Body::Attachment { size, file_id, .. } => Some((*size, *file_id)),
                 _ => None,
@@ -747,11 +854,14 @@ pub(crate) fn receive_application_content(
             crate::groups::forward_welcome(conv, author, who.0, kp_ref.0, welcome, history)?;
         },
         Ok(AppPayload::GroupWelcome { .. }) => {}, // Retired wire ordinal.
+        Ok(AppPayload::LeaseBeat { .. } | AppPayload::Sync(_)) => {},
         Ok(AppPayload::PairAck) => {
             // Proof of pair: delivery already marked the contact paired.
             info!("PAIR: confirmed by {}", hex::encode(&author[..4]));
         },
         Ok(AppPayload::P2pOffer {
+            from_device,
+            to_device,
             session,
             in_reply_to,
             expires_at_ms,
@@ -767,7 +877,8 @@ pub(crate) fn receive_application_content(
                 candidates.len()
             );
             crate::p2p::deliver_offer(
-                author,
+                (author, from_device),
+                to_device,
                 crate::p2p::Offer {
                     session,
                     in_reply_to,
@@ -809,6 +920,38 @@ pub(crate) fn receive_application_content(
             // discard it without tearing down the relay connection.
         },
     }
+    Ok(())
+}
+
+fn receive_own_post(
+    conv: [u8; 16], did: [u8; 16], accepted_at_ms: u64, reply_to: Option<[u8; 16]>, body: Body,
+    forwarded: Option<String>,
+) -> Result<()> {
+    let me = crate::data::identity::Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    let timestamp = accepted_at_secs(accepted_at_ms);
+    let file = match &body {
+        Body::Attachment { file_id, .. } => Some(*file_id),
+        _ => None,
+    };
+    let saved = super::body::save_inbound_body(&conv, &me, &did, timestamp, reply_to, body)?;
+    Message::adopt_own(&conv, &did)?;
+    // Moving files between our devices is what Saved Messages is for: fetch on unmetered networks.
+    if let Some(file_id) = file
+        && Conversation::get(&conv).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF)
+        && crate::transfer::sharing::unmetered(core())
+    {
+        core().spawn(async move {
+            if let Err(e) = crate::transfer::download(file_id).await {
+                debug!("MESSAGE: saved file not fetched yet: {e}");
+            }
+        });
+    }
+    let Some((saved, content)) = saved else { return Ok(()) };
+    if let Some(from) = forwarded {
+        let conn = core().db.messages().lock();
+        crate::data::message::Message::set_forwarded_tx(&conn, &conv, &did, &from)?;
+    }
+    MessageEv::Sent { id: saved.inner.id, conversation: conv, content, timestamp }.emit();
     Ok(())
 }
 
@@ -879,6 +1022,37 @@ mod tests {
 
     /// A dispatch that keeps failing is retried a few times and then settled, so it cannot hold
     /// the inbox; a storage failure is retried until it clears.
+    /// A post from another of our devices is stored as ours: outgoing, never a notification, and
+    /// its receipts wait only on the other person.
+    #[tokio::test]
+    async fn our_post_from_another_device_is_stored_as_sent() {
+        let scope = ScopedCore::new();
+        let db = &scope.core.db;
+        identity(&db.identity().lock(), 0xB6);
+        let me = Identity::local_ipk().unwrap();
+        let peer = Party::new(0xA6).ipk;
+        let conv = Conversation::for_peer(&peer).unwrap();
+        let did = next_dispatch_id();
+        let post = AppPayload::Post { reply_to: None, body: Body::Text("from my laptop".into()) };
+        receive_application_content(conv, me, did, 5_000, &post.ser().unwrap()).unwrap();
+        let row = Message::get_by_dispatch(&conv, &did).unwrap().inner;
+        assert!(row.outgoing);
+        assert_eq!(row.status, crate::data::message::STATUS_SENT);
+        let conn = db.messages().lock();
+        let audience: Vec<[u8; 32]> = conn
+            .prepare("SELECT member FROM message_recipients WHERE message_id = ?1")
+            .unwrap()
+            .query_map([row.id.to_string()], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(audience, [peer]);
+        let unseen: i64 = conn
+            .query_row("SELECT COUNT(*) FROM messages WHERE notification_seen = 0", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(unseen, 0);
+    }
+
     #[test]
     fn a_failing_dispatch_is_retried_a_bounded_number_of_times() {
         use Disposition::*;
@@ -903,15 +1077,16 @@ mod tests {
 
     #[test]
     fn dispatch_sig_binds_sender_recipient_and_payload() {
-        let sender = SigningKey::from_bytes(&[0x11; 32]);
+        let sender = crate::test_support::device(0x11, 1);
         let me = SigningKey::from_bytes(&[0x22; 32]).verifying_key();
         let deliver = |to: &VerifyingKey| {
-            let from = sender.verifying_key().to_bytes();
+            let from = sender.ipk();
             let sig =
                 sender.sign(&dispatch_sig_message(PROTOCOL_VERSION, to.as_bytes(), &from, &[7; 16], b"envelope"));
             DeliverP {
                 id:             [7; 16].into(),
                 from:           from.into(),
+                from_device:    sender.auth,
                 payload:        b"envelope".to_vec().into(),
                 sig:            sig.to_bytes().into(),
                 accepted_at_ms: 0,
@@ -946,7 +1121,7 @@ mod tests {
         let (mut group, joined) = pair(&alice, &bob, &dht).await;
         // A second pair whose Welcome Bob never processed, as after a restore.
         bob.publish_keypackage(&dht).await;
-        let dead = lazy_create_group(&alice.ctx(&dht), &alice.ipk, &alice.signer, &bob.ipk)
+        let dead = lazy_create_group(&alice.ctx(&dht), &alice.ipk, &alice.device, &bob.ipk)
             .await
             .unwrap()
             .group_id();
@@ -961,11 +1136,11 @@ mod tests {
                 group_id: gid.into(),
                 epoch,
                 mls_message: ByteVec(sealed.mls_bytes.clone()),
-                sender_sig: alice.signer.sign(&transcript).to_bytes().into(),
+                sender_sig: alice.device.sign(&transcript).to_bytes().into(),
             }
         };
         let check = |env| {
-            process_application_inbound_for(&bob.ctx(&dht), alice.ipk, &bob.ipk, env, 0, [0; 16])
+            process_application_inbound_for(&bob.ctx(&dht), &alice.device.auth, &bob.ipk, env, 0, [0; 16])
         };
         let buffered = || {
             bob.provider
@@ -998,6 +1173,7 @@ mod tests {
             group_id:      [0; 32].into(),
             sender_ipk:    alice.ipk.into(),
             recipient_ipk: bob.ipk.into(),
+            sender_device: alice.device.auth,
             welcome_blob:  ByteVec(vec![0; MAX_WELCOME_BYTES + 1]),
             kp_ref_used:   [0; 32].into(),
             sender_sig:    [0; 64].into(),
@@ -1005,7 +1181,7 @@ mod tests {
         })
         .ser()
         .unwrap();
-        let refused = process_inbound_envelope(&bob.ctx(&dht), alice.ipk, &oversize, 0, [0; 16])
+        let refused = process_inbound_envelope(&bob.ctx(&dht), &alice.device.auth, &oversize, 0, [0; 16])
             .await
             .unwrap_err();
         assert!(refused.to_string().contains("MAX_WELCOME_BYTES"), "{refused}");
@@ -1024,7 +1200,7 @@ mod tests {
             group.openmls().self_update(&alice.provider, &leaf, params).unwrap().into_commit();
         let bytes = SealedMessage::from_mls_out(&commit, gid, epoch)
             .unwrap()
-            .address_to(&bob.ipk, &alice.signer)
+            .address_to(&bob.ipk, &alice.device)
             .unwrap();
         let Ok(MlsEnvelopeP::Application(env)) = MlsEnvelopeP::deser(&bytes) else {
             panic!("not an application envelope")
@@ -1039,7 +1215,7 @@ mod tests {
         bob.db.mls().lock().execute_batch(&fail_merge).unwrap();
         let ctx = bob.ctx(&dht);
         assert!(
-            process_application_inbound_for(&ctx, alice.ipk, &bob.ipk, env.clone(), 0, [1; 16])
+            process_application_inbound_for(&ctx, &alice.device.auth, &bob.ipk, env.clone(), 0, [1; 16])
                 .is_err()
         );
         bob.db.mls().lock().execute_batch("DROP TRIGGER fail_merge;").unwrap();
@@ -1076,13 +1252,13 @@ mod tests {
         let post = AppPayload::Post { reply_to: None, body: Body::Text("hello".into()) };
         let post = post.ser().unwrap();
         let sealed = seal_application_message(&alice.provider, &mut group, &alice.leaf, &post);
-        let bytes = sealed.unwrap().address_to(&bob.ipk, &alice.identity).unwrap();
+        let bytes = sealed.unwrap().address_to(&bob.ipk, &alice.device).unwrap();
         let Ok(MlsEnvelopeP::Application(env)) = MlsEnvelopeP::deser(&bytes) else {
             panic!("not an application envelope")
         };
         let id = next_dispatch_id();
         let receive =
-            || process_application_inbound_for(&ctx, alice.ipk, &bob.ipk, env.clone(), 0, id);
+            || process_application_inbound_for(&ctx, &alice.device.auth, &bob.ipk, env.clone(), 0, id);
 
         let failed = with_failing_trigger(&bob.db, "INSERT ON mls_group_received", receive);
         assert!(crate::utils::is_storage_error(&failed.unwrap_err()));
@@ -1114,11 +1290,11 @@ mod tests {
         let (buffer, dht) = (EpochCatchupBuffer::new(bob.db.clone()), FakeDhtClient::default());
         let ctx = MlsContext { provider: &bob.provider, stash: &stash, buffer: &buffer, dht: &dht };
         let receive = |sealed: SealedMessage, carrier: &Party, id| {
-            let bytes = sealed.address_to(&bob.ipk, &carrier.identity).unwrap();
+            let bytes = sealed.address_to(&bob.ipk, &carrier.device).unwrap();
             let Ok(MlsEnvelopeP::Application(env)) = MlsEnvelopeP::deser(&bytes) else {
                 panic!("not an application envelope")
             };
-            process_application_inbound_for(&ctx, carrier.ipk, &bob.ipk, env, 123_000, id).unwrap()
+            process_application_inbound_for(&ctx, &carrier.device.auth, &bob.ipk, env, 123_000, id).unwrap()
         };
 
         let id = next_dispatch_id;

@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use common::crypto::verify_ed25519;
 use common::proto::mls_wire::KEYPACKAGE_LIFETIME_MS;
 use common::proto::mls_wire::KP_SCHEDULED_ROTATION_MS;
 
@@ -19,7 +18,6 @@ use common::proto::pack::Packer;
 use common::proto::pack::Unpacker;
 use common::utils::now_ms;
 use ed25519_dalek::Signer;
-use ed25519_dalek::SigningKey;
 use openmls::prelude::Capabilities;
 use openmls::prelude::CredentialWithKey;
 use openmls::prelude::KeyPackage;
@@ -83,7 +81,13 @@ fn declares_group_meta(kp_bytes: &[u8]) -> bool {
 
     let Ok(kp_in) = KeyPackageIn::tls_deserialize_exact(kp_bytes) else { return false };
     let crypto = openmls_rust_crypto::RustCrypto::default();
-    let Ok(kp) = kp_in.validate(&crypto, ProtocolVersion::Mls10) else { return false };
+    let kp = match kp_in.validate(&crypto, ProtocolVersion::Mls10) {
+        Ok(kp) => kp,
+        // openmls checks the lifetime against the device clock, which may be far off; ours are
+        // built from the corrected clock, and expiry is tracked on the stash row.
+        Err(openmls::prelude::KeyPackageVerifyError::InvalidLifetime) => return true,
+        Err(_) => return false,
+    };
     kp.leaf_node()
         .capabilities()
         .extensions()
@@ -96,10 +100,19 @@ impl KeyPackageStash {
     }
 
     pub fn generate_one(
-        &self, provider: &PromtuzMlsProvider, ipk_signer: &SigningKey,
+        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::data::device::ThisDevice,
     ) -> Result<KeyPackageRecord> {
-        let now = now_ms();
-        let ipk: [u8; 32] = ipk_signer.verifying_key().to_bytes();
+        self.mint(provider, ipk_signer, false)
+    }
+
+    /// A last resort (`consumed = 3`) is never spent on the relay, so a burst of invites cannot
+    /// empty the stash. openmls keeps its keys after a join; once one is used it is kept like any
+    /// consumed record and the next refill mints a fresh one.
+    fn mint(
+        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::data::device::ThisDevice,
+        last_resort: bool,
+    ) -> Result<KeyPackageRecord> {
+        let ipk: [u8; 32] = ipk_signer.ipk();
 
         // Stored so `leaf_signer_for_group` can read it back once a Welcome seats this leaf.
         let leaf_kp = SignatureKeyPair::new(SignatureScheme::ED25519)
@@ -108,19 +121,25 @@ impl KeyPackageStash {
             .store(provider.storage())
             .map_err(KeyPackageStashError::Storage)?;
 
-        let credential = super::credential::bound_credential(ipk_signer, leaf_kp.public());
+        let credential = super::credential::bound_credential(&ipk_signer.auth, ipk_signer.key(), leaf_kp.public());
         let cwk = CredentialWithKey {
             credential: credential.into(),
             signature_key: leaf_kp.public().into(),
         };
 
-        // `Lifetime::new` backdates `not_before` by an hour; `not_after` is now plus the lifetime.
+        // Built from the corrected clock: `Lifetime::new` reads the device's, so a phone an hour
+        // fast would mint packages that aren't valid yet anywhere else. Backdated by an hour.
         let lifetime_secs = KEYPACKAGE_LIFETIME_MS / 1000;
-        let lifetime = Lifetime::new(lifetime_secs);
+        let now = common::utils::now_secs();
+        let lifetime = Lifetime::init(now.saturating_sub(3600), now + lifetime_secs);
         let expires_at_ms = lifetime.not_after().saturating_mul(1000);
 
         // Building also stores the private bundle in openmls storage, keyed by hash_ref.
-        let bundle = KeyPackage::builder()
+        let mut builder = KeyPackage::builder();
+        if last_resort {
+            builder = builder.mark_as_last_resort();
+        }
+        let bundle = builder
             .key_package_lifetime(lifetime)
             .leaf_node_capabilities(Capabilities::new(
                 None, /* protocol versions: openmls picks `Mls10` */
@@ -153,14 +172,17 @@ impl KeyPackageStash {
             &kp_ref_bytes,
             &kp_bytes,
             expires_at_ms,
+            last_resort,
         );
         let owner_sig = ipk_signer.sign(&signing_input);
 
         let record = KeyPackageRecord {
             ipk: ipk.into(),
+            device: ipk_signer.auth,
             kp_ref: kp_ref_bytes.clone().into(),
             kp_bytes: kp_bytes.into(),
             expires_at_ms,
+            last_resort,
             owner_sig: owner_sig.to_bytes().into(),
         };
         let record_blob = record
@@ -172,8 +194,14 @@ impl KeyPackageStash {
             conn.execute(
                 "INSERT OR REPLACE INTO mls_keypackage_stash \
                     (kp_ref, generated_at_ms, expires_at_ms, consumed, record_blob) \
-                 VALUES (?1, ?2, ?3, 0, ?4)",
-                params![&kp_ref_bytes, now as i64, expires_at_ms as i64, &record_blob],
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    &kp_ref_bytes,
+                    now as i64,
+                    expires_at_ms as i64,
+                    if last_resort { 3 } else { 0 },
+                    &record_blob
+                ],
             )?;
         }
 
@@ -182,14 +210,13 @@ impl KeyPackageStash {
 
     pub fn unconsumed_records(&self, now_ms: u64) -> Result<Vec<KeyPackageRecord>> {
         let conn = self.db.lock();
-        // Cap at KP_STASH_TARGET: the home rejects a larger batch (TooMany),
-        // and rotation can leave >target unconsumed locally.
+        // The home takes at most the target plus a last resort, listed first so it is never cut.
         let mut stmt = conn.prepare(
             "SELECT record_blob FROM mls_keypackage_stash \
-             WHERE consumed = 0 AND expires_at_ms > ?1 AND record_blob IS NOT NULL \
-             ORDER BY generated_at_ms DESC LIMIT ?2",
+             WHERE consumed IN (0, 3) AND expires_at_ms > ?1 AND record_blob IS NOT NULL \
+             ORDER BY consumed DESC, generated_at_ms DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![now_ms as i64, KP_STASH_TARGET as i64], |r| {
+        let rows = stmt.query_map(params![now_ms as i64, KP_STASH_TARGET as i64 + 1], |r| {
             r.get::<_, Vec<u8>>(0)
         })?;
         let mut out = Vec::new();
@@ -210,7 +237,7 @@ impl KeyPackageStash {
         let stale: Vec<Vec<u8>> = {
             let Ok(mut stmt) = conn.prepare(
                 "SELECT kp_ref, record_blob FROM mls_keypackage_stash \
-                 WHERE consumed = 0 AND expires_at_ms > ?1 AND record_blob IS NOT NULL",
+                 WHERE consumed IN (0, 3) AND expires_at_ms > ?1 AND record_blob IS NOT NULL",
             ) else {
                 return 0;
             };
@@ -230,8 +257,9 @@ impl KeyPackageStash {
                         &rec.kp_ref.0,
                         &rec.kp_bytes.0,
                         rec.expires_at_ms,
+                        rec.last_resort,
                     );
-                    if verify_ed25519(&rec.ipk.0, &msg, &rec.owner_sig.0).is_err() {
+                    if rec.device.verify_for(&rec.ipk.0, &msg, &rec.owner_sig.0).is_err() {
                         return Some(kp_ref);
                     }
                     (!declares_group_meta(&rec.kp_bytes.0)).then_some(kp_ref)
@@ -248,7 +276,7 @@ impl KeyPackageStash {
     }
 
     pub fn ensure_stash_full(
-        &self, provider: &PromtuzMlsProvider, ipk_signer: &SigningKey,
+        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::data::device::ThisDevice,
     ) -> Result<Vec<KeyPackageRecord>> {
         let now = now_ms();
         let existing = self.count_unconsumed_in_lifetime(now);
@@ -256,6 +284,9 @@ impl KeyPackageStash {
         let mut out = Vec::with_capacity(to_mint);
         for _ in 0..to_mint {
             out.push(self.generate_one(provider, ipk_signer)?);
+        }
+        if !self.has_last_resort(now) {
+            out.push(self.mint(provider, ipk_signer, true)?);
         }
         Ok(out)
     }
@@ -278,7 +309,7 @@ impl KeyPackageStash {
         let oldest_gen: Option<i64> = conn
             .query_row(
                 "SELECT MIN(generated_at_ms) FROM mls_keypackage_stash \
-                 WHERE consumed = 0 AND expires_at_ms > ?1",
+                 WHERE consumed IN (0, 3) AND expires_at_ms > ?1",
                 params![now_ms as i64],
                 |r| r.get(0),
             )
@@ -298,7 +329,7 @@ impl KeyPackageStash {
     /// Mints a new generation and retires the old one (`consumed = 2`), so only the new one is
     /// published. A retired record stays usable until it expires: its Welcome may be on its way.
     pub fn rotate_periodic(
-        &self, provider: &PromtuzMlsProvider, ipk_signer: &SigningKey, now_ms: u64,
+        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::data::device::ThisDevice, now_ms: u64,
     ) -> Result<Vec<KeyPackageRecord>> {
         if !self.should_rotate(now_ms) {
             return Ok(Vec::new());
@@ -307,7 +338,7 @@ impl KeyPackageStash {
         let superseded: Vec<Vec<u8>> = {
             let conn = self.db.lock();
             let mut stmt =
-                conn.prepare("SELECT kp_ref FROM mls_keypackage_stash WHERE consumed = 0")?;
+                conn.prepare("SELECT kp_ref FROM mls_keypackage_stash WHERE consumed IN (0, 3)")?;
             let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
             rows.flatten().collect()
         };
@@ -316,6 +347,7 @@ impl KeyPackageStash {
         for _ in 0..KP_STASH_TARGET {
             out.push(self.generate_one(provider, ipk_signer)?);
         }
+        out.push(self.mint(provider, ipk_signer, true)?);
 
         {
             let mut conn = self.db.lock();
@@ -371,6 +403,25 @@ impl KeyPackageStash {
         Ok(())
     }
 
+    /// We minted `kp_ref`, spent or not, and have not swept it.
+    pub fn holds(&self, kp_ref: &[u8]) -> bool {
+        self.db
+            .lock()
+            .query_row("SELECT 1 FROM mls_keypackage_stash WHERE kp_ref = ?1", [kp_ref], |_| Ok(()))
+            .is_ok()
+    }
+
+    fn has_last_resort(&self, now_ms: u64) -> bool {
+        self.db
+            .lock()
+            .query_row(
+                "SELECT 1 FROM mls_keypackage_stash WHERE consumed = 3 AND expires_at_ms > ?1",
+                params![now_ms as i64],
+                |_| Ok(()),
+            )
+            .is_ok()
+    }
+
     pub fn count_unconsumed_in_lifetime(&self, now_ms: u64) -> usize {
         let conn = self.db.lock();
         conn.query_row(
@@ -395,14 +446,15 @@ mod tests {
     fn purge_invalid_records_drops_stale_version_signatures() {
         let party = Party::new(0x42);
         let stash = KeyPackageStash::new(party.db.clone());
-        let good = stash.generate_one(&party.provider, &party.identity).unwrap();
-        let mut stale = stash.generate_one(&party.provider, &party.identity).unwrap();
+        let good = stash.generate_one(&party.provider, &party.device).unwrap();
+        let mut stale = stash.generate_one(&party.provider, &party.device).unwrap();
         let old = kp_record_signing_input(
             MLS_WIRE_VERSION - 1,
             &stale.ipk.0,
             &stale.kp_ref.0,
             &stale.kp_bytes.0,
             stale.expires_at_ms,
+            stale.last_resort,
         );
         stale.owner_sig = party.identity.sign(&old).to_bytes().into();
         let sql = "UPDATE mls_keypackage_stash SET record_blob = ?1 WHERE kp_ref = ?2";
@@ -411,5 +463,26 @@ mod tests {
         assert_eq!(stash.purge_invalid_records(now_ms()), 1);
         let left = stash.unconsumed_records(now_ms()).unwrap();
         assert_eq!(left.into_iter().map(|r| r.kp_ref).collect::<Vec<_>>(), [good.kp_ref]);
+    }
+
+    /// Spent packages refill to the target; the last resort is published first and never spent.
+    #[test]
+    fn the_last_resort_outlives_every_consumption() {
+        let party = Party::new(0x43);
+        let stash = KeyPackageStash::new(party.db.clone());
+        let minted = stash.ensure_stash_full(&party.provider, &party.device).unwrap();
+        assert_eq!(minted.len(), KP_STASH_TARGET + 1);
+        let published = stash.unconsumed_records(now_ms()).unwrap();
+        assert!(common::proto::mls_wire::kp_batch_fits(&published));
+        let last = published[0].clone();
+        assert!(last.last_resort && published[1..].iter().all(|r| !r.last_resort));
+
+        // A group joined through it keeps its leaf key past the record's expiry.
+        stash.on_consumed(&last.kp_ref.0).unwrap();
+        stash.on_consumed(&published[1].kp_ref.0).unwrap();
+        stash.sweep_expired(&party.provider, last.expires_at_ms + 1).unwrap();
+        assert!(stash.holds(&last.kp_ref.0));
+        let refill = stash.ensure_stash_full(&party.provider, &party.device).unwrap();
+        assert_eq!(refill.iter().filter(|r| r.last_resort).count(), 1);
     }
 }

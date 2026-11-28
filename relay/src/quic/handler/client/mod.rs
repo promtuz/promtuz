@@ -31,6 +31,7 @@ use crate::relay::RelayRef;
 
 pub(crate) mod events;
 mod handshake;
+pub(crate) mod link;
 
 /// The client's signature over `queue_fetch_ack_signing_input`, forwarded to each home in a
 /// `QueueFetchAck`.
@@ -89,6 +90,7 @@ fn per_hour(n: u32) -> Quota {
 
 pub struct ClientContext {
     pub ipk: PublicKey,
+    pub device: common::proto::device::DeviceAuth,
     pub relay: RelayRef,
     pub conn: Connection,
 
@@ -120,20 +122,6 @@ pub(crate) struct RemoteDrainState {
 
 pub type ClientCtxHandle = Arc<ClientContext>;
 
-/// Removes `ipk` only if it still maps to `owned`, so a stale cleanup cannot evict the entry of
-/// a newer handshake.
-pub(crate) fn remove_client_if_same(relay: &RelayRef, ipk: &[u8; 32], owned: &Connection) -> bool {
-    let mut clients = relay.clients.write();
-    let same = clients
-        .get(ipk)
-        .map(|c| c.stable_id() == owned.stable_id())
-        .unwrap_or(false);
-    if same {
-        clients.remove(ipk);
-    }
-    same
-}
-
 impl Handler {
     pub async fn handle_client(self, relay: RelayRef, cancel: CancellationToken) {
         let conn = self.conn.clone();
@@ -143,8 +131,19 @@ impl Handler {
 
         // The acceptor's timeout covers only TLS. Without this, a connection that never sends
         // Hello holds its slot for as long as it keeps the idle timer alive.
-        let ipk = match tokio::time::timeout(HANDSHAKE_TIMEOUT, handle_handshake(relay.clone(), &conn)).await {
-            Ok(Ok(ipk)) => ipk,
+        let device = match tokio::time::timeout(HANDSHAKE_TIMEOUT, handle_handshake(relay.clone(), &conn)).await {
+            Ok(Ok(handshake::Handshake::Session(device))) => device,
+            Ok(Ok(handshake::Handshake::Link { rendezvous, join, tx, rx })) => {
+                tokio::select! {
+                    result = link::serve(&relay, &conn, rendezvous, join, tx, rx) => {
+                        if let Err(err) = result {
+                            debug!("client({addr}) link ended: {err}");
+                        }
+                    },
+                    _ = cancel.cancelled() => conn.close(0u32.into(), b"shutdown"),
+                }
+                return;
+            },
             Ok(Err(err)) => {
                 warn!("client({addr}) handshake failed: {err}");
                 return;
@@ -156,8 +155,10 @@ impl Handler {
             },
         };
 
+        let Ok(ipk) = PublicKey::from_bytes(&device.ipk.0) else { return };
         let context = Arc::new(ClientContext {
             ipk,
+            device,
             relay: relay.clone(),
             conn: conn.clone(),
             limits: ClientLimits::new(),
@@ -207,7 +208,7 @@ impl Handler {
             debug!("conn client({addr}) closed: {close_reason}");
         }
 
-        let removed = remove_client_if_same(&relay, ipk.as_bytes(), &self.conn);
+        let removed = relay.clients.write().remove_if_same(ipk.as_bytes(), device.device_id, &self.conn);
 
         // After the eviction above, so this IPK no longer reads as online.
         if removed {

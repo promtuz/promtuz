@@ -34,7 +34,6 @@ use tokio::sync::Notify;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use crate::data::identity::IdentitySigner;
 use crate::db::all;
 use crate::db::one;
 use crate::quic::dialer::connect_to_any_seed;
@@ -128,8 +127,11 @@ pub async fn register_push() -> Result<()> {
     let pseudonym = push_key()?.verifying_key().to_bytes();
     let timestamp = now_ms();
     let ipk = crate::data::identity::Identity::local_ipk().context("no identity")?;
-    let sig = IdentitySigner::sign(&push_pseudonym_signing_input(&ipk, &pseudonym, timestamp))?
-        .to_bytes();
+    let sig = ed25519_dalek::Signer::sign(
+        &crate::data::device::ThisDevice::for_ipk(&ipk)?,
+        &push_pseudonym_signing_input(&ipk, &pseudonym, timestamp),
+    )
+    .to_bytes();
     let bytes =
         CRelayPacket::RegisterPush { pseudonym: Bytes(pseudonym), timestamp, sig: Bytes(sig) }
             .pack()

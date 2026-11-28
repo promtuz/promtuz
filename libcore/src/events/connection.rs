@@ -10,6 +10,8 @@ pub enum ConnectionState {
     Failed,
     /// Link and auth are up while the offline backlog is still being pulled into the local DB.
     Syncing,
+    /// This device is off the account. Terminal; `removal()` says why.
+    Removed,
 }
 
 impl Emittable for ConnectionState {

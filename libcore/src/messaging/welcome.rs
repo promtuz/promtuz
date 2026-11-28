@@ -76,7 +76,7 @@ pub(crate) async fn pair_with_consent(
     to: [u8; 32], peer_name: String, pairing: Option<PairingP>,
 ) -> Result<()> {
     let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
-    let ipk_signer = crate::data::identity::secret_key_signing(&our_ipk)?;
+    let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
 
     let client = core()
         .session()
@@ -116,6 +116,11 @@ pub(crate) fn send_group_picture_to(conversation: [u8; 16], who: [u8; 32]) {
     });
 }
 
+/// The other person in a direct chat.
+fn pair_peer(group: &MlsGroupHandle, ours: &[u8; 32]) -> Option<[u8; 32]> {
+    group.roster().into_iter().find(|r| r != ours)
+}
+
 /// The group context, not the roster, says whether this is a group: a group of two and a pair
 /// have the same roster. A group chat always gets its own conversation, never a DM's.
 pub(crate) fn home_for_group(group: &MlsGroupHandle, from: &[u8; 32]) -> Result<[u8; 16]> {
@@ -125,12 +130,40 @@ pub(crate) fn home_for_group(group: &MlsGroupHandle, from: &[u8; 32]) -> Result<
     }
     let Some(meta) = group.group_meta() else {
         ensure!(!group.is_group_chat(), "cannot open unsupported group rules as a direct chat");
-        let id = Conversation::for_peer(from)?;
+        let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+        let peer = pair_peer(group, &our_ipk).unwrap_or(*from);
+        let id = Conversation::for_peer(&peer)?;
         Conversation::bind_group(&id, &gid)?;
-        let _ = Contact::set_mls_group_id(from, &gid);
+        let _ = Contact::set_mls_group_id(&peer, &gid);
         return Ok(id);
     };
     let roster = group.roster();
+    if meta.own {
+        let me = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+        ensure!(roster == [me] && meta.founder == me, "an own group of someone else");
+        // A refounded own group (after a restore) replaces the old one, which is purged so it is
+        // never homed again.
+        let id = Conversation::ensure_own().ok_or_else(|| anyhow!("no Saved Messages row"))?;
+        if let Some(old) = Conversation::group_of(&id) {
+            crate::api::messaging::purge_mls_group(&old);
+        }
+        Conversation::bind_group(&id, &gid)?;
+        crate::groups::lease::moved();
+        crate::groups::resume(id);
+        info!("DEVICES: joined our own group");
+        return Ok(id);
+    }
+    // A re-founded group carries on the chat it replaces.
+    if let Some(id) = crate::groups::migration::moving(group, &meta, from) {
+        if let Some(old) = Conversation::group_of(&id) {
+            crate::api::messaging::purge_mls_group(&old);
+        }
+        Conversation::bind_group(&id, &gid)?;
+        Conversation::sync_group(&id, &roster, Some(&meta))?;
+        crate::groups::resume(id);
+        info!("GROUP: {} moved to its re-founded group", hex::encode(&id[..4]));
+        return Ok(id);
+    }
     // Roles from the context, not from `from`: on a group re-opened by an
     // arriving message, `from` is whoever spoke first, not who runs the group.
     let id = Conversation::join_group(&meta.founder, &roster)?;
@@ -220,6 +253,10 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
         );
         return Ok(false);
     }
+    // Every device gets each dispatched Welcome; only the one whose KeyPackage it names can join.
+    if !ctx.stash.holds(&env.kp_ref_used.0) {
+        return Ok(false);
+    }
 
     // A stranger's Welcome needs an invite we minted, or opens a message request when allowed. The
     // name is saved only after a successful accept, so a failed one leaves no contact behind.
@@ -232,8 +269,18 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
     let recovering_group = history.is_some() && Conversation::for_group(&env.group_id.0).is_some();
     let status = Contact::status(&sender_ipk);
     let invite = env.pairing.as_ref().filter(|p| Identity::verify_invite(&p.invite));
-    let admitted =
-        admission(recovering_group, status, invite.is_some(), crate::requests::admits_stranger);
+    // Our own listed device seats this one in a chat the account is in.
+    let own = sender_ipk == our_ipk;
+    if own && crate::data::device::listed(&env.sender_device) != Some(true) {
+        warn!("MLS: dropped a Welcome from an unlisted device of ours");
+        return Ok(false);
+    }
+    let refounding = !own && crate::groups::migration::awaited_from(&sender_ipk);
+    let admitted = if own || refounding {
+        Admission::Known
+    } else {
+        admission(recovering_group, status, invite.is_some(), crate::requests::admits_stranger)
+    };
     let (new_contact_name, redeemed_invite, request) = match (admitted, invite) {
         (Admission::Known, _) => (None, None, false),
         (Admission::Invited, Some(pairing)) => (
@@ -289,10 +336,27 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
         },
     };
 
+    // Let in only to re-found a chat of ours, it must do exactly that.
+    if refounding
+        && status.is_none_or(|s| s == crate::data::contact::PAIR_STATUS_REQUEST)
+        && !group.group_meta().is_some_and(|m| crate::groups::migration::moving(&group, &m, &sender_ipk).is_some())
+    {
+        let _ = group.delete(ctx.provider);
+        return Ok(false);
+    }
     // A stranger may only open a direct chat, or a signed Welcome could pull a multi-person group
     // into a conversation the user believed was private.
-    if (new_contact_name.is_some() || request)
-        && !valid_initial_pair(&group.roster(), group.group_meta().is_some(), &our_ipk, &sender_ipk)
+    // A direct chat holds exactly its two people, whoever sent it.
+    let pair = group.meta().is_some_and(|m| m.pair);
+    let peer = if own { pair_peer(&group, &our_ipk) } else { Some(sender_ipk) };
+    if own && pair && peer.is_some_and(|p| crate::requests::is_blocked(&p)) {
+        let _ = group.delete(ctx.provider);
+        return Ok(false);
+    }
+    if (new_contact_name.is_some() || request || pair)
+        && !peer.is_some_and(|peer| {
+            valid_initial_pair(&group.roster(), group.group_meta().is_some(), &our_ipk, &peer)
+        })
     {
         let _ = group.delete(ctx.provider);
         warn!("MLS: initial pairing Welcome was not a two-person direct chat");
@@ -340,7 +404,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
         hex::encode(&group.group_id()[..4])
     );
     // A request waits for the user to accept it.
-    if !crate::requests::is_request(&sender_ipk) {
+    if !own && !refounding && !crate::requests::is_request(&sender_ipk) {
         confirm_pair(sender_ipk);
     }
     Ok(true)
@@ -374,6 +438,12 @@ pub async fn poll_welcomes<C: DhtClient>(ctx: &MlsContext<'_, C>) -> Result<usiz
     let mut ack_ids: Vec<[u8; 8]> = Vec::with_capacity(entries.len());
     let mut count = 0usize;
     for entry in entries {
+        // Made for a sibling's KeyPackage: acking would delete it before that device fetches it.
+        // ponytail: siblings' Welcomes are refetched each poll; name the device in the envelope
+        // for a per-device prefix if that volume matters.
+        if !ctx.stash.holds(&entry.envelope.kp_ref_used.0) {
+            continue;
+        }
         // A queued Welcome has no verified dispatch around it: the envelope's own `sender_ipk`,
         // checked by `process_welcome`'s signature verification, is the authentication.
         let sender_ipk = entry.envelope.sender_ipk.0;
@@ -435,7 +505,7 @@ mod tests {
     use super::*;
     use crate::messaging::react;
     use crate::messaging::session::build_self_credential;
-    use crate::messaging::session::fetch_verified_keypackage;
+    use crate::messaging::session::fetch_verified_keypackages;
     use crate::mls::GroupMeta;
     use crate::mls::make_welcome_envelope;
     use crate::test_support::ScopedCore;
@@ -490,15 +560,15 @@ mod tests {
             from: &Device, to: &Device, dht: &FakeDhtClient, gid: [u8; 32],
             meta: Option<&GroupMeta>,
         ) -> WelcomeEnvelopeP {
-            let fetched = fetch_verified_keypackage(&from.ctx(dht), &to.ipk, false).await;
-            let (kp, kp_ref) = fetched.unwrap();
-            let (leaf, credential) = build_self_credential(&from.signer).unwrap();
+            let fetched = fetch_verified_keypackages(&from.ctx(dht), &to.ipk).await;
+            let (kp, kp_ref) = fetched.unwrap().swap_remove(0);
+            let (leaf, credential) = build_self_credential(&from.device).unwrap();
             leaf.store(from.provider.storage()).unwrap();
             let (provider, leaf) = (&from.provider, &leaf);
             let mut group = MlsGroupHandle::create(provider, leaf, credential, &gid, meta).unwrap();
             let (_, welcome) = group.add_members(provider, leaf, &[kp]).unwrap();
             group.merge_pending_commit(provider).unwrap();
-            make_welcome_envelope(welcome, gid, from.ipk, to.ipk, kp_ref, &from.signer).unwrap()
+            make_welcome_envelope(welcome, gid, from.ipk, to.ipk, kp_ref, &from.device).unwrap()
         }
         let scope = ScopedCore::new();
         let (bob, alice, mallory) = (Device::new(0xB1), Device::new(0xA1), Device::new(0xE1));

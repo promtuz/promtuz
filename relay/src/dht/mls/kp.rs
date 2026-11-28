@@ -1,7 +1,6 @@
 //! KeyPackage stash RPCs at a home relay: publish and the one-shot fetch.
 
-use common::crypto::verify_ed25519;
-use common::proto::mls_wire::KP_STASH_TARGET;
+use common::proto::device::DeviceAuth;
 use common::proto::mls_wire::KeyPackageFetchFound;
 use common::proto::mls_wire::KeyPackageFetchOutcome;
 use common::proto::mls_wire::KeyPackageFetchReq;
@@ -82,8 +81,10 @@ fn verify_record(rec: &KeyPackageRecord, now_ms: u64) -> Result<(), KeyPackageVe
         &rec.kp_ref.0,
         &rec.kp_bytes.0,
         rec.expires_at_ms,
+        rec.last_resort,
     );
-    verify_ed25519(&rec.ipk.0, &msg, &rec.owner_sig.0)
+    rec.device
+        .verify_for(&rec.ipk.0, &msg, &rec.owner_sig.0)
         .map_err(|_| KeyPackageVerifyError::BadSig)?;
 
     if rec.expires_at_ms <= now_ms {
@@ -109,7 +110,7 @@ enum KeyPackageVerifyError {
 }
 
 fn verify_outer_sig(
-    publisher_ipk: &[u8; 32], outer_sig: &[u8; 64], records: &[KeyPackageRecord], timestamp: u64,
+    publisher: &DeviceAuth, outer_sig: &[u8; 64], records: &[KeyPackageRecord], timestamp: u64,
     now_ms: u64,
 ) -> bool {
     let skew = now_ms.abs_diff(timestamp);
@@ -119,8 +120,8 @@ fn verify_outer_sig(
 
     let digest = kp_publish_records_digest(MLS_WIRE_VERSION, records);
     let count = records.len() as u32;
-    let msg = kp_publish_signing_input(MLS_WIRE_VERSION, publisher_ipk, &digest, count, timestamp);
-    verify_ed25519(publisher_ipk, &msg, outer_sig).is_ok()
+    let msg = kp_publish_signing_input(MLS_WIRE_VERSION, &publisher.ipk.0, &digest, count, timestamp);
+    publisher.verify(&msg, outer_sig)
 }
 
 /// Four bytes of the IPK, so logs do not expose the full contact graph.
@@ -139,26 +140,20 @@ fn pop_selector(requester: &NodeId, target_ipk: &[u8; 32]) -> [u8; 32] {
 
 /// `BLAKE3(target_ipk || kp_ref || BLAKE3(kp_bytes))`, comparable across replicas to spot a
 /// substituted body. Defense in depth only: the client verifies `owner_sig`, which covers the body.
-fn compute_static_hash(rec: &KeyPackageRecord) -> [u8; 32] {
-    let kp_bytes_digest = *NodeId::new(&rec.kp_bytes.0).as_bytes();
-    let mut buf = Vec::with_capacity(32 + rec.kp_ref.0.len() + 32);
-    buf.extend_from_slice(&rec.ipk.0);
-    buf.extend_from_slice(&rec.kp_ref.0);
-    buf.extend_from_slice(&kp_bytes_digest);
-    *NodeId::new(&buf).as_bytes()
-}
-
 /// Replaces the stash. `Stored` is a durable promise, so it waits for the persist barrier.
 pub(crate) async fn handle_keypackage_publish(
-    dht: &Dht, ipk: &[u8; 32], records: &[KeyPackageRecord], timestamp: u64, sig: &[u8; 64],
+    dht: &Dht, device: &DeviceAuth, records: &[KeyPackageRecord], timestamp: u64, sig: &[u8; 64],
     now_ms: u64,
 ) -> KeyPackagePublishOutcome {
     use KeyPackagePublishOutcome as Outcome;
+    let ipk = &device.ipk.0;
 
-    if records.len() > KP_STASH_TARGET {
+    if !common::proto::mls_wire::kp_batch_fits(records) {
         return Outcome::TooMany;
     }
-    if !verify_outer_sig(ipk, sig, records, timestamp, now_ms) {
+    if !verify_outer_sig(device, sig, records, timestamp, now_ms)
+        || !crate::storage::listed_here(&dht.store, device)
+    {
         return Outcome::BadSig;
     }
     if !crate::dht::routing::homes(dht, &NodeId::from_bytes(key_package_stash_prefix(ipk))).1 {
@@ -175,7 +170,7 @@ pub(crate) async fn handle_keypackage_publish(
         }
     }
 
-    match dht.store.key_packages.publish(ipk, records) {
+    match dht.store.key_packages.publish(ipk, device.device_id, records) {
         Ok(()) => {},
         Err(key_packages::Error::Conflict) => return Outcome::StaticFieldsConflict,
         Err(key_packages::Error::Full) => return Outcome::TooMany,
@@ -211,12 +206,12 @@ pub(crate) async fn handle_keypackage_fetch(
     }
 
     let selector = pop_selector(&req.requester_relay_id, &target);
-    let outcome = match dht.store.key_packages.take(&target, &selector, now_ms) {
-        Ok(Some((record, remaining))) => {
-            let static_hash = compute_static_hash(&record).into();
-            KeyPackageFetchOutcome::Found(KeyPackageFetchFound { record, remaining, static_hash })
+    let listed = dht.store.device_list(&target);
+    let outcome = match dht.store.key_packages.take(&target, listed.as_ref(), &selector, now_ms) {
+        Ok((records, _)) if records.is_empty() => KeyPackageFetchOutcome::NoStash,
+        Ok((records, remaining)) => {
+            KeyPackageFetchOutcome::Found(KeyPackageFetchFound { records, remaining })
         },
-        Ok(None) => KeyPackageFetchOutcome::NoStash,
         Err(error) => {
             common::warn!("key package consumption failed: {error}");
             KeyPackageFetchOutcome::Unavailable
@@ -236,6 +231,7 @@ mod tests {
     use ed25519_dalek::SigningKey;
 
     use super::*;
+    use common::proto::mls_wire::KP_STASH_TARGET;
     use crate::test_support::dht;
     use crate::test_support::key;
     use crate::test_support::kp_record;
@@ -247,8 +243,7 @@ mod tests {
         dht: &Dht, owner: &SigningKey, records: &[KeyPackageRecord], signed_at: u64, now: u64,
     ) -> KeyPackagePublishOutcome {
         let sig = kp_sig(owner, records, signed_at);
-        let ipk = owner.verifying_key().to_bytes();
-        handle_keypackage_publish(dht, &ipk, records, signed_at, &sig, now).await
+        handle_keypackage_publish(dht, &crate::test_support::device(owner), records, signed_at, &sig, now).await
     }
 
     async fn fetch(
@@ -286,7 +281,7 @@ mod tests {
                 panic!("expected a package with {remaining} left");
             };
             assert_eq!(found.remaining, remaining);
-            vended.push(found.record.kp_ref.0[0]);
+            vended.push(found.records[0].kp_ref.0[0]);
         }
         vended.sort();
         assert_eq!(vended, [1, 2, 3]);
@@ -309,7 +304,7 @@ mod tests {
             else {
                 panic!("expected a package");
             };
-            vended.push(found.record.kp_ref);
+            vended.push(found.records[0].kp_ref.clone());
         }
         assert_ne!(vended[0], vended[1]);
     }
@@ -366,9 +361,9 @@ mod tests {
         // Only an owner-signed empty snapshot withdraws the last packages.
         let mut forged_empty = kp_sig(&owner, &[], now);
         forged_empty[0] ^= 1;
-        let ipk = owner.verifying_key().to_bytes();
         assert_eq!(
-            handle_keypackage_publish(&dht, &ipk, &[], now, &forged_empty, now).await,
+            handle_keypackage_publish(&dht, &crate::test_support::device(&owner), &[], now, &forged_empty, now)
+                .await,
             BadSig
         );
         assert_eq!(stash(&dht, &owner, now).len(), KP_STASH_TARGET);
@@ -393,6 +388,7 @@ mod tests {
             &record.kp_ref.0,
             &record.kp_bytes.0,
             record.expires_at_ms,
+            record.last_resort,
         );
         owner.sign(&msg).to_bytes().into()
     }

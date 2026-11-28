@@ -67,8 +67,7 @@ impl Message {
 
         // Snapshot failure must roll the message back, not freeze an empty
         // audience. Resolve identity before locking this DB at the call site.
-        let recipients =
-            super::conversation::Conversation::recipients_tx(conn, &conversation_id, me)?;
+        let recipients = super::conversation::Conversation::audience_tx(conn, &conversation_id, me)?;
         super::receipts::snapshot_tx(conn, &id.to_string(), &recipients, true)?;
         Ok(Self {
             inner: MessageRow {
@@ -86,6 +85,29 @@ impl Message {
                 system: crate::db::messages::SYSTEM_NONE,
             },
         })
+    }
+
+    /// Our own message, stored on arrival from another of our devices, becomes one we sent.
+    pub(crate) fn adopt_own(conversation_id: &[u8; 16], dispatch_id: &[u8; 16]) -> Result<()> {
+        let me = super::identity::Identity::local_ipk();
+        let mut conn = core().db.messages().lock();
+        let tx = conn.transaction()?;
+        // Only a row still stored as incoming, so a redelivery after a crash finishes the flip.
+        let id: Option<String> = tx
+            .query_row(
+                "UPDATE messages SET outgoing = 1, sender_ipk = NULL, status = ?3, notification_seen = 1
+                 WHERE conversation_id = ?1 AND dispatch_id = ?2 AND outgoing = 0 RETURNING id",
+                (conversation_id.as_slice(), dispatch_id.as_slice(), STATUS_SENT),
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(id) = id else { return Ok(()) };
+        tx.execute("DELETE FROM incoming_receipts WHERE message_id = ?1", [&id])?;
+        let recipients = super::conversation::Conversation::audience_tx(&tx, conversation_id, me)?;
+        super::receipts::snapshot_tx(&tx, &id, &recipients, true)?;
+        tx.execute("UPDATE message_recipients SET send_status = ?2 WHERE message_id = ?1", (&id, STATUS_SENT))?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// `sender` is the MLS leaf credential that wrote it, not the outer envelope sender.
@@ -113,6 +135,9 @@ impl Message {
         conn: &rusqlite::Connection, conversation_id: [u8; 16], sender: [u8; 32],
         dispatch_id: &[u8; 16], content: &str, timestamp: u64, reply_to: Option<[u8; 16]>,
     ) -> Result<Option<Self>> {
+        if crate::sync::deleted::refused(conn, &conversation_id, dispatch_id)? {
+            return Ok(None);
+        }
         let id = Ulid::new();
         let changed = conn.execute(
             "INSERT INTO messages (id, conversation_id, sender_ipk, content, outgoing, timestamp, status, dispatch_id, reply_to, notification_seen)

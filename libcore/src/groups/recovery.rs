@@ -4,7 +4,7 @@ use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::ensure;
 use log::warn;
-use common::crypto::verify_ed25519;
+use common::proto::device::DeviceAuth;
 use common::proto::client_rel::Wake;
 use common::proto::mls_wire::AppPayload;
 use common::proto::mls_wire::GroupMessage;
@@ -14,7 +14,6 @@ use common::proto::mls_wire::group_envelope_signing_input;
 use common::proto::pack::Packer;
 use common::proto::pack::Unpacker;
 use common::utils::now_secs;
-use ed25519_dalek::SigningKey;
 use openmls::prelude::MlsMessageIn;
 use openmls::prelude::ProcessedMessageContent;
 use openmls::prelude::tls_codec::Deserialize as _;
@@ -75,7 +74,7 @@ pub fn copies(jobs: &[DispatchJob]) -> Vec<Copy> {
 }
 
 pub fn welcome_envelope(
-    welcome: common::proto::mls_wire::WelcomeEnvelopeP, history: &[u8], signer: &SigningKey,
+    welcome: common::proto::mls_wire::WelcomeEnvelopeP, history: &[u8], signer: &crate::data::device::ThisDevice,
 ) -> Result<MlsEnvelopeP> {
     use ed25519_dalek::Signer;
     let signature =
@@ -88,12 +87,12 @@ pub fn welcome_envelope(
 }
 
 pub fn addressed(
-    sealed: &SealedMessage, logical_id: [u8; 16], recipients: &[[u8; 32]], signer: &SigningKey,
+    sealed: &SealedMessage, logical_id: [u8; 16], recipients: &[[u8; 32]], signer: &crate::data::device::ThisDevice,
     kind: OpType, wake: Wake, ttl_ms: u64,
 ) -> Result<Vec<DispatchJob>> {
     let id =
         sealed.branch.as_ref().map(|b| journal::dispatch_id(b, &logical_id)).unwrap_or(logical_id);
-    let me = signer.verifying_key().to_bytes();
+    let me = signer.ipk();
     if let Some(branch) = sealed.branch {
         use common::proto::client_rel::{CRelayPacket, dispatch_sig_message};
         use common::proto::group_queue::{MAX_RECIPIENTS, Publication, Recipient};
@@ -104,6 +103,7 @@ pub fn addressed(
         }
         let mut publication = Publication {
             from: me.into(),
+            from_device: signer.auth,
             id: id.into(),
             group: sealed.group_id.into(),
             branch: branch.into(),
@@ -172,7 +172,7 @@ pub struct Refused(&'static str);
 /// recovery. Replays never disclose pre-join content to newly added members.
 pub fn queue_locked(
     outbox: &parking_lot::Mutex<rusqlite::Connection>, provider: &PromtuzMlsProvider,
-    gid: [u8; 32], id: [u8; 16], payload: Vec<u8>, recipients: &[[u8; 32]], signer: &SigningKey,
+    gid: [u8; 32], id: [u8; 16], payload: Vec<u8>, recipients: &[[u8; 32]], signer: &crate::data::device::ThisDevice,
     kind: OpType, wake: Wake, ttl_ms: u64, durable: bool,
 ) -> Result<Vec<Copy>> {
     let mut operation =
@@ -186,15 +186,17 @@ pub fn queue_locked(
             "message was deleted"
         );
     }
-    let me = signer.verifying_key().to_bytes();
+    let me = signer.ipk();
     ensure!(
         operation.group.application_is_permitted(&me, &payload),
         Refused("this action is not permitted in the group")
     );
     let roster = operation.group.roster();
     ensure!(roster.contains(&me), Refused("you are no longer in this group"));
+    // Our own ipk addresses our other devices, when there are any.
+    let siblings = crate::data::device::own_list().is_some_and(|l| l.devices.len() > 1);
     let recipients: Vec<_> =
-        recipients.iter().copied().filter(|r| roster.contains(r) && *r != me).collect();
+        recipients.iter().copied().filter(|r| roster.contains(r) && (*r != me || siblings)).collect();
     ensure!(!recipients.is_empty(), Refused("no original recipients remain in the group"));
     let leaf = crate::messaging::session::leaf_signer_for_group(&operation.provider, &operation.group, &me)?;
     let bytes = postcard::to_allocvec(&GroupMessage {
@@ -284,11 +286,13 @@ pub async fn dispatch(copies: Vec<Copy>) -> usize {
 }
 
 pub fn receive(
-    provider: &PromtuzMlsProvider, ours: &[u8; 32], sender: [u8; 32], branch: [u8; 32],
+    provider: &PromtuzMlsProvider, ours: &[u8; 32], device: &DeviceAuth,
+    branch: [u8; 32],
     envelope: MlsApplicationEnvelopeP, sealed_proof: Option<Vec<u8>>, dispatch: [u8; 16],
     accepted_at_ms: u64,
 ) -> Result<InboundDecoded> {
     let gid = envelope.group_id.0;
+    let sender = device.ipk.0;
     let _operation = journal::operation_lock(&gid).lock();
     ensure!(
         envelope.version == common::proto::mls_wire::MLS_ENVELOPE_VERSION,
@@ -298,13 +302,10 @@ pub fn receive(
         envelope.mls_message.0.len() <= common::proto::mls_wire::MAX_FRAMED_MLS_BYTES,
         "group message too large"
     );
-    verify_ed25519(
-        &sender,
-        &group_envelope_signing_input(
-            common::PROTOCOL_VERSION, ours, &gid, envelope.epoch, &branch, &envelope.mls_message.0,
-        ),
-        &envelope.sender_sig.0,
-    )?;
+    let input = group_envelope_signing_input(
+        common::PROTOCOL_VERSION, ours, &gid, envelope.epoch, &branch, &envelope.mls_message.0,
+    );
+    device.verify_for(&sender, &input, &envelope.sender_sig.0)?;
     let Some(mut operation) = Transaction::open(provider, gid, Some(branch))? else {
         let Some(group) = MlsGroupHandle::load(provider, &gid)? else {
             if let Some(conversation) = Conversation::for_group(&gid)
@@ -317,12 +318,14 @@ pub fn receive(
         if envelope.epoch.saturating_sub(group.epoch()) > common::proto::mls_wire::MAX_EPOCH_AHEAD {
             return Ok(InboundDecoded::ApplicationStale);
         }
-        let bytes = MlsEnvelopeP::GroupApplication {
+        let frame = MlsEnvelopeP::GroupApplication {
             branch:  branch.into(),
             message: envelope,
             proof:   sealed_proof.map(Into::into),
         }
         .ser()?;
+        // The replay checks the signature again, so the sender's device is kept with it.
+        let bytes = [&device.to_bytes()[..], &frame].concat();
         let conn = provider.storage().connection();
         let conn = conn.lock();
         let count: u32 = conn.query_row(
@@ -435,7 +438,7 @@ pub fn receive(
             )?;
             ensure!(journal::registered(provider, &gid)?, "group has no authenticated root");
             candidate = Some(Candidate {
-                rank:    before.role(&author),
+                rank:    before.rank(&author, changed.as_ref().map(|c| &c.signed.change)),
                 message: envelope.mls_message.0,
                 change:  changed.as_ref().map(|c| c.signed.clone()),
                 proof:   Some(proof),
@@ -655,12 +658,15 @@ fn drain(provider: &PromtuzMlsProvider, me: &[u8; 32], gid: [u8; 32]) -> Result<
         }
         let mut progressed = false;
         for (sender, id, accepted_at_ms, bytes) in pending {
-            if let MlsEnvelopeP::GroupApplication { branch, message, proof } =
-                MlsEnvelopeP::deser(&bytes)?
+            let (device, frame) = bytes.split_at(bytes.len().min(DeviceAuth::LEN));
+            let device = DeviceAuth::from_bytes(device).filter(|d| d.ipk.0 == sender);
+            if let Some(device) = device
+                && let MlsEnvelopeP::GroupApplication { branch, message, proof } =
+                    MlsEnvelopeP::deser(frame)?
                 && let Err(e) = receive(
                     provider,
                     me,
-                    sender,
+                    &device,
                     branch.0,
                     message,
                     proof.map(|p| p.0),
@@ -730,7 +736,7 @@ mod tests {
     #[test]
     fn one_group_job_preserves_every_recipient_signature_and_fixes_the_audience() {
         use common::proto::client_rel::{CRelayPacket, dispatch_sig_message};
-        let signer = SigningKey::from_bytes(&[31; 32]);
+        let signer = crate::test_support::device(31, 1);
         let sealed = SealedMessage {
             group_id: [32; 32],
             epoch: 3,
@@ -752,19 +758,14 @@ mod tests {
         for reader in &group.recipients {
             let dispatch = group.dispatch(reader, 42).unwrap();
             assert_eq!(dispatch.payload.0, sealed.address_to(&reader.to.0, &signer).unwrap());
-            signer
-                .verifying_key()
-                .verify_strict(
-                    &dispatch_sig_message(
-                        common::PROTOCOL_VERSION,
-                        &reader.to.0,
-                        &group.from.0,
-                        &group.id.0,
-                        &dispatch.payload.0,
-                    ),
-                    &ed25519_dalek::Signature::from_bytes(&dispatch.sig.0),
-                )
-                .unwrap();
+            let input = dispatch_sig_message(
+                common::PROTOCOL_VERSION,
+                &reader.to.0,
+                &group.from.0,
+                &group.id.0,
+                &dispatch.payload.0,
+            );
+            dispatch.from_device.verify_for(&signer.ipk(), &input, &dispatch.sig.0).unwrap();
         }
     }
 
@@ -783,6 +784,7 @@ mod tests {
             epoch:  0,
             branch: [0; 32].into(),
             change: common::proto::mls_wire::GroupChange::Takeover,
+            device: crate::test_support::unsigned_device([0; 32]),
             sig:    common::types::bytes::Bytes([0; 64]),
         };
         let mls = scope.core.db.mls();

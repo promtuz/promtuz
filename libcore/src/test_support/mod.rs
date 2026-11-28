@@ -18,6 +18,23 @@ use crate::platform::Presence;
 use crate::platform::SecureStore;
 use crate::state::Core;
 
+/// Device `id` of the identity seeded by `seed`.
+pub(crate) fn device(seed: u8, id: common::proto::device::DeviceId) -> crate::data::device::ThisDevice {
+    use ed25519_dalek::SigningKey;
+    let key = SigningKey::from_bytes(&[seed ^ id as u8 ^ 0x80; 32]);
+    let pk = key.verifying_key().to_bytes();
+    let auth = common::proto::device::DeviceAuth::certify(&SigningKey::from_bytes(&[seed; 32]), id, pk, pk);
+    crate::data::device::ThisDevice::from_parts(auth, key)
+}
+
+/// A device of `ipk` for signatures nobody checks.
+pub(crate) fn unsigned_device(ipk: [u8; 32]) -> common::proto::device::DeviceAuth {
+    let mut auth =
+        common::proto::device::DeviceAuth::from_bytes(&[0; common::proto::device::DeviceAuth::LEN]).unwrap();
+    auth.ipk = ipk.into();
+    auth
+}
+
 /// Until this drops, `state::core()` on this thread is `core`, over in-memory databases with
 /// `events` as its sink. A current-thread test runs its spawned tasks here, so they see it too.
 pub(crate) struct ScopedCore {
