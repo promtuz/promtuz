@@ -273,13 +273,11 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
-				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
-				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(PROJECT_DIR)/Core/ios-sim";
 				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(PROJECT_DIR)/Core/ios";
-				"LIBRARY_SEARCH_PATHS[sdk=macosx*]" = "$(PROJECT_DIR)/Core/macos";
 				OTHER_LDFLAGS = (
 					"-lcore",
 					"-framework",
@@ -288,21 +286,7 @@
 					SystemConfiguration,
 					"-lc++",
 				);
-				"OTHER_LDFLAGS[sdk=macosx*]" = (
-					"$(inherited)",
-					"-lcore",
-					"-framework",
-					Security,
-					"-framework",
-					SystemConfiguration,
-					"-framework",
-					OpenDirectory,
-					"-framework",
-					IOKit,
-					"-lc++",
-				);
 				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/Core/include";
-				ENABLE_APP_SANDBOX = NO;
 			};
 			name = Debug;
 		};
@@ -335,13 +319,11 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
-				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
-				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(PROJECT_DIR)/Core/ios-sim";
 				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(PROJECT_DIR)/Core/ios";
-				"LIBRARY_SEARCH_PATHS[sdk=macosx*]" = "$(PROJECT_DIR)/Core/macos";
 				OTHER_LDFLAGS = (
 					"-lcore",
 					"-framework",
@@ -350,21 +332,7 @@
 					SystemConfiguration,
 					"-lc++",
 				);
-				"OTHER_LDFLAGS[sdk=macosx*]" = (
-					"$(inherited)",
-					"-lcore",
-					"-framework",
-					Security,
-					"-framework",
-					SystemConfiguration,
-					"-framework",
-					OpenDirectory,
-					"-framework",
-					IOKit,
-					"-lc++",
-				);
 				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/Core/include";
-				ENABLE_APP_SANDBOX = NO;
 			};
 			name = Release;
 		};

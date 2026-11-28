@@ -7,11 +7,7 @@ struct PromtuzApp: App {
 
     var body: some Scene {
         // One window: core has a single link session and one account per install.
-        #if os(macOS)
-        Window("Promtuz", id: "main") { root }
-        #else
         WindowGroup { root }
-        #endif
     }
 
     private var root: some View {

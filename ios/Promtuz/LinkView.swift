@@ -84,11 +84,6 @@ struct LinkView: View {
         }
     }
 
-    #if os(macOS)
-    private static let kind: UInt8 = 2
-    private static var defaultName: String { String((Host.current().localizedName ?? "Mac").prefix(32)) }
-    #else
     private static var kind: UInt8 { UIDevice.current.userInterfaceIdiom == .pad ? 1 : 0 }
     private static var defaultName: String { String(UIDevice.current.name.prefix(32)) }
-    #endif
 }
