@@ -111,7 +111,7 @@ pub fn process_welcome(
         .use_ratchet_tree_extension(true)
         .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
         .padding_size(super::MLS_PADDING_SIZE)
-        .sender_ratchet_configuration(super::sender_ratchet())
+        .sender_ratchet_configuration(super::sender_ratchet(1))
         .build();
     provider.storage().atomic(|| {
         let staged = StagedWelcome::new_from_welcome(provider, &join_config, welcome, None)

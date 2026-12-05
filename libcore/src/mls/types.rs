@@ -115,7 +115,10 @@ impl MlsGroupError {
         matches!(
             self,
             Self::OpenMls(reason)
-                if reason.contains("TooDistantInThePast") || reason.contains("SecretReuseError")
+                // IndexOutOfBounds: past a window that grew, so older than the ratchet kept.
+                if reason.contains("TooDistantInThePast")
+                    || reason.contains("SecretReuseError")
+                    || reason.contains("IndexOutOfBounds")
         )
     }
 

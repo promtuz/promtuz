@@ -103,6 +103,7 @@ impl Party {
             .use_ratchet_tree_extension(true)
             .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
             .padding_size(MLS_PADDING_SIZE)
+            .sender_ratchet_configuration(crate::mls::sender_ratchet(1))
             .build();
         let welcome = welcome.clone().into_welcome().unwrap();
         let staged =
