@@ -109,6 +109,11 @@ pub struct Network {
 impl Network {
     /// One resolver and one relay.
     pub fn start() -> Result<Self> {
+        Self::start_with(1)
+    }
+
+    /// One resolver and `relays` relays.
+    pub fn start_with(relays: usize) -> Result<Self> {
         build_servers();
         let dir = tempfile::Builder::new().prefix("pz-net-").tempdir()?;
         let ca = dir.path().join("ca");
@@ -127,7 +132,9 @@ impl Network {
         };
         certgen(&["init"])?;
         certgen(&["gen", "resolver"])?;
-        certgen(&["gen", "relay", "--cap", "relay"])?;
+        for i in 0..relays {
+            certgen(&["gen", &format!("relay-{i}"), "--cap", "relay"])?;
+        }
         let root_ca = ca.join("RootCA.pem");
         let out = ca.join("out");
 
@@ -163,31 +170,30 @@ impl Network {
             &[],
         )?);
 
-        let relay_dir = dir.join("relay-0");
-        fs::create_dir_all(&relay_dir)?;
-        fs::write(
-            relay_dir.join("config.toml"),
-            format!(
-                "control_socket = {:?}\n[network]\naddress = \"127.0.0.1:{}\"\ncert_path = {:?}\nkey_path = {:?}\nroot_ca_path = {:?}\n\
-                 [log]\nlevel = \"info\"\n[[resolver.seed]]\nkey = \"{resolver_hex}\"\naddr = \"127.0.0.1:{resolver_port}\"\n\
-                 [dht]\nenabled = true\nallow_local_peer_addrs = true\n",
-                relay_dir.join("control.sock"),
-                free_port(),
-                out.join("relay.crt"),
-                out.join("relay.key"),
-                root_ca
-            ),
-        )?;
-        let relay_log = relay_dir.join("log.txt");
-        net.servers.push(spawn_logged(
-            &bin("relay"),
-            &["--config", "config.toml"],
-            &relay_dir,
-            &relay_log,
-            &[],
-        )?);
-
-        wait_for_log(&relay_log, "registered with resolver", Duration::from_secs(20))?;
+        let mut logs = Vec::new();
+        for i in 0..relays {
+            let relay_dir = dir.join(format!("relay-{i}"));
+            fs::create_dir_all(&relay_dir)?;
+            fs::write(
+                relay_dir.join("config.toml"),
+                format!(
+                    "control_socket = {:?}\n[network]\naddress = \"127.0.0.1:{}\"\ncert_path = {:?}\nkey_path = {:?}\nroot_ca_path = {:?}\n\
+                     [log]\nlevel = \"info\"\n[[resolver.seed]]\nkey = \"{resolver_hex}\"\naddr = \"127.0.0.1:{resolver_port}\"\n\
+                     [dht]\nenabled = true\nallow_local_peer_addrs = true\n",
+                    relay_dir.join("control.sock"),
+                    free_port(),
+                    out.join(format!("relay-{i}.crt")),
+                    out.join(format!("relay-{i}.key")),
+                    root_ca
+                ),
+            )?;
+            let relay_log = relay_dir.join("log.txt");
+            net.servers.push(spawn_logged(&bin("relay"), &["--config", "config.toml"], &relay_dir, &relay_log, &[])?);
+            logs.push(relay_log);
+        }
+        for log in &logs {
+            wait_for_log(log, "registered with resolver", Duration::from_secs(20))?;
+        }
         Ok(net)
     }
 

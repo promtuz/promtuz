@@ -173,6 +173,18 @@ fn removed_device_is_cut_off(offline: bool, ignores: bool) {
             })?;
         }
 
+        if ignores {
+            // It keeps retrying, so no single sample proves it: it must never get back in.
+            for _ in 0..10 {
+                let state = laptop.call(serde_json::json!({ "cmd": "connection" }))?;
+                assert!(state != "Connected" && state != "Syncing", "the removed laptop got back in ({state})");
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        } else {
+            eventually(WAIT, "the laptop stopped for good", || {
+                Ok((laptop.call(serde_json::json!({ "cmd": "connection" }))? == "Removed").then_some(()))
+            })?;
+        }
         let to_alice = bob.find_chat(&a)?.expect("Bob's chat");
         bob.send(&to_alice, "after removal")?;
         arrive_once(&mut alice, &b, &["after removal".into()])?;
