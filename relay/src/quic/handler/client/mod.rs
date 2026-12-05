@@ -185,10 +185,14 @@ impl Handler {
                 Err(_) => break,
             };
 
-            let permit = match limiter.clone().try_acquire_owned() {
-                Ok(p) => p,
-                Err(_) => {
-                    continue;
+            // Waits rather than dropping the stream: a dropped dispatch reads as silence and sits
+            // in the client's outbox until its next pass.
+            let permit = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                permit = limiter.clone().acquire_owned() => match permit {
+                    Ok(p) => p,
+                    Err(_) => break,
                 },
             };
 
