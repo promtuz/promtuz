@@ -46,7 +46,6 @@ use crate::messaging::receive::process_deliver;
 use crate::mls::scheduler::run_scheduler_loop;
 use crate::presence::handle_activity;
 use crate::presence::handle_presence;
-use crate::quic::dht_client::DhtClient;
 use crate::quic::relay_dht_client::RelayDhtClient;
 use crate::state::Core;
 use crate::state::core;
