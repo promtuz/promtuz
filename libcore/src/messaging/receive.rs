@@ -541,6 +541,10 @@ pub fn process_application_inbound_for<C: DhtClient>(
         },
         Err(err) if merging => return Err(anyhow!("merge_staged_commit: {err}")),
         Err(err) if err.is_spent_secret() => {
+            // A copy already applied reuses its secret; a key past the ratchet window is a real loss.
+            if !matches!(&err, MlsGroupError::OpenMls(r) if r.contains("SecretReuseError")) {
+                warn!("MLS: lost a message in {} beyond the ratchet window: {err}", hex::encode(&gid[..4]));
+            }
             // Its plaintext was staged with the decrypt, and applying it may have failed since.
             if let Some(conversation) = Conversation::for_group(&gid) {
                 crate::groups::recovery::deliver_plaintext(ctx.provider, gid, conversation)?;

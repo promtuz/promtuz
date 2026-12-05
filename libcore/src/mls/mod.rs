@@ -52,6 +52,13 @@ pub const MAX_GROUP_LEAVES: usize = MAX_GROUP_MEMBERS * 10;
 /// message length. openmls strips the padding on decrypt.
 pub const MLS_PADDING_SIZE: usize = 256;
 
+/// Live frames are processed concurrently and relays keep no order, so a sender's later messages
+/// often decrypt first. openmls's default tolerance of 5 dropped the rest of a burst. Only skipped
+/// generations keep key material.
+pub(crate) fn sender_ratchet() -> openmls::prelude::SenderRatchetConfiguration {
+    openmls::prelude::SenderRatchetConfiguration::new(1000, 1000)
+}
+
 /// Per-group cap on messages held for future epochs.
 pub const MAX_EPOCH_AHEAD_BUFFER: usize = 512;
 

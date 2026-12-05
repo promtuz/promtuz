@@ -171,6 +171,7 @@ impl MlsGroupHandle {
             // inherited from the openmls default so it cannot drift.
             .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
             .padding_size(super::MLS_PADDING_SIZE)
+            .sender_ratchet_configuration(super::sender_ratchet())
             // Welcomes carry the ratchet tree; there is no other channel to send it.
             .use_ratchet_tree_extension(true);
 
@@ -208,15 +209,14 @@ impl MlsGroupHandle {
         provider.storage().atomic(|| {
             let loaded = MlsGroup::load(provider.storage(), &gid).map_err(MlsGroupError::Storage)?;
             let Some(mut inner) = loaded else { return Ok(None) };
-            // Some stored configurations omit the ratchet tree from later Welcomes. Normalize
-            // them so any member can become committer and invite someone.
+            // Some stored configurations omit the ratchet tree from later Welcomes or keep the
+            // default ratchet tolerance. Normalize them so any member can become committer and
+            // invite someone, and a reordered burst still decrypts.
             let config = MlsGroupJoinConfig::builder()
                 .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
                 .padding_size(super::MLS_PADDING_SIZE)
                 .use_ratchet_tree_extension(true)
-                .sender_ratchet_configuration(
-                    *inner.configuration().sender_ratchet_configuration(),
-                )
+                .sender_ratchet_configuration(super::sender_ratchet())
                 .build();
             if inner.configuration() != &config {
                 inner
@@ -1179,6 +1179,8 @@ mod tests {
                 group.merge_staged_commit(&bob.provider, staged)
             })
         };
+        // Loading may upgrade a stored configuration once, apart from the merge.
+        drop(bob.group(&gid));
         let before = dump(&bob.db);
         // The epoch secrets are written after the new tree and context.
         let mid_merge =
