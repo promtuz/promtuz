@@ -305,11 +305,13 @@ pub(super) async fn group_for_conversation<C: DhtClient>(
         && leaf_signer_for_group(ctx.provider, &g, our_ipk).is_ok()
     {
         Conversation::bind_group(conversation, &gid)?;
+        crate::state::core().spawn(crate::groups::devices::seat_siblings(*conversation, gid));
         return Ok(g);
     }
 
     let group = lazy_create_group(ctx, our_ipk, ipk_signer, &peer).await?;
     Conversation::bind_group(conversation, &group.group_id())?;
+    crate::state::core().spawn(crate::groups::devices::seat_siblings(*conversation, group.group_id()));
     let status = Contact::status(&peer);
     if status.is_some_and(|s| s != crate::data::contact::PAIR_STATUS_PENDING) {
         // Keep the address book's shortcut in step so pairing-era lookups agree.
@@ -386,6 +388,7 @@ pub(super) async fn heal_dead_group<C: DhtClient>(
                 return;
             }
             let _ = Contact::set_mls_group_id(&sender_ipk, &g.group_id());
+            crate::state::core().spawn(crate::groups::devices::seat_siblings(conversation, g.group_id()));
             info!(
                 "MLS: re-established group with {} after dead-group inbound",
                 hex::encode(&sender_ipk[..4])

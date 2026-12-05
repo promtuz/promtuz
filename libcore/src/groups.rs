@@ -111,6 +111,7 @@ pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 
     let (group_id, _) = found_group(&meta, &members, false).await?;
     let conversation = Conversation::create_group(&title, &members)?;
     bind_founded(conversation, group_id).await?;
+    core().spawn(devices::seat_siblings(conversation, group_id));
     info!("GROUP: created \"{title}\" with {} members", members.len() + 1);
     Ok(conversation)
 }

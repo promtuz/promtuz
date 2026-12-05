@@ -96,10 +96,33 @@ pub(crate) fn with_siblings(mut recipients: Vec<[u8; 32]>, me: [u8; 32]) -> Vec<
     recipients
 }
 
+/// One seating pass at a time, or two would commit the same device twice.
+static SEATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A chat this device just founded holds none of our other devices, and the lease holder can't
+/// seat itself in a group it isn't in, so the founder seats them.
+pub(crate) async fn seat_siblings(conversation: [u8; 16], gid: [u8; 32]) {
+    let _one = SEATING.lock().await;
+    let (Some(me), Some(own)) = (Identity::local_ipk(), crate::data::device::own_list()) else {
+        return;
+    };
+    if own.devices.len() < 2 {
+        return;
+    }
+    let Ok(Some(group)) = MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid) else { return };
+    let ours = wanted(&group, &me, &own)
+        .into_iter()
+        .filter(|c| matches!(c, GroupChange::Devices { list, .. } if list.ipk.0 == me));
+    for change in ours {
+        if let Err(e) = apply(conversation, gid, change).await {
+            warn!("DEVICES: seating our devices in {} failed: {e}", hex::encode(&conversation[..4]));
+        }
+    }
+}
+
 /// One pass over every chat, on the lease holder.
 pub(crate) async fn reconcile() {
-    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let Ok(_one) = ONE.try_lock() else { return };
+    let Ok(_one) = SEATING.try_lock() else { return };
     if !super::lease::holds() {
         return;
     }
