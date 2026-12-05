@@ -77,3 +77,47 @@ fn a_linked_device_gets_history_then_new_messages() {
         Ok(())
     })
 }
+
+/// Alice's linked phone is away, like a suspended or closed iPhone, while Bob writes and Alice
+/// answers from main. Back in front, it has every message once.
+fn linked_device_away(away: fn(&mut Device) -> anyhow::Result<()>, back: fn(&mut Device) -> anyhow::Result<()>) {
+    Network::start().unwrap().run(|net| {
+        let mut alice = net.device("alice")?;
+        let mut phone = net.device("alice-iphone")?;
+        let mut bob = net.device("bob")?;
+        alice.enroll("Alice")?;
+        bob.enroll("Bob")?;
+        let (a, b) = (alice.ipk()?, bob.ipk()?);
+        phone.link_to(&mut alice, "iPhone")?;
+        alice.pair(&bob.invite()?)?;
+        let to_bob = alice.chat_with(&b)?;
+        alice.send(&to_bob, "hello")?;
+        arrive_once(&mut bob, &a, &["hello".into()])?;
+        sent_once(&mut phone, &b, "hello")?;
+
+        away(&mut phone)?;
+        let to_alice = bob.find_chat(&a)?.expect("Bob's chat");
+        let from_bob: Vec<String> = (1..=5).map(|i| format!("bob {i}")).collect();
+        for t in &from_bob {
+            bob.send(&to_alice, t)?;
+        }
+        arrive_once(&mut alice, &b, &from_bob)?;
+        alice.send(&to_bob, "answered from main")?;
+        arrive_once(&mut bob, &a, &["answered from main".into()])?;
+
+        back(&mut phone)?;
+        arrive_once(&mut phone, &b, &from_bob)?;
+        sent_once(&mut phone, &b, "answered from main")?;
+        Ok(())
+    })
+}
+
+#[test]
+fn a_frozen_linked_device_catches_up() {
+    linked_device_away(Device::suspend, Device::resume)
+}
+
+#[test]
+fn a_closed_linked_device_catches_up() {
+    linked_device_away(Device::stop, Device::start)
+}
