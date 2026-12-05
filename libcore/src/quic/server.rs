@@ -522,6 +522,7 @@ impl Session {
                 warn!("MLS: retry_pending_sends timed out");
             }
         });
+        self.spawn(recover_early_once(self.dht.clone()));
 
         // After the drain, so a commit waiting in the queue is applied
         // before we ask a committer again or take its place.
@@ -678,6 +679,21 @@ pub(crate) async fn retry_pending_sends_once(client: Arc<RelayDhtClient>) {
         dht:      client.as_ref(),
     };
     crate::messaging::send::retry_pending_sends(&ctx).await;
+}
+
+/// Finishes replays of early messages that a restart cut short.
+pub(crate) async fn recover_early_once(client: Arc<RelayDhtClient>) {
+    let provider = crate::mls::PromtuzMlsProvider::shared();
+    let stash_db = core().db.mls();
+    let stash = crate::mls::KeyPackageStash::new(stash_db.clone());
+    let buffer = crate::mls::EpochCatchupBuffer::new(stash_db);
+    let ctx = crate::messaging::session::MlsContext {
+        provider: &provider,
+        stash:    &stash,
+        buffer:   &buffer,
+        dht:      client.as_ref(),
+    };
+    crate::messaging::early::recover(&ctx).await;
 }
 
 #[cfg(test)]

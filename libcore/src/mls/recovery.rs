@@ -659,7 +659,7 @@ impl PromtuzStorageProvider {
             tx.execute("DELETE FROM mls_group_size WHERE group_id=?1", [&key])?;
             for table in ["mls_branches", "mls_recovery_roots", "mls_replay", "mls_dispatch_jobs",
                 "mls_dispatch_ids", "mls_branch_inbox", "mls_group_received", "mls_join_history",
-                "mls_recovery_retries", "mls_migration_consents", "mls_epoch_ahead"] {
+                "mls_recovery_retries", "mls_migration_consents", "mls_epoch_ahead", "mls_early_inbox"] {
                 tx.execute(&format!("DELETE FROM {table} WHERE group_id=?1"), [gid])?;
             }
             tx.execute("DELETE FROM mls_group_migrations WHERE group_id=?1 OR target=?1", [gid])?;

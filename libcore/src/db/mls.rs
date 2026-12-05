@@ -182,6 +182,14 @@ const MIGRATION_ARRAY: &[M] = &[
     "#),
     // A hidden chat's sender is sealed into the envelope; `sender` then holds a keyed hash.
     M::up("ALTER TABLE mls_private_inbox ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;"),
+    // Messages that arrived before the Welcome of their group (messaging::early).
+    M::up(r#"
+        CREATE TABLE mls_early_inbox (
+            group_id BLOB NOT NULL, sender BLOB NOT NULL, dispatch_id BLOB NOT NULL,
+            accepted_at_ms INTEGER NOT NULL, envelope BLOB NOT NULL, held_at INTEGER NOT NULL,
+            stranger INTEGER NOT NULL DEFAULT 0, UNIQUE(group_id, sender, dispatch_id)
+        );
+    "#),
 ];
 const MIGRATIONS: Migrations = Migrations::from_slice(MIGRATION_ARRAY);
 

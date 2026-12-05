@@ -457,8 +457,12 @@ pub async fn poll_welcomes<C: DhtClient>(ctx: &MlsContext<'_, C>) -> Result<usiz
         let sender_ipk = entry.envelope.sender_ipk.0;
         let welcome_id = entry.welcome_id.0;
         let known_contact = Contact::exists(&sender_ipk);
+        let gid = entry.envelope.group_id.0;
         match process_welcome_inbound(ctx, sender_ipk, entry.envelope, None) {
             Ok(accepted) => {
+                if accepted {
+                    super::early::replay(ctx, &gid).await;
+                }
                 ack_ids.push(welcome_id);
                 count += usize::from(accepted);
                 retries.lock().remove(&welcome_id);

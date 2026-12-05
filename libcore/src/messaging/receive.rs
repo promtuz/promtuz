@@ -49,6 +49,14 @@ fn is_welcome_envelope(payload: &[u8]) -> bool {
     )
 }
 
+/// The group of an application message, which can arrive before its Welcome.
+fn early_group(payload: &[u8]) -> Option<[u8; 32]> {
+    match common::proto::mls_wire::MlsEnvelopeP::deser(payload).ok()? {
+        MlsEnvelopeP::Application(e) | MlsEnvelopeP::GroupApplication { message: e, .. } => Some(e.group_id.0),
+        _ => None,
+    }
+}
+
 /// `accepted_at_ms` is stamped by the origin relay outside every signature, so it is clamped to
 /// our clock: a home cannot date a message into the future.
 pub(crate) fn accepted_at_secs(accepted_at_ms: u64) -> u64 {
@@ -99,6 +107,12 @@ pub(crate) async fn process_deliver<C: DhtClient>(our_ipk: VerifyingKey, msg: De
         && !Conversation::shares_a_chat_with(&msg.from)
         && crate::hidden::concealed_sender(&msg.from).is_none()
     {
+        // A first message can beat the pairing Welcome that makes its sender known.
+        if let Some(gid) = early_group(&msg.payload)
+            && super::early::hold(&crate::mls::PromtuzMlsProvider::shared(), &gid, &msg.from_device, &msg.payload, msg.accepted_at_ms, &msg.id.0, true)?
+        {
+            return Ok(());
+        }
         info!("MESSAGE: dropped envelope from unknown sender {}", hex::encode(&msg.from[..4]));
         return Ok(());
     }
@@ -238,6 +252,10 @@ pub async fn process_inbound_envelope<C: DhtClient>(
     if crate::mls::privacy::maybe_buffer(ctx.provider, &envelope, sender, payload, accepted_at_ms, &dispatch_id)? {
         return Ok(InboundDecoded::ApplicationBuffered);
     }
+    let welcomed = match &envelope {
+        MlsEnvelopeP::Welcome(env) | MlsEnvelopeP::GroupWelcome { welcome: env, .. } => Some(env.group_id.0),
+        _ => None,
+    };
     let result = async {
     match envelope {
         MlsEnvelopeP::GroupMigrationReady { .. } | MlsEnvelopeP::GroupMigrationWelcome { .. } => {
@@ -278,13 +296,7 @@ pub async fn process_inbound_envelope<C: DhtClient>(
         } else {
             InboundDecoded::WelcomeDropped
         }),
-        MlsEnvelopeP::Application(env) => {
-            let decoded = process_application_inbound(ctx, sender, env, accepted_at_ms, dispatch_id)?;
-            if let InboundDecoded::ApplicationNoGroup { group_id } = &decoded {
-                heal_dead_group(ctx, sender_ipk, group_id).await;
-            }
-            Ok(decoded)
-        },
+        MlsEnvelopeP::Application(env) => process_application_inbound(ctx, sender, env, accepted_at_ms, dispatch_id),
         // Retired with message requests. Dropped like a refused Welcome, which
         // acknowledges it, so a queued one cannot hold up the drain.
         MlsEnvelopeP::ContactRequest { .. } => Ok(InboundDecoded::WelcomeDropped),
@@ -301,6 +313,34 @@ pub async fn process_inbound_envelope<C: DhtClient>(
         },
     }
     }.await;
+    let result = match result {
+        Ok(InboundDecoded::ApplicationNoGroup { group_id }) => {
+            // A Welcome handled alongside can create the group at any point here. Checking again
+            // after the hold means either we replay or its replay finds the row.
+            let loaded = || crate::mls::MlsGroupHandle::load(ctx.provider, &group_id).ok().flatten().is_some();
+            // No chat points at the group yet, so its Welcome is still on the way: hold the message.
+            if loaded() || Conversation::for_group(&group_id).is_none() {
+                if !super::early::hold(ctx.provider, &group_id, sender, payload, accepted_at_ms, &dispatch_id, false)? {
+                    return Ok(InboundDecoded::ApplicationNoGroup { group_id });
+                }
+                if loaded() {
+                    super::early::replay(ctx, &group_id).await;
+                }
+                Ok(InboundDecoded::ApplicationBuffered)
+            } else {
+                // A chat bound to a group with no state is a dead pair.
+                heal_dead_group(ctx, sender_ipk, &group_id).await;
+                Ok(InboundDecoded::ApplicationNoGroup { group_id })
+            }
+        },
+        Ok(InboundDecoded::Welcome) => {
+            if let Some(gid) = welcomed {
+                super::early::replay(ctx, &gid).await;
+            }
+            Ok(InboundDecoded::Welcome)
+        },
+        other => other,
+    };
     // A lock can interrupt the check before the operation lock. Welcome handling also turns
     // refusal into a successful dropped outcome, so check every result before acknowledging.
     // Rebuffering a completed application is safe: dispatch and ratchet identities deduplicate it.
