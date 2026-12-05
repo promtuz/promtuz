@@ -1,44 +1,9 @@
-use std::time::Duration;
-
 use tests::Device;
 use tests::Network;
+use tests::WAIT;
+use tests::arrive_once;
 use tests::eventually;
-
-const WAIT: Duration = Duration::from_secs(30);
-
-fn statuses(device: &mut Device, chat: &str, texts: &[String]) -> anyhow::Result<Vec<u64>> {
-    let rows = device.texts(chat)?;
-    Ok(texts
-        .iter()
-        .map(|t| {
-            rows.iter()
-                .find(|m| m["content"] == t.as_str())
-                .and_then(|m| m["status"].as_u64())
-                .unwrap_or(0)
-        })
-        .collect())
-}
-
-/// Each text appears exactly once among `device`'s incoming messages from `peer`.
-fn arrive_once(device: &mut Device, peer: &str, texts: &[String]) -> anyhow::Result<()> {
-    let chat = eventually(WAIT, "a chat with the sender", || device.find_chat(peer))?;
-    eventually(WAIT, "every message", || {
-        let rows = device.texts(&chat)?;
-        Ok(texts
-            .iter()
-            .all(|t| rows.iter().any(|m| m["content"] == t.as_str() && m["outgoing"] == false))
-            .then_some(()))
-    })?;
-    let rows = device.texts(&chat)?;
-    for t in texts {
-        assert_eq!(
-            rows.iter().filter(|m| m["content"] == t.as_str()).count(),
-            1,
-            "{t} not exactly once"
-        );
-    }
-    Ok(())
-}
+use tests::statuses;
 
 /// Two accounts pair through one relay and each receives the other's message exactly once.
 #[test]
@@ -74,8 +39,10 @@ fn two_accounts_pair_and_exchange_a_message() {
 
 /// Bob is away while Alice adds him and writes. The relay hands him the messages before the
 /// Welcome that creates their chat; all of them still arrive, once each.
+/// `must_hold`: a restarted device fetches stored Welcomes first, so only a frozen one reliably
+/// sees a message before its Welcome.
 fn away_during_pairing(
-    away: fn(&mut Device) -> anyhow::Result<()>, back: fn(&mut Device) -> anyhow::Result<()>,
+    away: fn(&mut Device) -> anyhow::Result<()>, back: fn(&mut Device) -> anyhow::Result<()>, must_hold: bool,
 ) {
     Network::start().unwrap().run(|net| {
         let mut alice = net.device("alice")?;
@@ -101,16 +68,22 @@ fn away_during_pairing(
         eventually(WAIT, "all delivered", || {
             Ok(statuses(&mut alice, &to_bob, &texts)?.iter().all(|s| *s >= 3).then_some(()))
         })?;
+        // Still once each after everything settled, and through the path under test.
+        arrive_once(&mut bob, &a, &texts)?;
+        if must_hold {
+            let log = std::fs::read_to_string(bob.dir.join("log.txt"))?;
+            assert!(log.contains("holding a message for group"), "no message beat the Welcome");
+        }
         Ok(())
     })
 }
 
 #[test]
 fn messages_reach_a_device_closed_during_pairing() {
-    away_during_pairing(Device::stop, Device::start)
+    away_during_pairing(Device::stop, Device::start, false)
 }
 
 #[test]
 fn messages_reach_a_device_frozen_during_pairing() {
-    away_during_pairing(Device::suspend, Device::resume)
+    away_during_pairing(Device::suspend, Device::resume, true)
 }

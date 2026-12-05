@@ -20,6 +20,7 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
+use anyhow::ensure;
 use serde_json::Value;
 use serde_json::json;
 
@@ -306,6 +307,9 @@ impl Device {
     }
 
     pub fn start(&mut self) -> Result<()> {
+        if self.child.try_wait()?.is_none() {
+            self.stop()?;
+        }
         let fresh =
             Self::spawn(&self.label, self.dir.clone(), self.root_ca.clone(), self.seeds.clone())?;
         // The old handle's Drop would report on and kill the new process.
@@ -368,6 +372,27 @@ impl Device {
         self.call(json!({ "cmd": "report" }))
     }
 
+    /// Links this fresh device to `main`'s account, as scanning its code and approving would.
+    pub fn link_to(&mut self, main: &mut Device, name: &str) -> Result<()> {
+        let code = self.call(json!({ "cmd": "link_offer", "name": name }))?;
+        let seen = main.call(json!({ "cmd": "link_scan", "code": code }))?;
+        ensure!(seen == name, "main saw {seen}, not {name}");
+        main.call(json!({ "cmd": "link_decide", "approve": true }))?;
+        eventually(Duration::from_secs(30), "the link granted", || {
+            let state = self.call(json!({ "cmd": "link_state" }))?;
+            let state = state.as_str().unwrap_or_default();
+            ensure!(!state.starts_with("failed"), "linking {state}");
+            Ok((state == "granted").then_some(()))
+        })?;
+        eventually(Duration::from_secs(30), "the linked device connected", || {
+            Ok((self.call(json!({ "cmd": "connection" }))? == "Connected").then_some(()))
+        })
+    }
+
+    pub fn devices(&mut self) -> Result<Vec<Value>> {
+        Ok(self.call(json!({ "cmd": "own_devices" }))?.as_array().cloned().unwrap_or_default())
+    }
+
     /// The MLS group a chat is bound to.
     pub fn group_of(&mut self, conversation: &str) -> Result<Option<String>> {
         let report = self.report()?;
@@ -405,4 +430,40 @@ impl Drop for Device {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+pub const WAIT: Duration = Duration::from_secs(30);
+
+pub fn statuses(device: &mut Device, chat: &str, texts: &[String]) -> Result<Vec<u64>> {
+    let rows = device.texts(chat)?;
+    Ok(texts
+        .iter()
+        .map(|t| {
+            rows.iter()
+                .find(|m| m["content"] == t.as_str())
+                .and_then(|m| m["status"].as_u64())
+                .unwrap_or(0)
+        })
+        .collect())
+}
+
+/// Each text appears exactly once among `device`'s incoming messages from `peer`.
+pub fn arrive_once(device: &mut Device, peer: &str, texts: &[String]) -> Result<()> {
+    let chat = eventually(WAIT, "a chat with the sender", || device.find_chat(peer))?;
+    eventually(WAIT, "every message", || {
+        let rows = device.texts(&chat)?;
+        Ok(texts
+            .iter()
+            .all(|t| rows.iter().any(|m| m["content"] == t.as_str() && m["outgoing"] == false))
+            .then_some(()))
+    })?;
+    let rows = device.texts(&chat)?;
+    for t in texts {
+        assert_eq!(
+            rows.iter().filter(|m| m["content"] == t.as_str()).count(),
+            1,
+            "{t} not exactly once"
+        );
+    }
+    Ok(())
 }

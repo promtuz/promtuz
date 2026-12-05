@@ -36,6 +36,7 @@ impl SecureStore for Plain {
 #[derive(Default)]
 struct Events {
     connection: Mutex<Option<ConnectionState>>,
+    link:       Mutex<String>,
 }
 
 impl CoreEvents for Events {
@@ -146,6 +147,37 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
                 "chats": chats,
             })
         },
+        // The new device's side runs on its own, since it waits on main.
+        "link_offer" => {
+            let code = api::link::link_offer(arg(cmd, "name")?.to_owned(), 0).await?;
+            *events.link.lock().unwrap() = "offered".into();
+            let events = events.clone();
+            tokio::spawn(async move {
+                let state = async {
+                    let main = api::link::link_await_main().await?;
+                    *events.link.lock().unwrap() = format!("main {}", main.name);
+                    api::link::link_await_grant().await
+                }
+                .await;
+                *events.link.lock().unwrap() = match state {
+                    Ok(()) => "granted".into(),
+                    Err(e) => format!("failed {e:?}"),
+                };
+            });
+            json!(code)
+        },
+        "link_state" => json!(*events.link.lock().unwrap()),
+        "link_scan" => json!(api::link::link_scan(arg(cmd, "code")?.to_owned()).await?.name),
+        "link_decide" => {
+            api::link::link_decide(cmd["approve"].as_bool().unwrap_or(false)).await?;
+            Value::Null
+        },
+        "own_devices" => json!(
+            api::link::own_devices()
+                .iter()
+                .map(|d| json!({ "id": d.id, "name": d.name, "this": d.this, "main": d.main }))
+                .collect::<Vec<_>>()
+        ),
         other => return Err(anyhow!("unknown command {other}")),
     })
 }

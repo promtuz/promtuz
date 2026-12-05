@@ -1,0 +1,79 @@
+use tests::Device;
+use tests::Network;
+use tests::WAIT;
+use tests::arrive_once;
+use tests::eventually;
+
+/// `text` shows once on `device` as sent by this account, whichever of its devices sent it.
+fn sent_once(device: &mut Device, peer: &str, text: &str) -> anyhow::Result<()> {
+    let chat = eventually(WAIT, "a chat with the peer", || device.find_chat(peer))?;
+    eventually(WAIT, "the sent message", || {
+        let rows = device.texts(&chat)?;
+        let copies = rows.iter().filter(|m| m["content"] == text).collect::<Vec<_>>();
+        assert!(copies.len() <= 1, "{text} shows {} times", copies.len());
+        Ok(copies.first().map(|m| assert_eq!(m["outgoing"], true, "{text} not outgoing")))
+    })
+}
+
+/// Alice links a second device, then adds Bob: every message shows on both of hers, once.
+#[test]
+fn a_linked_device_shares_a_new_chat() {
+    Network::start().unwrap().run(|net| {
+        let mut alice = net.device("alice")?;
+        let mut laptop = net.device("alice-laptop")?;
+        let mut bob = net.device("bob")?;
+        alice.enroll("Alice")?;
+        laptop.link_to(&mut alice, "Laptop")?;
+        assert_eq!(alice.devices()?.len(), 2);
+        assert_eq!(laptop.devices()?.len(), 2);
+        assert_eq!(laptop.ipk()?, alice.ipk()?);
+
+        bob.enroll("Bob")?;
+        let (a, b) = (alice.ipk()?, bob.ipk()?);
+        alice.pair(&bob.invite()?)?;
+        let to_bob = alice.chat_with(&b)?;
+        alice.send(&to_bob, "hi bob")?;
+        arrive_once(&mut bob, &a, &["hi bob".into()])?;
+        sent_once(&mut laptop, &b, "hi bob")?;
+
+        let to_alice = bob.find_chat(&a)?.expect("Bob's chat");
+        bob.send(&to_alice, "hi alice")?;
+        arrive_once(&mut alice, &b, &["hi alice".into()])?;
+        arrive_once(&mut laptop, &b, &["hi alice".into()])?;
+
+        let laptop_chat = laptop.find_chat(&b)?.expect("the laptop's chat");
+        laptop.send(&laptop_chat, "from my laptop")?;
+        arrive_once(&mut bob, &a, &["from my laptop".into()])?;
+        sent_once(&mut alice, &b, "from my laptop")?;
+        Ok(())
+    })
+}
+
+/// Alice already talks to Bob when she links a laptop: it gets the history, then new messages.
+#[test]
+fn a_linked_device_gets_history_then_new_messages() {
+    Network::start().unwrap().run(|net| {
+        let mut alice = net.device("alice")?;
+        let mut bob = net.device("bob")?;
+        alice.enroll("Alice")?;
+        bob.enroll("Bob")?;
+        let (a, b) = (alice.ipk()?, bob.ipk()?);
+        alice.pair(&bob.invite()?)?;
+        let to_bob = alice.chat_with(&b)?;
+        alice.send(&to_bob, "before the laptop")?;
+        arrive_once(&mut bob, &a, &["before the laptop".into()])?;
+        let to_alice = bob.find_chat(&a)?.expect("Bob's chat");
+        bob.send(&to_alice, "reply before")?;
+        arrive_once(&mut alice, &b, &["reply before".into()])?;
+
+        let mut laptop = net.device("alice-laptop")?;
+        laptop.link_to(&mut alice, "Laptop")?;
+        sent_once(&mut laptop, &b, "before the laptop")?;
+        arrive_once(&mut laptop, &b, &["reply before".into()])?;
+
+        bob.send(&to_alice, "after the laptop")?;
+        arrive_once(&mut alice, &b, &["after the laptop".into()])?;
+        arrive_once(&mut laptop, &b, &["after the laptop".into()])?;
+        Ok(())
+    })
+}
