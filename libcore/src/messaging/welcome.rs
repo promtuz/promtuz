@@ -68,12 +68,15 @@ pub(crate) fn confirm_pair(to: [u8; 32]) {
 
 /// Builds the pair group and publishes a Welcome carrying our invite and name. The contact is saved
 /// as pending only on success, so an unreachable peer leaves no dead row.
-pub async fn pair(to: [u8; 32], peer_name: String, pairing: PairingP) -> Result<()> {
-    pair_with_consent(to, peer_name, Some(pairing)).await
+/// `held` is [`super::session::pairing_guard`], taken before the caller moved on.
+pub async fn pair(
+    to: [u8; 32], peer_name: String, pairing: PairingP, held: Option<tokio::sync::OwnedMutexGuard<()>>,
+) -> Result<()> {
+    pair_with_consent(to, peer_name, Some(pairing), held).await
 }
 
 pub(crate) async fn pair_with_consent(
-    to: [u8; 32], peer_name: String, pairing: Option<PairingP>,
+    to: [u8; 32], peer_name: String, pairing: Option<PairingP>, held: Option<tokio::sync::OwnedMutexGuard<()>>,
 ) -> Result<()> {
     let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
     let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
@@ -92,6 +95,11 @@ pub(crate) async fn pair_with_consent(
         dht:      client.as_ref(),
     };
 
+    // A first send racing this waits, then adopts the group instead of making its own.
+    let _pairing = match held {
+        Some(guard) => guard,
+        None => super::session::group_create_lock(&to).lock_owned().await,
+    };
     let group = lazy_create_group_paired(&ctx, &our_ipk, &ipk_signer, &to, pairing).await?;
     Contact::save_pending(to, peer_name)?;
     if let Err(e) = Contact::set_mls_group_id(&to, &group.group_id()) {

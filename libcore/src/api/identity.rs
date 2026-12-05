@@ -52,8 +52,9 @@ pub fn pair_from_qr(qr_bytes: Vec<u8>) -> Result<(), CoreError> {
 
     // `pair` saves the contact only once the Welcome is out, so an unreachable peer leaves no row.
     let (to, peer_name) = (qr.ipk, qr.name);
+    let held = messaging::session::pairing_guard(&to);
     core().spawn(async move {
-        if let Err(e) = messaging::welcome::pair(to, peer_name, pairing).await {
+        if let Err(e) = messaging::welcome::pair(to, peer_name, pairing, held).await {
             log::error!("PAIR: {e}");
         }
     });

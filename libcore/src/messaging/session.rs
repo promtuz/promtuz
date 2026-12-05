@@ -34,7 +34,12 @@ use crate::quic::dht_client::DhtClient;
 use crate::state::core;
 
 /// `scope` is a conversation id on the send path and a peer IPK on the inbound heal path.
-fn group_create_lock(scope: &[u8]) -> Arc<TokMutex<()>> {
+/// Taken by a pairing before it leaves the caller, so a first send right after waits for it.
+pub(crate) fn pairing_guard(peer: &[u8; 32]) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    group_create_lock(peer).try_lock_owned().ok()
+}
+
+pub(super) fn group_create_lock(scope: &[u8]) -> Arc<TokMutex<()>> {
     let mut map = core().messaging.group_create.lock();
     map.entry(scope.to_vec()).or_insert_with(|| Arc::new(TokMutex::new(()))).clone()
 }
@@ -289,6 +294,20 @@ pub(super) async fn group_for_conversation<C: DhtClient>(
     let peer = Conversation::peer_of(conversation)
         .ok_or_else(|| anyhow!("direct conversation has no peer to pair with"))?;
 
+    // Pairing makes the pair group before any chat row is bound to it; the first send adopts it
+    // instead of welcoming the peer into a second one. A pairing still running holds this lock.
+    let pair_lock = group_create_lock(&peer);
+    let _pairing = pair_lock.lock().await;
+    if bound.is_none()
+        && let Some(gid) = Contact::get(&peer).and_then(|c| c.inner.mls_group_id)
+        && let Ok(Some(g)) = MlsGroupHandle::load(ctx.provider, &gid)
+        && valid_initial_pair(&g.roster(), g.is_group_chat(), our_ipk, &peer)
+        && leaf_signer_for_group(ctx.provider, &g, our_ipk).is_ok()
+    {
+        Conversation::bind_group(conversation, &gid)?;
+        return Ok(g);
+    }
+
     let group = lazy_create_group(ctx, our_ipk, ipk_signer, &peer).await?;
     Conversation::bind_group(conversation, &group.group_id())?;
     let status = Contact::status(&peer);
@@ -354,6 +373,10 @@ pub(super) async fn heal_dead_group<C: DhtClient>(
     // backlog repoints it. A row with no pair group is ambiguous, so our own first send heals it.
     let current = Contact::get(&sender_ipk).and_then(|c| c.inner.mls_group_id);
     if current != Some(*dead_gid) || Conversation::group_of(&conversation) != Some(*dead_gid) {
+        return;
+    }
+    // Its Welcome landed while this message was in flight: the pair is alive.
+    if MlsGroupHandle::load(ctx.provider, dead_gid).ok().flatten().is_some() {
         return;
     }
     match lazy_create_group(ctx, &our_ipk, &ipk_signer, &sender_ipk).await {
