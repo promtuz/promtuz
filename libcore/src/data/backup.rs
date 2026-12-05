@@ -254,8 +254,10 @@ fn snapshot_parts(
 ) -> Result<()> {
     use std::collections::{HashMap, HashSet};
     payload.contacts.retain(|c| !crate::sync::contacts::private(&c.ipk));
-    // Prefs that matter across devices are sync collections, ordered by their stamps there.
-    payload.prefs.clear();
+    // Prefs that matter across devices are sync collections, ordered by their stamps there. A
+    // group's anchor isn't: it pins each chat's group identity, so it rides with the chat rows.
+    payload.prefs.retain(|(k, _)| k.starts_with("group_anchor:"));
+    let anchors = std::mem::take(&mut payload.prefs);
     let known: HashSet<[u8; 16]> = payload.conversations.iter().map(|c| c.id).collect();
     let messages: Vec<MessageRow> =
         std::mem::take(&mut payload.messages).into_iter().filter(|m| known.contains(&m.conversation_id)).collect();
@@ -287,7 +289,7 @@ fn snapshot_parts(
         media: vec![],
         read_state: vec![],
         member_read: vec![],
-        prefs: vec![],
+        prefs: anchors.clone(),
     };
     let with = |ids: &[usize]| {
         let keys: HashSet<([u8; 16], &[u8])> =

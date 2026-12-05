@@ -589,9 +589,11 @@ pub fn accept_welcome(
                 "invitation does not repair a losing branch"
             );
         }
+    } else if refresh.is_some() {
+        // A recovery, or an invitation that crossed our request, is the group we asked about only
+        // under its anchor, checked above. Without one anyone knowing the id could replace it.
+        ensure!(anchor.is_some(), "key recovery has no identity anchor");
     }
-    // With no state here, a recovery or an invitation that crossed our request joins like any
-    // first invitation; a known anchor was checked above.
     ensure!(
         group.group_meta().is_some_and(|m| m.state.is_some()),
         "invitation is not a group with signed rules"
