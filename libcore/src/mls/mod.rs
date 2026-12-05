@@ -63,6 +63,10 @@ pub(crate) fn sender_ratchet(leaves: usize) -> openmls::prelude::SenderRatchetCo
     openmls::prelude::SenderRatchetConfiguration::new(tolerance, 1000)
 }
 
+/// Past epochs whose application secrets are kept, so a message sealed just before a commit still
+/// opens when the commit overtakes it on the way.
+pub const PAST_EPOCHS: usize = 3;
+
 /// Per-group cap on messages held for future epochs.
 pub const MAX_EPOCH_AHEAD_BUFFER: usize = 512;
 

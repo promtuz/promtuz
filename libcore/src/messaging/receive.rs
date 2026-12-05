@@ -480,7 +480,7 @@ pub fn process_application_inbound_for<C: DhtClient>(
         }
         return Ok(InboundDecoded::ApplicationBuffered);
     }
-    if env.epoch < current {
+    if env.epoch + (crate::mls::PAST_EPOCHS as u64) < current {
         // Stale: `process_incoming` would error and the relay redeliver forever, so return a typed
         // outcome the caller acks.
         warn!(
@@ -498,6 +498,10 @@ pub fn process_application_inbound_for<C: DhtClient>(
         .map_err(|e| anyhow!("MlsMessageIn deser: {e:?}"))?;
     let proto: ProtocolMessage =
         in_msg.try_into_protocol_message().map_err(|e| anyhow!("not a ProtocolMessage: {e:?}"))?;
+    if proto.epoch().as_u64() != env.epoch {
+        warn!("MLS: envelope epoch {} doesn't match its message in {}", env.epoch, hex::encode(&env.group_id.0[..4]));
+        return Ok(InboundDecoded::ApplicationStale);
+    }
 
     // A commit is processed and merged in one storage operation, and a permitted plaintext is
     // staged in the one that decrypts it, so a failure leaves the group at its epoch and the
@@ -554,6 +558,11 @@ pub fn process_application_inbound_for<C: DhtClient>(
                 crate::groups::recovery::deliver_plaintext(ctx.provider, gid, conversation)?;
             }
             return Ok(InboundDecoded::ApplicationUndecryptable);
+        },
+        // A commit from a past epoch, or a message whose epoch secrets are gone, can never apply.
+        Err(err) if env.epoch < current => {
+            warn!("MLS: dropping past-epoch envelope (env={} < current={current}) in {}: {err}", env.epoch, hex::encode(&gid[..4]));
+            return Ok(InboundDecoded::ApplicationStale);
         },
         Err(err) => return Err(err.into()),
     };

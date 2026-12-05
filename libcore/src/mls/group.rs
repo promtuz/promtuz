@@ -172,6 +172,7 @@ impl MlsGroupHandle {
             .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
             .padding_size(super::MLS_PADDING_SIZE)
             .sender_ratchet_configuration(super::sender_ratchet(1))
+            .max_past_epochs(super::PAST_EPOCHS)
             // Welcomes carry the ratchet tree; there is no other channel to send it.
             .use_ratchet_tree_extension(true);
 
@@ -217,6 +218,7 @@ impl MlsGroupHandle {
                 .padding_size(super::MLS_PADDING_SIZE)
                 .use_ratchet_tree_extension(true)
                 .sender_ratchet_configuration(super::sender_ratchet(inner.members().count()))
+                .max_past_epochs(super::PAST_EPOCHS)
                 .build();
             if inner.configuration() != &config {
                 inner
