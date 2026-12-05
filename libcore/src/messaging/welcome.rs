@@ -159,6 +159,8 @@ pub(crate) fn home_for_group(group: &MlsGroupHandle, from: &[u8; 32]) -> Result<
         Conversation::bind_group(&id, &gid)?;
         crate::groups::lease::moved();
         crate::groups::resume(id);
+        // What the other devices changed before this one was seated never reached it.
+        core().spawn(crate::sync::announce());
         info!("DEVICES: joined our own group");
         return Ok(id);
     }
