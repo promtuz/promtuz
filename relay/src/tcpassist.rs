@@ -128,11 +128,8 @@ impl<T> Registry<T> {
             let owned = self
                 .bridges
                 .values()
-                .filter(|bridge| {
-                    bridge.parties.iter().enumerate().any(|(index, party)| {
-                        party.0 == me.0 && bridge.participants[index].is_some()
-                    })
-                })
+                .flat_map(|bridge| bridge.parties.iter().zip(&bridge.participants))
+                .filter(|(party, participant)| party.0 == me.0 && participant.is_some())
                 .count();
             if owned >= MAX_BRIDGES_PER_IDENTITY {
                 return Err(());
@@ -234,6 +231,13 @@ mod tests {
             (routes.destination(&a), routes.destination(&b)),
             (Some(&"b"), Some(&"a")),
             "two devices of one account bridge"
+        );
+        for n in 2..MAX_BRIDGES_PER_IDENTITY as u8 {
+            routes.register([n; 16], ([5; 32], 1), ([6; 32], 1), "x").unwrap_or_else(|_| panic!("{n}"));
+        }
+        assert!(
+            routes.register([99; 16], ([5; 32], 1), ([6; 32], 1), "full").is_err(),
+            "a bridge between its own devices spends two of the account's slots"
         );
 
         let mut routes = Registry::default();
