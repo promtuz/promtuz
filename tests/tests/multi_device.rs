@@ -121,3 +121,66 @@ fn a_frozen_linked_device_catches_up() {
 fn a_closed_linked_device_catches_up() {
     linked_device_away(Device::stop, Device::start)
 }
+
+/// Main removes the laptop, online or closed at the time. From then on it gets nothing sent to the
+/// account and can't reach Bob, whatever it does.
+fn removed_device_is_cut_off(offline: bool) {
+    Network::start().unwrap().run(|net| {
+        let mut alice = net.device("alice")?;
+        let mut laptop = net.device("alice-laptop")?;
+        let mut bob = net.device("bob")?;
+        alice.enroll("Alice")?;
+        bob.enroll("Bob")?;
+        let (a, b) = (alice.ipk()?, bob.ipk()?);
+        laptop.link_to(&mut alice, "Laptop")?;
+        alice.pair(&bob.invite()?)?;
+        let to_bob = alice.chat_with(&b)?;
+        alice.send(&to_bob, "hello")?;
+        arrive_once(&mut bob, &a, &["hello".into()])?;
+        sent_once(&mut laptop, &b, "hello")?;
+        let pair_leaves = alice.report()?["chats"].as_array().into_iter().flatten().find(|c| c["peer"] == b).and_then(|c| c["leaves"].as_u64());
+        assert_eq!(pair_leaves, Some(3), "Alice, her laptop and Bob share the pair group");
+
+        if offline {
+            laptop.stop()?;
+        }
+        let id = alice.devices()?.into_iter().find(|d| d["this"] == false).expect("the laptop")["id"].clone();
+        alice.call(serde_json::json!({ "cmd": "remove_device", "id": id }))?;
+        eventually(WAIT, "main lists one device", || Ok((alice.devices()?.len() == 1).then_some(())))?;
+        // What holds against a client that ignores the notice: its leaf is out of the pair group,
+        // so nothing sealed from here on is readable with its keys.
+        let leaves = |d: &mut Device, peer: &str| -> anyhow::Result<Option<u64>> {
+            Ok(d.report()?["chats"].as_array().into_iter().flatten().find(|c| c["peer"] == peer).and_then(|c| c["leaves"].as_u64()))
+        };
+        eventually(WAIT, "the laptop's leaf removed at Alice", || Ok((leaves(&mut alice, &b)? == Some(2)).then_some(())))?;
+        eventually(WAIT, "the laptop's leaf removed at Bob", || Ok((leaves(&mut bob, &a)? == Some(2)).then_some(())))?;
+        if offline {
+            laptop.start()?;
+        }
+        eventually(WAIT, "the laptop knows it was removed", || {
+            Ok((laptop.call(serde_json::json!({ "cmd": "removed" }))? == true).then_some(()))
+        })?;
+
+        let to_alice = bob.find_chat(&a)?.expect("Bob's chat");
+        bob.send(&to_alice, "after removal")?;
+        arrive_once(&mut alice, &b, &["after removal".into()])?;
+        let laptop_chat = laptop.find_chat(&b)?.expect("the laptop's chat");
+        let _ = laptop.send(&laptop_chat, "from a removed laptop");
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        let seen = laptop.texts(&laptop_chat)?;
+        assert!(!seen.iter().any(|m| m["content"] == "after removal"), "the removed laptop read a new message");
+        let bob_sees = bob.texts(&to_alice)?;
+        assert!(!bob_sees.iter().any(|m| m["content"] == "from a removed laptop"), "Bob took a removed device's message");
+        Ok(())
+    })
+}
+
+#[test]
+fn a_removed_online_device_is_cut_off() {
+    removed_device_is_cut_off(false)
+}
+
+#[test]
+fn a_removed_offline_device_is_cut_off() {
+    removed_device_is_cut_off(true)
+}

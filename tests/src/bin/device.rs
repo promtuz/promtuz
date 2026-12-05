@@ -131,12 +131,14 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
                 .into_iter()
                 .map(|c| {
                     let rows = api::messaging::get_messages(c.id.clone(), 50, String::new()).unwrap_or_default();
+                    let group = <[u8; 16]>::try_from(c.id.as_slice()).ok().and_then(|id| pz::data::conversation::Conversation::group_of(&id));
                     json!({
                         "id": hex::encode(&c.id),
                         "kind": c.kind,
                         "name": c.display_name,
                         "peer": c.peer.as_ref().map(hex::encode),
-                        "group": <[u8; 16]>::try_from(c.id.as_slice()).ok().and_then(|id| pz::data::conversation::Conversation::group_of(&id)).map(hex::encode),
+                        "group": group.map(hex::encode),
+                        "leaves": group.and_then(|g| pz::mls::MlsGroupHandle::load(&pz::mls::PromtuzMlsProvider::shared(), &g).ok().flatten()).map(|g| g.members().count()),
                         "messages": rows.iter().map(|m| json!([m.outgoing, m.status, m.system, m.content])).collect::<Vec<_>>(),
                     })
                 })
@@ -178,6 +180,12 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
                 .map(|d| json!({ "id": d.id, "name": d.name, "this": d.this, "main": d.main }))
                 .collect::<Vec<_>>()
         ),
+        "remove_device" => {
+            let id = cmd["id"].as_u64().ok_or_else(|| anyhow!("missing id"))? as u32;
+            api::link::remove_device(id).await?;
+            Value::Null
+        },
+        "removed" => json!(api::link::device_removal().is_some()),
         other => return Err(anyhow!("unknown command {other}")),
     })
 }
