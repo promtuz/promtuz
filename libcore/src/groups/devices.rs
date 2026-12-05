@@ -132,9 +132,17 @@ async fn seat_once(gid: [u8; 32]) -> bool {
         .filter(|c| matches!(c, GroupChange::Devices { list, .. } if list.ipk.0 == me));
     let mut done = true;
     for change in ours {
-        if let Err(e) = apply(conversation, gid, change).await {
-            warn!("DEVICES: seating our devices in {} failed: {e}", hex::encode(&conversation[..4]));
-            done = false;
+        if apply(conversation, gid, change.clone()).await.is_ok() {
+            continue;
+        }
+        // One device with no KeyPackage would keep the others out too, so each goes alone.
+        let GroupChange::Devices { list, add, remove } = change else { continue };
+        let singles = add.into_iter().map(|d| GroupChange::Devices { list: list.clone(), add: vec![d], remove: Vec::new() });
+        for single in singles.chain((!remove.is_empty()).then(|| GroupChange::Devices { list: list.clone(), add: Vec::new(), remove })) {
+            if let Err(e) = apply(conversation, gid, single).await {
+                warn!("DEVICES: seating our devices in {} failed: {e}", hex::encode(&conversation[..4]));
+                done = false;
+            }
         }
     }
     done
