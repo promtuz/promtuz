@@ -200,9 +200,16 @@ impl Handler {
             tokio::spawn(async move {
                 let _permit = permit;
 
-                while let Ok(packet) = CRelayPacket::unpack(&mut recv).await {
+                // A stream that never sends would hold its slot for good.
+                let first = tokio::time::timeout(std::time::Duration::from_secs(60), CRelayPacket::unpack(&mut recv)).await;
+                let Ok(Ok(mut packet)) = first else { return };
+                loop {
                     if let Err(err) = handle_packet(packet, context.clone(), &mut send).await {
                         warn!("client({addr}) packet handler failed: {err}");
+                    }
+                    match CRelayPacket::unpack(&mut recv).await {
+                        Ok(next) => packet = next,
+                        Err(_) => break,
                     }
                 }
             });

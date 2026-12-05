@@ -12,6 +12,7 @@ use common::proto::client_rel::DispatchP;
 use common::proto::client_rel::SRelayPacket;
 use common::proto::pack::Unpacker;
 use common::trace;
+use common::warn;
 use common::utils::now_ms;
 use parking_lot::RwLock;
 use quinn::Connection;
@@ -59,13 +60,25 @@ pub(super) async fn handle_forward(
     let accepted_at_ms = now_ms();
     let fwd = DispatchP { accepted_at_ms, ..fwd };
 
-    accept_dispatch(
-        store_in_rocks(&ctx.relay.store, &fwd),
-        route_dispatch(fwd.clone(), &ctx),
-        |ack| async move { SRelayPacket::DispatchAck(ack).send(tx).await.map_err(Into::into) },
-        || retire_local_copy(&ctx.relay.store, &fwd),
-    )
-    .await
+    // Routing outlives the reply in its own task, so the stream and its slot are freed once the
+    // sender has its ack.
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    let routing = ctx.clone();
+    spawn_tied(&ctx.cancel, async move {
+        let ctx = routing;
+        if let Err(err) = accept_dispatch(
+            store_in_rocks(&ctx.relay.store, &fwd),
+            route_dispatch(fwd.clone(), &ctx),
+            |ack| async move { ack_tx.send(ack).map_err(|_| anyhow::anyhow!("stream closed")) },
+            || retire_local_copy(&ctx.relay.store, &fwd),
+        )
+        .await
+        {
+            warn!("FORWARD: dispatch not accepted: {err:#}");
+        }
+    });
+    let ack = ack_rx.await.map_err(|_| anyhow::anyhow!("dispatch not accepted"))?;
+    SRelayPacket::DispatchAck(ack).send(tx).await.map_err(Into::into)
 }
 
 /// Group publications use the same queue, signatures, drain and recipient ACKs as direct sends.
@@ -118,8 +131,9 @@ pub(super) async fn handle_group(
     let accepted = matches!(ack, DispatchAckP::Queued { .. });
     let reply = SRelayPacket::DispatchAck(ack).send(tx).await;
     if accepted {
-        // A retry routes only still-pending readers. A slow reader cannot serialize the fan-out.
-        let tasks = publication.recipients.into_iter().map(|reader| {
+        // A retry routes only still-pending readers. A slow reader cannot serialize the fan-out,
+        // and the fan-out runs past the stream so it holds no slot.
+        let tasks: Vec<_> = publication.recipients.into_iter().map(|reader| {
             let ctx = ctx.clone();
             async move {
                 let store = &ctx.relay.store;
@@ -144,8 +158,8 @@ pub(super) async fn handle_group(
                     break;
                 }
             }
-        });
-        super::bounded_fanout(tasks.collect(), 8).await;
+        }).collect();
+        spawn_tied(&ctx.cancel, super::bounded_fanout(tasks, 8));
     }
     reply.map_err(Into::into)
 }

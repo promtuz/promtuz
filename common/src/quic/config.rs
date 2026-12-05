@@ -60,6 +60,8 @@ fn default_server_transport() -> TransportConfig {
     ));
     tc.max_concurrent_bidi_streams(VarInt::from_u32(64));
     tc.max_concurrent_uni_streams(VarInt::from_u32(64));
+    // Streams waiting for a handler stay buffered, so this bounds what one peer can pin.
+    tc.receive_window(VarInt::from_u32(8 << 20));
     tc
 }
 
