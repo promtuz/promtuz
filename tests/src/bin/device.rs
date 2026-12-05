@@ -56,6 +56,10 @@ impl CoreEvents for Events {
 }
 
 fn main() {
+    if std::env::var_os("PROMTUZ_DATA_DIR").is_some_and(|d| std::path::Path::new(&d).join("ignore-removal").exists()) {
+        // SAFETY: before any thread starts.
+        unsafe { std::env::set_var("PROMTUZ_IGNORE_REMOVAL", "1") };
+    }
     let events = Arc::new(Events::default());
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let mut out = std::io::stdout().lock();

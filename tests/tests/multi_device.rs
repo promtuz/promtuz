@@ -124,7 +124,7 @@ fn a_closed_linked_device_catches_up() {
 
 /// Main removes the laptop, online or closed at the time. From then on it gets nothing sent to the
 /// account and can't reach Bob, whatever it does.
-fn removed_device_is_cut_off(offline: bool) {
+fn removed_device_is_cut_off(offline: bool, ignores: bool) {
     Network::start().unwrap().run(|net| {
         let mut alice = net.device("alice")?;
         let mut laptop = net.device("alice-laptop")?;
@@ -141,6 +141,12 @@ fn removed_device_is_cut_off(offline: bool) {
         let pair_leaves = alice.report()?["chats"].as_array().into_iter().flatten().find(|c| c["peer"] == b).and_then(|c| c["leaves"].as_u64());
         assert_eq!(pair_leaves, Some(3), "Alice, her laptop and Bob share the pair group");
 
+        if ignores {
+            laptop.stop()?;
+            std::fs::write(laptop.dir.join("ignore-removal"), "")?;
+            laptop.start()?;
+            eventually(WAIT, "the laptop reconnected", || Ok((laptop.call(serde_json::json!({ "cmd": "connection" }))? == "Connected").then_some(())))?;
+        }
         if offline {
             laptop.stop()?;
         }
@@ -157,9 +163,15 @@ fn removed_device_is_cut_off(offline: bool) {
         if offline {
             laptop.start()?;
         }
-        eventually(WAIT, "the laptop knows it was removed", || {
-            Ok((laptop.call(serde_json::json!({ "cmd": "removed" }))? == true).then_some(()))
-        })?;
+        if ignores {
+            eventually(WAIT, "the relay refuses the laptop", || {
+                Ok(std::fs::read_to_string(laptop.dir.join("log.txt"))?.contains("refused us with a list").then_some(()))
+            })?;
+        } else {
+            eventually(WAIT, "the laptop knows it was removed", || {
+                Ok((laptop.call(serde_json::json!({ "cmd": "removed" }))? == true).then_some(()))
+            })?;
+        }
 
         let to_alice = bob.find_chat(&a)?.expect("Bob's chat");
         bob.send(&to_alice, "after removal")?;
@@ -177,10 +189,15 @@ fn removed_device_is_cut_off(offline: bool) {
 
 #[test]
 fn a_removed_online_device_is_cut_off() {
-    removed_device_is_cut_off(false)
+    removed_device_is_cut_off(false, false)
 }
 
 #[test]
 fn a_removed_offline_device_is_cut_off() {
-    removed_device_is_cut_off(true)
+    removed_device_is_cut_off(true, false)
+}
+
+#[test]
+fn a_removed_device_that_ignores_it_is_cut_off() {
+    removed_device_is_cut_off(false, true)
 }

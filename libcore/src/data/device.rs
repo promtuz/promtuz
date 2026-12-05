@@ -211,7 +211,16 @@ pub struct Removal {
     pub by: Option<String>,
 }
 
+/// The `tests` crate plays a modified client that ignores its removal, to prove the relays and
+/// peers cut it off anyway. No app build has it.
+fn ignores_removal() -> bool {
+    cfg!(feature = "host-tests") && std::env::var_os("PROMTUZ_IGNORE_REMOVAL").is_some()
+}
+
 pub fn removal() -> Option<Removal> {
+    if ignores_removal() {
+        return None;
+    }
     core()
         .db
         .identity()
@@ -225,6 +234,9 @@ pub fn removal() -> Option<Removal> {
 /// Records the removal when `list` is a verified, newer list of ours that leaves this device out.
 /// True when it does; the connection then stops for good.
 pub(crate) fn note_removal(list: &DeviceList) -> bool {
+    if ignores_removal() {
+        return false;
+    }
     let Ok(device) = ThisDevice::get() else { return false };
     if list.ipk.0 == device.ipk() && !list.lists(&device.auth) && list.verify() && adopt_after_restore(list) {
         return false;
@@ -377,10 +389,13 @@ pub async fn refresh_stale_peer_lists() {
 }
 
 async fn request(session: &crate::quic::server::Session, packet: CRelayPacket) -> Result<SRelayPacket> {
-    let (mut tx, mut rx) = session.conn.open_bi().await?;
-    packet.send(&mut tx).await?;
-    let _ = tx.finish();
-    Ok(SRelayPacket::unpack(&mut rx).await?)
+    let exchange = async {
+        let (mut tx, mut rx) = session.conn.open_bi().await?;
+        packet.send(&mut tx).await?;
+        let _ = tx.finish();
+        anyhow::Ok(SRelayPacket::unpack(&mut rx).await?)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(15), exchange).await?
 }
 
 impl ed25519_dalek::Signer<Signature> for ThisDevice {
