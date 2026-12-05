@@ -326,7 +326,7 @@ impl Session {
             let short = hex::encode(&peer.0[..4]);
             let upgrade_ep = ep.clone();
             let upgrade = AbortGuard(core().spawn(async move {
-                let _guards = (poke_guard, offer_guard);
+                let _poke_guard = poke_guard;
                 let deadline = tokio::time::Instant::now() + SIGNAL_TIMEOUT;
                 let offer = loop {
                     let Ok(Some(offer)) = tokio::time::timeout_at(deadline, offers.recv()).await
@@ -348,6 +348,9 @@ impl Session {
                     }
                     break offer;
                 };
+                // A later offer is a fresh attempt by the peer, so it must reach signal's
+                // answering path, not this finished listener.
+                drop((offer_guard, offers));
                 if !direct || offer.candidates.is_empty() {
                     if direct { diagnostics::record(Event::MissingCandidates); }
                     return;
