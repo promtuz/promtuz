@@ -161,6 +161,10 @@ fn send_result_tx(
             params![id, member.as_slice(), status, at],
         )?;
     }
+    // Alone in a group, our own devices' copy is the only one, and its acceptance is the send.
+    if status == STATUS_SENT && rows_tx(conn, &id)?.is_empty() {
+        conn.execute("UPDATE messages SET status=?2 WHERE id=?1 AND status=?3", (&id, STATUS_SENT, STATUS_PENDING))?;
+    }
     aggregate_tx(conn, &id)
 }
 
