@@ -228,7 +228,8 @@ pub(super) async fn send_payload<C: DhtClient>(
                 info!("MESSAGE: recipient has no published KP yet — left pending, will retry");
                 return Ok(());
             }
-            if e.chain().any(|c| c.is::<AwaitsSeat>()) {
+            // Main may be away for good, so after a while the message shows as failed.
+            if e.chain().any(|c| c.is::<AwaitsSeat>()) && now_secs() < msg.inner.timestamp + 600 {
                 info!("MESSAGE: left pending until this device is seated in the chat");
                 return Ok(());
             }
@@ -353,7 +354,7 @@ pub(crate) static SEATED: tokio::sync::Notify = tokio::sync::Notify::const_new()
 #[derive(Debug)]
 pub(crate) struct AwaitsSeat;
 impl std::fmt::Display for AwaitsSeat {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("waiting for this device's seat") }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("This device hasn't joined this chat yet") }
 }
 impl std::error::Error for AwaitsSeat {}
 
