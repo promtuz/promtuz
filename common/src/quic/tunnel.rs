@@ -244,7 +244,7 @@ pub async fn accept(
             .export_keying_material([0u8; 32], EXPORTER_LABEL, None)
             .map_err(|_| invalid("tunnel exporter unavailable"))?;
         write_frame(&mut tls, &ready(features)).await?;
-        let bytes = read_frame(&mut tls, 145).await?;
+        let bytes = read_frame(&mut tls, ASSIST_LEN).await?;
         let mode = match decode_request(&bytes, &exporter, features) {
             Ok(mode) => mode,
             Err(error) => {
