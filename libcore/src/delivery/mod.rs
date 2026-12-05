@@ -262,6 +262,7 @@ async fn reconcile_in(outbox: &Mutex<Connection>, session: &Session) {
             mark_dead_tx(&outbox.lock(), &row.id, target).ok();
             continue;
         }
+        let Ok(_slot) = session.dispatch_slots.acquire().await else { return };
         log::debug!(
             "OUTBOX: retry dispatch {}, op={op:?}, previous attempts={}",
             hex::encode(&row.id),
@@ -507,11 +508,12 @@ fn record_send_result(
 pub(crate) async fn dispatch_queued(
     session: Option<&Session>, to: &[u8; 32], id: &[u8; 16], op: OpType, bytes: &[u8],
 ) -> LastOutcome {
+    let Some(session) = session else {
+        info!("MESSAGE: offline — {} queued in outbox", hex::encode(&to[..4]));
+        return LastOutcome::Silence;
+    };
+    let Ok(_slot) = session.dispatch_slots.acquire().await else { return LastOutcome::Silence };
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(15), async {
-        let Some(session) = session else {
-            info!("MESSAGE: offline — {} queued in outbox", hex::encode(&to[..4]));
-            return LastOutcome::Silence;
-        };
         let Ok((mut send, mut recv)) = session.conn.open_bi().await else {
             debug!("MESSAGE: {} send stream failed to open; left in outbox", hex::encode(&to[..4]));
             return LastOutcome::Silence;
@@ -540,13 +542,21 @@ pub(crate) async fn dispatch_queued(
                         }
                     }
                     retire(id, Some(*to));
+                } else {
+                    debug!("MESSAGE: {} not taken ({outcome:?}); left in outbox", hex::encode(&to[..4]));
                 }
                 outcome
             },
-            _ => LastOutcome::Silence,
+            other => {
+                debug!("MESSAGE: {} got no ack ({:?}); left in outbox", hex::encode(&to[..4]), other.err());
+                LastOutcome::Silence
+            },
         }
     })
     .await;
+    if outcome.is_err() {
+        debug!("MESSAGE: {} timed out; left in outbox", hex::encode(&to[..4]));
+    }
     outcome.unwrap_or(LastOutcome::Silence)
 }
 

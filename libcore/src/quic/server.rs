@@ -3,6 +3,7 @@ use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -300,6 +301,10 @@ pub struct Session {
     runtime:          tokio::runtime::Handle,
     /// Held by the outbox pass in progress.
     pub(crate) reconciling: Mutex<()>,
+    /// The relay drops a client's streams past 16 at once, which reads as silence; dispatches
+    /// queue here instead, leaving room for drains and queries.
+    pub(crate) dispatch_slots: tokio::sync::Semaphore,
+    redraining: std::sync::atomic::AtomicBool,
     services: tokio::sync::OnceCell<common::contracts::Support>,
     pub(crate) profile_registered: tokio::sync::OnceCell<()>,
 }
@@ -320,6 +325,8 @@ impl Session {
             parent: core.tasks.clone(),
             runtime: core.runtime.clone(),
             reconciling: Mutex::new(()),
+            dispatch_slots: tokio::sync::Semaphore::new(8),
+            redraining: std::sync::atomic::AtomicBool::new(false),
             services: tokio::sync::OnceCell::new(),
             profile_registered: tokio::sync::OnceCell::new(),
         }
@@ -434,6 +441,21 @@ impl Session {
 
     /// Used both on connect and by a platform background job. Draining and
     /// acknowledging must stay serialized because the relay tracks one batch.
+    /// One drain shortly after live deliveries went unacked, however many did.
+    fn redrain(self: &Arc<Self>, ipk: VerifyingKey) {
+        if self.redraining.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let session = self.clone();
+        self.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            session.redraining.store(false, Ordering::Release);
+            if let Err(e) = session.sync_incoming(ipk).await {
+                warn!("relay {} redrain failed: {e:#}", node_short(&session.relay.id));
+            }
+        });
+    }
+
     pub(crate) async fn sync_incoming(&self, ipk: VerifyingKey) -> Result<()> {
         tokio::time::timeout(Duration::from_secs(45), self.sync_incoming_inner(ipk)).await?
     }
@@ -555,11 +577,16 @@ impl Session {
                 },
             };
 
-            let permit = match semaphore.clone().try_acquire_owned() {
-                Ok(p) => p,
-                Err(_) => {
-                    debug!("relay {} stream limit reached, dropping stream", node_short(&self.relay.id));
-                    continue;
+            // Waits rather than dropping: a dropped delivery goes unacked and stays queued at the
+            // relay until a drain.
+            let permit = tokio::select! {
+                permit = semaphore.clone().acquire_owned() => match permit {
+                    Ok(p) => p,
+                    Err(_) => return ConnectionError::LocallyClosed,
+                },
+                _ = self.cancel.cancelled() => {
+                    conn.close(0u32.into(), b"shutdown");
+                    return ConnectionError::LocallyClosed;
                 },
             };
 
@@ -569,7 +596,13 @@ impl Session {
                 while let Ok(packet) = SRelayPacket::unpack(&mut recv).await {
                     if let Err(err) = match packet {
                         SRelayPacket::Deliver(msg) => {
-                            handle_deliver(&mut send, ipk, msg, session.dht.as_ref()).await
+                            let handled = handle_deliver(&mut send, ipk, msg, session.dht.as_ref()).await;
+                            // A relay that stopped waiting for the ack, as with a frozen app, kept
+                            // its copy queued, and only a drain brings it.
+                            if handled.is_err() {
+                                session.redrain(ipk);
+                            }
+                            handled
                         },
                         SRelayPacket::Activity(eph) => {
                             handle_activity(ipk, eph);
