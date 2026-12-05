@@ -145,6 +145,7 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
                         "name": c.display_name,
                         "peer": c.peer.as_ref().map(hex::encode),
                         "group": group.map(hex::encode),
+                        "request": c.request,
                         "pinned": c.pinned,
                         "muted": c.muted,
                         "am_member": c.am_member,

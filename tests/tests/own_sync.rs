@@ -168,3 +168,48 @@ fn a_group_reaches_every_device_of_every_member() {
         Ok(())
     })
 }
+
+fn direct(d: &mut Device, peer: &str) -> anyhow::Result<Option<Value>> {
+    Ok(d.report()?["chats"].as_array().into_iter().flatten().find(|c| c["peer"] == peer).cloned())
+}
+
+#[test]
+fn contacts_reach_every_device() {
+    Network::start().unwrap().run(|net| {
+        let mut alice = net.device("alice")?;
+        let mut laptop = net.device("alice-laptop")?;
+        let mut bob = net.device("bob")?;
+        let mut carol = net.device("carol")?;
+        let mut carol_tablet = net.device("carol-tablet")?;
+        alice.enroll("Alice")?;
+        bob.enroll("Bob")?;
+        carol.enroll("Carol")?;
+        let (a, b, c) = (alice.ipk()?, bob.ipk()?, carol.ipk()?);
+        laptop.link_to(&mut alice, "Laptop")?;
+        carol_tablet.link_to(&mut carol, "Tablet")?;
+
+        alice.pair(&bob.invite()?)?;
+        let chat = eventually(WAIT, "the laptop has Bob", || direct(&mut laptop, &b))?;
+        assert_eq!(chat["request"], false, "the laptop shows the phone's contact as a request");
+        eventually(WAIT, "the laptop knows Bob's name", || Ok((direct(&mut laptop, &b)?.unwrap()["name"] == "Bob").then_some(())))?;
+
+        laptop.pair(&carol.invite()?)?;
+        let chat = eventually(WAIT, "the phone has Carol", || direct(&mut alice, &c))?;
+        assert_eq!(chat["request"], false, "the phone shows the laptop's contact as a request");
+        eventually(WAIT, "the phone knows Carol's name", || Ok((direct(&mut alice, &c)?.unwrap()["name"] == "Carol").then_some(())))?;
+        eventually(WAIT, "Carol knows Alice's name", || Ok(direct(&mut carol, &a)?.filter(|c| c["name"] == "Alice" && c["request"] == false).map(|_| ())))?;
+
+        eventually(WAIT, "Carol's tablet has Alice as a contact", || {
+            Ok(direct(&mut carol_tablet, &a)?.filter(|c| c["name"] == "Alice" && c["request"] == false).map(|_| ()))
+        })?;
+        let to_alice = carol.find_chat(&a)?.unwrap();
+        carol.send(&to_alice, "hi from carol")?;
+        arrive_once(&mut alice, &c, &["hi from carol".into()])?;
+        arrive_once(&mut laptop, &c, &["hi from carol".into()])?;
+        let to_carol = alice.find_chat(&c)?.unwrap();
+        alice.send(&to_carol, "hi carol")?;
+        arrive_once(&mut carol, &a, &["hi carol".into()])?;
+        arrive_once(&mut carol_tablet, &a, &["hi carol".into()])?;
+        Ok(())
+    })
+}
