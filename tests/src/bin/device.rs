@@ -299,6 +299,10 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             pz::requests::accept_message_request(bytes(cmd, "peer")?)?;
             json!(null)
         },
+        "forget" => {
+            api::messaging::forget_contact(bytes(cmd, "peer")?).await?;
+            json!(null)
+        },
         "unblock" => {
             pz::requests::unblock(bytes(cmd, "peer")?)?;
             json!(null)

@@ -304,6 +304,9 @@ fn requests_and_blocks_reach_every_device() {
             let blocked = laptop.call(json!({ "cmd": "blocked" }))?;
             Ok(blocked.as_array().into_iter().flatten().any(|b| b == c.as_str()).then_some(()))
         })?;
+        // A fresh request after the block, so each device must refuse it itself.
+        carol.call(json!({ "cmd": "forget", "peer": a }))?;
+        let carol_chat = carol.chat_with(&a)?;
         carol.send(&carol_chat, "still carol")?;
 
         let dave_chat = dave.chat_with(&a)?;

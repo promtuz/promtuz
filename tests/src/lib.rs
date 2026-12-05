@@ -151,7 +151,8 @@ impl Network {
         let seeds = format!("{resolver_hex}::127.0.0.1:{resolver_port}");
 
         // Owned before the first spawn, so a failed start still kills what it began.
-        let store_port = free_port();
+        // The store is plain HTTP, so its port must be free over TCP.
+        let store_port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         let mut net = Self {
             dir, root_ca, seeds, servers: Vec::new(), next_dev: 0, store_port,
             resolver: (resolver_hex.clone(), resolver_port),
@@ -231,8 +232,10 @@ impl Network {
         self.servers.push(spawn_logged(&bin("gateway"), &["--config", "config.toml"], &dir, &log, &[])?);
         let http_log = dir.join("http.txt");
         let port = self.store_port.to_string();
-        let args = ["-m", "http.server", port.as_str(), "--bind", "127.0.0.1", "--directory", bucket.to_str().unwrap_or_default()];
+        let args = ["-u", "-m", "http.server", port.as_str(), "--bind", "127.0.0.1", "--directory", bucket.to_str().unwrap_or_default()];
         self.servers.push(spawn_logged(Path::new("python3"), &args, &dir, &http_log, &[])?);
+        wait_for_log(&log, "registered with resolver", Duration::from_secs(20))?;
+        wait_for_log(&http_log, "Serving HTTP", Duration::from_secs(20))?;
         Ok(self)
     }
 
