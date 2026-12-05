@@ -192,7 +192,9 @@ pub(super) async fn send_payload<C: DhtClient>(
     let saved = Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF);
     let current_recipients = if saved { vec![our_ipk] } else { Conversation::recipients(&conversation) };
     let mut recipients = crate::data::receipts::audience(&msg_id.to_string(), &current_recipients)?;
-    if recipients.is_empty() {
+    // Alone in a group, a message still goes to our other devices.
+    let siblings = crate::data::device::own_list().is_some_and(|l| l.devices.len() > 1);
+    if recipients.is_empty() && !siblings {
         Message::mark_failed(&msg_id);
         MessageEv::Failed {
             id: msg_id,
