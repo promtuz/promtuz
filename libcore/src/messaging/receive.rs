@@ -318,8 +318,12 @@ pub async fn process_inbound_envelope<C: DhtClient>(
             // A Welcome handled alongside can create the group at any point here. Checking again
             // after the hold means either we replay or its replay finds the row.
             let loaded = || crate::mls::MlsGroupHandle::load(ctx.provider, &group_id).ok().flatten().is_some();
-            // No chat points at the group yet, so its Welcome is still on the way: hold the message.
-            if loaded() || Conversation::for_group(&group_id).is_none() {
+            // No chat points at the group yet, or it's a group chat, or a pair this device doesn't
+            // seat: its Welcome is still on the way, so hold the message. Healing a pair from a
+            // linked device would replace the account's working one.
+            let dead_pair = Conversation::for_group(&group_id)
+                .is_some_and(|c| Conversation::peer_of(&c).is_some() && crate::groups::lease::holds());
+            if loaded() || !dead_pair {
                 if !super::early::hold(ctx.provider, &group_id, sender, payload, accepted_at_ms, &dispatch_id, false)? {
                     return Ok(InboundDecoded::ApplicationNoGroup { group_id });
                 }
