@@ -95,6 +95,8 @@ pub struct ClientContext {
     pub conn: Connection,
 
     pub limits: ClientLimits,
+    /// Routing outlives the dispatch's stream, so it is bounded on its own.
+    pub routing: Arc<Semaphore>,
 
     /// Cancelled at process shutdown, not when this connection ends.
     pub cancel: CancellationToken,
@@ -162,6 +164,7 @@ impl Handler {
             relay: relay.clone(),
             conn: conn.clone(),
             limits: ClientLimits::new(),
+            routing: Arc::new(Semaphore::new(16)),
             cancel: cancel.clone(),
             pending_drain: Mutex::new(Vec::new()),
             drain_auth: Mutex::new(None),

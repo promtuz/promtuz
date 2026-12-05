@@ -68,7 +68,11 @@ pub(super) async fn handle_forward(
         let ctx = routing;
         if let Err(err) = accept_dispatch(
             store_in_rocks(&ctx.relay.store, &fwd),
-            route_dispatch(fwd.clone(), &ctx),
+            async {
+                // The wait for a slot doesn't eat into the route's own time.
+                let _slot = ctx.routing.clone().acquire_owned().await.ok()?;
+                tokio::time::timeout(ROUTE_TIMEOUT, route_dispatch(fwd.clone(), &ctx)).await.ok().flatten()
+            },
             |ack| async move { ack_tx.send(ack).map_err(|_| anyhow::anyhow!("stream closed")) },
             || retire_local_copy(&ctx.relay.store, &fwd),
         )
@@ -136,6 +140,9 @@ pub(super) async fn handle_group(
         let tasks: Vec<_> = publication.recipients.into_iter().map(|reader| {
             let ctx = ctx.clone();
             async move {
+                let Ok(Ok(_slot)) = tokio::time::timeout(ROUTE_TIMEOUT, ctx.routing.clone().acquire_owned()).await else {
+                    return;
+                };
                 let store = &ctx.relay.store;
                 let Ok(keys) = store.messages.keys_for(&reader.to.0, None, &publication.id.0) else {
                     return;
@@ -178,9 +185,8 @@ where
     match queued {
         DispatchAckP::Queued { .. } => {
             let reply = respond(queued).await;
-            if let Ok(Some(DispatchAckP::Delivered { .. } | DispatchAckP::Forwarded { .. })) =
-                tokio::time::timeout(ROUTE_TIMEOUT, route).await
-            {
+            // `route` bounds itself, after any wait for a routing slot.
+            if let Some(DispatchAckP::Delivered { .. } | DispatchAckP::Forwarded { .. }) = route.await {
                 // A recipient ack or durable home quorum now owns the copy.
                 // Failed cleanup merely leaves a deduplicated retry for drain.
                 if let Err(err) = retire() {
@@ -423,7 +429,7 @@ mod tests {
             },
             async {
                 assert!(replied.get(), "the recipient is contacted only after the sender's ack");
-                std::future::pending().await
+                tokio::time::timeout(ROUTE_TIMEOUT, std::future::pending::<Option<DispatchAckP>>()).await.ok().flatten()
             },
             |ack| {
                 assert_eq!(ack, QUEUED);
