@@ -1,0 +1,170 @@
+//! What one of the account's devices does shows on the others.
+
+use serde_json::{Value, json};
+use tests::{Device, Network, WAIT, arrive_once, eventually};
+
+fn row(d: &mut Device, chat: &str, text: &str) -> anyhow::Result<Option<Value>> {
+    Ok(d.texts(chat)?.into_iter().find(|m| m["content"] == text))
+}
+
+fn chat(d: &mut Device, chat: &str) -> anyhow::Result<Value> {
+    Ok(d.report()?["chats"].as_array().into_iter().flatten().find(|c| c["id"] == chat).cloned().unwrap_or(Value::Null))
+}
+
+/// Alice with her phone and laptop, paired with Bob, each side having sent one message.
+fn setup(net: &mut Network) -> anyhow::Result<(Device, Device, Device, String, String)> {
+    let mut alice = net.device("alice")?;
+    let mut laptop = net.device("alice-laptop")?;
+    let mut bob = net.device("bob")?;
+    alice.enroll("Alice")?;
+    bob.enroll("Bob")?;
+    let (a, b) = (alice.ipk()?, bob.ipk()?);
+    laptop.link_to(&mut alice, "Laptop")?;
+    alice.pair(&bob.invite()?)?;
+    let to_bob = alice.chat_with(&b)?;
+    alice.send(&to_bob, "a1")?;
+    arrive_once(&mut bob, &a, &["a1".into()])?;
+    let to_alice = bob.find_chat(&a)?.expect("Bob's chat");
+    bob.send(&to_alice, "b1")?;
+    arrive_once(&mut alice, &b, &["b1".into()])?;
+    arrive_once(&mut laptop, &b, &["b1".into()])?;
+    Ok((alice, laptop, bob, a, b))
+}
+
+#[test]
+fn chat_actions_show_on_every_device() {
+    Network::start().unwrap().run(|net| {
+        let (mut alice, mut laptop, mut bob, a, b) = setup(net)?;
+        let phone_chat = alice.find_chat(&b)?.unwrap();
+        let laptop_chat = laptop.find_chat(&b)?.unwrap();
+        let bob_chat = bob.find_chat(&a)?.unwrap();
+        eventually(WAIT, "the laptop has Alice's own message", || row(&mut laptop, &laptop_chat, "a1"))?;
+
+        let a1 = row(&mut alice, &phone_chat, "a1")?.unwrap()["dispatch"].as_str().unwrap().to_owned();
+        alice.call(json!({ "cmd": "edit", "conversation": phone_chat, "dispatch": a1, "text": "a1 edited" }))?;
+        for (d, c, who) in [(&mut laptop, &laptop_chat, "laptop"), (&mut bob, &bob_chat, "Bob")] {
+            eventually(WAIT, &format!("{who} sees the edit"), || {
+                Ok(row(d, c, "a1 edited")?.filter(|m| m["edited"] == true).map(|_| ()))
+            })?;
+        }
+
+        let b1 = row(&mut laptop, &laptop_chat, "b1")?.unwrap()["dispatch"].as_str().unwrap().to_owned();
+        laptop.call(json!({ "cmd": "react", "conversation": laptop_chat, "dispatch": b1, "emoji": "👍" }))?;
+        for (d, c, who) in [(&mut alice, &phone_chat, "the phone"), (&mut bob, &bob_chat, "Bob")] {
+            eventually(WAIT, &format!("{who} sees the laptop's reaction"), || {
+                let r = d.call(json!({ "cmd": "reactions", "conversation": c }))?;
+                Ok(r.as_array().into_iter().flatten().any(|r| r["emoji"] == "👍" && r["reactor"] == a.as_str()).then_some(()))
+            })?;
+        }
+
+        bob.send(&bob_chat, "b2")?;
+        eventually(WAIT, "b2 unread on the phone", || {
+            Ok((alice.call(json!({ "cmd": "unread", "conversation": phone_chat }))?.as_u64() > Some(0)).then_some(()))
+        })?;
+        eventually(WAIT, "b2 on the laptop", || row(&mut laptop, &laptop_chat, "b2"))?;
+        laptop.call(json!({ "cmd": "read_all", "conversation": laptop_chat }))?;
+        eventually(WAIT, "read on the laptop clears the phone's unread", || {
+            Ok((alice.call(json!({ "cmd": "unread", "conversation": phone_chat }))? == 0).then_some(()))
+        })?;
+
+        laptop.call(json!({ "cmd": "pin", "conversation": laptop_chat }))?;
+        alice.call(json!({ "cmd": "mute", "conversation": phone_chat }))?;
+        eventually(WAIT, "pinned on the phone", || Ok((chat(&mut alice, &phone_chat)?["pinned"] == true).then_some(())))?;
+        eventually(WAIT, "muted on the laptop", || Ok((chat(&mut laptop, &laptop_chat)?["muted"] == true).then_some(())))?;
+
+        let gone = |d: &mut Device, c: &str, text: &str| -> anyhow::Result<bool> {
+            Ok(row(d, c, text)?.is_none_or(|m| m["deleted"] == true))
+        };
+        let edited = row(&mut alice, &phone_chat, "a1 edited")?.unwrap()["dispatch"].as_str().unwrap().to_owned();
+        alice.call(json!({ "cmd": "delete", "conversation": phone_chat, "dispatch": edited, "everyone": true }))?;
+        eventually(WAIT, "deleted for everyone on the laptop", || Ok(gone(&mut laptop, &laptop_chat, "a1 edited")?.then_some(())))?;
+        eventually(WAIT, "deleted for everyone at Bob", || Ok(gone(&mut bob, &bob_chat, "a1 edited")?.then_some(())))?;
+
+        laptop.call(json!({ "cmd": "delete", "conversation": laptop_chat, "dispatch": b1, "everyone": false }))?;
+        eventually(WAIT, "deleted for me on the phone", || Ok(gone(&mut alice, &phone_chat, "b1")?.then_some(())))?;
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert!(!gone(&mut bob, &bob_chat, "b1")?, "delete for me reached Bob");
+
+        let nick = format!("nickname:{b}");
+        laptop.call(json!({ "cmd": "set_pref", "key": nick, "value": "Bobby" }))?;
+        eventually(WAIT, "the nickname on the phone", || {
+            Ok((alice.call(json!({ "cmd": "get_pref", "key": nick }))? == "Bobby").then_some(()))
+        })?;
+        alice.call(json!({ "cmd": "set_pref", "key": "message_requests", "value": "0" }))?;
+        eventually(WAIT, "the setting on the laptop", || {
+            Ok((laptop.call(json!({ "cmd": "get_pref", "key": "message_requests" }))? == "0").then_some(()))
+        })?;
+        Ok(())
+    })
+}
+
+fn group_chat(d: &mut Device, title: &str) -> anyhow::Result<Option<String>> {
+    Ok(d.report()?["chats"].as_array().into_iter().flatten().find(|c| c["kind"] == 1 && c["name"] == title).and_then(|c| c["id"].as_str().map(str::to_owned)))
+}
+
+fn has_text(d: &mut Device, chat: &str, text: &str) -> anyhow::Result<Option<()>> {
+    Ok(row(d, chat, text)?.map(|_| ()))
+}
+
+#[test]
+fn a_group_reaches_every_device_of_every_member() {
+    Network::start().unwrap().run(|net| {
+        let mut alice = net.device("alice")?;
+        let mut laptop = net.device("alice-laptop")?;
+        let mut bob = net.device("bob")?;
+        let mut tablet = net.device("bob-tablet")?;
+        let mut carol = net.device("carol")?;
+        alice.enroll("Alice")?;
+        bob.enroll("Bob")?;
+        carol.enroll("Carol")?;
+        let (a, b, c) = (alice.ipk()?, bob.ipk()?, carol.ipk()?);
+        laptop.link_to(&mut alice, "Laptop")?;
+        tablet.link_to(&mut bob, "Tablet")?;
+        alice.pair(&bob.invite()?)?;
+        alice.pair(&carol.invite()?)?;
+        eventually(WAIT, "the laptop knows Bob and Carol", || {
+            Ok((laptop.find_chat(&b)?.is_some() && laptop.find_chat(&c)?.is_some()).then_some(()))
+        })?;
+
+        let made = laptop.call(json!({ "cmd": "create_group", "title": "trip", "members": [b, c] }))?;
+        let on_laptop = made.as_str().unwrap().to_owned();
+        let mut devices = [("phone", &mut alice), ("Bob", &mut bob), ("tablet", &mut tablet), ("Carol", &mut carol)];
+        let mut chats = Vec::new();
+        for (who, d) in devices.iter_mut() {
+            chats.push(eventually(WAIT, &format!("{who} has the group"), || group_chat(d, "trip"))?);
+        }
+        let [phone_g, bob_g, tablet_g, carol_g] = <[String; 4]>::try_from(chats).unwrap();
+
+        laptop.send(&on_laptop, "from the laptop")?;
+        for (who, d, g) in [("phone", &mut alice, &phone_g), ("Bob", &mut bob, &bob_g), ("tablet", &mut tablet, &tablet_g), ("Carol", &mut carol, &carol_g)] {
+            eventually(WAIT, &format!("{who} got the laptop's message"), || has_text(d, g, "from the laptop"))?;
+        }
+        tablet.send(&tablet_g, "from the tablet")?;
+        for (who, d, g) in [("phone", &mut alice, &phone_g), ("laptop", &mut laptop, &on_laptop), ("Bob", &mut bob, &bob_g), ("Carol", &mut carol, &carol_g)] {
+            eventually(WAIT, &format!("{who} got the tablet's message"), || has_text(d, g, "from the tablet"))?;
+        }
+
+        let removed = alice.call(json!({ "cmd": "remove_member", "conversation": phone_g, "member": c }))?;
+        assert_eq!(removed, true, "the phone commits the removal");
+        eventually(WAIT, "Carol is out", || Ok((chat(&mut carol, &carol_g)?["am_member"] == false).then_some(())))?;
+        eventually(WAIT, "the laptop sees Carol gone", || {
+            Ok((!chat(&mut laptop, &on_laptop)?["members"].as_array().into_iter().flatten().any(|m| m == c.as_str())).then_some(()))
+        })?;
+        bob.send(&bob_g, "after Carol")?;
+        eventually(WAIT, "the laptop got Bob's message", || has_text(&mut laptop, &on_laptop, "after Carol"))?;
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert!(has_text(&mut carol, &carol_g, "after Carol")?.is_none(), "a removed member read the group");
+
+        laptop.call(json!({ "cmd": "leave", "conversation": on_laptop }))?;
+        eventually(WAIT, "the phone left too", || Ok((chat(&mut alice, &phone_g)?["am_member"] == false).then_some(())))?;
+        eventually(WAIT, "Bob sees Alice gone", || {
+            Ok((!chat(&mut bob, &bob_g)?["members"].as_array().into_iter().flatten().any(|m| m == a.as_str())).then_some(()))
+        })?;
+        tablet.send(&tablet_g, "after Alice")?;
+        eventually(WAIT, "Bob's phone got the tablet's message", || has_text(&mut bob, &bob_g, "after Alice"))?;
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert!(has_text(&mut alice, &phone_g, "after Alice")?.is_none(), "Alice's phone read the group after leaving");
+        assert!(has_text(&mut laptop, &on_laptop, "after Alice")?.is_none(), "Alice's laptop read the group after leaving");
+        Ok(())
+    })
+}

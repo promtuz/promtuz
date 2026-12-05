@@ -125,6 +125,9 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
                         "status": m.status,
                         "dispatch": hex::encode(&m.dispatch_id),
                         "system": m.system,
+                        "edited": m.edited,
+                        "deleted": m.deleted,
+                        "sender": m.sender_ipk.as_ref().map(hex::encode),
                     }))
                     .collect::<Vec<_>>()
             )
@@ -142,6 +145,10 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
                         "name": c.display_name,
                         "peer": c.peer.as_ref().map(hex::encode),
                         "group": group.map(hex::encode),
+                        "pinned": c.pinned,
+                        "muted": c.muted,
+                        "am_member": c.am_member,
+                        "members": c.members.iter().map(hex::encode).collect::<Vec<_>>(),
                         "leaves": group.and_then(|g| pz::mls::MlsGroupHandle::load(&pz::mls::PromtuzMlsProvider::shared(), &g).ok().flatten()).map(|g| g.members().count()),
                         "messages": rows.iter().map(|m| json!([m.outgoing, m.status, m.system, m.content])).collect::<Vec<_>>(),
                     })
@@ -190,6 +197,60 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             Value::Null
         },
         "removed" => json!(api::link::device_removal().is_some()),
+        "edit" => {
+            api::messaging::edit_message(bytes(cmd, "conversation")?, bytes(cmd, "dispatch")?, arg(cmd, "text")?.to_owned())?;
+            Value::Null
+        },
+        "react" => {
+            let add = cmd["add"].as_bool().unwrap_or(true);
+            api::messaging::react_message(bytes(cmd, "conversation")?, bytes(cmd, "dispatch")?, arg(cmd, "emoji")?.to_owned(), add)?;
+            Value::Null
+        },
+        "reactions" => json!(
+            api::messaging::reactions_for(bytes(cmd, "conversation")?)?
+                .iter()
+                .map(|r| json!({ "dispatch": hex::encode(&r.dispatch_id), "reactor": hex::encode(&r.reactor), "emoji": r.emoji }))
+                .collect::<Vec<_>>()
+        ),
+        "delete" => {
+            let everyone = cmd["everyone"].as_bool().unwrap_or(false);
+            api::messaging::delete_message(bytes(cmd, "conversation")?, bytes(cmd, "dispatch")?, everyone)?;
+            Value::Null
+        },
+        "read_all" => {
+            api::messaging::mark_conversation_read(bytes(cmd, "conversation")?)?;
+            Value::Null
+        },
+        "unread" => {
+            let conv = bytes(cmd, "conversation")?;
+            json!(api::messaging::unread_counts().into_iter().find(|u| u.conversation_id == conv).map_or(0, |u| u.count))
+        },
+        "pin" => {
+            api::messaging::set_conversation_pinned(bytes(cmd, "conversation")?, cmd["on"].as_bool().unwrap_or(true))?;
+            Value::Null
+        },
+        "mute" => {
+            api::messaging::set_conversation_muted(bytes(cmd, "conversation")?, cmd["on"].as_bool().unwrap_or(true))?;
+            Value::Null
+        },
+        "set_pref" => {
+            api::messaging::set_pref(arg(cmd, "key")?.to_owned(), arg(cmd, "value")?.to_owned())?;
+            Value::Null
+        },
+        "get_pref" => json!(api::messaging::get_pref(arg(cmd, "key")?.to_owned())),
+        "create_group" => {
+            let members = cmd["members"].as_array().into_iter().flatten().filter_map(|m| m.as_str()).map(hex::decode).collect::<Result<Vec<_>, _>>()?;
+            json!(hex::encode(api::messaging::create_group(arg(cmd, "title")?.to_owned(), members).await?))
+        },
+        "add_members" => {
+            let members = cmd["members"].as_array().into_iter().flatten().filter_map(|m| m.as_str()).map(hex::decode).collect::<Result<Vec<_>, _>>()?;
+            json!(api::messaging::add_group_members(bytes(cmd, "conversation")?, members).await?)
+        },
+        "remove_member" => json!(api::messaging::remove_group_member(bytes(cmd, "conversation")?, bytes(cmd, "member")?).await?),
+        "leave" => {
+            api::messaging::leave_group(bytes(cmd, "conversation")?).await?;
+            Value::Null
+        },
         other => return Err(anyhow!("unknown command {other}")),
     })
 }
