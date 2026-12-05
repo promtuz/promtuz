@@ -177,8 +177,8 @@ impl Network {
             fs::write(
                 relay_dir.join("config.toml"),
                 format!(
-                    "control_socket = {:?}\n[network]\naddress = \"127.0.0.1:{}\"\ncert_path = {:?}\nkey_path = {:?}\nroot_ca_path = {:?}\n\
-                     [log]\nlevel = \"info\"\n[[resolver.seed]]\nkey = \"{resolver_hex}\"\naddr = \"127.0.0.1:{resolver_port}\"\n\
+                    "control_socket = {:?}\n[network]\naddress = \"127.0.0.1:{}\"\ncert_path = {:?}\nkey_path = {:?}\nroot_ca_path = {:?}\ntcp_fallback = true\n\
+                     [assist]\ntcp_enabled = true\n[log]\nlevel = \"info\"\n[[resolver.seed]]\nkey = \"{resolver_hex}\"\naddr = \"127.0.0.1:{resolver_port}\"\n\
                      [dht]\nenabled = true\nallow_local_peer_addrs = true\n",
                     relay_dir.join("control.sock"),
                     free_port(),

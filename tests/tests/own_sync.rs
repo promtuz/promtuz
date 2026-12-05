@@ -213,3 +213,63 @@ fn contacts_reach_every_device() {
         Ok(())
     })
 }
+
+/// The bytes `d` holds for the file named `name` in `chat`, downloading it if it waits.
+fn file_bytes(d: &mut Device, chat: &str, name: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    for m in d.texts(chat)? {
+        let media = d.call(json!({ "cmd": "media", "conversation": chat, "dispatch": m["dispatch"] }))?;
+        if media["name"] != name {
+            continue;
+        }
+        if let Some(path) = media["path"].as_str()
+            && let Ok(bytes) = std::fs::read(path)
+            && bytes.len() as u64 == media["size"].as_u64().unwrap_or(0)
+        {
+            return Ok(Some(bytes));
+        }
+        if let Some(id) = media["file_id"].as_str() {
+            let _ = d.call(json!({ "cmd": "download", "file_id": id }));
+        }
+    }
+    Ok(None)
+}
+
+fn send_file(d: &mut Device, chat: &str, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    let path = d.dir.join(name);
+    std::fs::write(&path, bytes)?;
+    let id = d.call(json!({ "cmd": "stage_file", "path": path, "name": name, "mime": "application/octet-stream" }))?;
+    eventually(WAIT, "the file staged", || {
+        let staged = d.call(json!({ "cmd": "staged" }))?;
+        let item = staged.as_array().into_iter().flatten().find(|s| s["id"] == id).cloned();
+        anyhow::ensure!(item.as_ref().is_none_or(|s| s["state"] != 2), "staging failed: {item:?}");
+        Ok(item.filter(|s| s["state"] == 1).map(|_| ()))
+    })?;
+    d.call(json!({ "cmd": "send_staged", "conversation": chat, "ids": [id] }))?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "attachment transfer between processes on one host never connects; see .archive/TODO.md"]
+fn files_reach_every_device() {
+    Network::start().unwrap().run(|net| {
+        let (mut alice, mut laptop, mut bob, a, b) = setup(net)?;
+        let phone_chat = alice.find_chat(&b)?.unwrap();
+        let laptop_chat = laptop.find_chat(&b)?.unwrap();
+        let bob_chat = bob.find_chat(&a)?.unwrap();
+        let doc: Vec<u8> = (0..300_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+
+        send_file(&mut bob, &bob_chat, "from-bob.bin", &doc)?;
+        for (who, d, c) in [("the phone", &mut alice, &phone_chat), ("the laptop", &mut laptop, &laptop_chat)] {
+            let got = eventually(std::time::Duration::from_secs(60), &format!("{who} has Bob's file"), || file_bytes(d, c, "from-bob.bin"))?;
+            assert!(got == doc, "{who} got different bytes");
+        }
+
+        let notes: Vec<u8> = doc.iter().rev().copied().collect();
+        send_file(&mut laptop, &laptop_chat, "from-laptop.bin", &notes)?;
+        for (who, d, c) in [("the phone", &mut alice, &phone_chat), ("Bob", &mut bob, &bob_chat)] {
+            let got = eventually(std::time::Duration::from_secs(60), &format!("{who} has the laptop's file"), || file_bytes(d, c, "from-laptop.bin"))?;
+            assert!(got == notes, "{who} got different bytes");
+        }
+        Ok(())
+    })
+}

@@ -198,6 +198,26 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             Value::Null
         },
         "removed" => json!(api::link::device_removal().is_some()),
+        "stage_file" => json!(api::staging::stage_raw_attachment(arg(cmd, "path")?.to_owned(), arg(cmd, "name")?.to_owned(), arg(cmd, "mime")?.to_owned())?),
+        "staged" => json!(api::staging::staged_items().iter().map(|s| json!({ "id": s.id, "state": s.state, "error": s.error })).collect::<Vec<_>>()),
+        "send_staged" => {
+            let ids = cmd["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+            api::staging::commit_staged(bytes(cmd, "conversation")?, ids, String::new(), None).await?;
+            Value::Null
+        },
+        "media" => json!(api::media::get_message_media(bytes(cmd, "conversation")?, bytes(cmd, "dispatch")?)?.map(|m| json!({
+            "name": m.name,
+            "size": m.size,
+            "file_id": m.file_id.as_ref().map(hex::encode),
+            "state": m.transfer_state,
+            "have": m.transfer_have,
+            "total": m.transfer_total,
+            "path": m.local_path,
+        }))),
+        "download" => {
+            api::media::download_attachment(bytes(cmd, "file_id")?)?;
+            Value::Null
+        },
         "edit" => {
             api::messaging::edit_message(bytes(cmd, "conversation")?, bytes(cmd, "dispatch")?, arg(cmd, "text")?.to_owned())?;
             Value::Null
