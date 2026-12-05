@@ -101,25 +101,43 @@ static SEATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A chat this device just founded holds none of our other devices, and the lease holder can't
 /// seat itself in a group it isn't in, so the founder seats them.
+/// A sibling that hasn't published a KeyPackage yet is tried again a few times.
 pub(crate) async fn seat_siblings(gid: [u8; 32]) {
+    for wait in [30, 120, 600] {
+        if seat_once(gid).await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+    }
+    seat_once(gid).await;
+}
+
+async fn seat_once(gid: [u8; 32]) -> bool {
     let _one = SEATING.lock().await;
     // A pair made by pairing has no chat yet; seating a pair names one only in its log.
     let conversation = Conversation::for_group(&gid).unwrap_or_default();
     let (Some(me), Some(own)) = (Identity::local_ipk(), crate::data::device::own_list()) else {
-        return;
+        return true;
     };
     if own.devices.len() < 2 {
-        return;
+        return true;
     }
-    let Ok(Some(group)) = MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid) else { return };
+    let Ok(Some(group)) = MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid) else { return true };
+    // Seating a device tells everyone in the chat about it.
+    if group.roster().iter().any(crate::requests::is_blocked) {
+        return true;
+    }
     let ours = wanted(&group, &me, &own)
         .into_iter()
         .filter(|c| matches!(c, GroupChange::Devices { list, .. } if list.ipk.0 == me));
+    let mut done = true;
     for change in ours {
         if let Err(e) = apply(conversation, gid, change).await {
             warn!("DEVICES: seating our devices in {} failed: {e}", hex::encode(&conversation[..4]));
+            done = false;
         }
     }
+    done
 }
 
 /// One pass over every chat, on the lease holder.
