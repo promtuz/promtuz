@@ -105,6 +105,7 @@ pub(crate) async fn pair_with_consent(
     if let Err(e) = Contact::set_mls_group_id(&to, &group.group_id()) {
         warn!("PAIR: persist mls_group_id failed: {e}");
     }
+    core().spawn(crate::groups::devices::seat_siblings(group.group_id()));
     Ok(())
 }
 

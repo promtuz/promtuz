@@ -101,8 +101,10 @@ static SEATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A chat this device just founded holds none of our other devices, and the lease holder can't
 /// seat itself in a group it isn't in, so the founder seats them.
-pub(crate) async fn seat_siblings(conversation: [u8; 16], gid: [u8; 32]) {
+pub(crate) async fn seat_siblings(gid: [u8; 32]) {
     let _one = SEATING.lock().await;
+    // A pair made by pairing has no chat yet; seating a pair names one only in its log.
+    let conversation = Conversation::for_group(&gid).unwrap_or_default();
     let (Some(me), Some(own)) = (Identity::local_ipk(), crate::data::device::own_list()) else {
         return;
     };
