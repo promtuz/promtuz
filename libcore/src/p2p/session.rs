@@ -112,7 +112,7 @@ async fn refresh_reflexive(ep: Arc<P2pEndpoint>) -> Option<SocketAddr> {
 }
 
 fn open_turn_route(
-    ep: Arc<P2pEndpoint>, token: [u8; 16], relay: SocketAddr, peer: [u8; 32],
+    ep: Arc<P2pEndpoint>, token: [u8; 16], relay: SocketAddr, peer: Peer,
 ) -> (SocketAddr, RouteGuards) {
     let synth = ep.turn.lock().register(token, relay);
     tcp::start(&ep.turn, synth, token, relay, peer);
@@ -320,7 +320,7 @@ impl Session {
 
         if dialer && let Some(tr) = our_relay {
             log::info!("P2P[{}]: dialer, connecting via relay bridge", self.short());
-            let (synth, guards) = open_turn_route(ep.clone(), my_token, tr, peer.0);
+            let (synth, guards) = open_turn_route(ep.clone(), my_token, tr, peer);
             let key = DiscoKey::new(&my_disco_key, self.chan);
             let Session { poke_rx, poke_guard, offer_guard, mut offers, id, answering, .. } = self;
             let short = hex::encode(&peer.0[..4]);
@@ -418,7 +418,7 @@ impl Session {
         match offer.relay {
             // Only the holder of the MLS-carried token can produce its synthetic source address.
             Some(tr) => {
-                let (synth, guards) = open_turn_route(ep.clone(), token, tr, peer.0);
+                let (synth, guards) = open_turn_route(ep.clone(), token, tr, peer);
                 routes.push(guards);
                 bridged_tokens.insert(token);
                 sources.push(synth);
@@ -460,7 +460,7 @@ impl Session {
                     if let Some(tr) = again.relay
                         && bridged_tokens.len() < 3 && bridged_tokens.insert(again.token)
                     {
-                        let (synth, guards) = open_turn_route(ep.clone(), again.token, tr, peer.0);
+                        let (synth, guards) = open_turn_route(ep.clone(), again.token, tr, peer);
                         routes.push(guards);
                         ep.inbound.lock().claim(&[synth], inbound_guard.tx.clone());
                         inbound_guard.addrs.push(synth);

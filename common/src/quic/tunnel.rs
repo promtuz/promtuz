@@ -2,7 +2,7 @@
 //! (inner QUIC authenticates); assist proves IPK ownership against the fresh TLS exporter.
 
 use anyhow::{Result, anyhow};
-use crate::proto::device::DeviceAuth;
+use crate::proto::device::{DeviceAuth, DeviceId};
 use quinn::{AsyncUdpSocket, UdpPoller, udp};
 use rustls::{RootCertStore, pki_types::ServerName};
 use std::{
@@ -33,7 +33,7 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const EXPORTER_LABEL: &[u8] = b"promtuz-tunnel-registration-v1";
-const SIGNING_PREFIX: &[u8] = b"promtuz-tunnel-assist-v1\0";
+const SIGNING_PREFIX: &[u8] = b"promtuz-tunnel-assist-v2\0";
 
 /// Certificate, authenticated negotiation or identity validation failure.
 /// Callers must not weaken authentication or retry another grammar on it.
@@ -47,15 +47,18 @@ fn invalid(message: impl Into<String>) -> anyhow::Error {
 
 pub type Sign = Arc<dyn Fn(&[u8]) -> Result<[u8; 64]> + Send + Sync>;
 
+/// An account and one of its devices, so two devices of one account can bridge.
+pub type Party = ([u8; 32], DeviceId);
+
 pub enum Request {
     Control,
-    Assist { token: [u8; 16], device: DeviceAuth, peer: [u8; 32], sign: Sign },
+    Assist { token: [u8; 16], device: DeviceAuth, peer: Party, sign: Sign },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AcceptedMode {
     Control,
-    Assist { token: [u8; 16], ipk: [u8; 32], peer: [u8; 32] },
+    Assist { token: [u8; 16], me: Party, peer: Party },
 }
 
 pub struct Accepted {
@@ -121,12 +124,22 @@ fn parse_ready(bytes: &[u8]) -> Result<u64> {
     Ok(u64::from_le_bytes(bytes[1..9].try_into().unwrap()))
 }
 
-const ASSIST_LEN: usize = 1 + 16 + DeviceAuth::LEN + 32 + 64;
+const ASSIST_LEN: usize = 1 + 16 + DeviceAuth::LEN + 36 + 64;
 
 fn assist_message(
-    exporter: &[u8; 32], features: u64, token: &[u8; 16], ipk: &[u8; 32], peer: &[u8; 32],
+    exporter: &[u8; 32], features: u64, token: &[u8; 16], me: &Party, peer: &Party,
 ) -> Vec<u8> {
-    [SIGNING_PREFIX, exporter, &ready(features), token, ipk, peer].concat()
+    [
+        SIGNING_PREFIX,
+        exporter,
+        &ready(features),
+        token,
+        &me.0,
+        &me.1.to_be_bytes(),
+        &peer.0,
+        &peer.1.to_be_bytes(),
+    ]
+    .concat()
 }
 
 fn encode_request(request: Request, exporter: &[u8; 32], features: u64) -> Result<Vec<u8>> {
@@ -138,15 +151,16 @@ fn encode_request(request: Request, exporter: &[u8; 32], features: u64) -> Resul
             Ok(vec![2])
         },
         Request::Assist { token, device, peer, sign } => {
-            let ipk = device.ipk.0;
-            if features & FEATURE_ASSIST == 0 || ipk == peer {
+            let me = (device.ipk.0, device.device_id);
+            if features & FEATURE_ASSIST == 0 || me == peer {
                 return Err(invalid("assist tunnel unsupported or self-addressed"));
             }
-            let sig = sign(&assist_message(exporter, features, &token, &ipk, &peer))?;
+            let sig = sign(&assist_message(exporter, features, &token, &me, &peer))?;
             let mut out = vec![3];
             out.extend_from_slice(&token);
             out.extend_from_slice(&device.to_bytes());
-            out.extend_from_slice(&peer);
+            out.extend_from_slice(&peer.0);
+            out.extend_from_slice(&peer.1.to_be_bytes());
             out.extend_from_slice(&sig);
             Ok(out)
         },
@@ -160,16 +174,19 @@ fn decode_request(bytes: &[u8], exporter: &[u8; 32], features: u64) -> Result<Ac
             const D: usize = 17 + DeviceAuth::LEN;
             let token = bytes[1..17].try_into().unwrap();
             let device = DeviceAuth::from_bytes(&bytes[17..D]).expect("fixed length");
-            let ipk = device.ipk.0;
-            let peer = bytes[D..D + 32].try_into().unwrap();
-            if ipk == peer {
+            let me = (device.ipk.0, device.device_id);
+            let peer = (
+                bytes[D..D + 32].try_into().unwrap(),
+                DeviceId::from_be_bytes(bytes[D + 32..D + 36].try_into().unwrap()),
+            );
+            if me == peer {
                 return Err(invalid("self-addressed assist route"));
             }
-            let sig = bytes[D + 32..].try_into().unwrap();
+            let sig = bytes[D + 36..].try_into().unwrap();
             device
-                .verify_for(&ipk, &assist_message(exporter, features, &token, &ipk, &peer), sig)
+                .verify_for(&me.0, &assist_message(exporter, features, &token, &me, &peer), sig)
                 .map_err(|_| invalid("assist identity proof failed"))?;
-            Ok(AcceptedMode::Assist { token, ipk, peer })
+            Ok(AcceptedMode::Assist { token, me, peer })
         },
         _ => Err(invalid("invalid or unsupported tunnel request")),
     }
@@ -510,8 +527,8 @@ mod tests {
     #[test]
     fn transcripts() {
         crate::proto::golden(
-            &[assist_message(&[1; 32], 0x0102, &[2; 16], &[3; 32], &[4; 32])],
-            "525a288d37a9b4011c8ae4828725990e06e3498911699c6f1adc794e92fb9f65",
+            &[assist_message(&[1; 32], 0x0102, &[2; 16], &([3; 32], 5), &([4; 32], 6))],
+            "22d3bc70c7dacafa88858497310600381f34be0a0b25022a10c757bdb2733127",
         );
     }
 }

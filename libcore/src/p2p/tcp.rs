@@ -149,7 +149,7 @@ fn needed(routes: &Weak<Mutex<TurnRoutes>>, synth: SocketAddr) -> bool {
 
 pub(super) fn start(
     routes: &Arc<Mutex<TurnRoutes>>, synth: SocketAddr, token: [u8; 16], relay: SocketAddr,
-    peer: [u8; 32],
+    peer: super::Peer,
 ) {
     if !routes.lock().begin_tcp(&token, synth, relay) {
         return;
