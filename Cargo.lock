@@ -5102,6 +5102,7 @@ dependencies = [
  "core",
  "ed25519-dalek",
  "hex",
+ "image",
  "serde_json",
  "tempfile",
  "tokio",

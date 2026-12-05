@@ -77,6 +77,38 @@ fn main() {
     }
 }
 
+/// A plain square PNG, served the way a platform picker would.
+struct Square(Vec<u8>);
+impl Square {
+    fn new() -> Self {
+        let img = image::RgbaImage::from_fn(256, 256, |x, y| image::Rgba([x as u8, y as u8, 200, 255]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).expect("png");
+        Self(png.into_inner())
+    }
+}
+impl api::media::MediaSourceAdapter for Square {
+    fn length(&self) -> Result<Option<u64>, CoreError> { Ok(Some(self.0.len() as u64)) }
+    fn read(&self, offset: u64, max: u32) -> Result<Vec<u8>, CoreError> {
+        let start = (offset as usize).min(self.0.len());
+        Ok(self.0[start..(start + max as usize).min(self.0.len())].to_vec())
+    }
+    fn duplicate_fd(&self) -> Option<i32> { None }
+    fn inspect_image(&self) -> Result<api::media::ImageProbeRecord, CoreError> { Err(CoreError::Refused { msg: "core decodes PNG".into() }) }
+    fn decode_image(&self, _: api::media::ImageFrameRequestRecord) -> Result<api::media::DecodedImageFrameRecord, CoreError> {
+        Err(CoreError::Refused { msg: "core decodes PNG".into() })
+    }
+    fn inspect_video(&self) -> Result<api::media::VideoProbeRecord, CoreError> { Err(CoreError::Refused { msg: "not a video".into() }) }
+    fn open_video_frame(&self, _: api::media::VideoFrameRequestRecord) -> Result<api::media::DecodedImageFrameRecord, CoreError> {
+        Err(CoreError::Refused { msg: "not a video".into() })
+    }
+    fn render_video(&self, _: api::media::VideoRenderRequestRecord) -> Result<api::media::VideoRenderReportRecord, CoreError> {
+        Err(CoreError::Refused { msg: "not a video".into() })
+    }
+    fn cancel(&self) {}
+    fn release(&self) {}
+}
+
 fn arg<'a>(cmd: &'a Value, key: &str) -> Result<&'a str> {
     cmd[key].as_str().ok_or_else(|| anyhow!("missing {key}"))
 }
@@ -259,6 +291,29 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             Value::Null
         },
         "get_pref" => json!(api::messaging::get_pref(arg(cmd, "key")?.to_owned())),
+        "block_request" => {
+            pz::requests::block_message_request(bytes(cmd, "peer")?).await?;
+            json!(null)
+        },
+        "accept_request" => {
+            pz::requests::accept_message_request(bytes(cmd, "peer")?)?;
+            json!(null)
+        },
+        "unblock" => {
+            pz::requests::unblock(bytes(cmd, "peer")?)?;
+            json!(null)
+        },
+        "create_sticker_pack" => {
+            let import = api::media::MediaImport::from_source(Arc::new(Square::new()))?;
+            let sticker = import.begin_sticker(None)?.prepare()?;
+            json!(hex::encode(api::stickers::create_sticker_pack(arg(cmd, "name")?.to_owned(), vec![sticker.artifact]).await?))
+        },
+        "sticker_packs" => json!(api::stickers::sticker_packs().iter().map(|p| json!({ "pack": hex::encode(&p.pack), "name": p.name, "stickers": p.stickers.len() })).collect::<Vec<_>>()),
+        "remove_sticker_pack" => {
+            api::stickers::remove_sticker_pack(bytes(cmd, "pack")?)?;
+            json!(null)
+        },
+        "blocked" => json!(pz::requests::blocked_people().iter().map(|p| hex::encode(&p.ipk)).collect::<Vec<_>>()),
         "create_group" => {
             let members = cmd["members"].as_array().into_iter().flatten().filter_map(|m| m.as_str()).map(hex::decode).collect::<Result<Vec<_>, _>>()?;
             json!(hex::encode(api::messaging::create_group(arg(cmd, "title")?.to_owned(), members).await?))

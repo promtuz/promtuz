@@ -42,7 +42,7 @@ fn build_servers() {
         // Same profile as this test run, so the binaries land next to it.
         let release = bin_dir().ends_with("release");
         for args in [
-            &["build", "-p", "relay", "-p", "resolver"][..],
+            &["build", "-p", "relay", "-p", "resolver", "-p", "gateway"][..],
             &["build", "-p", "common", "--bin", "certgen", "--all-features"][..],
         ] {
             let ok = Command::new(&cargo)
@@ -104,6 +104,8 @@ pub struct Network {
     seeds: String,
     servers: Vec<Child>,
     next_dev: usize,
+    store_port: u16,
+    resolver: (String, u16),
 }
 
 impl Network {
@@ -132,6 +134,7 @@ impl Network {
         };
         certgen(&["init"])?;
         certgen(&["gen", "resolver"])?;
+        certgen(&["gen", "gateway", "--cap", "push-gateway", "--cap", "sticker-store"])?;
         for i in 0..relays {
             certgen(&["gen", &format!("relay-{i}"), "--cap", "relay"])?;
         }
@@ -148,14 +151,19 @@ impl Network {
         let seeds = format!("{resolver_hex}::127.0.0.1:{resolver_port}");
 
         // Owned before the first spawn, so a failed start still kills what it began.
-        let mut net = Self { dir, root_ca, seeds, servers: Vec::new(), next_dev: 0 };
+        let store_port = free_port();
+        let mut net = Self {
+            dir, root_ca, seeds, servers: Vec::new(), next_dev: 0, store_port,
+            resolver: (resolver_hex.clone(), resolver_port),
+        };
         let (dir, root_ca) = (net.dir.path().to_path_buf(), net.root_ca.clone());
         let rdir = dir.join("resolver");
         fs::create_dir_all(&rdir)?;
         fs::write(
             rdir.join("config.toml"),
             format!(
-                "[network]\naddress = \"127.0.0.1:{resolver_port}\"\ncert_path = {:?}\nkey_path = {:?}\nroot_ca_path = {:?}\n",
+                "[network]\naddress = \"127.0.0.1:{resolver_port}\"\ncert_path = {:?}\nkey_path = {:?}\nroot_ca_path = {:?}\n\
+                 [[store]]\nid = 1\nbase_url = \"http://127.0.0.1:{store_port}\"\n",
                 out.join("resolver.crt"),
                 out.join("resolver.key"),
                 root_ca
@@ -195,6 +203,37 @@ impl Network {
             wait_for_log(log, "registered with resolver", Duration::from_secs(20))?;
         }
         Ok(net)
+    }
+
+    /// Adds the sticker store: a gateway writing to a directory, served over HTTP as the bucket.
+    pub fn with_store(mut self) -> Result<Self> {
+        let dir = self.dir.path().join("gateway");
+        let bucket = dir.join("bucket");
+        fs::create_dir_all(&bucket)?;
+        let out = self.dir.path().join("ca").join("out");
+        let (key, port) = self.resolver.clone();
+        fs::write(
+            dir.join("config.toml"),
+            format!(
+                "[network]\naddress = \"127.0.0.1:{}\"\ncert_path = {:?}\nkey_path = {:?}\nroot_ca_path = {:?}\n\
+                 [log]\nlevel = \"info\"\n[[resolver.seed]]\nkey = \"{key}\"\naddr = \"127.0.0.1:{port}\"\n\
+                 [push]\ndb = {:?}\n[store]\nid = 1\ndb = {:?}\nbackend = \"fs\"\ndir = {:?}\n",
+                free_port(),
+                out.join("gateway.crt"),
+                out.join("gateway.key"),
+                self.root_ca,
+                dir.join("push.db"),
+                dir.join("stickers.db"),
+                bucket,
+            ),
+        )?;
+        let log = dir.join("log.txt");
+        self.servers.push(spawn_logged(&bin("gateway"), &["--config", "config.toml"], &dir, &log, &[])?);
+        let http_log = dir.join("http.txt");
+        let port = self.store_port.to_string();
+        let args = ["-m", "http.server", port.as_str(), "--bind", "127.0.0.1", "--directory", bucket.to_str().unwrap_or_default()];
+        self.servers.push(spawn_logged(Path::new("python3"), &args, &dir, &http_log, &[])?);
+        Ok(self)
     }
 
     /// Runs a scenario; a failure panics while the network is still up, so its logs are kept.

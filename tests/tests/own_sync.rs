@@ -273,3 +273,118 @@ fn files_reach_every_device() {
         Ok(())
     })
 }
+
+/// A stranger's request shows on every device; accepting or blocking it on one device holds on all.
+#[test]
+fn requests_and_blocks_reach_every_device() {
+    Network::start().unwrap().run(|net| {
+        let mut alice = net.device("alice")?;
+        let mut laptop = net.device("alice-laptop")?;
+        let mut carol = net.device("carol")?;
+        let mut dave = net.device("dave")?;
+        alice.enroll("Alice")?;
+        carol.enroll("Carol")?;
+        dave.enroll("Dave")?;
+        let (a, c, d) = (alice.ipk()?, carol.ipk()?, dave.ipk()?);
+        laptop.link_to(&mut alice, "Laptop")?;
+
+        let carol_chat = carol.chat_with(&a)?;
+        carol.send(&carol_chat, "hi, it's carol")?;
+        for (dev, who) in [(&mut alice, "the phone"), (&mut laptop, "the laptop")] {
+            eventually(WAIT, &format!("{who} has Carol's request"), || {
+                let Some(chat) = direct(dev, &c)? else { return Ok(None) };
+                let id = chat["id"].as_str().unwrap_or_default().to_owned();
+                Ok((chat["request"] == true && has_text(dev, &id, "hi, it's carol")?.is_some()).then_some(()))
+            })?;
+        }
+
+        alice.call(json!({ "cmd": "block_request", "peer": c }))?;
+        eventually(WAIT, "the laptop drops Carol's request", || Ok(direct(&mut laptop, &c)?.is_none().then_some(())))?;
+        eventually(WAIT, "the laptop lists Carol as blocked", || {
+            let blocked = laptop.call(json!({ "cmd": "blocked" }))?;
+            Ok(blocked.as_array().into_iter().flatten().any(|b| b == c.as_str()).then_some(()))
+        })?;
+        carol.send(&carol_chat, "still carol")?;
+
+        let dave_chat = dave.chat_with(&a)?;
+        dave.send(&dave_chat, "hi, it's dave")?;
+        eventually(WAIT, "the phone has Dave's request", || Ok(direct(&mut alice, &d)?.filter(|x| x["request"] == true).map(|_| ())))?;
+        eventually(WAIT, "the laptop has Dave's request", || Ok(direct(&mut laptop, &d)?.filter(|x| x["request"] == true).map(|_| ())))?;
+        laptop.call(json!({ "cmd": "accept_request", "peer": d }))?;
+        eventually(WAIT, "the phone shows Dave as a contact", || Ok(direct(&mut alice, &d)?.filter(|x| x["request"] == false).map(|_| ())))?;
+        let to_dave = alice.find_chat(&d)?.unwrap();
+        alice.send(&to_dave, "hi dave")?;
+        arrive_once(&mut dave, &a, &["hi dave".into()])?;
+
+        for (dev, who) in [(&mut alice, "the phone"), (&mut laptop, "the laptop")] {
+            assert!(direct(dev, &c)?.is_none(), "{who} let a blocked person back in");
+        }
+        laptop.call(json!({ "cmd": "unblock", "peer": c }))?;
+        eventually(WAIT, "the phone unblocks Carol", || {
+            let blocked = alice.call(json!({ "cmd": "blocked" }))?;
+            Ok(blocked.as_array().is_some_and(|b| b.is_empty()).then_some(()))
+        })?;
+        Ok(())
+    })
+}
+
+/// A sticker pack made on one device is on the others, and removing it anywhere removes it everywhere.
+#[test]
+fn sticker_packs_reach_every_device() {
+    Network::start().unwrap().with_store().unwrap().run(|net| {
+        let mut alice = net.device("alice")?;
+        let mut laptop = net.device("alice-laptop")?;
+        alice.enroll("Alice")?;
+        laptop.link_to(&mut alice, "Laptop")?;
+        let pack = alice.call(json!({ "cmd": "create_sticker_pack", "name": "Cats" }))?.as_str().unwrap().to_owned();
+        let has = |d: &mut Device| -> anyhow::Result<bool> {
+            let packs = d.call(json!({ "cmd": "sticker_packs" }))?;
+            Ok(packs.as_array().into_iter().flatten().any(|p| p["pack"] == pack.as_str() && p["name"] == "Cats" && p["stickers"] == 1))
+        };
+        eventually(WAIT, "the laptop has the pack", || Ok(has(&mut laptop)?.then_some(())))?;
+        laptop.call(json!({ "cmd": "remove_sticker_pack", "pack": pack }))?;
+        eventually(WAIT, "the phone drops the pack", || Ok((!has(&mut alice)?).then_some(())))?;
+        Ok(())
+    })
+}
+
+/// A device that was off catches up on messages and on what the other devices did meanwhile.
+#[test]
+fn an_offline_device_catches_up() {
+    Network::start().unwrap().run(|net| {
+        let (mut alice, mut laptop, mut bob, a, b) = setup(net)?;
+        let phone_chat = alice.find_chat(&b)?.unwrap();
+        let laptop_chat = laptop.find_chat(&b)?.unwrap();
+        let bob_chat = bob.find_chat(&a)?.unwrap();
+        let nickname = format!("nickname:{b}");
+
+        laptop.stop()?;
+        bob.send(&bob_chat, "b2")?;
+        bob.send(&bob_chat, "b3")?;
+        arrive_once(&mut alice, &b, &["b1".into(), "b2".into(), "b3".into()])?;
+        alice.call(json!({ "cmd": "pin", "conversation": phone_chat }))?;
+        alice.call(json!({ "cmd": "mute", "conversation": phone_chat }))?;
+        alice.call(json!({ "cmd": "read_all", "conversation": phone_chat }))?;
+        alice.call(json!({ "cmd": "set_pref", "key": nickname, "value": "Bobby" }))?;
+        alice.send(&phone_chat, "a2")?;
+
+        laptop.start()?;
+        arrive_once(&mut laptop, &b, &["b1".into(), "b2".into(), "b3".into()])?;
+        eventually(WAIT, "the laptop has the phone's message", || has_text(&mut laptop, &laptop_chat, "a2"))?;
+        eventually(WAIT, "the laptop has the pin, mute, read mark and nickname", || {
+            let c = chat(&mut laptop, &laptop_chat)?;
+            let unread = laptop.call(json!({ "cmd": "unread", "conversation": laptop_chat }))?;
+            let nick = laptop.call(json!({ "cmd": "get_pref", "key": nickname }))?;
+            Ok((c["pinned"] == true && c["muted"] == true && unread == 0 && nick == "Bobby").then_some(()))
+        })?;
+
+        alice.stop()?;
+        laptop.call(json!({ "cmd": "pin", "conversation": laptop_chat, "on": false }))?;
+        laptop.send(&laptop_chat, "a3")?;
+        arrive_once(&mut bob, &a, &["a1".into(), "a2".into(), "a3".into()])?;
+        alice.start()?;
+        eventually(WAIT, "the phone has the laptop's message", || has_text(&mut alice, &phone_chat, "a3"))?;
+        eventually(WAIT, "the phone has the unpin", || Ok((chat(&mut alice, &phone_chat)?["pinned"] == false).then_some(())))?;
+        Ok(())
+    })
+}

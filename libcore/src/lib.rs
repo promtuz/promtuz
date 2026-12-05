@@ -16,7 +16,7 @@ pub(crate) mod hidden;
 pub(crate) mod privacy;
 pub(crate) mod private_files;
 mod contact_card;
-mod requests;
+pub mod requests;
 mod profile_sync;
 pub mod push;
 pub mod quic;
