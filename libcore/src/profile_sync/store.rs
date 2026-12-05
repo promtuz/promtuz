@@ -208,6 +208,10 @@ fn staged(
 /// The profile store is the only publication path; unsupported hosts leave local work pending.
 pub(super) async fn reconcile() -> Result<()> {
     let Some(identity) = Identity::get() else { return Ok(()) };
+    // Signing needs the identity key; see `identity::profile_signing_key`.
+    if !crate::data::device::is_main() {
+        return Ok(());
+    }
     let owner = identity.ipk();
     let pinned = host(&owner)?;
     let Some(session) = session(&owner, pinned.as_deref()).await? else { return Ok(()) };

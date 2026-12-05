@@ -241,15 +241,11 @@ impl Identity {
         let current_ipk = Identity::public_key()?.to_bytes();
         cached_or_open(&core().isk, current_ipk, || {
             let store = core().secure_store.get().ok_or(anyhow!("API is not initialized"))?;
-            let conn = core().db.identity().lock();
-            conn.query_one("SELECT enc_isk FROM identity WHERE id = 0", [], |row| {
-                let eisk: Vec<u8> = row.get("enc_isk")?;
-                let secret = store.open(eisk).map_err(|_| rusqlite::Error::UnwindingPanic)?;
-                let secret: [u8; 32] =
-                    secret.try_into().map_err(|_| rusqlite::Error::UnwindingPanic)?;
-                Ok(secret)
-            })
-            .map_err(Into::into)
+            let eisk: Vec<u8> =
+                core().db.identity().lock().query_one("SELECT enc_isk FROM identity WHERE id = 0", [], |r| r.get(0))?;
+            anyhow::ensure!(!eisk.is_empty(), "only the main device holds the identity key");
+            let secret = store.open(eisk).map_err(|e| anyhow!("identity key unreadable: {e}"))?;
+            secret.try_into().map_err(|_| anyhow!("identity key is malformed"))
         })
     }
 }

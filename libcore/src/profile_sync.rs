@@ -19,7 +19,7 @@ pub(crate) async fn run(cancel: CancellationToken) {
             _ = async {
                 if full {
                     let _update = core().profile_update.lock().await;
-                    if let Err(e) = store::reconcile().await { log::warn!("PROFILE: reconciliation deferred: {e}"); }
+                    if let Err(e) = store::reconcile().await { log::warn!("PROFILE: reconciliation deferred: {e:#}"); }
                 }
                 else if let Err(e) = store::refresh_pending().await { log::debug!("PROFILE: live refresh deferred: {e}"); }
             } => {},
