@@ -228,6 +228,10 @@ pub(super) async fn send_payload<C: DhtClient>(
                 info!("MESSAGE: recipient has no published KP yet — left pending, will retry");
                 return Ok(());
             }
+            if e.chain().any(|c| c.is::<AwaitsSeat>()) {
+                info!("MESSAGE: left pending until this device is seated in the chat");
+                return Ok(());
+            }
             Message::mark_failed(&msg_id);
             MessageEv::Failed { id: msg_id, conversation, reason: e.to_string() }.emit();
             return Err(e);
@@ -341,6 +345,17 @@ pub(super) async fn send_payload<C: DhtClient>(
     }
     Ok(())
 }
+
+/// Wakes `retry_pending_sends` once this device is seated in a group a send waited for.
+pub(crate) static SEATED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// The chat's pair lives on another of our devices and this one isn't seated in it yet.
+#[derive(Debug)]
+pub(crate) struct AwaitsSeat;
+impl std::fmt::Display for AwaitsSeat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("waiting for this device's seat") }
+}
+impl std::error::Error for AwaitsSeat {}
 
 /// A missing KeyPackage is transient, so the message stays pending for a retry. The fetch fails
 /// before any group state exists, so the retry cannot duplicate the group.

@@ -279,10 +279,13 @@ pub(super) async fn group_for_conversation<C: DhtClient>(
                         && leaf_signer_for_group(ctx.provider, &g, our_ipk).is_ok()) {
                     return Ok(g);
                 }
+                if !crate::data::device::is_main() { bail!(super::send::AwaitsSeat); }
                 warn!("MESSAGE: repairing unusable direct-chat encryption");
             },
             // The conversation points at a group with no local state. Recreate and repoint it;
             // history is keyed on the conversation, so it stays.
+            // On a linked device it's the account's pair, and our seat in it is on the way.
+            Ok(None) if !crate::data::device::is_main() => bail!(super::send::AwaitsSeat),
             Ok(None) => warn!("MESSAGE: conversation's group has no local state; recreating"),
             Err(e) => bail!("load group: {e}"),
         }
@@ -307,6 +310,9 @@ pub(super) async fn group_for_conversation<C: DhtClient>(
         Conversation::bind_group(conversation, &gid)?;
         crate::state::core().spawn(crate::groups::devices::seat_siblings(gid));
         return Ok(g);
+    }
+    if !crate::data::device::is_main() && Contact::get(&peer).is_some_and(|c| c.inner.mls_group_id.is_some()) {
+        bail!(super::send::AwaitsSeat);
     }
 
     let group = lazy_create_group(ctx, our_ipk, ipk_signer, &peer).await?;

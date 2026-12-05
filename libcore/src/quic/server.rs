@@ -533,13 +533,21 @@ impl Session {
 
         // After the Welcome poll, so a Welcome that just paired us applies before the retry.
         // Not awaited, so it does not stretch the Syncing window.
+        // Then again whenever a send left pending gets its group, while this connection lasts.
         let client = self.dht.clone();
+        let conn_ = conn.clone();
         self.spawn(async move {
-            if tokio::time::timeout(Duration::from_secs(15), retry_pending_sends_once(client))
-                .await
-                .is_err()
-            {
-                warn!("MLS: retry_pending_sends timed out");
+            loop {
+                if tokio::time::timeout(Duration::from_secs(15), retry_pending_sends_once(client.clone()))
+                    .await
+                    .is_err()
+                {
+                    warn!("MLS: retry_pending_sends timed out");
+                }
+                tokio::select! {
+                    _ = crate::messaging::send::SEATED.notified() => {},
+                    _ = conn_.closed() => return,
+                }
             }
         });
         self.spawn(recover_early_once(self.dht.clone()));
