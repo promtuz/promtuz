@@ -287,7 +287,12 @@ fn permitted(
         device: common::proto::device::DeviceAuth::from_bytes(&[0; 164]).expect("fixed length"),
         sig:    Bytes([0; 64]),
     };
-    policy::apply(&state, members, &state.committer.clone(), &probe).map(|_| ())
+    // Another member carries the committer's own request, as its author.
+    let author = match change {
+        GroupChange::MemberRequest(r) if r.who.0 == state.committer => *me,
+        _ => state.committer,
+    };
+    policy::apply(&state, members, &author, &probe).map(|_| ())
 }
 
 pub(crate) fn requested(conversation: [u8; 16], from: [u8; 32], request: GroupRequest) {
