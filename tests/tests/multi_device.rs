@@ -97,7 +97,7 @@ fn linked_device_away(away: fn(&mut Device) -> anyhow::Result<()>, back: fn(&mut
 
         away(&mut phone)?;
         let to_alice = bob.find_chat(&a)?.expect("Bob's chat");
-        let from_bob: Vec<String> = (1..=5).map(|i| format!("bob {i}")).collect();
+        let from_bob: Vec<String> = (1..=30).map(|i| format!("bob {i}")).collect();
         for t in &from_bob {
             bob.send(&to_alice, t)?;
         }
