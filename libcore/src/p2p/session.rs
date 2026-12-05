@@ -160,11 +160,13 @@ async fn punch_upgrade(
     let accept_from = |src| {
         ep.turn.lock().accept_from(&token, src);
     };
-    match punch::punch(&ep.pokes, &mut poke_rx, key, cands, PUNCH_TIMEOUT, accept_from).await {
-        Some(addr) if ep.turn.lock().set_direct(&token, addr) => {
+    let upgrade = |addr| {
+        if ep.turn.lock().set_direct(&token, addr) {
             diagnostics::record(Event::DirectReady);
             log::info!("P2P[{}]: upgraded to direct {}", hex::encode(&peer[..4]), addr_short(addr));
-        },
+        }
+    };
+    match punch::punch(&ep.pokes, &mut poke_rx, key, cands, PUNCH_TIMEOUT, accept_from, true, upgrade).await {
         Some(_) => {},
         None => {
             diagnostics::record(Event::PunchTimeout);
@@ -388,6 +390,8 @@ impl Session {
                     key,
                     offer.candidates,
                     PUNCH_TIMEOUT,
+                    |_| {},
+                    false,
                     |_| {},
                 )
                 .await

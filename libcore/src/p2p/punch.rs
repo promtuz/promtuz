@@ -185,12 +185,16 @@ impl PunchState {
 
 /// Returns the first validated address, or `None` after `timeout`. `heard` gets every source an
 /// authenticated Ping arrives from, so a bridged session accepts the peer's datagrams there.
+/// With `linger`, `found` gets the address at once and the Pings are answered until `timeout`:
+/// the side that validates first must not leave the other side's Pings unanswered.
 pub async fn punch(
     pokes: &PokeSender, inbox: &mut Receiver<Poke>, key: DiscoKey,
     candidates: Vec<SocketAddr>, timeout: Duration, mut heard: impl FnMut(SocketAddr),
+    linger: bool, mut found: impl FnMut(SocketAddr),
 ) -> Option<SocketAddr> {
     let mut state = PunchState::new(key, candidates);
     let mut schedule = ProbeSchedule::new(Instant::now());
+    let mut told = false;
     let deadline = sleep(timeout);
     tokio::pin!(deadline);
 
@@ -199,7 +203,7 @@ pub async fn punch(
             biased;
             // The deadline wins over a due sweep, and an inbound flood cannot postpone it.
             _ = &mut deadline => return state.validated,
-            _ = sleep_until(schedule.next) => {
+            _ = sleep_until(schedule.next), if state.validated.is_none() => {
                 if schedule.tick(Instant::now()) {
                     state.start_round();
                 }
@@ -220,8 +224,14 @@ pub async fn punch(
                 _ = pokes.send(addr, &bytes) => {},
             }
         }
-        if state.validated.is_some() {
-            return state.validated;
+        if let Some(addr) = state.validated {
+            if !linger {
+                return state.validated;
+            }
+            if !told {
+                told = true;
+                found(addr);
+            }
         }
     }
 }

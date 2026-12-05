@@ -249,7 +249,6 @@ fn send_file(d: &mut Device, chat: &str, name: &str, bytes: &[u8]) -> anyhow::Re
 }
 
 #[test]
-#[ignore = "attachment transfer between processes on one host never connects; see .archive/TODO.md"]
 fn files_reach_every_device() {
     Network::start().unwrap().run(|net| {
         let (mut alice, mut laptop, mut bob, a, b) = setup(net)?;
