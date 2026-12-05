@@ -1,0 +1,151 @@
+//! One headless device: the real core, driven by JSON commands on stdin, one reply per line on
+//! stdout. Core's logs go to stderr.
+
+use std::io::BufRead;
+use std::io::Write;
+use std::sync::Arc;
+use std::sync::Mutex;
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::anyhow;
+use pz::api;
+use pz::events::connection::ConnectionState;
+use pz::platform::CallEvent;
+use pz::platform::CoreError;
+use pz::platform::CoreEvents;
+use pz::platform::MediaAlert;
+use pz::platform::MessageEvent;
+use pz::platform::Presence;
+use pz::platform::SecureStore;
+use serde_json::Value;
+use serde_json::json;
+
+// Keys stay in the device's temp dir, which is all a test device has.
+struct Plain;
+
+impl SecureStore for Plain {
+    fn seal(&self, plaintext: Vec<u8>) -> Result<Vec<u8>, CoreError> {
+        Ok(plaintext)
+    }
+    fn open(&self, ciphertext: Vec<u8>) -> Result<Vec<u8>, CoreError> {
+        Ok(ciphertext)
+    }
+}
+
+#[derive(Default)]
+struct Events {
+    connection: Mutex<Option<ConnectionState>>,
+}
+
+impl CoreEvents for Events {
+    fn on_connection(&self, state: ConnectionState) {
+        *self.connection.lock().unwrap() = Some(state);
+    }
+    fn on_message(&self, _: MessageEvent) {}
+    fn on_activity(&self, _: Vec<u8>, _: Vec<u8>, _: u16) {}
+    fn on_presence(&self, _: Vec<u8>, _: Presence) {}
+    fn on_reaction(&self, _: Vec<u8>, _: Vec<u8>, _: Vec<u8>, _: String, _: bool) {}
+    fn on_db_changed(&self, _: Vec<String>) {}
+    fn on_call(&self, _: CallEvent) {}
+    fn on_call_video(&self, _: Vec<u8>, _: bool) {}
+    fn on_call_video_keyframe(&self) {}
+    fn on_call_video_bitrate(&self, _: u32) {}
+    fn on_media_alert(&self, _: MediaAlert) {}
+}
+
+fn main() {
+    let events = Arc::new(Events::default());
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let mut out = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(cmd) => match runtime.block_on(run(&events, &cmd)) {
+                Ok(v) => json!({ "ok": v }),
+                Err(e) => json!({ "err": format!("{e:#}") }),
+            },
+            Err(e) => json!({ "err": format!("bad command: {e}") }),
+        };
+        let _ = writeln!(out, "{reply}");
+        let _ = out.flush();
+    }
+}
+
+fn arg<'a>(cmd: &'a Value, key: &str) -> Result<&'a str> {
+    cmd[key].as_str().ok_or_else(|| anyhow!("missing {key}"))
+}
+
+fn bytes(cmd: &Value, key: &str) -> Result<Vec<u8>> {
+    hex::decode(arg(cmd, key)?).with_context(|| format!("{key} is not hex"))
+}
+
+async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
+    Ok(match arg(cmd, "cmd")? {
+        "init" => {
+            api::init::init(Arc::new(Plain), events.clone(), arg(cmd, "seeds")?.to_owned())?;
+            Value::Null
+        },
+        "enroll" => {
+            api::identity::enroll(arg(cmd, "name")?.to_owned())?;
+            Value::Null
+        },
+        "me" => json!(pz::data::identity::Identity::local_ipk().map(hex::encode)),
+        "connection" => json!(events.connection.lock().unwrap().as_ref().map(|s| format!("{s:?}"))),
+        "kp_ready" => json!(api::identity::kp_publish_ready()),
+        "invite" => json!(hex::encode(api::identity::make_invite_qr()?)),
+        "pair" => {
+            api::identity::pair_from_qr(bytes(cmd, "invite")?)?;
+            Value::Null
+        },
+        "conversation_with" => {
+            json!(hex::encode(api::messaging::conversation_with(bytes(cmd, "peer")?)?))
+        },
+        "send" => {
+            api::messaging::send_message(
+                bytes(cmd, "conversation")?,
+                arg(cmd, "text")?.to_owned(),
+                None,
+            )?;
+            Value::Null
+        },
+        "messages" => {
+            let rows =
+                api::messaging::get_messages(bytes(cmd, "conversation")?, 500, String::new())?;
+            json!(
+                rows.iter()
+                    .map(|m| json!({
+                        "content": m.content,
+                        "outgoing": m.outgoing,
+                        "status": m.status,
+                        "dispatch": hex::encode(&m.dispatch_id),
+                        "system": m.system,
+                    }))
+                    .collect::<Vec<_>>()
+            )
+        },
+        // Everything a failed test needs to see about this device.
+        "report" => {
+            let chats = api::messaging::list_conversations()
+                .into_iter()
+                .map(|c| {
+                    let rows = api::messaging::get_messages(c.id.clone(), 50, String::new()).unwrap_or_default();
+                    json!({
+                        "id": hex::encode(&c.id),
+                        "kind": c.kind,
+                        "name": c.display_name,
+                        "peer": c.peer.as_ref().map(hex::encode),
+                        "group": <[u8; 16]>::try_from(c.id.as_slice()).ok().and_then(|id| pz::data::conversation::Conversation::group_of(&id)).map(hex::encode),
+                        "messages": rows.iter().map(|m| json!([m.outgoing, m.status, m.system, m.content])).collect::<Vec<_>>(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "ipk": pz::data::identity::Identity::local_ipk().map(hex::encode),
+                "connection": events.connection.lock().unwrap().as_ref().map(|s| format!("{s:?}")),
+                "chats": chats,
+            })
+        },
+        other => return Err(anyhow!("unknown command {other}")),
+    })
+}

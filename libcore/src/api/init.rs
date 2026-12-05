@@ -39,6 +39,15 @@ use crate::utils::node_short;
 /// Root CA for relay and resolver TLS, read at build time from the gitignored `.tls/RootCA.pem`.
 const ROOT_CA: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../.tls/RootCA.pem"));
 
+/// The `tests` crate's devices trust their own network's CA through `PROMTUZ_ROOT_CA`; no app build has it.
+fn root_ca() -> Result<Vec<u8>> {
+    #[cfg(feature = "host-tests")]
+    if let Ok(path) = std::env::var("PROMTUZ_ROOT_CA") {
+        return Ok(std::fs::read(path)?);
+    }
+    Ok(ROOT_CA.to_vec())
+}
+
 /// `resolver_seeds` is the bootstrap seed list the client bundles.
 #[uniffi::export]
 pub fn init(
@@ -69,7 +78,7 @@ fn init_inner(
     // bind would refuse every IPv6 destination.
     let mut endpoint = Endpoint::client((Ipv6Addr::UNSPECIFIED, 0).into())?;
 
-    let roots = load_root_ca_bytes(ROOT_CA)?;
+    let roots = load_root_ca_bytes(&root_ca()?)?;
     let mut client_cfg = build_client_cfg(ProtoRole::Client, &roots)?;
 
     let mut transport_cfg = TransportConfig::default();
@@ -199,6 +208,7 @@ pub fn on_task_removed() {
     }
 }
 
+#[cfg(target_os = "android")]
 fn init_logging() {
     android_logger::init_once(
         android_logger::Config::default()
@@ -211,6 +221,26 @@ fn init_logging() {
                     .build(),
             ),
     );
+}
+
+/// Other hosts read stderr: Xcode's console, `simctl launch --console`, a desktop terminal.
+#[cfg(not(target_os = "android"))]
+fn init_logging() {
+    struct Stderr;
+    impl log::Log for Stderr {
+        fn enabled(&self, m: &log::Metadata) -> bool {
+            m.target().starts_with("core") && m.level() <= log::Level::Debug
+        }
+        fn log(&self, r: &log::Record) {
+            if self.enabled(r.metadata()) {
+                eprintln!("core {} {}: {}", r.level(), r.target(), r.args());
+            }
+        }
+        fn flush(&self) {}
+    }
+    if log::set_logger(&Stderr).is_ok() {
+        log::set_max_level(log::LevelFilter::Debug);
+    }
 }
 
 /// Reconnects until cancelled. Single-flight because only `init` starts it, once.

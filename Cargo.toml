@@ -9,6 +9,7 @@ members = [
     "media/avif",
     "tools/media-bench",
     "tools/uniffi-bindgen",
+    "tests",
 ]
 resolver = "2"
 

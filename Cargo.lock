@@ -5095,6 +5095,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tests"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "core",
+ "ed25519-dalek",
+ "hex",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "textwrap"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
