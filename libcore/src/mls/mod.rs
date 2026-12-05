@@ -55,10 +55,11 @@ pub const MLS_PADDING_SIZE: usize = 256;
 /// Live frames are processed concurrently and relays keep no order, so a sender's later messages
 /// often decrypt first; openmls's default tolerance of 5 dropped the rest of a burst. Each skipped
 /// generation keeps ~128 B of key material, and receipts addressed to one member skip generations
-/// at all the others, so the window shrinks with the group: ~1 MB of skipped keys at most. Large
-/// groups fall back to the default rather than outgrow [`MLS_GROUP_STATE_BUDGET_BYTES`].
+/// at all the others, so the window shrinks with the group. At least 32 while 2 MiB of skipped
+/// keys allows it, so large groups stay inside [`MLS_GROUP_STATE_BUDGET_BYTES`].
 pub(crate) fn sender_ratchet(leaves: usize) -> openmls::prelude::SenderRatchetConfiguration {
-    let tolerance = (8000 / leaves.max(1)).clamp(5, 1000) as u32;
+    let leaves = leaves.max(1);
+    let tolerance = (8000 / leaves).max((16384 / leaves).min(32)).clamp(5, 1000) as u32;
     openmls::prelude::SenderRatchetConfiguration::new(tolerance, 1000)
 }
 
