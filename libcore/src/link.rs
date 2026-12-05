@@ -18,6 +18,7 @@ use chacha20poly1305::aead::Aead as _;
 use common::proto::Sender as _;
 use common::proto::client_rel::CHandshakePacket;
 use common::proto::client_rel::SHandshakePacket;
+use common::proto::client_rel::ServerHandshakeResultP;
 use common::proto::device::DeviceAuth;
 use common::proto::device::DeviceEntry;
 use common::proto::device::DeviceId;
@@ -162,17 +163,29 @@ impl Channel {
     }
 }
 
+/// Main can scan a code before the new device's own connection has reached the relay.
+const JOIN_GRACE: Duration = Duration::from_secs(15);
+
 /// Dials `addr` and joins or opens the rendezvous; returns once both sides are there.
+
 async fn rendezvous(
     addr: SocketAddr, relay_id: &str, id: [u8; 32], join: bool,
 ) -> Result<(quinn::Connection, quinn::SendStream, quinn::RecvStream)> {
-    let conn = crate::quic::dialer::connect(addr, relay_id).await?;
-    let (mut tx, mut rx) = conn.open_bi().await?;
-    CHandshakePacket::Link { rendezvous: Bytes(id), join }.send(&mut tx).await?;
-    match SHandshakePacket::unpack(&mut rx).await? {
-        SHandshakePacket::LinkJoined => Ok((conn, tx, rx)),
-        SHandshakePacket::HandshakeResult(r) => bail!("the relay refused the link: {r:?}"),
-        other => bail!("unexpected link reply: {other:?}"),
+    let deadline = tokio::time::Instant::now() + JOIN_GRACE;
+    loop {
+        let conn = crate::quic::dialer::connect(addr, relay_id).await?;
+        let (mut tx, mut rx) = conn.open_bi().await?;
+        CHandshakePacket::Link { rendezvous: Bytes(id), join }.send(&mut tx).await?;
+        match SHandshakePacket::unpack(&mut rx).await? {
+            SHandshakePacket::LinkJoined => return Ok((conn, tx, rx)),
+            SHandshakePacket::HandshakeResult(ServerHandshakeResultP::Reject { reason })
+                if join && reason == "expired" && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            },
+            SHandshakePacket::HandshakeResult(r) => bail!("the relay refused the link: {r:?}"),
+            other => bail!("unexpected link reply: {other:?}"),
+        }
     }
 }
 
