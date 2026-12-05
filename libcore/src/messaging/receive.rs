@@ -561,7 +561,7 @@ pub fn process_application_inbound_for<C: DhtClient>(
             return Ok(InboundDecoded::ApplicationUndecryptable);
         },
         // A commit from a past epoch, or a message whose epoch secrets are gone, can never apply.
-        Err(err) if env.epoch < current => {
+        Err(err) if env.epoch < current && !matches!(err, MlsGroupError::Storage(_)) => {
             warn!("MLS: dropping past-epoch envelope (env={} < current={current}) in {}: {err}", env.epoch, hex::encode(&gid[..4]));
             return Ok(InboundDecoded::ApplicationStale);
         },

@@ -280,10 +280,13 @@ impl MlsGroupHandle {
         })?;
         // The author is whoever the authenticated leaf's credential names, not the envelope
         // sender, who in a group is routinely someone else. A leaf that proves nothing is refused.
+        // A past epoch's message names a leaf in that epoch's tree. Its slot must still hold the
+        // same credential, or a removed member's leftover secrets would speak as whoever took it.
         let sender = match processed.sender() {
             Sender::Member(index) => self
                 .inner
                 .member_at(*index)
+                .filter(|m| &m.credential == processed.credential())
                 .and_then(|m| super::credential::member_ipk(&m)),
             _ => None,
         }
