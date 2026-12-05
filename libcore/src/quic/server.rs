@@ -12,7 +12,6 @@ use anyhow::bail;
 use common::proto::Sender;
 use common::proto::client_rel::CHandshakePacket;
 use common::proto::client_rel::CRelayPacket;
-use common::proto::client_rel::DeliverP;
 use common::proto::client_rel::SHandshakePacket as SHSP;
 use common::proto::client_rel::SRelayPacket;
 use common::proto::client_rel::ServerHandshakeResultP as SHSRP;
@@ -439,8 +438,6 @@ impl Session {
         error!("relay {} connection lost: {err}", node_short(&self.relay.id));
     }
 
-    /// Used both on connect and by a platform background job. Draining and
-    /// acknowledging must stay serialized because the relay tracks one batch.
     /// One drain shortly after live deliveries went unacked, however many did.
     fn redrain(self: &Arc<Self>, ipk: VerifyingKey) {
         if self.redraining.swap(true, Ordering::AcqRel) {
@@ -456,6 +453,8 @@ impl Session {
         });
     }
 
+    /// Used on connect, by a platform background job and by redrain. Draining and
+    /// acknowledging must stay serialized because the relay tracks one batch.
     pub(crate) async fn sync_incoming(&self, ipk: VerifyingKey) -> Result<()> {
         tokio::time::timeout(Duration::from_secs(45), self.sync_incoming_inner(ipk)).await?
     }
@@ -596,13 +595,22 @@ impl Session {
                 while let Ok(packet) = SRelayPacket::unpack(&mut recv).await {
                     if let Err(err) = match packet {
                         SRelayPacket::Deliver(msg) => {
-                            let handled = handle_deliver(&mut send, ipk, msg, session.dht.as_ref()).await;
-                            // A relay that stopped waiting for the ack, as with a frozen app, kept
-                            // its copy queued, and only a drain brings it.
-                            if handled.is_err() {
-                                session.redrain(ipk);
+                            match process_deliver(ipk, msg, session.dht.as_ref()).await {
+                                // The relay treats the message as delivered only once this ack
+                                // arrives. One that stopped waiting, as with a frozen app, kept
+                                // its copy queued, and only a drain brings it.
+                                Ok(()) => {
+                                    let acked = CRelayPacket::DeliverAck.send(&mut send).await;
+                                    if acked.is_err() {
+                                        session.redrain(ipk);
+                                    }
+                                    acked.map_err(Into::into)
+                                },
+                                Err(e) => {
+                                    session.redrain(ipk);
+                                    Err(e)
+                                },
                             }
-                            handled
                         },
                         SRelayPacket::Activity(eph) => {
                             handle_activity(ipk, eph);
@@ -635,15 +643,6 @@ impl Session {
             });
         }
     }
-}
-
-/// The relay treats the message as delivered only once this ack arrives.
-async fn handle_deliver<C: DhtClient>(
-    tx: &mut SendStream, ipk: VerifyingKey, msg: DeliverP, dht: &C,
-) -> Result<()> {
-    process_deliver(ipk, msg, dht).await?;
-    CRelayPacket::DeliverAck.send(tx).await?;
-    Ok(())
 }
 
 /// The signature authorises permanent deletion at every home, so it is only given for ids this

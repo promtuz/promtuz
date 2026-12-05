@@ -59,14 +59,20 @@ impl RelayDhtClient {
     }
 
     async fn rpc(&self, req: CRelayPacket) -> DhtClientResult<SRelayPacket> {
-        let (mut tx, mut rx) = self
-            .conn
-            .open_bi()
+        let exchange = async {
+            let (mut tx, mut rx) = self
+                .conn
+                .open_bi()
+                .await
+                .map_err(|e| DhtClientError::Transport(e.to_string()))?;
+            req.send(&mut tx).await.map_err(|e| DhtClientError::Transport(e.to_string()))?;
+            let _ = tx.finish();
+            SRelayPacket::unpack(&mut rx).await.map_err(|e| DhtClientError::Transport(e.to_string()))
+        };
+        // Past the relay's 30 s routing bound, so only a relay that never answers trips it.
+        tokio::time::timeout(std::time::Duration::from_secs(35), exchange)
             .await
-            .map_err(|e| DhtClientError::Transport(e.to_string()))?;
-        req.send(&mut tx).await.map_err(|e| DhtClientError::Transport(e.to_string()))?;
-        let _ = tx.finish();
-        SRelayPacket::unpack(&mut rx).await.map_err(|e| DhtClientError::Transport(e.to_string()))
+            .map_err(|_| DhtClientError::Transport("relay did not answer".into()))?
     }
 
     async fn publish_inner(&self, records: &[KeyPackageRecord]) -> DhtClientResult<()> {
