@@ -399,3 +399,158 @@ fn an_offline_device_catches_up() {
         Ok(())
     })
 }
+
+fn saved(d: &mut Device) -> anyhow::Result<String> {
+    Ok(d.call(json!({ "cmd": "saved" }))?.as_str().unwrap_or_default().to_owned())
+}
+
+/// Every text in `texts` shows exactly once in `d`'s Saved Messages.
+fn saved_once(d: &mut Device, who: &str, texts: &[String]) -> anyhow::Result<()> {
+    let chat = saved(d)?;
+    eventually(WAIT, &format!("{who} has every Saved Messages post"), || {
+        let rows = d.texts(&chat)?;
+        for t in texts {
+            let n = rows.iter().filter(|m| m["content"] == t.as_str()).count();
+            assert!(n <= 1, "{who} shows {t} {n} times");
+            if n == 0 {
+                return Ok(None);
+            }
+        }
+        Ok(Some(()))
+    })
+}
+
+fn three_devices(net: &mut Network) -> anyhow::Result<(Device, Device, Device)> {
+    let mut phone = net.device("alice")?;
+    let mut laptop = net.device("alice-laptop")?;
+    let mut tablet = net.device("alice-tablet")?;
+    phone.enroll("Alice")?;
+    laptop.link_to(&mut phone, "Laptop")?;
+    tablet.link_to(&mut phone, "Tablet")?;
+    Ok((phone, laptop, tablet))
+}
+
+fn post(d: &mut Device, texts: &[String]) -> anyhow::Result<()> {
+    let chat = saved(d)?;
+    texts.iter().try_for_each(|t| d.send(&chat, t))
+}
+
+fn posts(prefix: &str) -> Vec<String> {
+    (1..=5).map(|i| format!("{prefix} {i}")).collect()
+}
+
+/// All three devices write at once, to Saved Messages and to one group: everything lands once,
+/// everywhere.
+#[test]
+fn devices_writing_at_once_agree() {
+    Network::start().unwrap().run(|net| {
+        let (mut phone, mut laptop, mut tablet) = three_devices(net)?;
+        let mut bob = net.device("bob")?;
+        let mut carol = net.device("carol")?;
+        let mut dave = net.device("dave")?;
+        bob.enroll("Bob")?;
+        carol.enroll("Carol")?;
+        dave.enroll("Dave")?;
+        let (b, c, d) = (bob.ipk()?, carol.ipk()?, dave.ipk()?);
+        for invite in [bob.invite()?, carol.invite()?, dave.invite()?] {
+            phone.pair(&invite)?;
+        }
+        eventually(WAIT, "the laptop knows Carol and Dave", || {
+            Ok((laptop.find_chat(&c)?.is_some() && laptop.find_chat(&d)?.is_some()).then_some(()))
+        })?;
+        let group = phone.call(json!({ "cmd": "create_group", "title": "trip", "members": [b] }))?.as_str().unwrap().to_owned();
+        let on_laptop = eventually(WAIT, "the laptop has the group", || group_chat(&mut laptop, "trip"))?;
+
+        let (p, l, t) = (posts("phone"), posts("laptop"), posts("tablet"));
+        std::thread::scope(|s| {
+            let a = s.spawn(|| -> anyhow::Result<()> {
+                post(&mut phone, &p)?;
+                phone.call(json!({ "cmd": "add_members", "conversation": group, "members": [c] }))?;
+                Ok(())
+            });
+            let b = s.spawn(|| -> anyhow::Result<()> {
+                post(&mut laptop, &l)?;
+                laptop.call(json!({ "cmd": "add_members", "conversation": on_laptop, "members": [d] }))?;
+                Ok(())
+            });
+            let t = s.spawn(|| post(&mut tablet, &t));
+            [a.join().unwrap(), b.join().unwrap(), t.join().unwrap()].into_iter().collect::<anyhow::Result<()>>()
+        })?;
+
+        let all: Vec<String> = [p, l, t].concat();
+        for (d, who) in [(&mut phone, "the phone"), (&mut laptop, "the laptop"), (&mut tablet, "the tablet")] {
+            saved_once(d, who, &all)?;
+        }
+        let tablet_g = eventually(WAIT, "the tablet has the group", || group_chat(&mut tablet, "trip"))?;
+        for (dev, g, who) in [(&mut phone, &group, "the phone"), (&mut laptop, &on_laptop, "the laptop"), (&mut tablet, &tablet_g, "the tablet")] {
+            eventually(WAIT, &format!("{who} has Carol and Dave in the group"), || {
+                let members = chat(dev, g)?["members"].clone();
+                let has = |m: &str| members.as_array().into_iter().flatten().any(|x| x == m);
+                Ok((has(&c) && has(&d)).then_some(()))
+            })?;
+        }
+        let carol_g = eventually(WAIT, "Carol has the group", || group_chat(&mut carol, "trip"))?;
+        let dave_g = eventually(WAIT, "Dave has the group", || group_chat(&mut dave, "trip"))?;
+        tablet.send(&tablet_g, "welcome both")?;
+        eventually(WAIT, "Carol got the tablet's message", || has_text(&mut carol, &carol_g, "welcome both"))?;
+        eventually(WAIT, "Dave got the tablet's message", || has_text(&mut dave, &dave_g, "welcome both"))?;
+        Ok(())
+    })
+}
+
+fn remove(main: &mut Device, name: &str) -> anyhow::Result<()> {
+    let id = main.devices()?.into_iter().find(|d| d["name"] == name).expect("the device")["id"].clone();
+    main.call(json!({ "cmd": "remove_device", "id": id }))?;
+    Ok(())
+}
+
+/// The tablet keeps posting while main removes the laptop: the phone gets every post, and the
+/// phone and tablet keep talking on the new sync key.
+#[test]
+fn a_removal_mid_sync_loses_nothing() {
+    Network::start().unwrap().run(|net| {
+        let (mut phone, mut laptop, mut tablet) = three_devices(net)?;
+        let (before, after) = (posts("before"), posts("after"));
+        std::thread::scope(|s| {
+            let t = s.spawn(|| -> anyhow::Result<()> {
+                post(&mut tablet, &before)?;
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                post(&mut tablet, &after)
+            });
+            let r = remove(&mut phone, "Laptop");
+            t.join().unwrap().and(r)
+        })?;
+        eventually(WAIT, "the laptop knows it was removed", || Ok((laptop.call(json!({ "cmd": "removed" }))? == true).then_some(())))?;
+        let all: Vec<String> = [before, after].concat();
+        saved_once(&mut phone, "the phone", &all)?;
+        let late = posts("late");
+        post(&mut tablet, &late)?;
+        saved_once(&mut phone, "the phone", &late)?;
+        post(&mut phone, &posts("reply"))?;
+        saved_once(&mut tablet, "the tablet", &posts("reply"))?;
+        Ok(())
+    })
+}
+
+/// The tablet is closed while main removes the laptop and moves to a new sync key. Back, it gets
+/// the key and what was posted meanwhile, and its own posts reach the phone.
+#[test]
+fn a_device_offline_past_a_new_key_catches_up() {
+    Network::start().unwrap().run(|net| {
+        let (mut phone, mut laptop, mut tablet) = three_devices(net)?;
+        let warm = posts("warm");
+        post(&mut phone, &warm)?;
+        saved_once(&mut tablet, "the tablet", &warm)?;
+        tablet.stop()?;
+        remove(&mut phone, "Laptop")?;
+        eventually(WAIT, "the laptop knows it was removed", || Ok((laptop.call(json!({ "cmd": "removed" }))? == true).then_some(())))?;
+        let meanwhile = posts("meanwhile");
+        post(&mut phone, &meanwhile)?;
+        tablet.start()?;
+        saved_once(&mut tablet, "the tablet", &meanwhile)?;
+        let back = posts("back");
+        post(&mut tablet, &back)?;
+        saved_once(&mut phone, "the phone", &back)?;
+        Ok(())
+    })
+}

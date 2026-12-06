@@ -141,6 +141,7 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             api::identity::pair_from_qr(bytes(cmd, "invite")?)?;
             Value::Null
         },
+        "saved" => json!(api::messaging::saved_messages_id().map(hex::encode)),
         "conversation_with" => {
             json!(hex::encode(api::messaging::conversation_with(bytes(cmd, "peer")?)?))
         },
@@ -227,9 +228,13 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
         "own_devices" => json!(
             api::link::own_devices()
                 .iter()
-                .map(|d| json!({ "id": d.id, "name": d.name, "this": d.this, "main": d.main }))
+                .map(|d| json!({ "id": d.id, "name": d.name, "this": d.this, "main": d.main, "link": d.link }))
                 .collect::<Vec<_>>()
         ),
+        "open" => {
+            api::messaging::set_presence(false);
+            json!(null)
+        },
         "remove_device" => {
             let id = cmd["id"].as_u64().ok_or_else(|| anyhow!("missing id"))? as u32;
             api::link::remove_device(id).await?;
