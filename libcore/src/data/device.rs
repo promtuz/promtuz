@@ -146,6 +146,7 @@ fn mint_main_device() -> Result<DeviceAuth> {
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct AccountSecrets {
     pub backup_key: [u8; 32],
+    pub generation: u32,
 }
 
 impl Drop for AccountSecrets {
@@ -163,7 +164,19 @@ pub(crate) fn account_secrets() -> Result<AccountSecrets> {
     )?;
     let sealed = sealed.ok_or(anyhow!("this device was not given the account secrets"))?;
     let plain = zeroize::Zeroizing::new(store.open(sealed).map_err(|e| anyhow!("open failed: {e}"))?);
-    Ok(postcard::from_bytes(&plain)?)
+    // Devices linked before key generations hold the bare key, which is generation 0.
+    match postcard::from_bytes(&plain) {
+        Ok(secrets) => Ok(secrets),
+        Err(_) => Ok(AccountSecrets { backup_key: postcard::from_bytes(&plain)?, generation: 0 }),
+    }
+}
+
+pub(crate) fn store_account_secrets(secrets: &AccountSecrets) -> Result<()> {
+    let store = core().secure_store.get().ok_or(anyhow!("API is not initialized"))?;
+    let plain = zeroize::Zeroizing::new(postcard::to_allocvec(secrets)?);
+    let sealed = store.seal(plain.to_vec()).map_err(|e| anyhow!("seal failed: {e}"))?;
+    core().db.identity().lock().execute("UPDATE identity SET enc_secrets = ?1 WHERE id = 0", [sealed])?;
+    Ok(())
 }
 
 /// Main holds the identity key; a linked device stores none.

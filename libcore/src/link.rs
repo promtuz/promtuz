@@ -475,7 +475,10 @@ pub async fn decide(approve: bool) -> Result<()> {
             name: identity.name(),
             bio: identity.details().bio,
             avatar: identity.avatar(),
-            secrets: AccountSecrets { backup_key: crate::data::backup::account_backup_key()? },
+            secrets: {
+                let key = crate::data::backup::account_backup_key()?;
+                AccountSecrets { backup_key: key.key, generation: key.generation }
+            },
         };
         channel.send(&grant).await?;
         match tokio::time::timeout(ACK_WAIT, channel.recv()).await {
@@ -586,6 +589,9 @@ fn replace_list(own: &DeviceList, devices: Vec<DeviceEntry>, removed: bool) -> R
         ..own.clone()
     })?;
     ensure!(crate::data::device::store_own_list(&list)?, "the new device list was refused");
+    if removed {
+        crate::data::app_prefs::set(crate::data::backup::ROTATION_DUE, "1")?;
+    }
     core().spawn(async move {
         if let Some(session) = core().session() {
             if !matches!(crate::data::device::publish_own_list(&session).await, Ok(true)) {
@@ -599,9 +605,11 @@ fn replace_list(own: &DeviceList, devices: Vec<DeviceEntry>, removed: bool) -> R
             }
             // A pass already running skips this one, so look again once it is done.
             crate::groups::devices::reconcile().await;
+            crate::data::backup::rotate_if_due().await;
             tokio::time::sleep(Duration::from_secs(30)).await;
             crate::groups::devices::reconcile().await;
         }
+        crate::data::backup::rotate_if_due().await;
     });
     Ok(())
 }

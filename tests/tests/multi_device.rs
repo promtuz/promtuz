@@ -213,3 +213,36 @@ fn a_removed_offline_device_is_cut_off() {
 fn a_removed_device_that_ignores_it_is_cut_off() {
     removed_device_is_cut_off(false, true)
 }
+
+fn backup_generation(d: &mut Device) -> anyhow::Result<u32> {
+    let blob = hex::decode(d.call(serde_json::json!({ "cmd": "backup" }))?.as_str().unwrap_or_default())?;
+    Ok(u32::from_be_bytes(blob[5..9].try_into()?))
+}
+
+/// Removing the laptop moves the account to a new backup key that the tablet gets and the laptop
+/// doesn't, so a backup made after the removal is closed to the laptop.
+#[test]
+fn a_removed_device_cannot_read_later_backups() {
+    Network::start().unwrap().run(|net| {
+        let mut alice = net.device("alice")?;
+        let mut laptop = net.device("alice-laptop")?;
+        let mut tablet = net.device("alice-tablet")?;
+        alice.enroll("Alice")?;
+        laptop.link_to(&mut alice, "Laptop")?;
+        tablet.link_to(&mut alice, "Tablet")?;
+        assert_eq!(backup_generation(&mut laptop)?, 0);
+
+        let id = alice.devices()?.into_iter().find(|d| d["name"] == "Laptop").expect("the laptop")["id"].clone();
+        alice.call(serde_json::json!({ "cmd": "remove_device", "id": id }))?;
+        eventually(WAIT, "main moves to a new backup key", || Ok((backup_generation(&mut alice)? == 1).then_some(())))?;
+        eventually(WAIT, "the tablet gets it", || Ok((backup_generation(&mut tablet)? == 1).then_some(())))?;
+
+        let later = tablet.call(serde_json::json!({ "cmd": "backup" }))?;
+        assert!(
+            laptop.call(serde_json::json!({ "cmd": "restore_backup", "blob": later })).is_err(),
+            "the removed laptop opened a backup made after its removal"
+        );
+        assert_eq!(backup_generation(&mut laptop)?, 0, "the removed laptop got the new key");
+        Ok(())
+    })
+}

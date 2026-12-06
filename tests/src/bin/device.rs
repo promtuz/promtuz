@@ -303,6 +303,11 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             api::messaging::forget_contact(bytes(cmd, "peer")?).await?;
             json!(null)
         },
+        "backup" => json!(hex::encode(pz::api::recovery::backup_export()?)),
+        "restore_backup" => {
+            pz::api::recovery::backup_import_merge(bytes(cmd, "blob")?)?;
+            json!(null)
+        },
         "unblock" => {
             pz::requests::unblock(bytes(cmd, "peer")?)?;
             json!(null)

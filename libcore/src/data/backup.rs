@@ -36,7 +36,9 @@ use crate::state::core;
 
 const MAGIC: &[u8; 4] = b"PZBK";
 /// A reshaped row needs a new version: postcard would decode an old blob into garbage.
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
+/// The last version without a key generation in its header; its blobs are generation 0.
+const UNNUMBERED: u8 = 4;
 
 #[derive(Serialize, Deserialize)]
 struct BackupPayload {
@@ -85,15 +87,37 @@ pub struct MemberReadRow {
 
 from_row!(MemberReadRow { conversation_id, member_ipk, upto_dispatch_id });
 
-/// The label stays `v1` across blob versions; changing it orphans every existing backup.
-fn backup_key(isk: &[u8; 32]) -> [u8; 32] {
-    let hk = Hkdf::<Sha256>::new(None, isk);
-    let mut okm = [0u8; 32];
-    hk.expand(b"promtuz-backup-v1", &mut okm).expect("32 bytes is a valid HKDF length");
-    okm
+/// The key moves to a new generation when a device is removed, so the removed one can't read
+/// later backups. Main derives any generation from the isk, so the phrase restores every one.
+#[derive(Clone)]
+pub(crate) struct BackupKey {
+    pub key:        [u8; 32],
+    pub generation: u32,
 }
 
-fn encode(key: &[u8; 32], payload: &BackupPayload, suffixes: &Suffixes) -> Result<Vec<u8>> {
+impl Drop for BackupKey {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.key);
+    }
+}
+
+fn backup_key(isk: &[u8; 32]) -> BackupKey {
+    backup_key_at(isk, 0)
+}
+
+/// Generation 0 keeps the `v1` label; changing it orphans every existing backup.
+fn backup_key_at(isk: &[u8; 32], generation: u32) -> BackupKey {
+    let label = match generation {
+        0 => b"promtuz-backup-v1".to_vec(),
+        g => format!("promtuz-backup-v1:{g}").into_bytes(),
+    };
+    let hk = Hkdf::<Sha256>::new(None, isk);
+    let mut key = [0u8; 32];
+    hk.expand(&label, &mut key).expect("32 bytes is a valid HKDF length");
+    BackupKey { key, generation }
+}
+
+fn encode(key: &BackupKey, payload: &BackupPayload, suffixes: &Suffixes) -> Result<Vec<u8>> {
     let Suffixes { stickers, avatar, groups, receipts, preparations, private_history, forwards } = suffixes;
     let plain = postcard::to_allocvec(&(payload, stickers, avatar, groups, receipts, preparations, private_history, forwards))
         .map_err(|e| anyhow!("encode: {e}"))?;
@@ -106,39 +130,53 @@ fn encode(key: &[u8; 32], payload: &BackupPayload, suffixes: &Suffixes) -> Resul
         use ed25519_dalek::ed25519::signature::rand_core::RngCore;
         OsRng.fill_bytes(&mut nonce);
     }
-    let header = MAGIC.len() + 1 + nonce.len();
+    let generation = key.generation.to_be_bytes();
+    let header = MAGIC.len() + 1 + generation.len() + nonce.len();
     let mut out = Vec::with_capacity(header + compressed.len() + 16);
     out.extend_from_slice(MAGIC);
     out.push(VERSION);
+    out.extend_from_slice(&generation);
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&compressed);
     drop(compressed);
-    let tag = XChaCha20Poly1305::new(key.into())
-        .encrypt_in_place_detached(XNonce::from_slice(&nonce), b"", &mut out[header..])
+    let tag = XChaCha20Poly1305::new((&key.key).into())
+        .encrypt_in_place_detached(XNonce::from_slice(&nonce), &generation, &mut out[header..])
         .map_err(|_| anyhow!("encrypt failed"))?;
     out.extend_from_slice(&tag);
     Ok(out)
 }
 
-fn decode(key: &[u8; 32], blob: &[u8]) -> Result<(BackupPayload, Suffixes)> {
+fn decode(key: &BackupKey, blob: &[u8]) -> Result<(BackupPayload, Suffixes)> {
     split(&unseal(key, blob)?)
 }
 
-fn unseal(key: &[u8; 32], blob: &[u8]) -> Result<Vec<u8>> {
-    let rest = blob.strip_prefix(MAGIC.as_slice()).ok_or_else(|| anyhow!("not a backup blob"))?;
-    let (&version, rest) = rest.split_first().ok_or_else(|| anyhow!("truncated blob"))?;
-    if version != VERSION {
-        return Err(anyhow!("unsupported backup version {version}"));
+fn unseal(key: &BackupKey, blob: &[u8]) -> Result<Vec<u8>> {
+    let (generation, rest) = header(blob)?;
+    if generation != key.generation {
+        return Err(anyhow!("this backup was made with another backup key (generation {generation})"));
     }
     if rest.len() < 24 {
         return Err(anyhow!("truncated blob"));
     }
     let (nonce, ct) = rest.split_at(24);
+    let aad = if blob[MAGIC.len()] == UNNUMBERED { Vec::new() } else { generation.to_be_bytes().to_vec() };
 
-    let compressed = XChaCha20Poly1305::new(key.into())
-        .decrypt(XNonce::from_slice(nonce), ct)
+    let compressed = XChaCha20Poly1305::new((&key.key).into())
+        .decrypt(XNonce::from_slice(nonce), chacha20poly1305::aead::Payload { msg: ct, aad: &aad })
         .map_err(|_| anyhow!("decrypt failed — wrong identity or corrupted blob"))?;
     lz4_flex::decompress_size_prepended(&compressed).map_err(|e| anyhow!("decompress: {e}"))
+}
+
+/// The key generation a blob was sealed with, and what follows it.
+fn header(blob: &[u8]) -> Result<(u32, &[u8])> {
+    let rest = blob.strip_prefix(MAGIC.as_slice()).ok_or_else(|| anyhow!("not a backup blob"))?;
+    let (&version, rest) = rest.split_first().ok_or_else(|| anyhow!("truncated blob"))?;
+    match version {
+        UNNUMBERED => Ok((0, rest)),
+        VERSION if rest.len() >= 4 => Ok((u32::from_be_bytes(rest[..4].try_into().unwrap()), &rest[4..])),
+        VERSION => Err(anyhow!("truncated blob")),
+        _ => Err(anyhow!("unsupported backup version {version}")),
+    }
 }
 
 fn split(plain: &[u8]) -> Result<(BackupPayload, Suffixes)> {
@@ -166,13 +204,89 @@ fn next<T: DeserializeOwned + Default>(rest: &mut &[u8], what: &str) -> Result<T
     Ok(value)
 }
 
-/// Main derives it; a linked device was given it when linked.
-pub(crate) fn account_backup_key() -> Result<[u8; 32]> {
+const GENERATION: &str = "backup_generation";
+
+fn main_generation() -> u32 {
+    crate::data::app_prefs::get(GENERATION).and_then(|g| g.parse().ok()).unwrap_or(0)
+}
+
+/// Main derives it; a linked device was given it when linked, and each new one since.
+pub(crate) fn account_backup_key() -> Result<BackupKey> {
     if crate::data::device::is_main() {
-        Ok(backup_key(&*Identity::secret_key_with_manager()?))
+        Ok(backup_key_at(&*Identity::secret_key_with_manager()?, main_generation()))
     } else {
-        Ok(crate::data::device::account_secrets()?.backup_key)
+        let secrets = crate::data::device::account_secrets()?;
+        Ok(BackupKey { key: secrets.backup_key, generation: secrets.generation })
     }
+}
+
+/// Main opens a blob of any generation; a linked device only its current one.
+fn key_for(blob: &[u8]) -> Result<BackupKey> {
+    let (generation, _) = header(blob)?;
+    if crate::data::device::is_main() {
+        Ok(backup_key_at(&*Identity::secret_key_with_manager()?, generation))
+    } else {
+        account_backup_key()
+    }
+}
+
+/// After a removal, once the own group holds exactly the listed devices, main moves to the next
+/// generation and sends the key to them. Until it goes out, `ROTATION_DUE` stays, and each
+/// device's announce tries again.
+pub(crate) const ROTATION_DUE: &str = "backup_rotation_due";
+
+pub(crate) async fn rotate_if_due() {
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE_AT_A_TIME.lock().await;
+    if crate::data::app_prefs::get(ROTATION_DUE).is_none() || !crate::data::device::is_main() {
+        return;
+    }
+    if let Err(e) = rotate().await {
+        log::warn!("BACKUP: key not rotated yet: {e}");
+    }
+}
+
+async fn rotate() -> Result<()> {
+    let next = main_generation() + 1;
+    if let Some(own) = crate::sync::own_group() {
+        let me = Identity::local_ipk().ok_or_else(|| anyhow!("no identity"))?;
+        let gid = crate::data::conversation::Conversation::group_of(&own)
+            .ok_or_else(|| anyhow!("no own group"))?;
+        let group = crate::mls::MlsGroupHandle::load(&crate::mls::PromtuzMlsProvider::shared(), &gid)?
+            .ok_or_else(|| anyhow!("own group not loaded"))?;
+        let listed: Vec<_> = crate::data::device::own_list()
+            .map(|l| l.devices.iter().map(|d| d.device_id).collect())
+            .unwrap_or_default();
+        let mut present = crate::groups::devices::present(&group, &me);
+        present.sort();
+        let mut listed = listed;
+        listed.sort();
+        anyhow::ensure!(present == listed, "the own group doesn't hold exactly the listed devices yet");
+        let key = backup_key_at(&*Identity::secret_key_with_manager()?, next);
+        let msg = common::proto::sync::SyncMsg::BackupKey {
+            generation: next,
+            key: common::types::bytes::Bytes(key.key),
+        };
+        crate::messaging::send_control(own, common::proto::mls_wire::AppPayload::Sync(msg)).await?;
+    }
+    crate::data::app_prefs::set(GENERATION, &next.to_string())?;
+    crate::data::app_prefs::remove(ROTATION_DUE)?;
+    log::info!("BACKUP: key moved to generation {next}");
+    Ok(())
+}
+
+/// A linked device takes the key main sent, if it is newer than the one it holds.
+pub(crate) fn take_key(generation: u32, key: [u8; 32]) -> Result<()> {
+    if crate::data::device::is_main() {
+        return Ok(());
+    }
+    let mut secrets = crate::data::device::account_secrets()?;
+    if generation <= secrets.generation {
+        return Ok(());
+    }
+    secrets.backup_key = key;
+    secrets.generation = generation;
+    crate::data::device::store_account_secrets(&secrets)
 }
 
 pub fn export() -> Result<Vec<u8>> {
@@ -181,7 +295,7 @@ pub fn export() -> Result<Vec<u8>> {
     crate::hidden::sealed_during(|| export_from(&core().db, &key))
 }
 
-fn export_from(db: &Stores, key: &[u8; 32]) -> Result<Vec<u8>> {
+fn export_from(db: &Stores, key: &BackupKey) -> Result<Vec<u8>> {
     let (payload, suffixes) = dump(db)?;
     encode(key, &payload, &suffixes)
 }
@@ -249,7 +363,7 @@ pub(crate) fn snapshot(budget: usize, sink: &mut dyn FnMut(Vec<u8>) -> Result<()
 }
 
 fn snapshot_parts(
-    (mut payload, mut suffixes): (BackupPayload, Suffixes), key: &[u8; 32], budget: usize,
+    (mut payload, mut suffixes): (BackupPayload, Suffixes), key: &BackupKey, budget: usize,
     sink: &mut dyn FnMut(Vec<u8>) -> Result<()>,
 ) -> Result<()> {
     use std::collections::{HashMap, HashSet};
@@ -320,7 +434,7 @@ fn snapshot_parts(
         (p, s)
     };
     fn fit(
-        key: &[u8; 32], budget: usize, ids: &[usize], sink: &mut dyn FnMut(Vec<u8>) -> Result<()>,
+        key: &BackupKey, budget: usize, ids: &[usize], sink: &mut dyn FnMut(Vec<u8>) -> Result<()>,
         build: &dyn Fn(&[usize]) -> (BackupPayload, Suffixes),
     ) -> Result<()> {
         let (p, s) = build(ids);
@@ -414,7 +528,7 @@ pub(crate) const ARRIVED_AFTER: &str =
 /// Messages of `conversation` after the local id `after`, as blobs for a device that joined the
 /// chat after the snapshot was built (spec 8.2).
 pub(crate) fn chat_since(
-    key: &[u8; 32], conversation: &[u8; 16], after: &str, budget: usize,
+    key: &BackupKey, conversation: &[u8; 16], after: &str, budget: usize,
     sink: &mut dyn FnMut(Vec<u8>) -> Result<()>,
 ) -> Result<()> {
     let conn = core().db.messages().lock();
@@ -476,7 +590,7 @@ pub(crate) fn chat_since(
 
 /// Merges one snapshot blob from our main device.
 pub(crate) fn merge_snapshot(blob: &[u8]) -> Result<()> {
-    import_into(&core().db, &account_backup_key()?, blob, false)?;
+    import_into(&core().db, &key_for(blob)?, blob, false)?;
     crate::data::peer_avatar::notify_changed();
     Ok(())
 }
@@ -505,7 +619,12 @@ pub struct BackupMergeReport {
 /// `replace` lets the blob's profile, contacts and reactions replace live ones. Without it no live
 /// row is replaced and our profile is untouched, as whoever holds the isk can edit the blob.
 pub fn import(blob: &[u8], replace: bool) -> Result<BackupMergeReport> {
-    let report = import_into(&core().db, &account_backup_key()?, blob, replace);
+    let key = key_for(blob)?;
+    let report = import_into(&core().db, &key, blob, replace);
+    // A restored main keeps writing at least the generation it restored, or an old key reads on.
+    if report.is_ok() && crate::data::device::is_main() && key.generation > main_generation() {
+        crate::data::app_prefs::set(GENERATION, &key.generation.to_string())?;
+    }
     crate::data::peer_avatar::notify_changed();
     crate::profile_sync::store::wake();
     report
@@ -566,7 +685,7 @@ fn remap(
 /// messages.db takes the blob in one transaction. contacts.db and the identity are separate
 /// databases and commit on their own.
 fn import_into(
-    db: &Stores, key: &[u8; 32], blob: &[u8], replace: bool,
+    db: &Stores, key: &BackupKey, blob: &[u8], replace: bool,
 ) -> Result<BackupMergeReport> {
     let (mut payload, mut suffixes) = decode(key, blob)?;
     let me = crate::data::identity::Identity::local_ipk_tx(&db.identity().lock());
@@ -661,7 +780,7 @@ mod tests {
         Message::save_incoming(conv,peer,&[79;16],"code-only backup history",1,None).unwrap();
         crate::privacy::lock(&conv,"backup passphrase").unwrap();
         crate::privacy::unlock("backup passphrase").unwrap();
-        let key=[80u8;32];
+        let key=BackupKey{key:[80u8;32],generation:0};
         let blob=export_from(&source.core.db,&key).unwrap();
         let inner=unseal(&key,&blob).unwrap();
         assert!(!inner.windows(b"code-only backup history".len()).any(|w|w==b"code-only backup history"));
@@ -688,7 +807,7 @@ mod tests {
         assert!(crate::messaging::send::kept_here(&own, &msg).unwrap());
         assert_eq!(Message::get_messages(&own, 10, "")[0].status, crate::data::message::STATUS_SENT);
         Conversation::bind_group(&own, &[9; 32]).unwrap();
-        let key = [80u8; 32];
+        let key = BackupKey { key: [80u8; 32], generation: 0 };
         let blob = export_from(&source.core.db, &key).unwrap();
 
         let dest = crate::test_support::ScopedCore::new();
@@ -722,7 +841,7 @@ mod tests {
         Message::save_incoming(cb, b, &[200; 16], "bo old", 1, None).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(2));
         Message::save_incoming(cb, b, &[201; 16], "bo new", 2, None).unwrap();
-        let key = [80u8; 32];
+        let key = BackupKey { key: [80u8; 32], generation: 0 };
         let mut blobs = vec![];
         snapshot_parts(dump(&source.core.db).unwrap(), &key, 4096, &mut |b| Ok(blobs.push(b))).unwrap();
         assert!(blobs.len() > 3);
@@ -762,7 +881,7 @@ mod tests {
         use crate::test_support::ScopedCore;
 
         let original = ScopedCore::new();
-        let key = [7; 32];
+        let key = BackupKey { key: [7; 32], generation: 0 };
         let me = identity(&original.core.db.identity().lock(), 7).verifying_key().to_bytes();
         let author = [2; 32];
         let conversation = Conversation::join_group(&author, &[author, me]).unwrap();
@@ -856,7 +975,7 @@ mod tests {
     }
 
     /// A fresh device that already holds the restored identity, and the key of its blobs.
-    fn device() -> (Stores, tempfile::TempDir, [u8; 32]) {
+    fn device() -> (Stores, tempfile::TempDir, BackupKey) {
         let (db, dir) = stores();
         let key = backup_key(&identity(&db.identity().lock(), 1).to_bytes());
         (db, dir, key)
@@ -927,10 +1046,12 @@ mod tests {
             b
         };
         for (blob, key, refusal) in [
-            (with(40, blob[40] ^ 1), key, "decrypt failed"),
-            (with(blob.len() - 1, blob[blob.len() - 1] ^ 1), key, "decrypt failed"),
+            (with(40, blob[40] ^ 1), key.clone(), "decrypt failed"),
+            (with(blob.len() - 1, blob[blob.len() - 1] ^ 1), key.clone(), "decrypt failed"),
             (blob.clone(), backup_key(&[8; 32]), "decrypt failed"),
-            (with(4, 2), key, "unsupported backup version 2"),
+            (blob.clone(), backup_key_at(&[7; 32], 1), "this backup was made with another backup key"),
+            (with(8, blob[8] ^ 1), key.clone(), "this backup was made with another backup key"),
+            (with(4, 2), key.clone(), "unsupported backup version 2"),
         ] {
             let e = unseal(&key, &blob).unwrap_err().to_string();
             assert!(e.starts_with(refusal), "{e}");

@@ -58,4 +58,6 @@ pub enum SyncMsg {
     SnapshotAsk { from: DeviceId },
     /// Messages of a chat from before `to` was seated in it, after the snapshot's cut (spec 8.2).
     LateHistory { from: DeviceId, to: DeviceId, blob: Vec<u8> },
+    /// Main's backup key after a removal, for the devices left. Never logged.
+    BackupKey { generation: u32, key: crate::types::bytes::Bytes<32> },
 }

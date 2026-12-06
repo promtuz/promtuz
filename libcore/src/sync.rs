@@ -344,6 +344,15 @@ pub(crate) async fn announce() {
 /// What a sync message from one of our own devices asks of us.
 pub(crate) async fn receive(msg: SyncMsg) {
     let Some(me) = this_device() else { return };
+    if matches!(msg, SyncMsg::Digests { .. }) {
+        core().spawn(crate::data::backup::rotate_if_due());
+    }
+    if let SyncMsg::BackupKey { generation, key } = msg {
+        if let Err(e) = crate::data::backup::take_key(generation, key.0) {
+            warn!("SYNC: new backup key not stored: {e}");
+        }
+        return;
+    }
     if matches!(msg, SyncMsg::Snapshot { .. } | SyncMsg::SnapshotAck { .. } | SyncMsg::SnapshotAsk { .. } | SyncMsg::LateHistory { .. }) {
         return snapshot::receive(me, msg).await;
     }
