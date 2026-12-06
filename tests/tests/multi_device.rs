@@ -286,3 +286,23 @@ fn a_removed_device_cannot_read_later_backups() {
         Ok(())
     })
 }
+
+/// With the app open on both, the phone and the laptop hold a P2P link without anything to send.
+#[test]
+fn open_devices_stay_linked() {
+    Network::start().unwrap().run(|net| {
+        let mut alice = net.device("alice")?;
+        let mut laptop = net.device("alice-laptop")?;
+        alice.enroll("Alice")?;
+        laptop.link_to(&mut alice, "Laptop")?;
+        for d in [&mut alice, &mut laptop] {
+            d.call(serde_json::json!({ "cmd": "open" }))?;
+        }
+        for (d, who) in [(&mut alice, "the phone"), (&mut laptop, "the laptop")] {
+            eventually(WAIT, &format!("{who} has a link to the other"), || {
+                Ok(d.devices()?.iter().any(|x| x["this"] == false && !x["link"].is_null()).then_some(()))
+            })?;
+        }
+        Ok(())
+    })
+}

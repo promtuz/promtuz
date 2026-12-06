@@ -440,6 +440,53 @@ pub async fn link(ipk: [u8; 32]) -> Result<PeerLink> {
     Err(last)
 }
 
+/// A live link to `peer`: true when it is direct, false when a relay bridges it.
+pub fn link_direct(peer: Peer) -> Option<bool> {
+    let ep = core().p2p.endpoint.lock().clone()?;
+    let link = ep.links.lock().links.get(&peer).cloned()?;
+    if link.conn.close_reason().is_some() {
+        return None;
+    }
+    let direct = ep.turn.lock().is_direct(link.conn.remote_address());
+    Some(direct)
+}
+
+static OWN_LINKS: Mutex<Option<tokio_util::sync::CancellationToken>> = Mutex::new(None);
+
+/// While the app is open, keep a link to each of our other devices. The lower id dials, so two
+/// open devices make one link and a closed one is never woken.
+pub(crate) fn keep_own_links(open: bool) {
+    let mut slot = OWN_LINKS.lock();
+    if let Some(old) = slot.take() {
+        old.cancel();
+    }
+    if !open {
+        return;
+    }
+    let cancel = tokio_util::sync::CancellationToken::new();
+    *slot = Some(cancel.clone());
+    core().spawn(async move {
+        loop {
+            if let (Ok(me), Some(list)) = (me(), crate::data::device::own_list()) {
+                for d in list.devices.iter().map(|d| d.device_id).filter(|d| *d > me.1) {
+                    let peer = (me.0, d);
+                    if link_direct(peer).is_none() && !core().p2p.connecting.lock().contains(&peer) {
+                        core().spawn(async move {
+                            if let Err(e) = link_to(peer).await {
+                                log::debug!("P2P: no link to our device {d} yet: {e}");
+                            }
+                        });
+                    }
+                }
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(30)) => {},
+            }
+        }
+    });
+}
+
 pub(crate) async fn link_to(peer: Peer) -> Result<PeerLink> {
     let ep = endpoint()?;
     // Reuse-or-prune under one lock: a separate get-then-remove could evict a link a concurrent

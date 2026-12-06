@@ -524,6 +524,8 @@ pub struct OwnDevice {
     pub main:        bool,
     /// Main only: history still being copied to this device.
     pub history:     Option<crate::sync::snapshot::HistoryProgress>,
+    /// A live P2P link to it: true direct, false through a relay bridge.
+    pub link:        Option<bool>,
 }
 
 pub fn own_devices() -> Vec<OwnDevice> {
@@ -540,6 +542,7 @@ pub fn own_devices() -> Vec<OwnDevice> {
             this:        Some(d.device_id) == me,
             main:        i == 0,
             history:     if i > 0 { crate::sync::snapshot::outgoing(d.device_id) } else { None },
+            link:        crate::p2p::link_direct((list.ipk.0, d.device_id)),
         })
         .collect()
 }
