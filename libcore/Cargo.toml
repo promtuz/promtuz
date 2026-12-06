@@ -75,7 +75,7 @@ libc = "0.2"
 # MLS (RFC 9420) — see misc/specs/MLS.md
 openmls = "0.8.1"
 openmls_traits = "0.5.0"
-openmls_rust_crypto = "0.5.1"
+openmls_libcrux_crypto = "0.3.1"
 openmls_basic_credential = "0.5.0"
 tls_codec = "0.4.2"
 # RFC 9420 §5.2 mandates `KeyPackageRef = SHA-256(tls_encode(KP))[..32]`

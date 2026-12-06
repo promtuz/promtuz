@@ -72,15 +72,19 @@ impl std::fmt::Debug for KeyPackageStash {
     }
 }
 
-/// A leaf without the group-metadata extension cannot join a group chat, so its KeyPackage must be
-/// re-minted. An undecodable KeyPackage counts as lacking it.
-fn declares_group_meta(kp_bytes: &[u8]) -> bool {
+/// A KeyPackage on another suite, or whose leaf lacks the group-metadata extension, must be
+/// re-minted. An undecodable KeyPackage counts as stale.
+fn is_current(kp_bytes: &[u8]) -> bool {
     use openmls::prelude::KeyPackageIn;
     use openmls::prelude::ProtocolVersion;
     use openmls::prelude::tls_codec::Deserialize as _;
 
+    // The encoding opens with the version, then the suite.
+    if kp_bytes.get(2..4) != Some(&u16::from(PROMTUZ_CIPHERSUITE).to_be_bytes()[..]) {
+        return false;
+    }
     let Ok(kp_in) = KeyPackageIn::tls_deserialize_exact(kp_bytes) else { return false };
-    let crypto = openmls_rust_crypto::RustCrypto::default();
+    let crypto = crate::mls::provider::crypto();
     let kp = match kp_in.validate(&crypto, ProtocolVersion::Mls10) {
         Ok(kp) => kp,
         // openmls checks the lifetime against the device clock, which may be far off; ours are
@@ -230,7 +234,7 @@ impl KeyPackageStash {
     }
 
     /// Deletes unconsumed records peers cannot use: an `owner_sig` that fails under the current
-    /// [`MLS_WIRE_VERSION`], or a leaf without the group-metadata extension. Left in place they
+    /// [`MLS_WIRE_VERSION`], another suite, or a leaf without the group-metadata extension. Left in place they
     /// count toward the target and get republished.
     pub fn purge_invalid_records(&self, now_ms: u64) -> usize {
         let conn = self.db.lock();
@@ -262,7 +266,7 @@ impl KeyPackageStash {
                     if rec.device.verify_for(&rec.ipk.0, &msg, &rec.owner_sig.0).is_err() {
                         return Some(kp_ref);
                     }
-                    (!declares_group_meta(&rec.kp_bytes.0)).then_some(kp_ref)
+                    (!is_current(&rec.kp_bytes.0)).then_some(kp_ref)
                 })
                 .collect()
         };

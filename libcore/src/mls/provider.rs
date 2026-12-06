@@ -1,8 +1,8 @@
-//! The openmls provider: one `RustCrypto` for crypto and randomness, and the SQLite storage.
+//! The openmls provider: libcrux for crypto and randomness (it has X-Wing), and the SQLite storage.
 
 use std::sync::Arc;
 
-use openmls_rust_crypto::RustCrypto;
+use openmls_libcrux_crypto::CryptoProvider;
 use openmls_traits::OpenMlsProvider;
 use parking_lot::Mutex;
 use rusqlite::Connection;
@@ -11,8 +11,13 @@ use super::storage::PromtuzStorageProvider;
 
 use crate::state::core;
 
+/// Fails only when the OS RNG does.
+pub fn crypto() -> CryptoProvider {
+    CryptoProvider::new().expect("OS RNG")
+}
+
 pub struct PromtuzMlsProvider {
-    crypto: RustCrypto,
+    crypto: CryptoProvider,
     storage: PromtuzStorageProvider,
 }
 
@@ -27,7 +32,7 @@ impl std::fmt::Debug for PromtuzMlsProvider {
 impl PromtuzMlsProvider {
     pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
         Self {
-            crypto: RustCrypto::default(),
+            crypto: crypto(),
             storage: PromtuzStorageProvider::new(conn),
         }
     }
@@ -44,8 +49,8 @@ impl PromtuzMlsProvider {
 }
 
 impl OpenMlsProvider for PromtuzMlsProvider {
-    type CryptoProvider = RustCrypto;
-    type RandProvider = RustCrypto;
+    type CryptoProvider = CryptoProvider;
+    type RandProvider = CryptoProvider;
     type StorageProvider = PromtuzStorageProvider;
 
     fn storage(&self) -> &Self::StorageProvider {

@@ -1,17 +1,17 @@
-//! Re-founds group chats from before protocol 13 (spec 11). Their state no longer reads, so the
-//! lowest-keyed active owner founds a new group naming the old one, and every member moves its
-//! existing chat onto it. History stays where it is.
+//! Re-founds group chats from before protocol 13 (spec 11) or the X-Wing suite. The lowest-keyed
+//! active owner founds a new group naming the old one, and every member moves its existing chat
+//! onto it. History stays where it is.
 
 use anyhow::Result;
 use log::info;
 
 use super::*;
 
-/// The old group a chat is still bound to, when its rules no longer read.
+/// The old group a chat is still bound to, when its rules no longer read or its suite is classical.
 fn stale(conversation: &[u8; 16]) -> Option<[u8; 32]> {
     let gid = Conversation::group_of(conversation)?;
     let group = MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid).ok()??;
-    (group.is_group_chat() && group.group_meta().is_none()).then_some(gid)
+    (group.is_group_chat() && (group.group_meta().is_none() || !group.is_current())).then_some(gid)
 }
 
 /// Who re-founds `conversation`: every member computes the same answer from its own copy.
@@ -49,7 +49,7 @@ pub(crate) async fn refound(conversation: [u8; 16]) -> Result<()> {
     for m in before.iter().filter(|m| seated.contains(&m.member_ipk) && m.role != policy::ROLE_MEMBER) {
         remember(&conversation, GroupChange::Role { who: m.member_ipk.into(), role: m.role })?;
     }
-    info!("GROUP: re-founded {} for protocol 13", hex::encode(&conversation[..4]));
+    info!("GROUP: re-founded {}", hex::encode(&conversation[..4]));
     Ok(())
 }
 
@@ -73,4 +73,32 @@ pub(crate) fn moving(group: &MlsGroupHandle, meta: &GroupMeta, from: &[u8; 32]) 
         && stale(&conversation) == Some(old)
         && refounder(&conversation) == Some(*from);
     ok.then_some(conversation)
+}
+
+/// Main moves every classical pair to X-Wing up front, so a linked device that mostly writes isn't
+/// left waiting on main to message each contact first.
+pub(crate) async fn repair_pairs() {
+    if !crate::data::device::is_main() {
+        return;
+    }
+    let Ok((me, signer)) = local_signer() else { return };
+    let provider = PromtuzMlsProvider::shared();
+    let stale = Conversation::list().into_iter().filter(|c| {
+        c.kind == KIND_DIRECT
+            && Conversation::group_of(&c.id)
+                .and_then(|gid| MlsGroupHandle::load(&provider, &gid).ok().flatten())
+                .is_some_and(|g| !g.is_current())
+    });
+    for c in stale {
+        let repaired: Result<()> = async {
+            with_mls!(ctx, {
+                crate::messaging::session::group_for_conversation(&ctx, &c.id, &me, &signer).await?;
+            });
+            Ok(())
+        }
+        .await;
+        if let Err(e) = repaired {
+            warn!("MESSAGE: could not move {} to X-Wing: {e}", hex::encode(&c.id[..4]));
+        }
+    }
 }

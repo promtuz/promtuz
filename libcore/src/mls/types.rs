@@ -55,7 +55,7 @@ pub enum MlsGroupError {
     #[error("message from a leaf bound to no identity")]
     UnboundSender,
 
-    #[error("cipher suite mismatch (expected MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519)")]
+    #[error("cipher suite mismatch (expected MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519)")]
     BadCipherSuite,
 
     #[error("tls_codec: {0}")]

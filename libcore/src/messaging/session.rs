@@ -68,7 +68,7 @@ fn decode_keypackage_bytes(kp_bytes: &[u8]) -> Result<KeyPackage, MlsGroupError>
     let kp_in = KeyPackageIn::tls_deserialize_exact(kp_bytes).map_err(MlsGroupError::from_codec)?;
     let kp = kp_in
         .validate(
-            &openmls_rust_crypto::RustCrypto::default(),
+            &crate::mls::provider::crypto(),
             ProtocolVersion::Mls10,
         )
         .map_err(|e| MlsGroupError::Internal(format!("KeyPackageIn::validate: {e:?}")))?;
@@ -254,7 +254,7 @@ pub async fn lazy_create_group_paired<C: DhtClient>(
 
 /// Lazy-creates the group on a direct chat's first send, under a per-conversation lock so two
 /// concurrent first sends cannot both create one. Group chats are never lazy-created.
-pub(super) async fn group_for_conversation<C: DhtClient>(
+pub(crate) async fn group_for_conversation<C: DhtClient>(
     ctx: &MlsContext<'_, C>, conversation: &[u8; 16], our_ipk: &[u8; 32], ipk_signer: &crate::data::device::ThisDevice,
 ) -> Result<MlsGroupHandle> {
     crate::privacy::require_access(conversation)?;
@@ -270,12 +270,17 @@ pub(super) async fn group_for_conversation<C: DhtClient>(
 
     if let Some(gid) = bound {
         match MlsGroupHandle::load(ctx.provider, &gid) {
+            // A classical group chat is being re-founded; its messages wait for the move.
+            Ok(Some(g)) if row.kind == crate::data::conversation::KIND_GROUP && !g.is_current() => {
+                bail!(super::send::AwaitsSeat)
+            },
             Ok(Some(g)) => {
                 // A damaged pair session is replaceable without removing its
                 // conversation. A real group must use its authenticated recovery.
                 if row.kind != crate::data::conversation::KIND_DIRECT
                     || (Conversation::peer_of(conversation).is_some_and(|peer|
                         valid_initial_pair(&g.roster(), g.is_group_chat(), our_ipk, &peer))
+                        && g.is_current()
                         && leaf_signer_for_group(ctx.provider, &g, our_ipk).is_ok()) {
                     return Ok(g);
                 }
@@ -305,6 +310,7 @@ pub(super) async fn group_for_conversation<C: DhtClient>(
         && let Some(gid) = Contact::get(&peer).and_then(|c| c.inner.mls_group_id)
         && let Ok(Some(g)) = MlsGroupHandle::load(ctx.provider, &gid)
         && valid_initial_pair(&g.roster(), g.is_group_chat(), our_ipk, &peer)
+        && g.is_current()
         && leaf_signer_for_group(ctx.provider, &g, our_ipk).is_ok()
     {
         Conversation::bind_group(conversation, &gid)?;

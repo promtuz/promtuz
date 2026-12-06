@@ -152,7 +152,7 @@ impl Party {
 }
 
 pub fn kp_ref(kp: &KeyPackage) -> [u8; 32] {
-    let reference = kp.hash_ref(&openmls_rust_crypto::RustCrypto::default()).unwrap();
+    let reference = kp.hash_ref(&crate::mls::provider::crypto()).unwrap();
     reference.as_slice().try_into().unwrap()
 }
 

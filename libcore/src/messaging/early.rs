@@ -13,7 +13,7 @@ use crate::quic::dht_client::DhtClient;
 
 /// Longer than any reconnect or redelivery of a Retained Welcome.
 const KEEP_MS: u64 = 24 * 60 * 60 * 1000;
-const MAX_ROW_BYTES: usize = 256 * 1024;
+const MAX_ROW_BYTES: usize = common::proto::mls_wire::MAX_FRAMED_MLS_BYTES;
 const MAX_PER_GROUP: u32 = 256;
 const MAX_PER_SENDER: (u32, u64) = (64, 4 * 1024 * 1024);
 // Strangers get their own budget, so they can't crowd out a contact's early messages.

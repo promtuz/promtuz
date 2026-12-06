@@ -15,9 +15,9 @@ use super::policy::GroupState;
 use super::provider::PromtuzMlsProvider;
 use super::types::MlsGroupError;
 
-/// Always set explicitly: the openmls default suite uses AES-128-GCM.
+/// X-Wing (X25519 + ML-KEM-768) so recorded traffic stays sealed against a quantum attacker.
 pub const PROMTUZ_CIPHERSUITE: Ciphersuite =
-    Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519;
+    Ciphersuite::MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519;
 
 type Result<T> = std::result::Result<T, MlsGroupError>;
 
@@ -660,6 +660,11 @@ impl MlsGroupHandle {
                 .expect("serializable group extensions"),
         );
         hash.finalize().into()
+    }
+
+    /// False for a group from before the X-Wing suite, which must be replaced.
+    pub fn is_current(&self) -> bool {
+        self.inner.ciphersuite() == PROMTUZ_CIPHERSUITE
     }
 
     pub fn group_id(&self) -> [u8; 32] {

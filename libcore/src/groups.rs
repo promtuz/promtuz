@@ -863,6 +863,7 @@ pub(crate) fn on_reconnect() {
                 warn!("GROUP: could not follow up in {}: {e}", hex::encode(&conversation[..4]));
             }
         }
+        migration::repair_pairs().await;
     });
 }
 
