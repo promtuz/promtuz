@@ -15,17 +15,34 @@ const MAX_BRIDGES_PER_IDENTITY: usize = 8;
 const BYTES_PER_SECOND: f64 = 8.0 * 1024.0 * 1024.0;
 const BYTE_BURST: f64 = 256.0 * 1024.0;
 
-#[derive(Default)]
 pub struct Assist {
     routes: Arc<Mutex<Registry<Arc<Channel>>>>,
+    relay: Arc<crate::relay::Relay>,
 }
 
 impl Assist {
+    pub fn new(relay: Arc<crate::relay::Relay>) -> Self {
+        Self { routes: Arc::default(), relay }
+    }
+
+    /// The device cert alone outlives a removal, so the account's current list must still name it.
+    async fn listed(&self, (ipk, device): Party) -> bool {
+        let list = match &self.relay.dht {
+            Some(dht) => crate::dht::device_list::current(dht, &ipk).await,
+            None => self.relay.store.device_list(&ipk),
+        };
+        list.is_none_or(|l| l.entry(device).is_some())
+    }
+
     pub async fn serve(&self, channel: Arc<Channel>, mode: AcceptedMode) {
         let AcceptedMode::Assist { token, me, peer } = mode else {
             channel.close();
             return;
         };
+        if !self.listed(me).await {
+            channel.close();
+            return;
+        }
         let registered = self.routes.lock().register(token, me, peer, channel.clone());
         let Ok((registration, previous)) = registered else {
             channel.close();

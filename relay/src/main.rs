@@ -71,7 +71,7 @@ async fn main() -> Result<()> {
         .map(|listener| {
             let control_relay = relay.clone();
             let control_cancel = cancel.clone();
-            let assist = Arc::new(tcpassist::Assist::default());
+            let assist = Arc::new(tcpassist::Assist::new(relay.clone()));
             listener.spawn(
                 move |connection| {
                     let relay = control_relay.clone();
