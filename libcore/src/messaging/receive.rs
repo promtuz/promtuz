@@ -321,10 +321,12 @@ pub async fn process_inbound_envelope<C: DhtClient>(
             crate::device_channel::grants_received(sender, grants);
             Ok(InboundDecoded::PairDeclined)
         },
-        MlsEnvelopeP::Device(env) => {
-            crate::device_channel::received(sender, env, dispatch_id, accepted_at_ms)?;
-            Ok(InboundDecoded::ApplicationBuffered)
-        },
+        // Settled once stored, so another home's copy is acked unread.
+        MlsEnvelopeP::Device(env) => Ok(if crate::device_channel::received(sender, env, dispatch_id, accepted_at_ms)? {
+            InboundDecoded::PairDeclined
+        } else {
+            InboundDecoded::ApplicationBuffered
+        }),
     }
     }.await;
     let result = match result {

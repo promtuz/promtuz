@@ -224,7 +224,7 @@ fn queue(entry: Entry) {
 
 /// Saved Messages, whose control messages travel on the device channel, once there's another device.
 pub(crate) fn own_group() -> Option<[u8; 16]> {
-    Conversation::own().filter(|_| crate::data::device::own_list().is_some_and(|l| l.devices.len() > 1))
+    crate::data::device::own_list().filter(|l| l.devices.len() > 1).and_then(|_| Conversation::ensure_own())
 }
 
 pub(crate) async fn send_now(msg: SyncMsg) -> Result<()> {
