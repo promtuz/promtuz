@@ -123,6 +123,10 @@ async fn seat_once(gid: [u8; 32]) -> bool {
         return true;
     }
     let Ok(Some(group)) = MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid) else { return true };
+    // Once the lease holder sits here its reconcile seats the rest; two committers would fork a pair.
+    if others_commit(&group, &me) {
+        return true;
+    }
     // Seating a device tells everyone in the chat about it.
     if group.roster().iter().any(crate::requests::is_blocked) {
         return true;
@@ -193,6 +197,18 @@ pub(crate) async fn reconcile() {
     }
 }
 
+/// Another of our devices commits here: the lease holder sits in the chat, or, in a pair, this
+/// linked device can't read the lease and leaves it to main.
+fn others_commit(group: &MlsGroupHandle, me: &[u8; 32]) -> bool {
+    if super::lease::holds() {
+        return false;
+    }
+    match super::lease::holder() {
+        Some(holder) => present(group, me).contains(&holder),
+        None => group.meta().is_some_and(|m| m.pair) && !crate::data::device::is_main(),
+    }
+}
+
 async fn apply(conversation: [u8; 16], gid: [u8; 32], change: GroupChange) -> Result<()> {
     let signed = sign_in(&gid, change)?;
     let group = load_group(&PromtuzMlsProvider::shared(), &gid)?;
@@ -248,6 +264,8 @@ async fn commit_pair(conversation: [u8; 16], gid: [u8; 32], signed: SignedChange
             let mut group = load_group(provider, &gid)?;
             let mut next = group.meta().filter(|m| m.pair).ok_or_else(|| anyhow!("not a pair"))?;
             ensure!(next.effective().committer == me, "only the committer changes a direct chat");
+            // One device commits for us: the lease holder once it sits here, the founder until then.
+            ensure!(!others_commit(&group, &me), "our lease holder commits this chat");
             next.state = Some(group.state_after_change(&me, &signed).map_err(|e| anyhow!("{e}"))?);
             let removes = leaves(&group, &list.ipk.0, remove);
             ensure!(removes.len() == remove.len(), "removes a device with no leaf");

@@ -117,3 +117,8 @@ pub(crate) async fn found() -> Result<()> {
         Ok(())
     })
 }
+
+/// The device that commits for the identity, when the own group names one.
+pub(crate) fn holder() -> Option<DeviceId> {
+    own().map(|(_, (holder, _))| holder)
+}
