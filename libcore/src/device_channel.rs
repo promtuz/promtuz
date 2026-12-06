@@ -275,6 +275,11 @@ impl Channel {
     pub fn holds(&self, epoch: u64) -> bool {
         self.key(epoch).is_some()
     }
+
+    /// Whether `install` would still keep a key for `epoch`, so a message in it is worth holding.
+    pub fn may_hold(&self, epoch: u64) -> bool {
+        self.keys.len() < 2 || epoch > self.keys[0].epoch
+    }
 }
 
 /// Fails unless `kem` may receive our grants: one of our listed devices, signed by itself.
@@ -334,21 +339,33 @@ fn with_state<T>(f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
     static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     let _one = ONE.lock();
     let core = crate::state::core();
-    let store = core.secure_store.get().ok_or_else(|| anyhow!("API is not initialized"))?;
+    let store = core.secure_store.get().ok_or_else(|| retry_later("API is not initialized"))?;
     let sealed: Option<Vec<u8>> =
         core.db.identity().lock().query_row("SELECT enc_channel FROM identity WHERE id = 0", [], |r| r.get(0))?;
     let mut state = match sealed {
         Some(sealed) => {
-            let plain = Zeroizing::new(store.open(sealed).map_err(|e| anyhow!("open failed: {e}"))?);
-            postcard::from_bytes(&plain)?
+            let plain = Zeroizing::new(store.open(sealed).map_err(|e| retry_later(&format!("open failed: {e}")))?);
+            match postcard::from_bytes(&plain) {
+                Ok(state) => state,
+                // Main grants a fresh KEM key again; held envelopes are lost.
+                Err(e) => {
+                    log::warn!("DEVICES: unreadable channel state, starting over: {e}");
+                    State::new()?
+                },
+            }
         },
         None => State::new()?,
     };
     let out = f(&mut state)?;
     let plain = Zeroizing::new(postcard::to_allocvec(&state)?);
-    let sealed = store.seal(plain.to_vec()).map_err(|e| anyhow!("seal failed: {e}"))?;
+    let sealed = store.seal(plain.to_vec()).map_err(|e| retry_later(&format!("seal failed: {e}")))?;
     core.db.identity().lock().execute("UPDATE identity SET enc_channel = ?1 WHERE id = 0", [sealed])?;
     Ok(out)
+}
+
+/// A storage error, so the inbox keeps the envelope and the relay delivers it again.
+fn retry_later(why: &str) -> anyhow::Error {
+    rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), Some(why.into())).into()
 }
 
 async fn send_own(envelope: MlsEnvelopeP) -> Result<()> {
@@ -423,15 +440,14 @@ pub(crate) fn received(sender: &DeviceAuth, env: DeviceEnvelope, dispatch_id: [u
             deliver(&plaintext, dispatch_id, accepted_at_ms)?;
             return Ok(true);
         }
-        let ahead = s.channel.current().is_none_or(|k| env.epoch > k.epoch)
-            && env.epoch <= common::utils::now_secs() + MAX_EPOCH_AHEAD_SECS;
-        if !ahead {
-            log::warn!("DEVICES: dropped an envelope from retired epoch {}", env.epoch);
+        if !s.channel.may_hold(env.epoch) || env.epoch > common::utils::now_secs() + MAX_EPOCH_AHEAD_SECS {
+            log::warn!("DEVICES: dropped an envelope from epoch {}", env.epoch);
             return Ok(true);
         }
         if !s.held.iter().any(|(_, id, _)| *id == dispatch_id) {
-            // Left with the relay, which delivers it again, rather than dropped.
-            ensure!(s.held.len() < MAX_HELD, "too many envelopes wait for a sync key");
+            if s.held.len() >= MAX_HELD {
+                return Err(retry_later("too many envelopes wait for a sync key"));
+            }
             s.held.push((env.clone(), dispatch_id, accepted_at_ms));
         }
         Ok(false)
@@ -471,20 +487,21 @@ fn deliver(plaintext: &[u8], dispatch_id: [u8; 16], accepted_at_ms: u64) -> Resu
 }
 
 /// Opens what waited for a key that has now arrived, one at a time, so a failed store keeps the
-/// rest and the failed one waiting.
+/// rest and the failed one waiting. Run on every grant and tick, so a failed one is tried again.
 fn replay_held() {
     let Ok(me) = ThisDevice::get().map(|d| d.id()) else { return };
     let Some(list) = crate::data::device::own_list() else { return };
     loop {
         let more = with_state(|s| {
             let Some(at) = s.held.iter().position(|(env, _, _)| s.channel.holds(env.epoch)) else {
-                s.held.retain(|(env, _, _)| s.channel.current().is_none_or(|k| env.epoch > k.epoch));
+                s.held.retain(|(env, _, _)| s.channel.may_hold(env.epoch));
                 return Ok(false);
             };
             let (env, id, accepted) = s.held.remove(at);
-            match s.channel.open(me, &list, &env) {
-                Ok(plaintext) => deliver(&plaintext, id, accepted)?,
+            match s.channel.open(me, &list, &env).and_then(|plaintext| deliver(&plaintext, id, accepted)) {
+                Err(e) if crate::utils::is_storage_error(&e) => return Err(e),
                 Err(e) => log::warn!("DEVICES: dropped a held envelope: {e}"),
+                Ok(()) => {},
             }
             Ok(true)
         });
@@ -499,6 +516,7 @@ fn replay_held() {
 /// Run on connect and hourly. Main rotates when the list moved on or a week passed; another
 /// device announces its KEM key when it has no grant for the newest list or none for a while.
 pub(crate) async fn tick() {
+    replay_held();
     let result = if crate::data::device::is_main() { rotate(false).await } else { ask(false).await };
     if let Err(e) = result {
         log::warn!("DEVICES: device channel: {e}");
@@ -642,9 +660,9 @@ async fn on_grants(grants: Grants) -> Result<()> {
         }
         Ok(installed)
     })?;
+    replay_held();
     if installed {
         log::info!("DEVICES: sync key epoch {}", grants.epoch);
-        replay_held();
         // Saved Messages posts written before the key go out now.
         crate::messaging::send::SEATED.notify_one();
         // What the other devices changed before this one could read them.
@@ -813,7 +831,8 @@ mod tests {
         assert!(!reader.install(open_grant(&grants, &list, tablet.auth.device_id, &tablet.sk).unwrap()), "an old key");
         let mut late = Channel::default();
         let keys: Vec<_> = [3u64, 2, 1].iter().map(|e| EpochKey::fresh(*e, list.version)).collect();
-        assert!(late.install(keys[0].clone()) && late.install(keys[1].clone()), "out of order");
+        assert!(late.install(keys[0].clone()) && late.may_hold(2) && late.install(keys[1].clone()), "out of order");
+        assert!(!late.may_hold(1), "older than both kept keys");
         assert!(!late.install(keys[2].clone()) && late.holds(2) && late.holds(3));
         let stale = old.clone();
         assert!(reader.open(tablet.auth.device_id, &list, &stale).is_err(), "epoch 1 retired");
