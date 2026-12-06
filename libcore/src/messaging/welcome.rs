@@ -308,12 +308,13 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
             return Ok(false);
         },
     };
-    // A request is turned down silently, so its sender learns nothing.
+    // A request that fails to build is dropped silently; only the user declines one.
+    let group_id = env.group_id.0;
     let refuse = || -> Result<bool> {
         if !request {
             core().spawn(async move {
                 let reason = common::proto::mls_wire::DECLINE_GROUP_BUILD_FAILED;
-                if let Err(e) = send_pair_decline(sender_ipk, reason).await {
+                if let Err(e) = send_pair_decline(sender_ipk, group_id, reason).await {
                     warn!("PAIR: decline send failed: {e}");
                 }
             });

@@ -28,6 +28,14 @@ pub(crate) fn is_request_chat(conversation: &[u8; 16]) -> bool {
         && Conversation::peer_of(conversation).is_some_and(|p| is_request(&p))
 }
 
+/// They turned down our request; a failed group build is retried, a decline is not.
+pub(crate) fn declined_us(ipk: &[u8; 32]) -> bool {
+    Contact::get(ipk).is_some_and(|c| {
+        c.inner.status == crate::data::contact::PAIR_STATUS_REJECTED
+            && c.inner.reject_reason == Some(common::proto::mls_wire::DECLINE_USER_REJECTED)
+    })
+}
+
 pub(crate) fn admits_stranger() -> bool {
     message_requests_enabled() && Contact::count_requests() < MAX_PENDING
 }
@@ -58,21 +66,40 @@ pub fn accept_message_request(ipk: Vec<u8>) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Remove the request and its chat. The requester is not told.
+/// Remove the request and its chat. The requester sees it declined.
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn delete_message_request(ipk: Vec<u8>) -> Result<(), CoreError> {
     let peer = fixed::<32>(&ipk, "ipk")?;
     ensure_request(&peer)?;
+    decline(peer);
     crate::api::messaging::forget_contact(ipk).await
 }
 
-/// Delete the request and drop anything they send us directly from now on.
+/// Delete the request and drop anything they send us directly from now on. The requester sees it
+/// declined, not blocked.
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn block_message_request(ipk: Vec<u8>) -> Result<(), CoreError> {
     let peer = fixed::<32>(&ipk, "ipk")?;
     ensure_request(&peer)?;
     app_prefs::set(&blocked_key(&peer), &crate::data::peer_name::resolve(&peer))?;
+    decline(peer);
     crate::api::messaging::forget_contact(ipk).await
+}
+
+fn decline(peer: [u8; 32]) {
+    let group = Contact::get(&peer).and_then(|c| c.inner.mls_group_id).or_else(|| {
+        let conversation = Conversation::for_peer(&peer).ok()?;
+        Conversation::get(&conversation)?.mls_group_id?.as_slice().try_into().ok()
+    });
+    let Some(group) = group else {
+        return;
+    };
+    crate::state::core().spawn(async move {
+        let reason = common::proto::mls_wire::DECLINE_USER_REJECTED;
+        if let Err(e) = crate::delivery::send_pair_decline(peer, group, reason).await {
+            log::warn!("REQUESTS: decline not sent: {e}");
+        }
+    });
 }
 
 #[uniffi::export]

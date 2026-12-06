@@ -399,17 +399,18 @@ pub(crate) async fn dispatch_envelope(
 
 /// Signed with our IPK rather than sent through MLS, since accepting the group is what failed. The
 /// inviter marks us rejected and fails the messages it sent while pending.
-pub async fn send_pair_decline(to: [u8; 32], reason: u8) -> Result<()> {
+pub async fn send_pair_decline(to: [u8; 32], group_id: [u8; 32], reason: u8) -> Result<()> {
     let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
     let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
     let ts = now_ms();
     let sig = {
         use ed25519_dalek::Signer;
-        ipk_signer.sign(&pair_decline_signing_input(&our_ipk, &to, reason, ts)).to_bytes()
+        ipk_signer.sign(&pair_decline_signing_input(&our_ipk, &to, &group_id, reason, ts)).to_bytes()
     };
     let envelope = MlsEnvelopeP::PairDecline(PairDeclineP {
         sender_ipk: Bytes(our_ipk),
         recipient_ipk: Bytes(to),
+        group_id: Bytes(group_id),
         reason,
         timestamp: ts,
         sig: Bytes(sig),

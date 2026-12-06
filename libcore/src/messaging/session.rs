@@ -259,6 +259,10 @@ pub(crate) async fn group_for_conversation<C: DhtClient>(
 ) -> Result<MlsGroupHandle> {
     crate::privacy::require_access(conversation)?;
     ensure!(!crate::requests::is_request_chat(conversation), "Accept the request first");
+    ensure!(
+        !Conversation::peer_of(conversation).is_some_and(|p| crate::requests::declined_us(&p)),
+        "They declined your message request"
+    );
     let lock = group_create_lock(conversation);
     let _guard = lock.lock().await;
 

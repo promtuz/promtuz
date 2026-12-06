@@ -366,17 +366,19 @@ fn process_pair_decline_inbound(sender: &DeviceAuth, d: PairDeclineP) -> Result<
     if d.recipient_ipk.0 != our_ipk {
         bail!("pair-decline not addressed to us");
     }
-    let msg = pair_decline_signing_input(&sender_ipk, &our_ipk, d.reason, d.timestamp);
+    let msg = pair_decline_signing_input(&sender_ipk, &our_ipk, &d.group_id.0, d.reason, d.timestamp);
     (sender.verify_for(&sender_ipk, &msg, &d.sig.0))
         .map_err(|_| anyhow!("pair-decline signature invalid"))?;
-    if !Contact::exists(&sender_ipk) {
+    let Some(contact) = Contact::get(&sender_ipk) else {
         bail!("pair-decline from non-contact");
-    }
-    // A live group is ground truth: a decline for a late or redundant handshake must not tear down
-    // a working pair. Only a never-completed, group-less pair is rejectable.
-    if Contact::get(&sender_ipk).is_some_and(|c| c.inner.mls_group_id.is_some()) {
+    };
+    // Only a pair they never confirmed, and only the group it names: a late decline of an older
+    // handshake must not undo a working pair.
+    if contact.inner.status != crate::data::contact::PAIR_STATUS_PENDING
+        || contact.inner.mls_group_id.is_some_and(|g| g != d.group_id.0)
+    {
         warn!(
-            "PAIR: ignoring decline (reason {}) from already-paired {}",
+            "PAIR: ignoring decline (reason {}) of another pair from {}",
             d.reason,
             hex::encode(&sender_ipk[..4])
         );
@@ -385,6 +387,20 @@ fn process_pair_decline_inbound(sender: &DeviceAuth, d: PairDeclineP) -> Result<
     Contact::mark_rejected(&sender_ipk, d.reason);
     if let Ok(conversation) = Conversation::for_peer(&sender_ipk) {
         Message::mark_all_failed_in(&conversation);
+        if d.reason == common::proto::mls_wire::DECLINE_USER_REJECTED {
+            let note: [u8; 16] = blake3::hash(&[b"declined:".as_slice(), &d.group_id.0].concat()).as_bytes()[..16]
+                .try_into()
+                .expect("16 bytes");
+            Message::save_system(
+                conversation,
+                sender_ipk,
+                &note,
+                crate::db::messages::SYSTEM_DECLINED,
+                "",
+                now_secs(),
+                false,
+            )?;
+        }
     }
     warn!("PAIR: {} declined (reason {})", hex::encode(&sender_ipk[..4]), d.reason);
     Ok(())

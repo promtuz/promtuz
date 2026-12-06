@@ -739,13 +739,15 @@ pub const DECLINE_GROUP_BUILD_FAILED: u8 = 0;
 pub const DECLINE_KP_CONSUMED: u8 = 1;
 pub const DECLINE_USER_REJECTED: u8 = 2;
 
-pub const PAIR_DECLINE_SIG_DOMAIN: &[u8] = b"promtuz-pair-decline-v1";
+pub const PAIR_DECLINE_SIG_DOMAIN: &[u8] = b"promtuz-pair-decline-v2";
 
 /// Signed by the decliner, so a relay cannot forge a rejection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairDeclineP {
     pub sender_ipk:    Bytes<32>,
     pub recipient_ipk: Bytes<32>,
+    /// The group declined, so a late decline can't undo a newer pair.
+    pub group_id:      Bytes<32>,
     /// One of the `DECLINE_*` reasons.
     pub reason:        u8,
     pub timestamp:     u64,
@@ -753,13 +755,15 @@ pub struct PairDeclineP {
 }
 
 pub fn pair_decline_signing_input(
-    sender_ipk: &[u8; 32], recipient_ipk: &[u8; 32], reason: u8, timestamp: u64,
+    sender_ipk: &[u8; 32], recipient_ipk: &[u8; 32], group_id: &[u8; 32], reason: u8,
+    timestamp: u64,
 ) -> Vec<u8> {
     [
         PAIR_DECLINE_SIG_DOMAIN,
         &MLS_WIRE_VERSION.to_be_bytes(),
         sender_ipk,
         recipient_ipk,
+        group_id,
         &[reason],
         &timestamp.to_be_bytes(),
     ]
@@ -1132,7 +1136,7 @@ mod tests {
                 group_migration_welcome_signing_input(&a, &b, &[approval], &welcome, b"history"),
                 group_welcome_signing_input(&welcome, b"history"),
                 group_envelope_signing_input(0x0102, &a, &b, 0x0304, &c, b"ciphertext"),
-                pair_decline_signing_input(&a, &b, 3, 0x0102),
+                pair_decline_signing_input(&a, &b, &c, 3, 0x0102),
                 envelope_signing_input(0x0102, &a, &b, 0x0304, b"mls"),
                 invite_signing_input(0x0102, &[1; 16], 0x0304),
                 welcome_envelope_signing_input(0x0102, &a, &b, &c, &[4; 32], b"welcome"),
@@ -1150,7 +1154,7 @@ mod tests {
              77e435cffe50c385644f1c70d8734b643b74533568cd281200b63a901756eedd
              0a9d76d347527efe50513cd90438c902b6bd8c5b45892f8d7caf4affeb560d2b
              4d6151355d3db96deaf37b129f7482f0555918f626145c64d2cdc1d72788c8e7
-             8ed2552c6870458ca26ef2ce32e4cb78918319d84e4d99dcb5c2c111e2016029
+             cbfdf8d7adfb6e2c83ad3aac9c6849f2f6f0809c21b8472907e684fa286e8f54
              ae03ebdce72bcb2cb14141980138551507b57ade304a19e2632096942ea0147c
              b1d1ed7b3c0210b81d793fdb170fc84e1823cf6cfcaf836ed47491c14d6f2f4b
              eb4d7af44c5973d7613b5250c8e87012d8b203f774ed9e4d5deb87f879eaeb03

@@ -303,6 +303,15 @@ fn requests_and_blocks_reach_every_device() {
             let blocked = laptop.call(json!({ "cmd": "blocked" }))?;
             Ok(blocked.as_array().into_iter().flatten().any(|b| b == c.as_str()).then_some(()))
         })?;
+        // Carol is told it was declined, not that she was blocked, and can't keep sending.
+        eventually(WAIT, "Carol sees the request declined", || {
+            let rows = carol.call(json!({ "cmd": "messages", "conversation": carol_chat }))?;
+            Ok(rows.as_array().into_iter().flatten().any(|m| m["system"] == 8 && m["outgoing"] == false).then_some(()))
+        })?;
+        carol.send(&carol_chat, "anyone?")?;
+        eventually(WAIT, "Carol's next message fails", || {
+            Ok(row(&mut carol, &carol_chat, "anyone?")?.filter(|m| m["status"] == 2).map(|_| ()))
+        })?;
         // A fresh request after the block, so each device must refuse it itself.
         carol.call(json!({ "cmd": "forget", "peer": a }))?;
         let carol_chat = carol.chat_with(&a)?;

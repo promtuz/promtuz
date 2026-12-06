@@ -48,6 +48,8 @@ pub const SYSTEM_ROLE: u8 = 6;
 /// `sender_ipk` changed a group rule; `content` is `<rule>:<0|1>`, the rule
 /// being `add`, `edit`, `send` or `appoint`.
 pub const SYSTEM_RULES: u8 = 7;
+/// `sender_ipk` declined our message request.
+pub const SYSTEM_DECLINED: u8 = 8;
 
 impl MessageRow {
     pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {

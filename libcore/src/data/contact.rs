@@ -200,8 +200,8 @@ impl Contact {
     pub fn mark_rejected(ipk: &[u8; 32], reason: u8) {
         let conn = core().db.contacts().lock();
         let _ = conn.execute(
-            "UPDATE contacts SET status = ?1, reject_reason = ?2 WHERE ipk = ?3 AND mls_group_id IS NULL",
-            params![PAIR_STATUS_REJECTED, reason, ipk],
+            "UPDATE contacts SET status = ?1, reject_reason = ?2 WHERE ipk = ?3 AND status = ?4",
+            params![PAIR_STATUS_REJECTED, reason, ipk, PAIR_STATUS_PENDING],
         );
     }
 
