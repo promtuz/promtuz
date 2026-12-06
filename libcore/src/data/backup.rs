@@ -249,7 +249,7 @@ pub(crate) async fn rotate_if_due() {
 }
 
 async fn rotate() -> Result<()> {
-    let next = main_generation() + 1;
+    let next = main_generation().checked_add(1).ok_or_else(|| anyhow!("backup key generations exhausted"))?;
     if let Some(own) = crate::sync::own_group() {
         let me = Identity::local_ipk().ok_or_else(|| anyhow!("no identity"))?;
         let gid = crate::data::conversation::Conversation::group_of(&own)
@@ -318,6 +318,48 @@ pub(crate) async fn resend_key() {
     };
     if let Err(e) = sent.await {
         log::debug!("BACKUP: key not resent: {e}");
+    }
+}
+
+/// A linked device reports the generation it holds, at most once a minute.
+pub(crate) async fn tell_generation() {
+    static LAST: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
+    if crate::data::device::is_main() {
+        return;
+    }
+    let Ok(secrets) = crate::data::device::account_secrets() else { return };
+    let Some(own) = crate::sync::own_group() else { return };
+    if secrets.generation == 0 {
+        return;
+    }
+    {
+        let mut last = LAST.lock();
+        if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    let msg = common::proto::sync::SyncMsg::Generation(secrets.generation);
+    if let Err(e) = crate::messaging::send_control(own, common::proto::mls_wire::AppPayload::Sync(msg)).await {
+        log::debug!("BACKUP: generation not reported: {e}");
+    }
+}
+
+/// Main restored from the phrase starts at generation 0 and learns the current one from the
+/// devices. It derives every generation from the isk, so it only needs the number. It then moves
+/// one past it, since a device removed while main was behind may hold that key.
+pub(crate) fn raise_generation(generation: u32) {
+    if !crate::data::device::is_main() || generation <= main_generation() {
+        return;
+    }
+    let raised = crate::data::app_prefs::set(GENERATION, &generation.to_string())
+        .and_then(|()| crate::data::app_prefs::set(ROTATION_DUE, "1"));
+    match raised {
+        Ok(()) => {
+            log::info!("BACKUP: key generation raised to {generation} from a linked device");
+            crate::state::core().spawn(rotate_if_due());
+        },
+        Err(e) => log::warn!("BACKUP: key generation not raised: {e}"),
     }
 }
 
