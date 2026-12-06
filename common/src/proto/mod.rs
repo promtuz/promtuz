@@ -10,6 +10,7 @@ use crate::types::id::NodeId;
 pub mod client_rel;
 pub mod client_res;
 pub mod device;
+pub mod device_channel;
 pub mod dht_p2p;
 pub mod group_queue;
 pub mod media;

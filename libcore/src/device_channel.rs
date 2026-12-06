@@ -1,0 +1,418 @@
+//! Our own devices' channel (misc/specs/DEVICE_CHANNELS.md). Main seals an epoch key to each listed
+//! device's X-Wing key; every device derives one hash chain per sender from it and signs what it
+//! writes, since all of them hold every chain.
+
+use std::collections::BTreeMap;
+
+use anyhow::{Result, anyhow, bail, ensure};
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+use common::proto::device::{DeviceAuth, DeviceId, DeviceList};
+use common::proto::device_channel::{DeviceEnvelope, DeviceKem, Grant, Grants};
+use common::types::bytes::{ByteVec, Bytes};
+use ed25519_dalek::{Signer, SigningKey};
+use hpke_rs::{Hpke, HpkePrivateKey, HpkePublicKey, Mode};
+use hpke_rs_crypto::types::{AeadAlgorithm, KdfAlgorithm, KemAlgorithm};
+use hpke_rs_libcrux::HpkeLibcrux;
+use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+/// Keys kept per sender for messages that arrive out of order.
+const MAX_SKIPPED: u32 = 256;
+const GRANT_INFO: &[u8] = b"promtuz-device-grant-v1";
+
+fn hpke() -> Hpke<HpkeLibcrux> {
+    Hpke::new(Mode::Base, KemAlgorithm::XWingDraft06, KdfAlgorithm::HkdfSha256, AeadAlgorithm::ChaCha20Poly1305)
+}
+
+fn expand(prk: &[u8; 32], info: &[&[u8]]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    hkdf::Hkdf::<sha2::Sha256>::from_prk(prk)
+        .expect("a 32-byte key is a valid PRK")
+        .expand_multi_info(info, &mut out)
+        .expect("32 bytes is a valid HKDF length");
+    out
+}
+
+/// This device's X-Wing keypair: the secret half, then the public half.
+pub fn kem_keypair() -> Result<(Zeroizing<Vec<u8>>, Vec<u8>)> {
+    let pair = hpke().generate_key_pair().map_err(|e| anyhow!("device KEM key: {e:?}"))?;
+    let (sk, pk) = pair.into_keys();
+    Ok((Zeroizing::new(sk.as_slice().to_vec()), pk.as_slice().to_vec()))
+}
+
+pub fn announce(auth: DeviceAuth, key: &SigningKey, pk: Vec<u8>) -> DeviceKem {
+    let sig = key.sign(&DeviceKem::input(&auth, &pk)).to_bytes().into();
+    DeviceKem { auth, pk: ByteVec(pk), sig }
+}
+
+#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct EpochKey {
+    pub epoch:        u64,
+    pub list_version: u64,
+    key:              [u8; 32],
+}
+
+impl EpochKey {
+    pub fn fresh(epoch: u64, list_version: u64) -> Self {
+        Self { epoch, list_version, key: rand::random() }
+    }
+
+    fn chain(&self, from: DeviceId) -> [u8; 32] {
+        expand(&self.key, &[b"promtuz-device-chain-v1", &from.to_le_bytes()])
+    }
+
+    /// One key per bulk blob, so a snapshot needs no chain step. Each blob id is sealed once.
+    pub fn blob_key(&self, blob: &[u8; 16]) -> [u8; 32] {
+        expand(&self.key, &[b"promtuz-device-blob-v1", blob])
+    }
+}
+
+/// Main seals `key` to every device in `to` that `list` names. Main saves `key` before sending,
+/// so a crash can't leave two keys under one epoch.
+pub fn grant(
+    main: &SigningKey,
+    auth: DeviceAuth,
+    key: &EpochKey,
+    list: &DeviceList,
+    to: &[DeviceKem],
+) -> Result<Grants> {
+    let ipk = auth.ipk.0;
+    let mut grants = Vec::with_capacity(to.len());
+    for kem in to {
+        if let Err(e) = listed_kem(kem, list) {
+            log::warn!("DEVICES: skipped a device KEM key: {e}");
+            continue;
+        }
+        let aad = Grants::context(&ipk, key.epoch, key.list_version, kem.auth.device_id);
+        let (enc, ct) = hpke()
+            .seal(&HpkePublicKey::new(kem.pk.0.clone()), GRANT_INFO, &aad, &key.key, None, None, None)
+            .map_err(|e| anyhow!("grant seal: {e:?}"))?;
+        grants.push(Grant { to: kem.auth.device_id, enc: ByteVec(enc), ct: ByteVec(ct) });
+    }
+    let mut out = Grants {
+        epoch: key.epoch,
+        list_version: key.list_version,
+        from: auth,
+        grants,
+        sig: [0; 64].into(),
+    };
+    out.sig = main.sign(&out.input()).to_bytes().into();
+    Ok(out)
+}
+
+/// The epoch key in `grants` for `me`, if main of `list` signed it for exactly that list.
+pub fn open_grant(grants: &Grants, list: &DeviceList, me: DeviceId, sk: &[u8]) -> Result<EpochKey> {
+    ensure!(list.verify(), "device list doesn't verify");
+    ensure!(grants.list_version == list.version, "grant is for another device list");
+    ensure!(list.entry(me).is_some(), "this device isn't on the list");
+    let main = list.devices.first().ok_or_else(|| anyhow!("empty device list"))?;
+    let from = &grants.from;
+    ensure!(
+        from.ipk == list.ipk && from.device_id == main.device_id && from.device_pk == main.device_pk,
+        "grant isn't from main"
+    );
+    ensure!(from.verify(&grants.input(), &grants.sig.0), "grant signature invalid");
+    let grant = grants.grants.iter().find(|g| g.to == me).ok_or_else(|| anyhow!("no grant for this device"))?;
+    let aad = Grants::context(&list.ipk.0, grants.epoch, grants.list_version, me);
+    let key = Zeroizing::new(
+        hpke()
+            .open(&grant.enc.0, &HpkePrivateKey::new(sk.to_vec()), GRANT_INFO, &aad, &grant.ct.0, None, None, None)
+            .map_err(|e| anyhow!("grant open: {e:?}"))?,
+    );
+    let key: [u8; 32] = key.as_slice().try_into().map_err(|_| anyhow!("grant key has the wrong length"))?;
+    Ok(EpochKey { epoch: grants.epoch, list_version: grants.list_version, key })
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Chain {
+    next:    u32,
+    key:     [u8; 32],
+    skipped: BTreeMap<u32, [u8; 32]>,
+}
+
+impl Drop for Chain {
+    fn drop(&mut self) {
+        self.key.zeroize();
+        self.skipped.values_mut().for_each(Zeroize::zeroize);
+    }
+}
+
+impl Chain {
+    /// The message key at `next`, moving the chain past it.
+    fn step(&mut self) -> [u8; 32] {
+        let message = expand(&self.key, &[b"promtuz-device-message-v1"]);
+        self.key = expand(&self.key, &[b"promtuz-device-next-v1"]);
+        self.next += 1;
+        message
+    }
+}
+
+/// One device's channel state: the current and previous epoch keys, its own chain and every other
+/// device's. Saved whole after each use.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Channel {
+    keys:   Vec<EpochKey>,
+    chains: BTreeMap<(u64, DeviceId), Chain>,
+}
+
+fn cipher(key: &[u8; 32]) -> ChaCha20Poly1305 {
+    ChaCha20Poly1305::new(key.into())
+}
+
+impl Channel {
+    pub fn current(&self) -> Option<&EpochKey> {
+        self.keys.last()
+    }
+
+    /// Keeps only the newest two epochs; an older or repeated key changes nothing.
+    pub fn install(&mut self, key: EpochKey) -> bool {
+        if self.keys.iter().any(|k| k.epoch >= key.epoch) {
+            return false;
+        }
+        self.keys.push(key);
+        while self.keys.len() > 2 {
+            self.keys.remove(0);
+        }
+        let oldest = self.keys[0].epoch;
+        self.chains.retain(|(epoch, _), _| *epoch >= oldest);
+        true
+    }
+
+    fn key(&self, epoch: u64) -> Option<&EpochKey> {
+        self.keys.iter().find(|k| k.epoch == epoch)
+    }
+
+    fn chain(&self, epoch: u64, from: DeviceId) -> Option<Chain> {
+        self.chains.get(&(epoch, from)).cloned().or_else(|| {
+            self.key(epoch).map(|k| Chain { next: 0, key: k.chain(from), skipped: BTreeMap::new() })
+        })
+    }
+
+    pub fn seal(&mut self, me: &SigningKey, auth: &DeviceAuth, plaintext: &[u8]) -> Result<DeviceEnvelope> {
+        let epoch = self.current().ok_or_else(|| anyhow!("no device channel key yet"))?.epoch;
+        let from = auth.device_id;
+        let mut chain = self.chain(epoch, from).expect("the current epoch has a key");
+        ensure!(chain.next < u32::MAX, "device chain exhausted");
+        let mut env = DeviceEnvelope {
+            epoch,
+            from,
+            counter: chain.next,
+            // Random, so a counter reused after a crash or a rebuilt state never repeats a nonce.
+            nonce: Bytes(rand::random()),
+            ciphertext: ByteVec(Vec::new()),
+            sig: Bytes([0; 64]),
+        };
+        let message = Zeroizing::new(chain.step());
+        let header = env.header(&auth.ipk.0);
+        env.ciphertext.0 = cipher(&message)
+            .encrypt(Nonce::from_slice(&env.nonce.0), Payload { msg: plaintext, aad: &header })
+            .map_err(|_| anyhow!("device channel encryption failed"))?;
+        env.sig = Bytes(me.sign(&[header, env.ciphertext.0.clone()].concat()).to_bytes());
+        self.chains.insert((epoch, from), chain);
+        Ok(env)
+    }
+
+    /// `list` is the newest device list we hold: a device it no longer names can't write, in any
+    /// epoch, even with a valid certificate.
+    pub fn open(&mut self, me: DeviceId, list: &DeviceList, env: &DeviceEnvelope) -> Result<Vec<u8>> {
+        ensure!(env.from != me, "an echo of our own message");
+        let entry = list.entry(env.from).ok_or_else(|| anyhow!("sender isn't on our device list"))?;
+        ensure!(env.counter < u32::MAX, "device chain exhausted");
+        let header = env.header(&list.ipk.0);
+        let signed = [header.as_slice(), &env.ciphertext.0].concat();
+        common::crypto::verify_ed25519(&entry.device_pk.0, &signed, &env.sig.0)
+            .map_err(|_| anyhow!("device envelope signature invalid"))?;
+        let mut chain = self.chain(env.epoch, env.from).ok_or_else(|| anyhow!("no key for epoch {}", env.epoch))?;
+        let message = Zeroizing::new(if env.counter < chain.next {
+            chain.skipped.remove(&env.counter).ok_or_else(|| anyhow!("a used or expired message counter"))?
+        } else {
+            ensure!(env.counter - chain.next <= MAX_SKIPPED, "too far ahead on its chain");
+            while chain.next < env.counter {
+                let n = chain.next;
+                let skipped = chain.step();
+                chain.skipped.insert(n, skipped);
+            }
+            while chain.skipped.len() > MAX_SKIPPED as usize {
+                chain.skipped.pop_first().map(|(_, mut k)| k.zeroize());
+            }
+            chain.step()
+        });
+        let plaintext = cipher(&message)
+            .decrypt(Nonce::from_slice(&env.nonce.0), Payload { msg: &env.ciphertext.0, aad: &header })
+            .map_err(|_| anyhow!("device envelope doesn't decrypt"))?;
+        self.chains.insert((env.epoch, env.from), chain);
+        Ok(plaintext)
+    }
+
+    /// Whether a message in `epoch` could be read, so the caller asks main for a grant if not.
+    pub fn holds(&self, epoch: u64) -> bool {
+        self.key(epoch).is_some()
+    }
+}
+
+/// Fails unless `kem` may receive our grants: one of our listed devices, signed by itself.
+pub fn listed_kem(kem: &DeviceKem, list: &DeviceList) -> Result<()> {
+    if !kem.valid() {
+        bail!("device KEM key doesn't verify");
+    }
+    ensure!(kem.auth.ipk == list.ipk && list.lists(&kem.auth), "device KEM key from an unlisted device");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use common::proto::device::{DeviceEntry, DeviceKind};
+
+    use super::*;
+
+    struct Dev {
+        key:  SigningKey,
+        auth: DeviceAuth,
+        sk:   Zeroizing<Vec<u8>>,
+        kem:  DeviceKem,
+    }
+
+    fn device(identity: &SigningKey, id: DeviceId) -> Dev {
+        let key = SigningKey::from_bytes(&[id as u8 + 40; 32]);
+        let tls = [id as u8; 32];
+        let auth = DeviceAuth::certify(identity, id, key.verifying_key().to_bytes(), tls);
+        let (sk, pk) = kem_keypair().unwrap();
+        let kem = announce(auth, &key, pk);
+        Dev { key, auth, sk, kem }
+    }
+
+    fn list(identity: &SigningKey, version: u64, devices: &[&Dev]) -> DeviceList {
+        let devices: Vec<_> = devices
+            .iter()
+            .map(|d| DeviceEntry {
+                device_id: d.auth.device_id,
+                device_pk: d.auth.device_pk,
+                tls_pk:    d.auth.tls_pk,
+                kind:      DeviceKind::Phone,
+                name:      String::new(),
+                added_at:  0,
+            })
+            .collect();
+        let max_id = devices.iter().map(|d| d.device_id).max().unwrap();
+        let mut list = DeviceList {
+            ipk: identity.verifying_key().to_bytes().into(),
+            version,
+            devices,
+            max_id,
+            issued_at: 0,
+            sig: [0; 64].into(),
+        };
+        list.sig = identity.sign(&list.signing_input()).to_bytes().into();
+        list
+    }
+
+    fn setup() -> (SigningKey, Dev, Dev, Dev, DeviceList, Grants) {
+        let identity = SigningKey::from_bytes(&[7; 32]);
+        let (main, laptop, tablet) = (device(&identity, 1), device(&identity, 2), device(&identity, 3));
+        let list = list(&identity, 4, &[&main, &laptop, &tablet]);
+        let key = EpochKey::fresh(1, list.version);
+        let grants =
+            grant(&main.key, main.auth, &key, &list, &[main.kem.clone(), laptop.kem.clone(), tablet.kem.clone()])
+                .unwrap();
+        (identity, main, laptop, tablet, list, grants)
+    }
+
+    fn resign(env: &mut DeviceEnvelope, dev: &Dev) {
+        env.sig = Bytes(dev.key.sign(&[env.header(&dev.auth.ipk.0), env.ciphertext.0.clone()].concat()).to_bytes());
+    }
+
+    fn channel(dev: &Dev, list: &DeviceList, grants: &Grants) -> Channel {
+        let mut channel = Channel::default();
+        assert!(channel.install(open_grant(grants, list, dev.auth.device_id, &dev.sk).unwrap()));
+        channel
+    }
+
+    /// A grant opens only for its device, from main, for the list it names.
+    #[test]
+    fn grants_bind_device_main_and_list() {
+        let (identity, main, laptop, tablet, list, grants) = setup();
+        assert!(open_grant(&grants, &list, laptop.auth.device_id, &tablet.sk).is_err(), "another device's key");
+        let newer = super::tests::list(&identity, 5, &[&main, &laptop, &tablet]);
+        assert!(open_grant(&grants, &newer, laptop.auth.device_id, &laptop.sk).is_err(), "another list");
+        let forged = grant(&laptop.key, laptop.auth, &EpochKey::fresh(2, 4), &list, &[tablet.kem.clone()]).unwrap();
+        assert!(open_grant(&forged, &list, tablet.auth.device_id, &tablet.sk).is_err(), "not from main");
+        let mut moved = grants.clone();
+        moved.grants.retain(|g| g.to == laptop.auth.device_id);
+        moved.grants[0].to = tablet.auth.device_id;
+        moved.sig = main.key.sign(&moved.input()).to_bytes().into();
+        assert!(open_grant(&moved, &list, tablet.auth.device_id, &tablet.sk).is_err(), "re-addressed grant");
+        let without = super::tests::list(&identity, 4, &[&main, &tablet]);
+        assert!(open_grant(&grants, &without, laptop.auth.device_id, &laptop.sk).is_err(), "unlisted device");
+        let key = EpochKey::fresh(3, 4);
+        assert!(grant(&main.key, main.auth, &key, &without, &[laptop.kem.clone()]).unwrap().grants.is_empty(), "unlisted KEM");
+        let mut stranger = device(&SigningKey::from_bytes(&[9; 32]), 4);
+        stranger.kem.auth.ipk = main.auth.ipk;
+        assert!(grant(&main.key, main.auth, &key, &list, &[stranger.kem]).unwrap().grants.is_empty(), "unsigned KEM key");
+    }
+
+    /// Messages read in any order once, never twice, never from outside the list or from ourselves.
+    #[test]
+    fn chains_reorder_refuse_replays_strangers_and_echoes() {
+        let (identity, main, laptop, tablet, list, grants) = setup();
+        let (mut sender, mut reader) = (channel(&laptop, &list, &grants), channel(&tablet, &list, &grants));
+        let sent: Vec<_> = (0..4u8).map(|n| sender.seal(&laptop.key, &laptop.auth, &[n]).unwrap()).collect();
+        for n in [2usize, 0, 3, 1] {
+            assert_eq!(reader.open(tablet.auth.device_id, &list, &sent[n]).unwrap(), [n as u8]);
+        }
+        assert!(reader.open(tablet.auth.device_id, &list, &sent[1]).is_err(), "replay");
+        assert!(sender.open(laptop.auth.device_id, &list, &sent[0]).is_err(), "our own echo");
+
+        let more: Vec<_> = (0..2u8).map(|n| sender.seal(&laptop.key, &laptop.auth, &[n]).unwrap()).collect();
+        assert_ne!(more[0].nonce, more[1].nonce);
+        let mut forged = more[0].clone();
+        forged.ciphertext.0[0] ^= 1;
+        resign(&mut forged, &laptop);
+        assert!(reader.open(tablet.auth.device_id, &list, &forged).is_err(), "tampered");
+        let mut moved = more[0].clone();
+        moved.counter += 1;
+        resign(&mut moved, &laptop);
+        assert!(reader.open(tablet.auth.device_id, &list, &moved).is_err(), "header bound by the AEAD");
+        assert_eq!(reader.open(tablet.auth.device_id, &list, &more[0]).unwrap(), [0], "a failed open changes nothing");
+        assert_eq!(reader.open(tablet.auth.device_id, &list, &more[1]).unwrap(), [1]);
+
+        // The laptop is removed: its later messages are refused even though its cert still verifies.
+        let without = super::tests::list(&identity, 5, &[&main, &tablet]);
+        let late = sender.seal(&laptop.key, &laptop.auth, b"after").unwrap();
+        assert!(reader.open(tablet.auth.device_id, &without, &late).is_err());
+        let mut far = sender.seal(&laptop.key, &laptop.auth, b"x").unwrap();
+        far.counter += MAX_SKIPPED + 2;
+        resign(&mut far, &laptop);
+        assert!(reader.open(tablet.auth.device_id, &list, &far).unwrap_err().to_string().contains("too far"));
+        far.counter = u32::MAX;
+        resign(&mut far, &laptop);
+        assert!(reader.open(tablet.auth.device_id, &list, &far).is_err(), "no overflow at the end of a chain");
+    }
+
+    /// Two epochs are readable; a third retires the oldest.
+    #[test]
+    fn rotation_keeps_one_previous_epoch() {
+        let (_identity, main, laptop, tablet, list, grants) = setup();
+        let (mut sender, mut reader) = (channel(&laptop, &list, &grants), channel(&tablet, &list, &grants));
+        let old = sender.seal(&laptop.key, &laptop.auth, b"epoch 1").unwrap();
+        let kems = [main.kem.clone(), laptop.kem.clone(), tablet.kem.clone()];
+        for epoch in [2, 3] {
+            let next = grant(&main.key, main.auth, &EpochKey::fresh(epoch, list.version), &list, &kems).unwrap();
+            for (dev, channel) in [(&laptop, &mut sender), (&tablet, &mut reader)] {
+                assert!(channel.install(open_grant(&next, &list, dev.auth.device_id, &dev.sk).unwrap()));
+            }
+            if epoch == 2 {
+                assert_eq!(reader.open(tablet.auth.device_id, &list, &old).unwrap(), b"epoch 1");
+            }
+        }
+        assert!(!reader.install(open_grant(&grants, &list, tablet.auth.device_id, &tablet.sk).unwrap()), "an old key");
+        let stale = old.clone();
+        assert!(reader.open(tablet.auth.device_id, &list, &stale).is_err(), "epoch 1 retired");
+        let fresh = sender.seal(&laptop.key, &laptop.auth, b"epoch 3").unwrap();
+        assert_eq!(fresh.epoch, 3);
+        assert_eq!(reader.open(tablet.auth.device_id, &list, &fresh).unwrap(), b"epoch 3");
+        let saved = postcard::to_allocvec(&reader).unwrap();
+        let mut restored: Channel = postcard::from_bytes(&saved).unwrap();
+        assert!(restored.open(tablet.auth.device_id, &list, &fresh).is_err(), "state survives a save");
+    }
+}

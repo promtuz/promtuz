@@ -905,6 +905,7 @@ dependencies = [
  "hkdf 0.13.0",
  "hpke-rs",
  "hpke-rs-crypto",
+ "hpke-rs-libcrux",
  "hpke-rs-rust-crypto",
  "if-addrs",
  "image",

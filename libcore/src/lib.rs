@@ -1,6 +1,7 @@
 pub mod api;
 pub mod call;
 pub mod data;
+pub mod device_channel;
 pub mod db;
 pub mod delivery;
 pub mod events;
