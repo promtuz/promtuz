@@ -147,14 +147,11 @@ async fn seat_once(gid: [u8; 32]) -> bool {
     done
 }
 
-/// One pass over every chat, on the lease holder.
+/// One pass over every chat, on main: it adds and removes devices, so it seats and unseats them.
 pub(crate) async fn reconcile() {
     let Ok(_one) = SEATING.try_lock() else { return };
-    if !super::lease::holds() {
+    if !crate::data::device::is_main() {
         return;
-    }
-    if let Err(e) = super::lease::found().await {
-        warn!("DEVICES: could not found our own group: {e}");
     }
     let (Some(me), Some(own)) = (Identity::local_ipk(), crate::data::device::own_list()) else {
         return;

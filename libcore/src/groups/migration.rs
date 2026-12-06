@@ -76,6 +76,18 @@ pub(crate) fn moving(group: &MlsGroupHandle, meta: &GroupMeta, from: &[u8; 32]) 
     ok.then_some(conversation)
 }
 
+/// Saved Messages no longer has an MLS group: our devices sync on the device channel.
+pub(crate) fn retire_own_group() {
+    let Some(own) = Conversation::own() else { return };
+    let Some(gid) = Conversation::group_of(&own) else { return };
+    crate::api::messaging::purge_mls_group(&gid);
+    if let Err(e) = Conversation::unbind_group(&own) {
+        warn!("DEVICES: couldn't unbind our old own group: {e}");
+    } else {
+        info!("DEVICES: retired our own group");
+    }
+}
+
 /// Main moves every classical pair to X-Wing up front, so a linked device that mostly writes isn't
 /// left waiting on main to message each contact first.
 pub(crate) async fn repair_pairs() {

@@ -92,7 +92,6 @@ macro_rules! with_mls {
 
 // After the macro, which it uses.
 pub(crate) mod devices;
-pub(crate) mod lease;
 pub(crate) mod migration;
 
 /// We become owner and committer. Every invitation is durably queued before this returns.
@@ -594,7 +593,6 @@ pub(crate) fn changed(conversation: [u8; 16], changed: &Changed, ts: u64) -> Res
     use sha2::Sha256;
     let Some(me) = Identity::local_ipk() else { return Ok(()) };
     if let GroupChange::Lease { .. } = &changed.signed.change {
-        lease::moved();
         return Ok(());
     }
     let by = match &changed.signed.change {
@@ -822,8 +820,6 @@ pub(crate) fn on_reconnect() {
     member_requests::resume();
     core().spawn(async move {
         let Ok(me) = local_ipk() else { return };
-        // After the drain, so a device that lost the lease while away knows before it acts.
-        lease::tick().await;
         core().spawn(devices::reconcile());
         core().spawn(devices::ask_reseat());
         core().spawn(crate::sync::announce());
@@ -887,6 +883,7 @@ pub(crate) fn on_reconnect() {
             }
         }
         migration::repair_pairs().await;
+        migration::retire_own_group();
     });
 }
 

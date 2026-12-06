@@ -147,23 +147,8 @@ pub(crate) fn home_for_group(group: &MlsGroupHandle, from: &[u8; 32]) -> Result<
         return Ok(id);
     };
     let roster = group.roster();
-    if meta.own {
-        let me = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
-        ensure!(roster == [me] && meta.founder == me, "an own group of someone else");
-        // A refounded own group (after a restore) replaces the old one, which is purged so it is
-        // never homed again.
-        let id = Conversation::ensure_own().ok_or_else(|| anyhow!("no Saved Messages row"))?;
-        if let Some(old) = Conversation::group_of(&id) {
-            crate::api::messaging::purge_mls_group(&old);
-        }
-        Conversation::bind_group(&id, &gid)?;
-        crate::groups::lease::moved();
-        crate::groups::resume(id);
-        // What the other devices changed before this one was seated never reached it.
-        core().spawn(crate::sync::announce());
-        info!("DEVICES: joined our own group");
-        return Ok(id);
-    }
+    // Our devices sync on the device channel now.
+    ensure!(!meta.own, "own groups are retired");
     // A re-founded group carries on the chat it replaces.
     if let Some(id) = crate::groups::migration::moving(group, &meta, from) {
         if let Some(old) = Conversation::group_of(&id) {

@@ -497,10 +497,6 @@ pub async fn decide(approve: bool) -> Result<()> {
     crate::sync::snapshot::linked(id);
     // Seat it once it has published KeyPackages; it signs in right after the grant.
     core().spawn(async move {
-        // Main commits for the identity while it links, so the new device waits on no other.
-        if let Err(e) = crate::groups::lease::take().await {
-            log::warn!("LINK: could not take the committer lease: {e}");
-        }
         for (i, wait) in [20, 60, 180].into_iter().enumerate() {
             tokio::time::sleep(Duration::from_secs(wait)).await;
             crate::groups::devices::reconcile().await;
@@ -636,10 +632,6 @@ fn replace_list(own: &DeviceList, devices: Vec<DeviceEntry>, removed: bool) -> R
             }
         }
         if removed {
-            // The removed device may hold the lease; main always takes it back.
-            if let Err(e) = crate::groups::lease::take().await {
-                log::warn!("DEVICES: could not take the committer lease: {e}");
-            }
             // A pass already running skips this one, so look again once it is done.
             crate::groups::devices::reconcile().await;
             crate::data::backup::rotate_if_due().await;

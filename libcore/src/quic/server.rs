@@ -254,7 +254,6 @@ impl Relay {
                 loop {
                     tokio::select! {
                         _ = tick.tick() => {
-                            crate::groups::lease::tick().await;
                             crate::groups::devices::reconcile().await;
                             crate::sync::announce().await;
                             crate::device_channel::tick().await;

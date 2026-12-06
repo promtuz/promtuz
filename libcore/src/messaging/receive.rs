@@ -718,13 +718,8 @@ fn receive_content(
         );
     if !saved && Conversation::get(&conv).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF) {
         match payload {
-            Ok(AppPayload::LeaseBeat { term }) => crate::groups::lease::beat(author, term),
             Ok(AppPayload::Sync(msg)) if crate::data::identity::Identity::local_ipk() == Some(author) => {
                 core().spawn(crate::sync::receive(msg));
-            },
-            Ok(AppPayload::GroupRequest(request)) => crate::groups::requested(conv, author, request),
-            Ok(AppPayload::GroupInvitation { who, kp_ref, welcome, history }) => {
-                crate::groups::forward_welcome(conv, author, who.0, kp_ref.0, welcome, history)?;
             },
             _ => {},
         }
