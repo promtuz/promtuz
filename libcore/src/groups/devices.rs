@@ -15,6 +15,8 @@ use common::proto::mls_wire::GroupRequest;
 use common::proto::mls_wire::MlsEnvelopeP;
 use common::proto::mls_wire::SignedChange;
 use common::proto::pack::Packer as _;
+use std::collections::BTreeMap;
+
 use log::info;
 use log::warn;
 use openmls::prelude::KeyPackage;
@@ -209,6 +211,117 @@ fn others_commit(group: &MlsGroupHandle, me: &[u8; 32]) -> bool {
     }
 }
 
+/// The holder's own reseat. The holder has no state in that chat, so another device commits it.
+fn reseats_holder(change: &GroupChange) -> bool {
+    matches!(change, GroupChange::Devices { add, remove, .. }
+        if add.len() == 1 && remove == add && super::lease::holder() == Some(add[0]))
+}
+
+const ASKS_PER_CHAT: u32 = 3;
+
+/// Per chat with no local state: when first seen so, when last asked, and how often.
+static UNSEATED: parking_lot::Mutex<(BTreeMap<[u8; 32], u64>, BTreeMap<[u8; 32], (u64, u32)>)> =
+    parking_lot::Mutex::new((BTreeMap::new(), BTreeMap::new()));
+
+/// Runs after the drain. A chat still unseated after ten minutes most likely lost its Welcome,
+/// so another device is asked, hourly and a few times at most: a chat we left is never seated.
+pub(crate) async fn ask_reseat() {
+    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    while ask_reseat_once().await {
+        tokio::time::sleep(std::time::Duration::from_secs(610)).await;
+    }
+    RUNNING.store(false, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether a chat is still inside its ten minutes.
+async fn ask_reseat_once() -> bool {
+    let (Some(me), Ok(device), Some(own)) =
+        (Identity::local_ipk(), crate::data::device::ThisDevice::get(), crate::sync::own_group())
+    else {
+        return false;
+    };
+    let missing: Vec<[u8; 32]> = {
+        let provider = PromtuzMlsProvider::shared();
+        Conversation::list()
+            .into_iter()
+            .filter_map(|row| row.mls_group_id.as_deref().and_then(|g| <[u8; 32]>::try_from(g).ok()))
+            .filter(|gid| matches!(MlsGroupHandle::load(&provider, gid), Ok(None)))
+            .collect()
+    };
+    let now = now_secs();
+    let (due, waiting) = {
+        let mut guard = UNSEATED.lock();
+        let (first, asked) = &mut *guard;
+        first.retain(|g, _| missing.contains(g));
+        let (mut due, mut waiting) = (Vec::new(), false);
+        for gid in missing {
+            let (last, count) = asked.get(&gid).copied().unwrap_or((0, 0));
+            if now.saturating_sub(*first.entry(gid).or_insert(now)) < 600 {
+                waiting = true;
+            } else if count < ASKS_PER_CHAT && now.saturating_sub(last) >= 3600 {
+                asked.insert(gid, (now, count + 1));
+                due.push(gid);
+            }
+        }
+        (due, waiting)
+    };
+    for gid in due {
+        use ed25519_dalek::Signer as _;
+        info!("DEVICES: asking to be seated again in {}", hex::encode(&gid[..4]));
+        let from = device.id();
+        let sig = device.key().sign(&common::proto::sync::reseat_input(&me, from, &gid)).to_bytes();
+        let ask = AppPayload::Sync(common::proto::sync::SyncMsg::Reseat { from, group: gid.into(), sig: sig.into() });
+        if let Err(e) = crate::messaging::send_control(own, ask).await {
+            warn!("DEVICES: could not ask to be seated again: {e}");
+        }
+    }
+    waiting
+}
+
+/// A device of ours asks to be seated again in `gid`. Its old leaf, if any, goes in the same commit.
+/// The holder answers, or for the holder's own seat the lowest other device of ours in the chat.
+pub(crate) async fn reseat(device: DeviceId, gid: [u8; 32], sig: [u8; 64]) {
+    static RECENT: parking_lot::Mutex<BTreeMap<(DeviceId, [u8; 32]), u64>> = parking_lot::Mutex::new(BTreeMap::new());
+    let _one = SEATING.lock().await;
+    let (Some(me), Some(own)) = (Identity::local_ipk(), crate::data::device::own_list()) else { return };
+    let Some(entry) = own.entry(device) else { return };
+    let input = common::proto::sync::reseat_input(&me, device, &gid);
+    if common::crypto::verify_ed25519(&entry.device_pk.0, &input, &sig).is_err() {
+        warn!("DEVICES: a reseat request for device {device} isn't signed by it");
+        return;
+    }
+    let Ok(Some(group)) = MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid) else { return };
+    let seated = present(&group, &me);
+    let answers = if super::lease::holder() == Some(device) {
+        let this = crate::data::device::ThisDevice::get().ok().map(|d| d.id());
+        this.is_some() && seated.iter().copied().filter(|d| *d != device).min() == this
+    } else {
+        super::lease::holds()
+    };
+    if !answers {
+        return;
+    }
+    let now = now_secs();
+    {
+        let mut recent = RECENT.lock();
+        recent.retain(|_, t| now.saturating_sub(*t) < 600);
+        if recent.contains_key(&(device, gid)) {
+            return;
+        }
+        recent.insert((device, gid), now);
+    }
+    let remove = if seated.contains(&device) { vec![device] } else { Vec::new() };
+    let conversation = Conversation::for_group(&gid).unwrap_or_default();
+    let change = GroupChange::Devices { list: own, add: vec![device], remove };
+    match apply(conversation, gid, change).await {
+        Ok(()) => info!("DEVICES: seated device {device} again in {}", hex::encode(&gid[..4])),
+        Err(e) => warn!("DEVICES: could not seat device {device} again in {}: {e}", hex::encode(&gid[..4])),
+    }
+}
+
 async fn apply(conversation: [u8; 16], gid: [u8; 32], change: GroupChange) -> Result<()> {
     let signed = sign_in(&gid, change)?;
     let group = load_group(&PromtuzMlsProvider::shared(), &gid)?;
@@ -265,7 +378,7 @@ async fn commit_pair(conversation: [u8; 16], gid: [u8; 32], signed: SignedChange
             let mut next = group.meta().filter(|m| m.pair).ok_or_else(|| anyhow!("not a pair"))?;
             ensure!(next.effective().committer == me, "only the committer changes a direct chat");
             // One device commits for us: the lease holder once it sits here, the founder until then.
-            ensure!(!others_commit(&group, &me), "our lease holder commits this chat");
+            ensure!(!others_commit(&group, &me) || reseats_holder(&signed.change), "our lease holder commits this chat");
             next.state = Some(group.state_after_change(&me, &signed).map_err(|e| anyhow!("{e}"))?);
             let removes = leaves(&group, &list.ipk.0, remove);
             ensure!(removes.len() == remove.len(), "removes a device with no leaf");

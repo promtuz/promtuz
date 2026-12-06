@@ -31,6 +31,11 @@ pub struct Entry {
     pub origin: DeviceId,
 }
 
+/// Signed by `from`'s device key, so a sibling can't knock another device out of a chat.
+pub fn reseat_input(ipk: &[u8; 32], from: DeviceId, group: &[u8; 32]) -> Vec<u8> {
+    [b"promtuz-device-reseat-v1".as_slice(), ipk, &from.to_le_bytes(), group].concat()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SyncMsg {
     Mutations(Vec<Entry>),
@@ -61,4 +66,7 @@ pub enum SyncMsg {
     /// Main's backup key after a removal, for the devices left, signed by main's device key.
     /// Never logged.
     BackupKey { generation: u32, key: crate::types::bytes::Bytes<32>, sig: crate::types::bytes::Bytes<64> },
+    /// `from` has a chat bound to `group` but no seat in it, so its Welcome was likely lost. The lease
+    /// holder seats it again.
+    Reseat { from: DeviceId, group: crate::types::bytes::Bytes<32>, sig: crate::types::bytes::Bytes<64> },
 }

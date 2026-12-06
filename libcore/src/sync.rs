@@ -354,6 +354,9 @@ pub(crate) async fn receive(msg: SyncMsg) {
         }
         return;
     }
+    if let SyncMsg::Reseat { from, group, sig } = msg {
+        return crate::groups::devices::reseat(from, group.0, sig.0).await;
+    }
     if matches!(msg, SyncMsg::Snapshot { .. } | SyncMsg::SnapshotAck { .. } | SyncMsg::SnapshotAsk { .. } | SyncMsg::LateHistory { .. }) {
         return snapshot::receive(me, msg).await;
     }
