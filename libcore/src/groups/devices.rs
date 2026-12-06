@@ -59,7 +59,8 @@ pub(crate) fn present(group: &MlsGroupHandle, ipk: &[u8; 32]) -> Vec<DeviceId> {
 }
 
 /// The device changes `group` needs from us under the lists we hold.
-fn wanted(group: &MlsGroupHandle, me: &[u8; 32], own: &DeviceList) -> Vec<GroupChange> {
+/// Only main changes which of our devices sit in a chat; any of our devices evicts a contact's.
+fn wanted(group: &MlsGroupHandle, me: &[u8; 32], own: &DeviceList, main: bool) -> Vec<GroupChange> {
     let Some(state) = group.meta().and_then(|m| m.state) else { return Vec::new() };
     let mut out = Vec::new();
     for who in group.roster() {
@@ -71,6 +72,9 @@ fn wanted(group: &MlsGroupHandle, me: &[u8; 32], own: &DeviceList) -> Vec<GroupC
         let leaves = present(group, &who);
         let remove: Vec<_> = leaves.iter().copied().filter(|d| list.entry(*d).is_none()).collect();
         if ours {
+            if !main {
+                continue;
+            }
             let add: Vec<_> =
                 list.devices.iter().map(|d| d.device_id).filter(|d| !leaves.contains(d)).collect();
             if !add.is_empty() || !remove.is_empty() {
@@ -126,7 +130,7 @@ async fn seat_once(gid: [u8; 32]) -> bool {
     if group.roster().iter().any(crate::requests::is_blocked) {
         return true;
     }
-    let ours = wanted(&group, &me, &own)
+    let ours = wanted(&group, &me, &own, true)
         .into_iter()
         .filter(|c| matches!(c, GroupChange::Devices { list, .. } if list.ipk.0 == me));
     let mut done = true;
@@ -147,12 +151,10 @@ async fn seat_once(gid: [u8; 32]) -> bool {
     done
 }
 
-/// One pass over every chat, on main: it adds and removes devices, so it seats and unseats them.
+/// One pass over every chat.
 pub(crate) async fn reconcile() {
     let Ok(_one) = SEATING.try_lock() else { return };
-    if !crate::data::device::is_main() {
-        return;
-    }
+    let main = crate::data::device::is_main();
     let (Some(me), Some(own)) = (Identity::local_ipk(), crate::data::device::own_list()) else {
         return;
     };
@@ -164,7 +166,7 @@ pub(crate) async fn reconcile() {
         let changes = match MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid) {
             // Seating a device tells everyone in the chat about it.
             Ok(Some(group)) if !group.roster().iter().any(crate::requests::is_blocked) => {
-                wanted(&group, &me, &own)
+                wanted(&group, &me, &own, main)
             },
             _ => continue,
         };
@@ -451,11 +453,11 @@ mod tests {
         let theirs = list(&bob, 2, &[Party::device(2, 9).device.auth]);
         let bobs_view = list(&bob, 2, &[bob.device.auth]);
         crate::data::device::store_peer_list(&theirs).unwrap();
-        assert_eq!(wanted(&ga, &alice.ipk, &ours), [
+        assert_eq!(wanted(&ga, &alice.ipk, &ours, true), [
             GroupChange::Devices { list: ours, add: vec![2], remove: vec![] },
             GroupChange::Devices { list: theirs, add: vec![], remove: vec![1] },
         ]);
         crate::data::device::store_peer_list(&list(&alice, 3, &[laptop.device.auth])).unwrap();
-        assert!(wanted(&gb, &bob.ipk, &bobs_view).is_empty(), "a member leaves eviction to the committer");
+        assert!(wanted(&gb, &bob.ipk, &bobs_view, true).is_empty(), "a member leaves eviction to the committer");
     }
 }
