@@ -72,6 +72,12 @@ pub async fn remove_other_devices() -> Result<(), CoreError> {
     on_runtime(crate::link::remove_others()).await
 }
 
+/// Before a linked device wipes itself, so main stops listing it. Errors when offline.
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn leave_account() -> Result<(), CoreError> {
+    on_runtime(crate::link::leave()).await
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn rename_device(id: u32, name: String) -> Result<(), CoreError> {
     on_runtime(crate::link::rename(id, name)).await

@@ -29,6 +29,9 @@ import com.promtuz.chat.ui.theme.Radii
 import com.promtuz.core.CoreBridge
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import uniffi.core.OwnDevice
@@ -333,8 +336,12 @@ private fun DeviceSheet(d: OwnDevice, isMain: Boolean, mainName: String, onRemov
     val c = Promtuz.colors
     var confirm by remember { mutableStateOf(false) }
     var loggingOut by remember { mutableStateOf(false) }
+    var leaving by remember { mutableStateOf(false) }
+    var offlineLogout by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    val app = context.applicationContext
+    val wipe = { app.getSystemService(android.app.ActivityManager::class.java).clearApplicationUserData() }
     AppBottomSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 28.dp, bottom = 24.dp).navigationBarsPadding(),
@@ -378,15 +385,31 @@ private fun DeviceSheet(d: OwnDevice, isMain: Boolean, mainName: String, onRemov
         )
     }
     if (loggingOut) AppAlertDialog(
-        onDismissRequest = { loggingOut = false },
+        onDismissRequest = { if (!leaving) loggingOut = false },
         title = { Text("Log out of this device?") },
-        text = { Text("Its chats will be deleted from here. Remove it on $mainName too so it stops getting your messages.") },
+        text = { Text("Its chats will be deleted from here.") },
         confirmButton = {
-            TextButton({ context.getSystemService(android.app.ActivityManager::class.java).clearApplicationUserData() }) {
-                Text("Log out", color = MaterialTheme.colorScheme.error)
+            // Main hears first and takes this device off the list; offline, ask before wiping anyway.
+            TextButton({
+                leaving = true
+                // Outlives the sheet: once a relay holds the note, the wipe must follow.
+                leaveScope.launch {
+                    val left = try { CoreBridge.leaveAccount(); true } catch (e: Exception) { Timber.tag("Devices").w(e, "leave failed"); false }
+                    if (left) wipe() else { leaving = false; loggingOut = false; offlineLogout = true }
+                }
+            }, enabled = !leaving) {
+                if (leaving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else Text("Log out", color = MaterialTheme.colorScheme.error)
             }
         },
-        dismissButton = { TextButton({ loggingOut = false }) { Text("Cancel") } },
+        dismissButton = { TextButton({ loggingOut = false }, enabled = !leaving) { Text("Cancel") } },
+    )
+    if (offlineLogout) AppAlertDialog(
+        onDismissRequest = { offlineLogout = false },
+        title = { Text("Log out anyway?") },
+        text = { Text("Couldn't tell $mainName. It will keep listing this device until you remove it there.") },
+        confirmButton = { TextButton({ wipe() }) { Text("Log out", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton({ offlineLogout = false }) { Text("Cancel") } },
     )
     if (confirm) AppAlertDialog(
         onDismissRequest = { confirm = false },
@@ -396,6 +419,8 @@ private fun DeviceSheet(d: OwnDevice, isMain: Boolean, mainName: String, onRemov
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },
     )
 }
+
+private val leaveScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 @Composable
 private fun DeviceRow(d: OwnDevice, onClick: () -> Unit) {

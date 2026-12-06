@@ -204,6 +204,9 @@ async fn send_control_inner(
     let ttl_ms = match &payload {
         AppPayload::P2pOffer { .. } => crate::p2p::OFFER_TTL_MS,
         AppPayload::Call(_) => crate::call::SIGNAL_TTL_MS,
+        // Kept as long as the relay keeps anything, but sent once: a device wiping itself has no
+        // retry queue, so it must hear whether a relay took the note.
+        AppPayload::Sync(common::proto::sync::SyncMsg::Leaving { .. }) => 365 * 24 * 60 * 60 * 1000,
         // Mutations and late history are durable; the exchange is redone on every announce.
         AppPayload::Sync(m)
             if !matches!(m, common::proto::sync::SyncMsg::Mutations(_) | common::proto::sync::SyncMsg::LateHistory { .. }) =>

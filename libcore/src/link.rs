@@ -579,6 +579,39 @@ pub async fn rename(id: DeviceId, name: String) -> Result<()> {
     replace_list(&own, devices, false)
 }
 
+/// A linked device about to wipe itself tells main, which takes it off the list. Returns once the
+/// note is out; offline, it fails and main keeps listing the device until removed by hand.
+pub async fn leave() -> Result<()> {
+    ensure!(!crate::data::device::is_main(), "your main device can't leave the account");
+    let device = crate::data::device::ThisDevice::get()?;
+    let sig = ed25519_dalek::Signer::sign(device.key(), &common::proto::sync::leaving_input(&device.ipk(), device.id()));
+    let msg = common::proto::sync::SyncMsg::Leaving { from: device.id(), sig: common::types::bytes::Bytes(sig.to_bytes()) };
+    // Delivery bounds its own wait; Ok means a relay holds the note.
+    crate::sync::send_now(msg).await
+}
+
+/// Main's side of [`leave`]: only the device's own key can take it off.
+pub(crate) async fn left(from: DeviceId, sig: [u8; 64]) {
+    if !crate::data::device::is_main() {
+        return;
+    }
+    let Some(list) = crate::data::device::own_list() else { return };
+    if !leaving_valid(&list, from, &sig) {
+        return log::warn!("DEVICES: refused a leaving note for device {from}");
+    }
+    if let Err(e) = remove(from).await {
+        log::warn!("DEVICES: couldn't take a leaving device off the list: {e}");
+    }
+}
+
+/// A linked (never main) device on the list, signed with that device's own key.
+fn leaving_valid(list: &DeviceList, from: DeviceId, sig: &[u8; 64]) -> bool {
+    list.devices.iter().skip(1).find(|d| d.device_id == from).is_some_and(|entry| {
+        let input = common::proto::sync::leaving_input(&list.ipk.0, from);
+        common::crypto::verify_ed25519(&entry.device_pk.0, &input, sig).is_ok()
+    })
+}
+
 fn main_list() -> Result<DeviceList> {
     ensure!(crate::data::device::is_main(), "only your main device changes the device list");
     crate::data::device::own_list().ok_or(anyhow!("no device list"))
@@ -641,6 +674,37 @@ async fn unlist(added: &DeviceList, before: &DeviceList) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a device's own key takes it off the list; another linked device can't, and main never leaves.
+    #[test]
+    fn a_leaving_note_only_counts_from_that_device() {
+        use ed25519_dalek::Signer;
+        let key = |b: u8| SigningKey::from_bytes(&[b; 32]);
+        let entry = |id: DeviceId, k: &SigningKey| DeviceEntry {
+            device_id: id,
+            device_pk: common::types::bytes::Bytes(k.verifying_key().to_bytes()),
+            tls_pk:    common::types::bytes::Bytes([0; 32]),
+            kind:      DeviceKind::Phone,
+            name:      String::new(),
+            added_at:  0,
+        };
+        let (main, phone, tablet) = (key(1), key(2), key(3));
+        let ipk = [9; 32];
+        let list = DeviceList {
+            ipk:       common::types::bytes::Bytes(ipk),
+            version:   3,
+            devices:   vec![entry(0, &main), entry(1, &phone), entry(2, &tablet)],
+            max_id:    2,
+            issued_at: 0,
+            sig:       common::types::bytes::Bytes([0; 64]),
+        };
+        let sign = |k: &SigningKey, id| k.sign(&common::proto::sync::leaving_input(&ipk, id)).to_bytes();
+        assert!(leaving_valid(&list, 1, &sign(&phone, 1)));
+        assert!(!leaving_valid(&list, 2, &sign(&phone, 2)));
+        assert!(!leaving_valid(&list, 1, &sign(&phone, 2)));
+        assert!(!leaving_valid(&list, 0, &sign(&main, 0)));
+        assert!(!leaving_valid(&list, 7, &sign(&phone, 7)));
+    }
 
     /// The code survives its text form, and main and the new device derive the same keys only
     /// with the key the code carries.

@@ -69,4 +69,14 @@ pub enum SyncMsg {
     /// `from` has a chat bound to `group` but no seat in it, so its Welcome was likely lost. The lease
     /// holder seats it again.
     Reseat { from: DeviceId, group: crate::types::bytes::Bytes<32>, sig: crate::types::bytes::Bytes<64> },
+    /// `from` is wiping itself and asks main to take it off the list. `sig` is its device key's
+    /// over [`leaving_input`], so no other device can speak for it.
+    Leaving { from: DeviceId, sig: crate::types::bytes::Bytes<64> },
+}
+
+pub fn leaving_input(ipk: &[u8; 32], from: DeviceId) -> Vec<u8> {
+    let mut input = b"promtuz-device-leaving-v1".to_vec();
+    input.extend_from_slice(ipk);
+    input.extend_from_slice(&from.to_le_bytes());
+    input
 }

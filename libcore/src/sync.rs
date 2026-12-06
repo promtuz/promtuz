@@ -227,6 +227,11 @@ pub(crate) fn own_group() -> Option<[u8; 16]> {
     Conversation::own().filter(|c| Conversation::group_of(c).is_some())
 }
 
+pub(crate) async fn send_now(msg: SyncMsg) -> Result<()> {
+    let own = own_group().ok_or(anyhow::anyhow!("no other devices to tell"))?;
+    crate::messaging::send_control(own, AppPayload::Sync(msg)).await
+}
+
 async fn send(msg: SyncMsg) {
     let Some(own) = own_group() else { return };
     if let Err(e) = crate::messaging::send_control(own, AppPayload::Sync(msg)).await {
@@ -356,6 +361,9 @@ pub(crate) async fn receive(msg: SyncMsg) {
     }
     if let SyncMsg::Reseat { from, group, sig } = msg {
         return crate::groups::devices::reseat(from, group.0, sig.0).await;
+    }
+    if let SyncMsg::Leaving { from, sig } = msg {
+        return crate::link::left(from, sig.0).await;
     }
     if matches!(msg, SyncMsg::Snapshot { .. } | SyncMsg::SnapshotAck { .. } | SyncMsg::SnapshotAsk { .. } | SyncMsg::LateHistory { .. }) {
         return snapshot::receive(me, msg).await;
