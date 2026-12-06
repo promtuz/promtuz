@@ -22,7 +22,8 @@ parking_lot = "0.12.5"
 governor = "0.10.4"
 # FCM HTTP v1: rustls-only client (webpki roots, no OpenSSL) + service-account
 # JWT signing (RS256 via ring, already in the tree). serde_json builds bodies.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
+# TLS uses the aws-lc-rs default enrollment installs (X25519MLKEM768), never ring.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider"] }
 jsonwebtoken = "9"
 serde_json = "1"
 httpdate = "1"
