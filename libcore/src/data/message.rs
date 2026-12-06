@@ -24,6 +24,19 @@ pub fn next_dispatch_id() -> [u8; 16] {
     uuid::Uuid::now_v7().into_bytes()
 }
 
+/// Rows sort by id, so a message takes its sender's send time from the UUIDv7 dispatch id, capped
+/// at now so a sender clock running ahead can't pin it to the bottom.
+fn row_id(dispatch_id: &[u8; 16]) -> Ulid {
+    let now = std::time::SystemTime::now();
+    if dispatch_id[6] >> 4 != 7 {
+        return Ulid::from_datetime(now);
+    }
+    let mut ms = [0u8; 8];
+    ms[2..].copy_from_slice(&dispatch_id[..6]);
+    let sent = std::time::UNIX_EPOCH + std::time::Duration::from_millis(u64::from_be_bytes(ms));
+    Ulid::from_datetime(sent.min(now))
+}
+
 #[derive(Debug, Clone)]
 pub struct Message {
     pub inner: MessageRow,
@@ -57,9 +70,9 @@ impl Message {
         reply_to: Option<[u8; 16]>, me: Option<[u8; 32]>,
     ) -> Result<Self> {
         if crate::privacy::is_private_tx(conn,&conversation_id)? { anyhow::ensure!(core().private_sessions.read().contains_key(&conversation_id),"Chat is locked"); }
-        let id = Ulid::new();
-        let timestamp = now_secs();
         let dispatch_id = next_dispatch_id();
+        let id = row_id(&dispatch_id);
+        let timestamp = now_secs();
         conn.execute(
             "INSERT INTO messages (id, conversation_id, content, outgoing, timestamp, status, dispatch_id, reply_to) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7)",
             (&id.to_string(), conversation_id.as_slice(), crate::privacy::seal_tx(conn, &conversation_id, content)?, timestamp, STATUS_PENDING, dispatch_id.as_slice(), reply_to.as_ref().map(|r| r.as_slice())),
@@ -138,7 +151,7 @@ impl Message {
         if crate::sync::deleted::refused(conn, &conversation_id, dispatch_id)? {
             return Ok(None);
         }
-        let id = Ulid::new();
+        let id = row_id(dispatch_id);
         let changed = conn.execute(
             "INSERT INTO messages (id, conversation_id, sender_ipk, content, outgoing, timestamp, status, dispatch_id, reply_to, notification_seen)
              SELECT ?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, 0
@@ -415,7 +428,7 @@ impl Message {
         dispatch_id: &[u8; 16], system: u8, target: &str, timestamp: u64, outgoing: bool,
         group_change: Option<&[u8; 32]>,
     ) -> Result<Option<Self>> {
-        let id = Ulid::new();
+        let id = row_id(dispatch_id);
         let changed = conn.execute(
             "INSERT INTO messages (id, conversation_id, sender_ipk, content, outgoing, timestamp, status, dispatch_id, system, group_change) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \

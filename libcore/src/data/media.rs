@@ -570,7 +570,7 @@ fn dump_where(
     conn: &rusqlite::Connection, only: Option<(&[u8; 16], &str)>,
 ) -> rusqlite::Result<Vec<MediaBackupRow>> {
     let (mut spent, mut dropped) = (0usize, 0usize);
-    let rows = all(conn, "SELECT mm.*, hd.mime AS hd_mime, hd.width AS hd_width,
+    let rows = all(conn, &format!("SELECT mm.*, hd.mime AS hd_mime, hd.width AS hd_width,
                           hd.height AS hd_height, hd.size AS hd_size, hd.file_id AS hd_file_id
                        FROM message_media mm
                        LEFT JOIN message_media_renditions hd
@@ -579,8 +579,8 @@ fn dump_where(
                         AND hd.rendition = 1
                       WHERE NOT EXISTS(SELECT 1 FROM private_conversations pc WHERE pc.conversation_id=mm.conversation_id)
                         AND (?1 IS NULL OR (mm.conversation_id = ?1 AND mm.dispatch_id IN
-                             (SELECT dispatch_id FROM messages WHERE conversation_id = ?1 AND id > ?2)))
-                      ORDER BY mm.rowid DESC", (only.map(|o| o.0.as_slice()), only.map(|o| o.1)), |r| {
+                             (SELECT dispatch_id FROM messages WHERE conversation_id = ?1 AND {})))
+                      ORDER BY mm.rowid DESC", crate::data::backup::ARRIVED_AFTER), (only.map(|o| o.0.as_slice()), only.map(|o| o.1)), |r| {
         let blob = match r.get::<_, Option<Vec<u8>>>("blob")? {
             Some(b) if spent + b.len() <= INLINE_MEDIA_BUDGET => {
                 spent += b.len();

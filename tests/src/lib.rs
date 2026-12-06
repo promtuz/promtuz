@@ -496,6 +496,7 @@ pub fn statuses(device: &mut Device, chat: &str, texts: &[String]) -> Result<Vec
 }
 
 /// Each text appears exactly once among `device`'s incoming messages from `peer`.
+/// `texts` in the order they were sent, which is the order they must show in.
 pub fn arrive_once(device: &mut Device, peer: &str, texts: &[String]) -> Result<()> {
     let chat = eventually(WAIT, "a chat with the sender", || device.find_chat(peer))?;
     eventually(WAIT, "every message", || {
@@ -513,5 +514,11 @@ pub fn arrive_once(device: &mut Device, peer: &str, texts: &[String]) -> Result<
             "{t} not exactly once"
         );
     }
+    let shown: Vec<&str> = rows
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .filter(|c| texts.iter().any(|t| t == c))
+        .collect();
+    assert_eq!(shown, texts, "shown out of send order");
     Ok(())
 }

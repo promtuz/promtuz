@@ -83,7 +83,7 @@ pub(crate) fn read(conversation: &[u8; 16], upto: &[u8; 16]) -> Result<()> {
         let stamp: Option<u64> = conn.query_row(
             "SELECT MAX(COALESCE(accepted_at_ms, timestamp * 1000)) FROM messages
              WHERE conversation_id = ?1 AND outgoing = 0 AND system = 0
-             AND id <= (SELECT id FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2 AND outgoing = 0)",
+             AND rowid <= (SELECT rowid FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2 AND outgoing = 0)",
             (conversation.as_slice(), upto.as_slice()),
             |r| r.get(0),
         )?;
@@ -105,7 +105,7 @@ fn apply_read(conn: &Connection, chat: &[u8; 32], e: &Entry) -> Result<()> {
         return Ok(());
     }
     let through = "conversation_id = ?1 AND outgoing = 0
-        AND id <= (SELECT id FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2 AND outgoing = 0)";
+        AND rowid <= (SELECT rowid FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2 AND outgoing = 0)";
     let args = (conversation.as_slice(), upto);
     conn.execute(
         &format!(

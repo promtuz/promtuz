@@ -406,6 +406,12 @@ fn slim(mut media: Vec<MediaBackupRow>) -> Vec<MediaBackupRow> {
     media
 }
 
+/// Ids sort by send time, so a late message can sort before the cut; rowid keeps arrival order.
+/// A cut whose message is gone falls back to the last row sorting at or before it.
+pub(crate) const ARRIVED_AFTER: &str = "rowid > COALESCE(
+    (SELECT rowid FROM messages WHERE id = ?2),
+    (SELECT MAX(rowid) FROM messages WHERE conversation_id = ?1 AND id <= ?2), 0)";
+
 /// Messages of `conversation` after the local id `after`, as blobs for a device that joined the
 /// chat after the snapshot was built (spec 8.2).
 pub(crate) fn chat_since(
@@ -417,8 +423,8 @@ pub(crate) fn chat_since(
         return Ok(());
     }
     let at = (conversation.as_slice(), after);
-    let since = "SELECT dispatch_id FROM messages WHERE conversation_id = ?1 AND id > ?2";
-    let messages = crate::db::all(&conn, "SELECT * FROM messages WHERE conversation_id = ?1 AND id > ?2", at, MessageRow::from_row)?;
+    let since = format!("SELECT dispatch_id FROM messages WHERE conversation_id = ?1 AND {ARRIVED_AFTER}");
+    let messages = crate::db::all(&conn, &format!("SELECT * FROM messages WHERE conversation_id = ?1 AND {ARRIVED_AFTER}"), at, MessageRow::from_row)?;
     if messages.is_empty() {
         return Ok(());
     }
@@ -427,7 +433,7 @@ pub(crate) fn chat_since(
     let reactions = crate::db::all(&conn, &format!("SELECT * FROM reactions WHERE conversation_id = ?1 AND dispatch_id IN ({since})"), at, ReactionRow::from_row)?;
     let media = slim(crate::data::media::dump_since_tx(&conn, conversation, after)?);
     let refs = crate::db::all(&conn, &format!("SELECT conversation_id, dispatch_id, sticker FROM message_media WHERE sticker IS NOT NULL AND conversation_id = ?1 AND dispatch_id IN ({since})"), at, StickerRefBackup::from_row)?;
-    let forwards: Vec<(Vec<u8>, Vec<u8>, String)> = crate::db::all(&conn, "SELECT conversation_id, dispatch_id, forwarded_from FROM messages WHERE conversation_id = ?1 AND id > ?2 AND forwarded_from IS NOT NULL", at, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let forwards: Vec<(Vec<u8>, Vec<u8>, String)> = crate::db::all(&conn, &format!("SELECT conversation_id, dispatch_id, forwarded_from FROM messages WHERE conversation_id = ?1 AND {ARRIVED_AFTER} AND forwarded_from IS NOT NULL"), at, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     drop(conn);
     let mut chunk: Vec<MessageRow> = vec![];
     let mut size = 0;
