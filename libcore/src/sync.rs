@@ -346,9 +346,10 @@ pub(crate) async fn receive(msg: SyncMsg) {
     let Some(me) = this_device() else { return };
     if matches!(msg, SyncMsg::Digests { .. }) {
         core().spawn(crate::data::backup::rotate_if_due());
+        core().spawn(crate::data::backup::resend_key());
     }
-    if let SyncMsg::BackupKey { generation, key } = msg {
-        if let Err(e) = crate::data::backup::take_key(generation, key.0) {
+    if let SyncMsg::BackupKey { generation, key, sig } = msg {
+        if let Err(e) = crate::data::backup::take_key(generation, key.0, sig.0) {
             warn!("SYNC: new backup key not stored: {e}");
         }
         return;

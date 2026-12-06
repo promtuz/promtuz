@@ -101,6 +101,7 @@ impl Drop for BackupKey {
     }
 }
 
+#[cfg(test)]
 fn backup_key(isk: &[u8; 32]) -> BackupKey {
     backup_key_at(isk, 0)
 }
@@ -153,7 +154,8 @@ fn decode(key: &BackupKey, blob: &[u8]) -> Result<(BackupPayload, Suffixes)> {
 fn unseal(key: &BackupKey, blob: &[u8]) -> Result<Vec<u8>> {
     let (generation, rest) = header(blob)?;
     if generation != key.generation {
-        return Err(anyhow!("this backup was made with another backup key (generation {generation})"));
+        let hint = if generation < key.generation { ". Restore it on your main device" } else { "" };
+        return Err(anyhow!("this backup was made with another backup key (generation {generation}){hint}"));
     }
     if rest.len() < 24 {
         return Err(anyhow!("truncated blob"));
@@ -262,12 +264,7 @@ async fn rotate() -> Result<()> {
         let mut listed = listed;
         listed.sort();
         anyhow::ensure!(present == listed, "the own group doesn't hold exactly the listed devices yet");
-        let key = backup_key_at(&*Identity::secret_key_with_manager()?, next);
-        let msg = common::proto::sync::SyncMsg::BackupKey {
-            generation: next,
-            key: common::types::bytes::Bytes(key.key),
-        };
-        crate::messaging::send_control(own, common::proto::mls_wire::AppPayload::Sync(msg)).await?;
+        send_key(own, &me, next).await?;
     }
     crate::data::app_prefs::set(GENERATION, &next.to_string())?;
     crate::data::app_prefs::remove(ROTATION_DUE)?;
@@ -275,11 +272,67 @@ async fn rotate() -> Result<()> {
     Ok(())
 }
 
-/// A linked device takes the key main sent, if it is newer than the one it holds.
-pub(crate) fn take_key(generation: u32, key: [u8; 32]) -> Result<()> {
+fn key_input(ipk: &[u8; 32], generation: u32, key: &[u8; 32]) -> Vec<u8> {
+    [b"promtuz-backup-key-v1".as_slice(), ipk, &generation.to_be_bytes(), key].concat()
+}
+
+async fn send_key(own: [u8; 16], me: &[u8; 32], generation: u32) -> Result<()> {
+    use ed25519_dalek::Signer;
+    let key = backup_key_at(&*Identity::secret_key_with_manager()?, generation);
+    let sig = crate::data::device::ThisDevice::for_ipk(me)?.sign(&key_input(me, generation, &key.key));
+    let msg = common::proto::sync::SyncMsg::BackupKey {
+        generation,
+        key: common::types::bytes::Bytes(key.key),
+        sig: common::types::bytes::Bytes(sig.to_bytes()),
+    };
+    crate::messaging::send_control(own, common::proto::mls_wire::AppPayload::Sync(msg)).await
+}
+
+/// A device that missed the key, or was linked while it went out, gets it again on its next
+/// announce. Never while a device off the list still sits in the own group.
+pub(crate) async fn resend_key() {
+    static LAST: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
+    let generation = main_generation();
+    if generation == 0 || !crate::data::device::is_main() || crate::data::app_prefs::get(ROTATION_DUE).is_some() {
+        return;
+    }
+    {
+        let mut last = LAST.lock();
+        if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    let sent = async {
+        let own = crate::sync::own_group().ok_or_else(|| anyhow!("no own group"))?;
+        let me = Identity::local_ipk().ok_or_else(|| anyhow!("no identity"))?;
+        let gid = crate::data::conversation::Conversation::group_of(&own).ok_or_else(|| anyhow!("no own group"))?;
+        let group = crate::mls::MlsGroupHandle::load(&crate::mls::PromtuzMlsProvider::shared(), &gid)?
+            .ok_or_else(|| anyhow!("own group not loaded"))?;
+        let listed = crate::data::device::own_list().map(|l| l.devices).unwrap_or_default();
+        anyhow::ensure!(
+            crate::groups::devices::present(&group, &me).iter().all(|d| listed.iter().any(|l| l.device_id == *d)),
+            "a removed device is still in the own group"
+        );
+        send_key(own, &me, generation).await
+    };
+    if let Err(e) = sent.await {
+        log::debug!("BACKUP: key not resent: {e}");
+    }
+}
+
+/// A linked device takes a key signed by main's device, if it is newer than the one it holds.
+pub(crate) fn take_key(generation: u32, key: [u8; 32], sig: [u8; 64]) -> Result<()> {
     if crate::data::device::is_main() {
         return Ok(());
     }
+    let ipk = Identity::local_ipk().ok_or_else(|| anyhow!("no identity"))?;
+    let main = crate::data::device::own_list()
+        .and_then(|l| l.devices.first().cloned())
+        .ok_or_else(|| anyhow!("no device list"))?;
+    ed25519_dalek::VerifyingKey::from_bytes(&main.device_pk.0)?
+        .verify_strict(&key_input(&ipk, generation, &key), &ed25519_dalek::Signature::from_bytes(&sig))
+        .map_err(|_| anyhow!("backup key not signed by the main device"))?;
     let mut secrets = crate::data::device::account_secrets()?;
     if generation <= secrets.generation {
         return Ok(());
