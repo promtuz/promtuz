@@ -87,3 +87,33 @@ fn messages_reach_a_device_closed_during_pairing() {
 fn messages_reach_a_device_frozen_during_pairing() {
     away_during_pairing(Device::suspend, Device::resume, true)
 }
+
+/// Bob declines Alice's request, so her chat says so and stops sending. When Bob writes to her
+/// later, the chat opens again both ways.
+#[test]
+fn a_declined_request_reopens_when_they_write_back() {
+    Network::start().unwrap().run(|net| {
+        let mut alice = net.device("alice")?;
+        let mut bob = net.device("bob")?;
+        alice.enroll("Alice")?;
+        bob.enroll("Bob")?;
+        let (a, b) = (alice.ipk()?, bob.ipk()?);
+
+        let to_bob = alice.chat_with(&b)?;
+        alice.send(&to_bob, "hi bob")?;
+        arrive_once(&mut bob, &a, &["hi bob".to_owned()])?;
+        bob.call(serde_json::json!({ "cmd": "delete_request", "peer": a }))?;
+        eventually(WAIT, "Alice sees the request declined", || {
+            let rows = alice.call(serde_json::json!({ "cmd": "messages", "conversation": to_bob }))?;
+            Ok(rows.as_array().into_iter().flatten().any(|m| m["system"] == 8).then_some(()))
+        })?;
+
+        let to_alice = bob.chat_with(&a)?;
+        bob.send(&to_alice, "sorry, hi")?;
+        arrive_once(&mut alice, &b, &["sorry, hi".to_owned()])?;
+        let to_bob = alice.find_chat(&b)?.expect("Alice's chat");
+        alice.send(&to_bob, "no worries")?;
+        arrive_once(&mut bob, &a, &["no worries".to_owned()])?;
+        Ok(())
+    })
+}

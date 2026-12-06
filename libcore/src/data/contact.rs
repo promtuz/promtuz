@@ -183,8 +183,17 @@ impl Contact {
             .unwrap_or(0)
     }
 
-    pub fn mark_paired(ipk: &[u8; 32]) {
-        let _ = Self::mark_paired_tx(&core().db.contacts().lock(), ipk);
+    /// `direct`: it came in our pair, so after a decline it means they started over with us.
+    pub fn mark_paired(ipk: &[u8; 32], direct: bool) {
+        let conn = core().db.contacts().lock();
+        let _ = Self::mark_paired_tx(&conn, ipk);
+        if direct {
+            let _ = conn.execute(
+                "UPDATE contacts SET status = ?1, reject_reason = NULL WHERE ipk = ?2 AND status = ?3",
+                params![PAIR_STATUS_PAIRED, ipk, PAIR_STATUS_REJECTED],
+            );
+        }
+        drop(conn);
         crate::profile_sync::store::wake();
     }
 
@@ -195,8 +204,7 @@ impl Contact {
         )
     }
 
-    /// Gated on `mls_group_id IS NULL`: a live group is a working pair, and a stray decline for a
-    /// late handshake must never tear it down.
+    /// Only a pair they never confirmed: a stray decline must never tear down a working one.
     pub fn mark_rejected(ipk: &[u8; 32], reason: u8) {
         let conn = core().db.contacts().lock();
         let _ = conn.execute(

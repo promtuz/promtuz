@@ -295,6 +295,10 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             pz::requests::block_message_request(bytes(cmd, "peer")?).await?;
             json!(null)
         },
+        "delete_request" => {
+            pz::requests::delete_message_request(bytes(cmd, "peer")?).await?;
+            json!(null)
+        },
         "accept_request" => {
             pz::requests::accept_message_request(bytes(cmd, "peer")?)?;
             json!(null)

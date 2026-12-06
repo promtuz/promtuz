@@ -375,7 +375,7 @@ fn process_pair_decline_inbound(sender: &DeviceAuth, d: PairDeclineP) -> Result<
     // Only a pair they never confirmed, and only the group it names: a late decline of an older
     // handshake must not undo a working pair.
     if contact.inner.status != crate::data::contact::PAIR_STATUS_PENDING
-        || contact.inner.mls_group_id.is_some_and(|g| g != d.group_id.0)
+        || contact.inner.mls_group_id != Some(d.group_id.0)
     {
         warn!(
             "PAIR: ignoring decline (reason {}) of another pair from {}",
@@ -631,7 +631,7 @@ pub fn process_application_inbound_for<C: DhtClient>(
     }
     if live {
         // Any decryptable message proves the pair works, confirming a pending contact.
-        Contact::mark_paired(&sender_ipk);
+        Contact::mark_paired(&sender_ipk, Conversation::peer_of(&conversation) == Some(sender_ipk));
     }
     crate::groups::recovery::deliver_plaintext(ctx.provider, gid, conversation)?;
     if live {

@@ -71,8 +71,10 @@ pub fn accept_message_request(ipk: Vec<u8>) -> Result<(), CoreError> {
 pub async fn delete_message_request(ipk: Vec<u8>) -> Result<(), CoreError> {
     let peer = fixed::<32>(&ipk, "ipk")?;
     ensure_request(&peer)?;
-    decline(peer);
-    crate::api::messaging::forget_contact(ipk).await
+    let group = pair_group(&peer);
+    crate::api::messaging::forget_contact(ipk).await?;
+    decline(peer, group);
+    Ok(())
 }
 
 /// Delete the request and drop anything they send us directly from now on. The requester sees it
@@ -82,15 +84,21 @@ pub async fn block_message_request(ipk: Vec<u8>) -> Result<(), CoreError> {
     let peer = fixed::<32>(&ipk, "ipk")?;
     ensure_request(&peer)?;
     app_prefs::set(&blocked_key(&peer), &crate::data::peer_name::resolve(&peer))?;
-    decline(peer);
-    crate::api::messaging::forget_contact(ipk).await
+    let group = pair_group(&peer);
+    crate::api::messaging::forget_contact(ipk).await?;
+    decline(peer, group);
+    Ok(())
 }
 
-fn decline(peer: [u8; 32]) {
-    let group = Contact::get(&peer).and_then(|c| c.inner.mls_group_id).or_else(|| {
-        let conversation = Conversation::for_peer(&peer).ok()?;
+/// Read before forgetting them, which drops the group and anything queued to them.
+fn pair_group(peer: &[u8; 32]) -> Option<[u8; 32]> {
+    Contact::get(peer).and_then(|c| c.inner.mls_group_id).or_else(|| {
+        let conversation = Conversation::for_peer(peer).ok()?;
         Conversation::get(&conversation)?.mls_group_id?.as_slice().try_into().ok()
-    });
+    })
+}
+
+fn decline(peer: [u8; 32], group: Option<[u8; 32]>) {
     let Some(group) = group else {
         return;
     };
