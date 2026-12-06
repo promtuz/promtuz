@@ -148,7 +148,10 @@ pub(crate) fn home_for_group(group: &MlsGroupHandle, from: &[u8; 32]) -> Result<
     };
     let roster = group.roster();
     // Our devices sync on the device channel now.
-    ensure!(!meta.own, "own groups are retired");
+    if meta.own {
+        crate::api::messaging::purge_mls_group(&gid);
+        bail!("own groups are retired");
+    }
     // A re-founded group carries on the chat it replaces.
     if let Some(id) = crate::groups::migration::moving(group, &meta, from) {
         if let Some(old) = Conversation::group_of(&id) {

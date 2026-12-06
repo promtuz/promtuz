@@ -820,6 +820,7 @@ pub(crate) fn on_reconnect() {
     member_requests::resume();
     core().spawn(async move {
         let Ok(me) = local_ipk() else { return };
+        migration::retire_own_group();
         core().spawn(devices::reconcile());
         core().spawn(devices::ask_reseat());
         core().spawn(crate::sync::announce());
@@ -844,7 +845,7 @@ pub(crate) fn on_reconnect() {
         let now = now_secs();
         let groups = Conversation::list()
             .into_iter()
-            .filter(|c| (c.kind == KIND_GROUP || c.kind == KIND_SELF || journaled_pair(&c.id))
+            .filter(|c| (c.kind == KIND_GROUP || journaled_pair(&c.id))
                 && c.mls_group_id.is_some()
                 && crate::privacy::require_access(&c.id).is_ok())
             .map(|c| c.id);
@@ -883,7 +884,6 @@ pub(crate) fn on_reconnect() {
             }
         }
         migration::repair_pairs().await;
-        migration::retire_own_group();
     });
 }
 
