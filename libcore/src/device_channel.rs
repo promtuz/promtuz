@@ -294,6 +294,8 @@ struct State {
     last:       Option<Grants>,
     rotated_ms: u64,
     granted_ms: u64,
+    /// Envelopes from an epoch whose grant hasn't arrived: dispatch id, accepted time.
+    held:       Vec<(DeviceEnvelope, [u8; 16], u64)>,
 }
 
 impl Drop for State {
@@ -313,6 +315,7 @@ impl State {
             last: None,
             rotated_ms: 0,
             granted_ms: 0,
+            held: Vec::new(),
         })
     }
 }
@@ -341,19 +344,120 @@ fn with_state<T>(f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
 }
 
 async fn send_own(envelope: MlsEnvelopeP) -> Result<()> {
+    dispatch(envelope, Wake::No, 0, OpType::Control, None).await
+}
+
+/// To our other devices. `ttl_ms` 0 is durable and retried from the outbox; otherwise it is sent
+/// once and expires.
+async fn dispatch(envelope: MlsEnvelopeP, wake: Wake, ttl_ms: u64, op: OpType, id: Option<[u8; 16]>) -> Result<()> {
     let device = ThisDevice::get()?;
     let ipk = device.ipk();
     let bytes = envelope.ser().map_err(|e| anyhow!("encode device channel message: {e}"))?;
     let session = crate::state::core().session();
-    crate::delivery::dispatch_envelope(session.as_deref(), ipk, ipk, &device, bytes, Wake::No, Some(OpType::Control))
-        .await
+    let outbox = (ttl_ms == 0).then_some(op);
+    crate::delivery::dispatch_envelope(session.as_deref(), ipk, ipk, &device, bytes, wake, outbox, ttl_ms, id).await
 }
 
-/// Whether this device may write on the channel: its key is for the newest list it knows, so a
-/// device removed from that list can't read what it sends.
-pub(crate) fn ready() -> bool {
-    let Some(list) = crate::data::device::own_list() else { return false };
-    with_state(|s| Ok(s.channel.current().is_some_and(|k| k.list_version >= list.version))).unwrap_or(false)
+const MAX_HELD: usize = 512;
+
+/// `payload` to every other device of ours, sealed on this device's chain. Waits for a key made for
+/// the newest list, so a device just removed can't read it.
+pub(crate) async fn send(payload: Vec<u8>, wake: Wake, ttl_ms: u64) -> Result<()> {
+    if let Some(env) = seal(&payload)? {
+        dispatch(MlsEnvelopeP::Device(env), wake, ttl_ms, OpType::Control, None).await?;
+    }
+    Ok(())
+}
+
+/// A Saved Messages post under its own dispatch id, so a retry is the same message to the others.
+/// Once sealed it belongs to the outbox, which marks it sent.
+pub(crate) async fn send_message(payload: Vec<u8>, id: [u8; 16]) -> Result<()> {
+    if let Some(env) = seal(&payload)? {
+        if dispatch(MlsEnvelopeP::Device(env), Wake::Message, 0, OpType::Message, Some(id)).await.is_ok() {
+            let me = crate::data::identity::Identity::local_ipk();
+            crate::data::receipts::send_result(&id, me, crate::data::message::STATUS_SENT, Some(common::utils::now_secs()))?;
+        }
+    }
+    Ok(())
+}
+
+/// None when no other device is listed.
+fn seal(payload: &[u8]) -> Result<Option<DeviceEnvelope>> {
+    let list = crate::data::device::own_list().ok_or_else(|| anyhow!("no device list"))?;
+    if list.devices.len() < 2 {
+        return Ok(None);
+    }
+    let device = ThisDevice::get()?;
+    let env = with_state(|s| {
+        ensure!(
+            s.channel.current().is_some_and(|k| k.list_version >= list.version),
+            "waiting for this device's sync key"
+        );
+        s.channel.seal(device.key(), &device.auth, payload)
+    })?;
+    Ok(Some(env))
+}
+
+/// An envelope from another device of ours, handled like the own group's messages were. One from
+/// an epoch we have no key for yet waits for its grant.
+pub(crate) fn received(sender: &DeviceAuth, env: DeviceEnvelope, dispatch_id: [u8; 16], accepted_at_ms: u64) -> Result<()> {
+    ensure!(ours(sender) && sender.device_id == env.from, "a device envelope from someone else");
+    let me = ThisDevice::get()?.id();
+    let list = crate::data::device::own_list().ok_or_else(|| anyhow!("no device list"))?;
+    let plaintext = with_state(|s| {
+        if !s.channel.holds(env.epoch) {
+            if s.channel.current().is_none_or(|k| env.epoch > k.epoch) && s.held.len() < MAX_HELD {
+                s.held.push((env.clone(), dispatch_id, accepted_at_ms));
+            }
+            return Ok(None);
+        }
+        s.channel.open(me, &list, &env).map(Some)
+    })?;
+    match plaintext {
+        Some(plaintext) => deliver(&plaintext, dispatch_id, accepted_at_ms),
+        None => {
+            crate::state::core().spawn(async {
+                if let Err(e) = ask(true).await {
+                    log::warn!("DEVICES: couldn't ask for the sync key: {e}");
+                }
+            });
+            Ok(())
+        },
+    }
+}
+
+fn deliver(plaintext: &[u8], dispatch_id: [u8; 16], accepted_at_ms: u64) -> Result<()> {
+    let own = crate::data::conversation::Conversation::own().ok_or_else(|| anyhow!("no Saved Messages"))?;
+    let me = crate::data::identity::Identity::local_ipk().ok_or_else(|| anyhow!("no identity"))?;
+    crate::messaging::receive::receive_application_content(own, me, dispatch_id, accepted_at_ms, plaintext)
+}
+
+/// Opens what waited for a key that has now arrived.
+fn replay_held() {
+    let Ok(me) = ThisDevice::get().map(|d| d.id()) else { return };
+    let Some(list) = crate::data::device::own_list() else { return };
+    let opened = with_state(|s| {
+        let held = std::mem::take(&mut s.held);
+        let mut opened = Vec::new();
+        for (env, id, at) in held {
+            if !s.channel.holds(env.epoch) {
+                if s.channel.current().is_none_or(|k| env.epoch > k.epoch) {
+                    s.held.push((env, id, at));
+                }
+                continue;
+            }
+            match s.channel.open(me, &list, &env) {
+                Ok(plaintext) => opened.push((plaintext, id, at)),
+                Err(e) => log::warn!("DEVICES: dropped a held envelope: {e}"),
+            }
+        }
+        Ok(opened)
+    });
+    for (plaintext, id, at) in opened.unwrap_or_default() {
+        if let Err(e) = deliver(&plaintext, id, at) {
+            log::warn!("DEVICES: a held envelope failed: {e}");
+        }
+    }
 }
 
 /// Run on connect and hourly. Main rotates when the list moved on or a week passed; another
@@ -414,6 +518,7 @@ async fn ask(force: bool) -> Result<()> {
         Ok((force || due).then(|| s.kem_pk.clone()))
     })?;
     if let Some(pk) = pk {
+        log::info!("DEVICES: announcing this device's KEM key");
         send_own(MlsEnvelopeP::DeviceKem(announce(device.auth, device.key(), pk))).await?;
     }
     Ok(())
@@ -501,6 +606,7 @@ async fn on_grants(grants: Grants) -> Result<()> {
     })?;
     if installed {
         log::info!("DEVICES: sync key epoch {}", grants.epoch);
+        replay_held();
     }
     Ok(())
 }

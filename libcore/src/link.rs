@@ -343,6 +343,7 @@ pub async fn await_grant() -> Result<()> {
     channel.tx.finish().ok();
     let _ = tokio::time::timeout(Duration::from_secs(5), channel.tx.stopped()).await;
     log::info!("DEVICES: linked as device {}", auth.device_id);
+    core().spawn(crate::device_channel::tick());
     Ok(())
 }
 

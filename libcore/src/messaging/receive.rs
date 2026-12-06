@@ -100,9 +100,10 @@ pub(crate) async fn process_deliver<C: DhtClient>(our_ipk: VerifyingKey, msg: De
         return Ok(());
     }
 
-    // Drop non-Welcome envelopes from senders we share no chat with. A stranger's Welcome may be
+    // Drop non-Welcome envelopes from senders we share no chat with, other than our own devices. A stranger's Welcome may be
     // a first pair, so the invite gate downstream decides.
     if !is_welcome_envelope(&msg.payload)
+        && msg.from.0 != our_ipk.to_bytes()
         && !Contact::exists(&msg.from)
         && !Conversation::shares_a_chat_with(&msg.from)
         && crate::hidden::concealed_sender(&msg.from).is_none()
@@ -244,7 +245,7 @@ pub async fn process_inbound_envelope<C: DhtClient>(
         },
         MlsEnvelopeP::GroupMemberRequest { .. } | MlsEnvelopeP::PairDecline(_) => {}, /* fixed-size, no cap */
         MlsEnvelopeP::DeviceListUpdate(_) => {}, /* verify() caps it at MAX_DEVICES */
-        MlsEnvelopeP::DeviceKem(_) | MlsEnvelopeP::DeviceGrants(_) => {}, /* the frame caps them */
+        MlsEnvelopeP::DeviceKem(_) | MlsEnvelopeP::DeviceGrants(_) | MlsEnvelopeP::Device(_) => {}, /* the frame caps them */
         MlsEnvelopeP::GroupMigrationReady { .. } => {},
         MlsEnvelopeP::ContactRequest { .. } => {},
     }
@@ -319,6 +320,10 @@ pub async fn process_inbound_envelope<C: DhtClient>(
         MlsEnvelopeP::DeviceGrants(grants) => {
             crate::device_channel::grants_received(sender, grants);
             Ok(InboundDecoded::PairDeclined)
+        },
+        MlsEnvelopeP::Device(env) => {
+            crate::device_channel::received(sender, env, dispatch_id, accepted_at_ms)?;
+            Ok(InboundDecoded::ApplicationBuffered)
         },
     }
     }.await;

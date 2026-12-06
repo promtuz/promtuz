@@ -232,7 +232,7 @@ fn key_for(blob: &[u8]) -> Result<BackupKey> {
     }
 }
 
-/// After a removal, once the own group holds exactly the listed devices, main moves to the next
+/// After a removal, once the device channel has a key without the removed device, main moves to the next
 /// generation and sends the key to them. Until it goes out, `ROTATION_DUE` stays, and each
 /// device's announce tries again.
 pub(crate) const ROTATION_DUE: &str = "backup_rotation_due";
@@ -252,18 +252,7 @@ async fn rotate() -> Result<()> {
     let next = main_generation().checked_add(1).ok_or_else(|| anyhow!("backup key generations exhausted"))?;
     if let Some(own) = crate::sync::own_group() {
         let me = Identity::local_ipk().ok_or_else(|| anyhow!("no identity"))?;
-        let gid = crate::data::conversation::Conversation::group_of(&own)
-            .ok_or_else(|| anyhow!("no own group"))?;
-        let group = crate::mls::MlsGroupHandle::load(&crate::mls::PromtuzMlsProvider::shared(), &gid)?
-            .ok_or_else(|| anyhow!("own group not loaded"))?;
-        let listed: Vec<_> = crate::data::device::own_list()
-            .map(|l| l.devices.iter().map(|d| d.device_id).collect())
-            .unwrap_or_default();
-        let mut present = crate::groups::devices::present(&group, &me);
-        present.sort();
-        let mut listed = listed;
-        listed.sort();
-        anyhow::ensure!(present == listed, "the own group doesn't hold exactly the listed devices yet");
+        // The channel refuses to send until its key leaves out every removed device.
         send_key(own, &me, next).await?;
     }
     crate::data::app_prefs::set(GENERATION, &next.to_string())?;
@@ -304,16 +293,8 @@ pub(crate) async fn resend_key() {
         *last = Some(std::time::Instant::now());
     }
     let sent = async {
-        let own = crate::sync::own_group().ok_or_else(|| anyhow!("no own group"))?;
+        let own = crate::sync::own_group().ok_or_else(|| anyhow!("no other devices"))?;
         let me = Identity::local_ipk().ok_or_else(|| anyhow!("no identity"))?;
-        let gid = crate::data::conversation::Conversation::group_of(&own).ok_or_else(|| anyhow!("no own group"))?;
-        let group = crate::mls::MlsGroupHandle::load(&crate::mls::PromtuzMlsProvider::shared(), &gid)?
-            .ok_or_else(|| anyhow!("own group not loaded"))?;
-        let listed = crate::data::device::own_list().map(|l| l.devices).unwrap_or_default();
-        anyhow::ensure!(
-            crate::groups::devices::present(&group, &me).iter().all(|d| listed.iter().any(|l| l.device_id == *d)),
-            "a removed device is still in the own group"
-        );
         send_key(own, &me, generation).await
     };
     if let Err(e) = sent.await {

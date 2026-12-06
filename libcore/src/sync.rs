@@ -222,9 +222,9 @@ fn queue(entry: Entry) {
     }
 }
 
-/// Saved Messages exists from the first launch; sync needs its group, which comes with a second device.
+/// Saved Messages, whose control messages travel on the device channel, once there's another device.
 pub(crate) fn own_group() -> Option<[u8; 16]> {
-    Conversation::own().filter(|c| Conversation::group_of(c).is_some())
+    Conversation::own().filter(|_| crate::data::device::own_list().is_some_and(|l| l.devices.len() > 1))
 }
 
 pub(crate) async fn send_now(msg: SyncMsg) -> Result<()> {

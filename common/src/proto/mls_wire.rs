@@ -637,6 +637,8 @@ pub enum MlsEnvelopeP {
     DeviceKem(crate::proto::device_channel::DeviceKem),
     /// To our own account: main's newest sync key, sealed to each device.
     DeviceGrants(crate::proto::device_channel::Grants),
+    /// To our own account: one message on the sender's device chain.
+    Device(crate::proto::device_channel::DeviceEnvelope),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

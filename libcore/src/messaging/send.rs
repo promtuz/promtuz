@@ -174,8 +174,8 @@ pub async fn attempt_send<C: DhtClient>(
 
 /// Saved Messages on one device: there is nowhere to send it, so it is sent once stored.
 pub(crate) fn kept_here(conversation: &[u8; 16], msg: &Message) -> Result<bool> {
-    let local = Conversation::get(conversation)
-        .is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF && c.mls_group_id.is_none());
+    let local = Conversation::get(conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF)
+        && crate::data::device::own_list().is_none_or(|l| l.devices.len() < 2);
     if local {
         let me = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
         crate::data::receipts::send_result(&msg.inner.dispatch_id, Some(me), crate::data::message::STATUS_SENT, Some(now_secs()))?;
@@ -211,6 +211,20 @@ pub(super) async fn send_payload<C: DhtClient>(
         return Ok(());
     }
     let id: [u8; 16] = msg.inner.dispatch_id.as_slice().try_into().expect("dispatch_id is 16 bytes");
+    if saved {
+        // Our other devices, on the device channel; unsealed, it stays pending for the next retry.
+        let payload_bytes = match AppPayload::deser(&payload_bytes) {
+            Ok(post) => match super::preparation::completion_for_post(&conversation, &id, &post)? {
+                Some(completed) => AppPayload::Media(common::proto::media::MediaUpdate::Complete(completed)).ser()?,
+                None => payload_bytes,
+            },
+            Err(_) => payload_bytes,
+        };
+        if let Err(e) = crate::device_channel::send_message(payload_bytes, id).await {
+            info!("MESSAGE: Saved Messages post left pending: {e}");
+        }
+        return Ok(());
+    }
     if !crate::groups::may_post(&conversation, &our_ipk) {
         Message::mark_failed(&msg_id);
         MessageEv::Failed {

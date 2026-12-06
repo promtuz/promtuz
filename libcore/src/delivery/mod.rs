@@ -351,9 +351,9 @@ async fn reconcile_in(outbox: &Mutex<Connection>, session: &Session) {
 /// re-sent until a durable ack; `None` sends once.
 pub(crate) async fn dispatch_envelope(
     session: Option<&Session>, to: [u8; 32], our_ipk: [u8; 32], ipk_signer: &crate::data::device::ThisDevice,
-    env_bytes: Vec<u8>, wake: Wake, outbox: Option<OpType>,
+    env_bytes: Vec<u8>, wake: Wake, outbox: Option<OpType>, ttl_ms: u64, id: Option<[u8; 16]>,
 ) -> Result<()> {
-    let id = crate::data::message::next_dispatch_id();
+    let id = id.unwrap_or_else(crate::data::message::next_dispatch_id);
     let sig_message = dispatch_sig_message(common::PROTOCOL_VERSION, &to, &our_ipk, &id, &env_bytes);
     let sig = {
         use ed25519_dalek::Signer;
@@ -368,7 +368,7 @@ pub(crate) async fn dispatch_envelope(
         sig:            Bytes(sig),
         accepted_at_ms: 0,
         wake,
-        ttl_ms:         0,
+        ttl_ms,
     };
     let bytes = CRelayPacket::Dispatch(fwd).pack().map_err(|e| anyhow!("pack dispatch: {e}"))?;
     if let Some(op) = outbox {
@@ -425,6 +425,8 @@ pub async fn send_pair_decline(to: [u8; 32], group_id: [u8; 32], reason: u8) -> 
         env_bytes,
         Wake::No,
         Some(OpType::Control),
+        0,
+        None,
     )
     .await
 }
@@ -436,7 +438,7 @@ pub async fn send_device_list(to: [u8; 32]) -> Result<()> {
     let list = crate::data::device::own_list().ok_or_else(|| anyhow!("no device list"))?;
     let env_bytes = MlsEnvelopeP::DeviceListUpdate(list).ser().map_err(|e| anyhow!("encode list: {e}"))?;
     let session = core().session();
-    dispatch_envelope(session.as_deref(), to, our_ipk, &device, env_bytes, Wake::No, Some(OpType::Control))
+    dispatch_envelope(session.as_deref(), to, our_ipk, &device, env_bytes, Wake::No, Some(OpType::Control), 0, None)
         .await
 }
 

@@ -220,6 +220,9 @@ async fn send_control_inner(
     let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
     let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
 
+    if Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF) {
+        return crate::device_channel::send(payload.ser()?, wake, ttl_ms).await;
+    }
     let mut recipients = Conversation::recipients(&conversation);
     // Our other devices see what this one changes in a chat (3.5); the own group reaches only them.
     let ours = matches!(
