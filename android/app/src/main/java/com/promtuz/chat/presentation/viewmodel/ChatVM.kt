@@ -95,15 +95,16 @@ class ChatVM(
         if (value) markVisibleMessagesRead()
     }
 
+    // A late message can sort below the newest one, so the count also marks a change.
     private fun markVisibleMessagesRead() {
         if (!chatForeground) return
-        val did = _messages.value.orEmpty().firstOrNull {
-            !it.outgoing && it.content !is MessageContent.System
-        }?.dispatchIdHex ?: return
-        if (did == lastMarkedRead) return
+        val incoming = _messages.value.orEmpty().filter { !it.outgoing && it.content !is MessageContent.System }
+        val top = incoming.firstOrNull()?.dispatchIdHex ?: return
+        val seen = "$top:${incoming.size}"
+        if (seen == lastMarkedRead) return
         fire {
-            CoreBridge.markRead(conversation, did.fromHex())
-            lastMarkedRead = did
+            CoreBridge.markConversationRead(conversation)
+            lastMarkedRead = seen
         }
     }
 

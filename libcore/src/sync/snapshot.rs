@@ -190,7 +190,7 @@ fn cuts(device: DeviceId) -> Result<Vec<([u8; 16], String)>> {
             if crate::groups::devices::present(&g, &ipk).contains(&device));
         if !seated {
             let newest: Option<String> = core().db.messages().lock().query_row(
-                "SELECT MAX(id) FROM messages WHERE conversation_id = ?1",
+                "SELECT (SELECT id FROM messages WHERE conversation_id = ?1 ORDER BY rowid DESC LIMIT 1)",
                 [row.id.as_slice()],
                 |r| r.get(0),
             )?;

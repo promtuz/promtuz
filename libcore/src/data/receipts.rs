@@ -360,7 +360,7 @@ pub(super) fn read_tx(conn: &Connection, conv: &[u8; 16], upto: &[u8; 16], now: 
     // authors' clocks. Only messages actually present on this device are read.
     conn.execute("UPDATE incoming_receipts SET is_read=1,read_at=?3,pending=1 WHERE is_read=0 AND message_id IN
         (SELECT id FROM messages WHERE conversation_id=?1 AND outgoing=0 AND deleted=0 AND system=0
-         AND id<=(SELECT id FROM messages WHERE conversation_id=?1 AND dispatch_id=?2 AND outgoing=0))",(conv.as_slice(),upto.as_slice(),now))?;
+         AND rowid<=(SELECT rowid FROM messages WHERE conversation_id=?1 AND dispatch_id=?2 AND outgoing=0))",(conv.as_slice(),upto.as_slice(),now))?;
     // Keep the old projection for older backup readers. New unread counts use
     // the exact local ledger so late arrivals cannot become automatically read.
     conn.execute("INSERT INTO read_state VALUES (?1,?2) ON CONFLICT(conversation_id) DO UPDATE SET upto_dispatch_id=MAX(upto_dispatch_id,excluded.upto_dispatch_id)",

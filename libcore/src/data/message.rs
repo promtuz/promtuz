@@ -24,17 +24,34 @@ pub fn next_dispatch_id() -> [u8; 16] {
     uuid::Uuid::now_v7().into_bytes()
 }
 
-/// Rows sort by id, so a message takes its sender's send time from the UUIDv7 dispatch id, capped
-/// at now so a sender clock running ahead can't pin it to the bottom.
-fn row_id(dispatch_id: &[u8; 16]) -> Ulid {
-    let now = std::time::SystemTime::now();
-    if dispatch_id[6] >> 4 != 7 {
-        return Ulid::from_datetime(now);
+/// A sender's clock may differ from the relay's by this much before its time is clamped.
+const SEND_SKEW_MS: u64 = 5 * 60 * 1000;
+
+/// Rows sort by id, so a message takes its sender's send time and order from its UUIDv7 dispatch
+/// id, the same on every device. `accepted` is the relay's stamp in seconds: the time is held
+/// within `SEND_SKEW_MS` before it, so a skewed or lying clock moves a message only a little.
+fn row_id(conversation_id: &[u8; 16], dispatch_id: &[u8; 16], accepted: Option<u64>) -> Ulid {
+    let now = common::utils::now_ms();
+    let latest = accepted.map_or(now, |s| (s * 1000 + 999).min(now));
+    let v7 = dispatch_id[6] >> 4 == 7 && dispatch_id[8] >> 6 == 0b10;
+    if !v7 {
+        return Ulid::from_parts(latest, rand::random());
     }
     let mut ms = [0u8; 8];
     ms[2..].copy_from_slice(&dispatch_id[..6]);
-    let sent = std::time::UNIX_EPOCH + std::time::Duration::from_millis(u64::from_be_bytes(ms));
-    Ulid::from_datetime(sent.min(now))
+    let sent = u64::from_be_bytes(ms);
+    // Bytes 6..12 hold the v7 counter that orders one millisecond; the chat id goes into the
+    // random rest, since one dispatch id can sit in two of our chats.
+    let mut tail = [0u8; 16];
+    tail[6..].copy_from_slice(&dispatch_id[6..]);
+    for (byte, salt) in tail[12..].iter_mut().zip(conversation_id) {
+        *byte ^= salt;
+    }
+    if sent <= latest && sent + SEND_SKEW_MS >= latest {
+        Ulid::from_parts(sent, u128::from_be_bytes(tail))
+    } else {
+        Ulid::from_parts(sent.clamp(latest.saturating_sub(SEND_SKEW_MS), latest), rand::random())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +88,7 @@ impl Message {
     ) -> Result<Self> {
         if crate::privacy::is_private_tx(conn,&conversation_id)? { anyhow::ensure!(core().private_sessions.read().contains_key(&conversation_id),"Chat is locked"); }
         let dispatch_id = next_dispatch_id();
-        let id = row_id(&dispatch_id);
+        let id = row_id(&conversation_id, &dispatch_id, None);
         let timestamp = now_secs();
         conn.execute(
             "INSERT INTO messages (id, conversation_id, content, outgoing, timestamp, status, dispatch_id, reply_to) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7)",
@@ -151,7 +168,7 @@ impl Message {
         if crate::sync::deleted::refused(conn, &conversation_id, dispatch_id)? {
             return Ok(None);
         }
-        let id = row_id(dispatch_id);
+        let id = row_id(&conversation_id, dispatch_id, Some(timestamp));
         let changed = conn.execute(
             "INSERT INTO messages (id, conversation_id, sender_ipk, content, outgoing, timestamp, status, dispatch_id, reply_to, notification_seen)
              SELECT ?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, 0
@@ -428,7 +445,7 @@ impl Message {
         dispatch_id: &[u8; 16], system: u8, target: &str, timestamp: u64, outgoing: bool,
         group_change: Option<&[u8; 32]>,
     ) -> Result<Option<Self>> {
-        let id = row_id(dispatch_id);
+        let id = row_id(&conversation_id, dispatch_id, Some(timestamp));
         let changed = conn.execute(
             "INSERT INTO messages (id, conversation_id, sender_ipk, content, outgoing, timestamp, status, dispatch_id, system, group_change) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
@@ -644,7 +661,7 @@ impl Message {
         conn.query_row(
             "SELECT dispatch_id FROM messages
              WHERE conversation_id = ?1 AND outgoing = 0
-             ORDER BY id DESC LIMIT 1",
+             ORDER BY rowid DESC LIMIT 1",
             [conversation_id.as_slice()],
             |r| r.get(0),
         )

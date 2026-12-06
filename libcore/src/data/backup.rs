@@ -407,10 +407,9 @@ fn slim(mut media: Vec<MediaBackupRow>) -> Vec<MediaBackupRow> {
 }
 
 /// Ids sort by send time, so a late message can sort before the cut; rowid keeps arrival order.
-/// A cut whose message is gone falls back to the last row sorting at or before it.
-pub(crate) const ARRIVED_AFTER: &str = "rowid > COALESCE(
-    (SELECT rowid FROM messages WHERE id = ?2),
-    (SELECT MAX(rowid) FROM messages WHERE conversation_id = ?1 AND id <= ?2), 0)";
+/// A cut whose message is gone sends the whole chat again, which the device dedupes.
+pub(crate) const ARRIVED_AFTER: &str =
+    "rowid > COALESCE((SELECT rowid FROM messages WHERE conversation_id = ?1 AND id = ?2), 0)";
 
 /// Messages of `conversation` after the local id `after`, as blobs for a device that joined the
 /// chat after the snapshot was built (spec 8.2).
