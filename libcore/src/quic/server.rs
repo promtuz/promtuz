@@ -257,6 +257,7 @@ impl Relay {
                             crate::groups::lease::tick().await;
                             crate::groups::devices::reconcile().await;
                             crate::sync::announce().await;
+                            crate::device_channel::tick().await;
                         },
                         _ = session.cancel.cancelled() => return,
                     }

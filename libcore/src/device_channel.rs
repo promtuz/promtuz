@@ -15,7 +15,13 @@ use hpke_rs::{Hpke, HpkePrivateKey, HpkePublicKey, Mode};
 use hpke_rs_crypto::types::{AeadAlgorithm, KdfAlgorithm, KemAlgorithm};
 use hpke_rs_libcrux::HpkeLibcrux;
 use serde::{Deserialize, Serialize};
+use common::proto::client_rel::Wake;
+use common::proto::mls_wire::MlsEnvelopeP;
+use common::proto::pack::Packer as _;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+use crate::data::device::ThisDevice;
+use crate::db::outbox::OpType;
 
 /// Keys kept per sender for messages that arrive out of order.
 const MAX_SKIPPED: u32 = 256;
@@ -77,9 +83,21 @@ pub fn grant(
     list: &DeviceList,
     to: &[DeviceKem],
 ) -> Result<Grants> {
+    extend(main, auth, key, list, Vec::new(), to)
+}
+
+/// `grants` plus `key` sealed to every device in `to` that `list` names, signed again.
+fn extend(
+    main: &SigningKey,
+    auth: DeviceAuth,
+    key: &EpochKey,
+    list: &DeviceList,
+    mut grants: Vec<Grant>,
+    to: &[DeviceKem],
+) -> Result<Grants> {
     let ipk = auth.ipk.0;
-    let mut grants = Vec::with_capacity(to.len());
     for kem in to {
+        grants.retain(|g| g.to != kem.auth.device_id);
         if let Err(e) = listed_kem(kem, list) {
             log::warn!("DEVICES: skipped a device KEM key: {e}");
             continue;
@@ -260,6 +278,233 @@ pub fn listed_kem(kem: &DeviceKem, list: &DeviceList) -> Result<()> {
     Ok(())
 }
 
+const WEEK_MS: u64 = 7 * 24 * 3600 * 1000;
+/// A device that hasn't had a grant this long asks again, in case one went missing.
+const ASK_AFTER_MS: u64 = 8 * 24 * 3600 * 1000;
+const RESEND_EVERY_MS: u64 = 60 * 1000;
+
+/// What this device keeps, sealed in `identity.enc_channel`.
+#[derive(Serialize, Deserialize)]
+struct State {
+    kem_sk:     Vec<u8>,
+    kem_pk:     Vec<u8>,
+    channel:    Channel,
+    /// Main only: every device's KEM key, and the grants it sent last.
+    kems:       BTreeMap<DeviceId, DeviceKem>,
+    last:       Option<Grants>,
+    rotated_ms: u64,
+    granted_ms: u64,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.kem_sk.zeroize();
+    }
+}
+
+impl State {
+    fn new() -> Result<Self> {
+        let (sk, pk) = kem_keypair()?;
+        Ok(Self {
+            kem_sk: sk.to_vec(),
+            kem_pk: pk,
+            channel: Channel::default(),
+            kems: BTreeMap::new(),
+            last: None,
+            rotated_ms: 0,
+            granted_ms: 0,
+        })
+    }
+}
+
+// ponytail: opens and seals through the platform store on every use; cache it in core state if
+// channel traffic makes that show up.
+fn with_state<T>(f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
+    static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _one = ONE.lock();
+    let core = crate::state::core();
+    let store = core.secure_store.get().ok_or_else(|| anyhow!("API is not initialized"))?;
+    let sealed: Option<Vec<u8>> =
+        core.db.identity().lock().query_row("SELECT enc_channel FROM identity WHERE id = 0", [], |r| r.get(0))?;
+    let mut state = match sealed {
+        Some(sealed) => {
+            let plain = Zeroizing::new(store.open(sealed).map_err(|e| anyhow!("open failed: {e}"))?);
+            postcard::from_bytes(&plain)?
+        },
+        None => State::new()?,
+    };
+    let out = f(&mut state)?;
+    let plain = Zeroizing::new(postcard::to_allocvec(&state)?);
+    let sealed = store.seal(plain.to_vec()).map_err(|e| anyhow!("seal failed: {e}"))?;
+    core.db.identity().lock().execute("UPDATE identity SET enc_channel = ?1 WHERE id = 0", [sealed])?;
+    Ok(out)
+}
+
+async fn send_own(envelope: MlsEnvelopeP) -> Result<()> {
+    let device = ThisDevice::get()?;
+    let ipk = device.ipk();
+    let bytes = envelope.ser().map_err(|e| anyhow!("encode device channel message: {e}"))?;
+    let session = crate::state::core().session();
+    crate::delivery::dispatch_envelope(session.as_deref(), ipk, ipk, &device, bytes, Wake::No, Some(OpType::Control))
+        .await
+}
+
+/// Whether this device may write on the channel: its key is for the newest list it knows, so a
+/// device removed from that list can't read what it sends.
+pub(crate) fn ready() -> bool {
+    let Some(list) = crate::data::device::own_list() else { return false };
+    with_state(|s| Ok(s.channel.current().is_some_and(|k| k.list_version >= list.version))).unwrap_or(false)
+}
+
+/// Run on connect and hourly. Main rotates when the list moved on or a week passed; another
+/// device announces its KEM key when it has no grant for the newest list or none for a while.
+pub(crate) async fn tick() {
+    let result = if crate::data::device::is_main() { rotate(false).await } else { ask(false).await };
+    if let Err(e) = result {
+        log::warn!("DEVICES: device channel: {e}");
+    }
+}
+
+/// After our device list changes.
+pub(crate) fn list_changed() {
+    crate::state::core().spawn(tick());
+}
+
+async fn rotate(force: bool) -> Result<()> {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    let device = ThisDevice::get()?;
+    let list = crate::data::device::own_list().ok_or_else(|| anyhow!("no device list"))?;
+    if list.devices.first().map(|d| d.device_id) != Some(device.id()) {
+        return Ok(());
+    }
+    let now = common::utils::now_ms();
+    let grants = with_state(|s| {
+        let due = s.channel.current().is_none_or(|k| k.list_version != list.version)
+            || now.saturating_sub(s.rotated_ms) > WEEK_MS;
+        if !force && !due {
+            return Ok(None);
+        }
+        // Seconds, so a main that lost its state still starts above every epoch the others hold.
+        let epoch = s.channel.current().map_or(0, |k| k.epoch + 1).max(now / 1000);
+        let key = EpochKey::fresh(epoch, list.version);
+        s.kems.retain(|_, kem| listed_kem(kem, &list).is_ok());
+        let to: Vec<_> = s.kems.values().filter(|k| k.auth.device_id != device.id()).cloned().collect();
+        let grants = grant(device.key(), device.auth, &key, &list, &to)?;
+        s.channel.install(key);
+        s.last = Some(grants.clone());
+        s.rotated_ms = now;
+        Ok(Some(grants))
+    })?;
+    // Sent even when empty and more devices are listed: a device with no grant in it asks.
+    if let Some(grants) = grants.filter(|g| !g.grants.is_empty() || list.devices.len() > 1) {
+        log::info!("DEVICES: sync key epoch {} for {} devices", grants.epoch, grants.grants.len());
+        send_own(MlsEnvelopeP::DeviceGrants(grants)).await?;
+    }
+    Ok(())
+}
+
+async fn ask(force: bool) -> Result<()> {
+    let device = ThisDevice::get()?;
+    let list = crate::data::device::own_list().ok_or_else(|| anyhow!("no device list"))?;
+    let now = common::utils::now_ms();
+    let pk = with_state(|s| {
+        let due = s.channel.current().is_none_or(|k| k.list_version < list.version)
+            || now.saturating_sub(s.granted_ms) > ASK_AFTER_MS;
+        Ok((force || due).then(|| s.kem_pk.clone()))
+    })?;
+    if let Some(pk) = pk {
+        send_own(MlsEnvelopeP::DeviceKem(announce(device.auth, device.key(), pk))).await?;
+    }
+    Ok(())
+}
+
+fn ours(sender: &DeviceAuth) -> bool {
+    crate::data::identity::Identity::local_ipk() == Some(sender.ipk.0)
+}
+
+/// Main learns a KEM key: a listed device gets the current key sealed to it, and the current grants
+/// go out again. No new epoch: the device is on the list this key was made for.
+pub(crate) fn kem_received(sender: &DeviceAuth, kem: DeviceKem) {
+    if !ours(sender) || sender.device_id != kem.auth.device_id || !crate::data::device::is_main() {
+        return;
+    }
+    crate::state::core().spawn(async move {
+        if let Err(e) = on_kem(kem).await {
+            log::warn!("DEVICES: device KEM key: {e}");
+        }
+    });
+}
+
+async fn on_kem(kem: DeviceKem) -> Result<()> {
+    static SENT: parking_lot::Mutex<BTreeMap<DeviceId, u64>> = parking_lot::Mutex::new(BTreeMap::new());
+    let list = crate::data::device::own_list().ok_or_else(|| anyhow!("no device list"))?;
+    listed_kem(&kem, &list)?;
+    let id = kem.auth.device_id;
+    let device = ThisDevice::get()?;
+    let now = common::utils::now_ms();
+    if SENT.lock().get(&id).is_some_and(|at| now.saturating_sub(*at) < RESEND_EVERY_MS) {
+        return Ok(());
+    }
+    let resend = with_state(|s| {
+        let fresh = s.kems.get(&id).is_none_or(|k| k.pk != kem.pk);
+        s.kems.insert(id, kem.clone());
+        let last = s.last.take().filter(|g| g.list_version == list.version);
+        let current = s.channel.current().filter(|k| k.list_version == list.version).cloned();
+        s.last = match (last, current) {
+            (Some(last), Some(key)) if key.epoch == last.epoch && (fresh || !last.grants.iter().any(|g| g.to == id)) => {
+                Some(extend(device.key(), device.auth, &key, &list, last.grants, &[kem])?)
+            },
+            (last, _) => last,
+        };
+        Ok(s.last.clone().filter(|g| g.grants.iter().any(|g| g.to == id)))
+    })?;
+    let Some(grants) = resend else { return rotate(true).await };
+    SENT.lock().insert(id, now);
+    send_own(MlsEnvelopeP::DeviceGrants(grants)).await
+}
+
+pub(crate) fn grants_received(sender: &DeviceAuth, grants: Grants) {
+    if !ours(sender) {
+        return;
+    }
+    crate::state::core().spawn(async move {
+        if let Err(e) = on_grants(grants).await {
+            log::warn!("DEVICES: sync key grant: {e}");
+        }
+    });
+}
+
+async fn on_grants(grants: Grants) -> Result<()> {
+    let device = ThisDevice::get()?;
+    let mut list = crate::data::device::own_list().ok_or_else(|| anyhow!("no device list"))?;
+    if grants.list_version > list.version {
+        list = crate::data::device::refresh_peer_list(device.ipk())
+            .await?
+            .ok_or_else(|| anyhow!("no device list"))?;
+    }
+    if grants.list_version != list.version {
+        return Ok(());
+    }
+    if !grants.grants.iter().any(|g| g.to == device.id()) {
+        // Main sealed this epoch before it had our key.
+        return ask(true).await;
+    }
+    let installed = with_state(|s| {
+        let key = open_grant(&grants, &list, device.id(), &s.kem_sk)?;
+        let installed = s.channel.install(key);
+        // Not on an older epoch, so a device that only got stale grants keeps asking.
+        if installed || s.channel.current().is_some_and(|k| k.epoch == grants.epoch) {
+            s.granted_ms = common::utils::now_ms();
+        }
+        Ok(installed)
+    })?;
+    if installed {
+        log::info!("DEVICES: sync key epoch {}", grants.epoch);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use common::proto::device::{DeviceEntry, DeviceKind};
@@ -387,6 +632,18 @@ mod tests {
         far.counter = u32::MAX;
         resign(&mut far, &laptop);
         assert!(reader.open(tablet.auth.device_id, &list, &far).is_err(), "no overflow at the end of a chain");
+    }
+
+    /// A device that announces late gets the current key added; the others' grants still open.
+    #[test]
+    fn a_late_device_joins_the_current_epoch() {
+        let (_identity, main, laptop, tablet, list, _) = setup();
+        let key = EpochKey::fresh(1, list.version);
+        let first = grant(&main.key, main.auth, &key, &list, &[laptop.kem.clone()]).unwrap();
+        let both = extend(&main.key, main.auth, &key, &list, first.grants, &[tablet.kem.clone()]).unwrap();
+        let (a, b) = (channel(&laptop, &list, &both), channel(&tablet, &list, &both));
+        assert_eq!(a.current().unwrap().key, b.current().unwrap().key);
+        assert_eq!(both.grants.len(), 2);
     }
 
     /// Two epochs are readable; a third retires the oldest.

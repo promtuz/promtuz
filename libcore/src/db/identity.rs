@@ -61,6 +61,8 @@ const MIGRATION_ARRAY: &[M] = &[
          ALTER TABLE identity ADD COLUMN removed_by TEXT;
          ALTER TABLE identity ADD COLUMN restored INTEGER NOT NULL DEFAULT 0;",
     ),
+    // This device's KEM key and device channel state, sealed.
+    M::up("ALTER TABLE identity ADD COLUMN enc_channel BLOB;"),
 ];
 pub(super) const MIGRATIONS: Migrations = Migrations::from_slice(MIGRATION_ARRAY);
 

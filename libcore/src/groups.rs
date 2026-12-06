@@ -827,6 +827,7 @@ pub(crate) fn on_reconnect() {
         core().spawn(devices::reconcile());
         core().spawn(devices::ask_reseat());
         core().spawn(crate::sync::announce());
+        core().spawn(crate::device_channel::tick());
         if let Err(e) = recovery::finish_clears() {
             warn!("GROUP: replay cleanup remains pending: {e}");
         }

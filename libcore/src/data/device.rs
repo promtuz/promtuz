@@ -214,6 +214,7 @@ pub fn store_own_list(list: &DeviceList) -> Result<bool> {
         "UPDATE identity SET device_list = ?1 WHERE id = 0",
         [postcard::to_allocvec(list)?],
     )?;
+    crate::device_channel::list_changed();
     Ok(true)
 }
 

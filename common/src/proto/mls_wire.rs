@@ -633,6 +633,10 @@ pub enum MlsEnvelopeP {
     },
     /// Not MLS: the identity key signs the list, so who forwards it does not matter.
     DeviceListUpdate(crate::proto::device::DeviceList),
+    /// To our own account: a device's KEM key, which also asks main for the current grant.
+    DeviceKem(crate::proto::device_channel::DeviceKem),
+    /// To our own account: main's newest sync key, sealed to each device.
+    DeviceGrants(crate::proto::device_channel::Grants),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -244,6 +244,7 @@ pub async fn process_inbound_envelope<C: DhtClient>(
         },
         MlsEnvelopeP::GroupMemberRequest { .. } | MlsEnvelopeP::PairDecline(_) => {}, /* fixed-size, no cap */
         MlsEnvelopeP::DeviceListUpdate(_) => {}, /* verify() caps it at MAX_DEVICES */
+        MlsEnvelopeP::DeviceKem(_) | MlsEnvelopeP::DeviceGrants(_) => {}, /* the frame caps them */
         MlsEnvelopeP::GroupMigrationReady { .. } => {},
         MlsEnvelopeP::ContactRequest { .. } => {},
     }
@@ -309,6 +310,14 @@ pub async fn process_inbound_envelope<C: DhtClient>(
             if list.ipk == sender.ipk || Identity::local_ipk() == Some(list.ipk.0) {
                 crate::data::device::store_peer_list(&list)?;
             }
+            Ok(InboundDecoded::PairDeclined)
+        },
+        MlsEnvelopeP::DeviceKem(kem) => {
+            crate::device_channel::kem_received(sender, kem);
+            Ok(InboundDecoded::PairDeclined)
+        },
+        MlsEnvelopeP::DeviceGrants(grants) => {
+            crate::device_channel::grants_received(sender, grants);
             Ok(InboundDecoded::PairDeclined)
         },
     }
