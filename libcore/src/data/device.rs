@@ -298,6 +298,10 @@ fn adopt_after_restore(list: &DeviceList) -> bool {
     .is_ok()
 }
 
+fn restoring() -> bool {
+    core().db.identity().lock().query_row("SELECT restored FROM identity WHERE id = 0", [], |r| r.get(0)).unwrap_or(false)
+}
+
 fn restore_settled() {
     let _ = core().db.identity().lock().execute("UPDATE identity SET restored = 0 WHERE id = 0", []);
 }
@@ -348,11 +352,15 @@ pub(crate) fn listed_tx(conn: &Connection, auth: &DeviceAuth) -> Option<bool> {
 /// So the relay can tell when every device has a message and track removals.
 pub async fn publish_own_list(session: &crate::quic::server::Session) -> Result<bool> {
     let Some(list) = own_list() else { return Ok(false) };
+    let version = list.version;
     match request(session, CRelayPacket::PublishDeviceList(list)).await? {
         SRelayPacket::DeviceListAck { accepted } => {
             // Only a relay that took our list ends a restore; an Accept alone may come from one
             // that knows no list at all.
             if accepted {
+                if restoring() {
+                    crate::data::backup::after_restore(version);
+                }
                 restore_settled();
             }
             Ok(accepted)

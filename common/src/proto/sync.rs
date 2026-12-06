@@ -69,7 +69,4 @@ pub enum SyncMsg {
     /// `from` has a chat bound to `group` but no seat in it, so its Welcome was likely lost. The lease
     /// holder seats it again.
     Reseat { from: DeviceId, group: crate::types::bytes::Bytes<32>, sig: crate::types::bytes::Bytes<64> },
-    /// A linked device's backup key generation, so a main restored from the phrase never writes
-    /// with an older key than the devices hold.
-    Generation(u32),
 }
