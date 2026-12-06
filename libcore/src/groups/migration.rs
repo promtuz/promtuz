@@ -28,7 +28,8 @@ pub(crate) async fn refound(conversation: [u8; 16]) -> Result<()> {
     let _one = ONE.lock().await;
     let Some(old) = stale(&conversation) else { return Ok(()) };
     let me = local_ipk()?;
-    if refounder(&conversation) != Some(me) || !lease::holds() {
+    // A new group id has no rival branch to lose to, so only main re-founds.
+    if refounder(&conversation) != Some(me) || !crate::data::device::is_main() {
         return Ok(());
     }
     let row = Conversation::get(&conversation).ok_or_else(|| anyhow!("no such conversation"))?;

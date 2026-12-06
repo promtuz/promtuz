@@ -296,11 +296,9 @@ fn permitted(
 }
 
 pub(crate) fn requested(conversation: [u8; 16], from: [u8; 32], request: GroupRequest) {
-    // Requests reach every device of the committer identity; only the lease holder acts.
-    if !lease::holds() {
-        return;
-    }
+    // Requests reach every device of the committer; two acting at once settle on one branch.
     core().spawn(async move {
+        after_drain().await;
         let done = match request {
             GroupRequest::Change(signed) => carry_request(conversation, from, signed).await,
             GroupRequest::Sync => {
@@ -797,7 +795,30 @@ pub(crate) fn resume(conversation: [u8; 16]) {
 
 /// Runs once the queue has drained. Follows up in every group and, as an admin, takes over one
 /// whose committer has left a request of ours waiting a day.
+static DRAINED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DRAIN: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// The relay is handing over what queued while we were away.
+pub(crate) fn draining() {
+    DRAINED.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Acting on a request before the commits queued behind it would commit on an old head, and that
+/// branch can win the election and undo everything since.
+/// ponytail: the first relay's drain opens this; per-relay tracking if another relay's backlog matters.
+pub(crate) async fn after_drain() {
+    loop {
+        let drained = DRAIN.notified();
+        if DRAINED.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        drained.await;
+    }
+}
+
 pub(crate) fn on_reconnect() {
+    DRAINED.store(true, std::sync::atomic::Ordering::SeqCst);
+    DRAIN.notify_waiters();
     member_requests::resume();
     core().spawn(async move {
         let Ok(me) = local_ipk() else { return };
@@ -844,7 +865,6 @@ pub(crate) fn on_reconnect() {
                 && let Some(state) = Conversation::state(&conversation)
                 && state.committer != me
                 && state.role(&me) >= ROLE_ADMIN
-                && lease::holds()
             {
                 info!(
                     "GROUP: taking over {} from a committer that went quiet",
@@ -872,6 +892,7 @@ pub(crate) fn on_reconnect() {
 /// Drops requests that are done or no longer allowed and asks again for the rest, signed for the
 /// current epoch; carried directly once this device commits.
 async fn follow_up(conversation: [u8; 16]) -> Result<()> {
+    after_drain().await;
     let _one = core().groups.follow_up.lock().await;
     if crate::privacy::require_access(&conversation).is_err() { return Ok(()); }
     // Backups preserve the public group anchor and roster, not epoch secrets.

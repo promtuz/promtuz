@@ -99,8 +99,7 @@ pub(crate) fn with_siblings(mut recipients: Vec<[u8; 32]>, me: [u8; 32]) -> Vec<
 /// One seating pass at a time, or two would commit the same device twice.
 static SEATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// A chat this device just founded holds none of our other devices, and the lease holder can't
-/// seat itself in a group it isn't in, so the founder seats them.
+/// A chat this device just founded holds none of our other devices, so the founder seats them.
 /// A sibling that hasn't published a KeyPackage yet is tried again a few times.
 pub(crate) async fn seat_siblings(gid: [u8; 32]) {
     for wait in [30, 120, 600] {
@@ -123,10 +122,6 @@ async fn seat_once(gid: [u8; 32]) -> bool {
         return true;
     }
     let Ok(Some(group)) = MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid) else { return true };
-    // Once the lease holder sits here its reconcile seats the rest; two committers would fork a pair.
-    if others_commit(&group, &me) {
-        return true;
-    }
     // Seating a device tells everyone in the chat about it.
     if group.roster().iter().any(crate::requests::is_blocked) {
         return true;
@@ -197,24 +192,6 @@ pub(crate) async fn reconcile() {
     }
 }
 
-/// Another of our devices commits here: the lease holder sits in the chat, or, in a pair, this
-/// linked device can't read the lease and leaves it to main.
-fn others_commit(group: &MlsGroupHandle, me: &[u8; 32]) -> bool {
-    if super::lease::holds() {
-        return false;
-    }
-    match super::lease::holder() {
-        Some(holder) => present(group, me).contains(&holder),
-        None => group.meta().is_some_and(|m| m.pair) && !crate::data::device::is_main(),
-    }
-}
-
-/// The holder's own reseat. The holder has no state in that chat, so another device commits it.
-fn reseats_holder(change: &GroupChange) -> bool {
-    matches!(change, GroupChange::Devices { add, remove, .. }
-        if add.len() == 1 && remove == add && super::lease::holder() == Some(add[0]))
-}
-
 const ASKS_PER_CHAT: u32 = 3;
 
 /// Per chat with no local state: when first seen so, when last asked, and how often.
@@ -280,9 +257,9 @@ async fn ask_reseat_once() -> bool {
 }
 
 /// A device of ours asks to be seated again in `gid`. Its old leaf, if any, goes in the same commit.
-/// The holder answers, or for the holder's own seat the lowest other device of ours in the chat.
 pub(crate) async fn reseat(device: DeviceId, gid: [u8; 32], sig: [u8; 64]) {
     static RECENT: parking_lot::Mutex<BTreeMap<(DeviceId, [u8; 32]), u64>> = parking_lot::Mutex::new(BTreeMap::new());
+    super::after_drain().await;
     let _one = SEATING.lock().await;
     let (Some(me), Some(own)) = (Identity::local_ipk(), crate::data::device::own_list()) else { return };
     let Some(entry) = own.entry(device) else { return };
@@ -293,13 +270,9 @@ pub(crate) async fn reseat(device: DeviceId, gid: [u8; 32], sig: [u8; 64]) {
     }
     let Ok(Some(group)) = MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid) else { return };
     let seated = present(&group, &me);
-    let answers = if super::lease::holder() == Some(device) {
-        let this = crate::data::device::ThisDevice::get().ok().map(|d| d.id());
-        this.is_some() && seated.iter().copied().filter(|d| *d != device).min() == this
-    } else {
-        super::lease::holds()
-    };
-    if !answers {
+    // Any other seated device answers; two answering at once settle on one branch.
+    let this = crate::data::device::ThisDevice::get().ok().map(|d| d.id());
+    if this.is_none_or(|this| this == device || !seated.contains(&this)) {
         return;
     }
     let now = now_secs();
@@ -337,10 +310,6 @@ async fn apply(conversation: [u8; 16], gid: [u8; 32], change: GroupChange) -> Re
 
 /// The other side of a pair asks us, its committer, to seat or remove its own devices.
 pub(crate) async fn carry_in_pair(conversation: [u8; 16], signed: SignedChange) -> Result<()> {
-    // Every device of ours gets the request; two carrying it would fork the pair.
-    if !super::lease::holds() {
-        return Ok(());
-    }
     let GroupChange::Devices { list, .. } = &signed.change else {
         bail!("a direct chat carries only device changes");
     };
@@ -354,7 +323,7 @@ pub(crate) async fn carry_in_pair(conversation: [u8; 16], signed: SignedChange) 
     commit_pair(conversation, gid, signed).await
 }
 
-/// Pairs have no journal, so only the committer commits and the commit goes out like a message.
+/// Any device of the committer commits; two at once settle on one branch.
 async fn commit_pair(conversation: [u8; 16], gid: [u8; 32], signed: SignedChange) -> Result<()> {
     let _one = core().groups.membership.lock().await;
     let (me, signer) = local_signer()?;
@@ -382,8 +351,6 @@ async fn commit_pair(conversation: [u8; 16], gid: [u8; 32], signed: SignedChange
             let mut next = group.meta().filter(|m| m.pair).ok_or_else(|| anyhow!("not a pair"))?;
             let before = next.effective();
             ensure!(before.committer == me, "only the committer changes a direct chat");
-            // One device commits for us: the lease holder once it sits here, the founder until then.
-            ensure!(!others_commit(group, &me) || reseats_holder(&signed.change), "our lease holder commits this chat");
             next.state = Some(group.state_after_change(&me, &signed).map_err(|e| anyhow!("{e}"))?);
             let removes = leaves(group, &list.ipk.0, remove);
             ensure!(removes.len() == remove.len(), "removes a device with no leaf");

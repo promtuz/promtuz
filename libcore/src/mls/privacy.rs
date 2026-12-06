@@ -584,8 +584,7 @@ mod transport_tests {
     use crate::data::{contact::Contact, conversation::Conversation, message::Message};
     use crate::messaging::{
         receive::process_inbound_envelope,
-        send::seal_application_message,
-        session::{MlsContext, lazy_create_group, leaf_signer_for_group},
+        session::{MlsContext, lazy_create_group},
     };
     use crate::test_support::{
         ScopedCore,

@@ -211,10 +211,6 @@ pub fn received(gid: [u8; 32], request: GroupMemberRequest) -> Result<()> {
             && (state.role(&me) >= super::ROLE_ADMIN
                 || state.owners.len() + state.admins.len() == 1));
     if may_carry {
-        // Every device of ours gets it; two carrying it would fork the group.
-        if !super::lease::holds() {
-            return Ok(());
-        }
         if completed(&provider, &gid, &request)? {
             return Ok(());
         }

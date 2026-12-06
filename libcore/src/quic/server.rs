@@ -199,6 +199,7 @@ impl Relay {
         // Auth is up but the offline backlog is not drained yet. `handle` emits Connected once it
         // is, and failures below emit Disconnected, so this state never sticks.
         ConnectionState::Syncing.emit();
+        crate::groups::draining();
 
         self.record_success().map_err(|e| RelayConnError::Error(e.into()))?;
 
