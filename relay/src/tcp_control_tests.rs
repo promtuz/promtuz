@@ -251,7 +251,7 @@ async fn mls_custody_works_without_dht() {
     tokio::time::timeout(Duration::from_secs(15), async {
         let node = Node::start(91, false).await;
         assert!(node.relay.dht.is_none());
-        assert!(node.relay.mls.endpoint.is_none());
+        // It keeps an endpoint for push wakes, but never dials peers.
         assert!(node.relay.mls.peer_client_cfg.is_none());
         let (owner, sender) = (key(92), key(93));
         let owner_ipk = owner.verifying_key().to_bytes();
