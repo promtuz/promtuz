@@ -45,6 +45,12 @@ pub fn own_devices() -> Vec<OwnDevice> {
     crate::link::own_devices()
 }
 
+/// A linked device still receiving its history from main.
+#[uniffi::export]
+pub fn history_sync() -> Option<crate::sync::snapshot::HistoryProgress> {
+    crate::sync::snapshot::incoming()
+}
+
 /// Set once this device is off the account; the app shows why and offers to wipe.
 #[uniffi::export]
 pub fn device_removal() -> Option<crate::data::device::Removal> {

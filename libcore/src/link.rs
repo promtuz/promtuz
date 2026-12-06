@@ -525,6 +525,8 @@ pub struct OwnDevice {
     pub added_at_ms: u64,
     pub this:        bool,
     pub main:        bool,
+    /// Main only: history still being copied to this device.
+    pub history:     Option<crate::sync::snapshot::HistoryProgress>,
 }
 
 pub fn own_devices() -> Vec<OwnDevice> {
@@ -540,6 +542,7 @@ pub fn own_devices() -> Vec<OwnDevice> {
             added_at_ms: d.added_at,
             this:        Some(d.device_id) == me,
             main:        i == 0,
+            history:     if i > 0 { crate::sync::snapshot::outgoing(d.device_id) } else { None },
         })
         .collect()
 }

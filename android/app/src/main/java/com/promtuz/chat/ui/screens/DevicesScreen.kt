@@ -54,6 +54,10 @@ class DevicesVM : ViewModel() {
         _devices.value = runCatching { CoreBridge.ownDevices() }.getOrDefault(emptyList())
     }
 
+    fun show(list: List<OwnDevice>) {
+        _devices.value = list
+    }
+
     /** Main starts unnamed; it takes the phone's name the first time its devices are shown. */
     private var named = false
 
@@ -177,6 +181,11 @@ fun DevicesScreen(vm: DevicesVM = viewModel()) {
         if (vm.isMain) vm.nameMain(deviceLabel(context))
         onPauseOrDispose {}
     }
+    // Copy progress moves with main's snapshot cursor, so it's followed only while a copy runs.
+    if (vm.isMain && devices.any { it.history != null }) LaunchedEffect(Unit) {
+        com.promtuz.core.observeQuery(setOf("prefs")) { runCatching { CoreBridge.ownDevices() }.getOrNull() }
+            .collect { it?.let(vm::show) }
+    }
 
     val main = devices.firstOrNull { it.main }
     val mainName = main?.let { deviceName(it) } ?: "your main phone"
@@ -268,7 +277,8 @@ fun DevicesScreen(vm: DevicesVM = viewModel()) {
         dismissButton = { TextButton({ removeAll = false }) { Text("Cancel") } },
     )
 
-    details?.let { d ->
+    details?.let { picked ->
+        val d = devices.firstOrNull { it.id == picked.id } ?: picked
         DeviceSheet(
             d,
             isMain = vm.isMain,
@@ -333,7 +343,13 @@ private fun DeviceSheet(d: OwnDevice, isMain: Boolean, mainName: String, onRemov
         ) {
             KindTile(d.kind.toInt())
             Text(deviceName(d), style = MaterialTheme.typography.titleLarge, color = c.text, textAlign = TextAlign.Center)
-            Text(subtitle(d), style = RowSubtitleStyle, color = c.muted)
+            val history = d.history
+            if (history != null) {
+                Text(copyLine(history), style = RowSubtitleStyle, color = c.accent)
+                HistoryBar(history, Modifier.padding(horizontal = 48.dp))
+            } else {
+                Text(subtitle(d), style = RowSubtitleStyle, color = c.muted)
+            }
             Spacer(Modifier.height(8.dp))
             SettingsCard {
                 SettingsRow("Linked", value = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(d.addedAtMs.toLong())))
@@ -383,10 +399,13 @@ private fun DeviceSheet(d: OwnDevice, isMain: Boolean, mainName: String, onRemov
 
 @Composable
 private fun DeviceRow(d: OwnDevice, onClick: () -> Unit) {
+    val history = d.history
     SettingsRow(
         deviceName(d),
         icon = kindIcon(d.kind.toInt()),
-        subtitle = subtitle(d),
+        subtitle = history?.let(::copyLine) ?: subtitle(d),
+        subtitleColor = history?.let { Promtuz.colors.accent },
+        below = history?.let { { HistoryBar(it) } },
         trailing = Trailing.Chevron,
         onClick = onClick,
     )
@@ -409,6 +428,8 @@ private fun kindIcon(kind: Int) = if (kind == 2) R.drawable.oi_laptop else R.dra
 private fun deviceName(d: OwnDevice): String = d.name.ifBlank {
     if (d.`this`) Build.MODEL else if (d.main) "Main phone" else "Device ${d.id}"
 }
+
+private fun copyLine(p: uniffi.core.HistoryProgress) = historyPercent(p)?.let { "Copying history $it%" } ?: "Copying history"
 
 private fun subtitle(d: OwnDevice): String {
     val kind = when (d.kind.toInt()) { 1 -> "Tablet"; 2 -> "Computer"; else -> "Phone" }

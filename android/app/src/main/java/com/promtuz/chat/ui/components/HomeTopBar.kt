@@ -3,6 +3,8 @@ package com.promtuz.chat.ui.components
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.TopAppBar
@@ -26,6 +28,8 @@ fun HomeTopBar(
 ) {
     Box(if (haze == null) Modifier else Modifier.freezeOnExit()) {
     if (haze != null) FrostFade(haze, Modifier.matchParentSize())
+    val history by rememberHistorySync()
+    Column {
     TopAppBar(
         colors = transparentTopAppBar(),
         expandedHeight = 60.dp,
@@ -55,5 +59,7 @@ fun HomeTopBar(
             AppUpdateIcon(onClick = { appViewModel.navigator.push(Routes.Updates) })
             HomeMoreMenu(appViewModel, showSearch = showSearch)
         })
+    HistoryStrip(history)
+    }
     }
 }

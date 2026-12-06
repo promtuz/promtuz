@@ -157,13 +157,15 @@ fun SettingsRow(
     leading: (@Composable () -> Unit)? = null,
     leadingSize: Dp = Glyph,
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
+    subtitleColor: Color? = null,
+    below: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val c = Promtuz.colors
     RowFrame(
         modifier.dividerInset(if (icon != null || leading != null) Inset + leadingSize + GlyphGap else Inset)
             .then(if (onClick != null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick) else Modifier),
-        title, subtitle, icon, titleColor, enabled, leading,
+        title, subtitle, icon, titleColor, enabled, leading, subtitleColor, below,
     ) {
         value?.let { Text(it, style = RowValueStyle, color = valueColor ?: c.muted, maxLines = 1) }
         when (trailing) {
@@ -218,6 +220,8 @@ private fun RowFrame(
     titleColor: Color?,
     enabled: Boolean,
     leading: (@Composable () -> Unit)? = null,
+    subtitleColor: Color? = null,
+    below: (@Composable () -> Unit)? = null,
     trailing: @Composable RowScope.() -> Unit,
 ) {
     val c = Promtuz.colors
@@ -231,7 +235,8 @@ private fun RowFrame(
         leading?.invoke()
         Column(Modifier.weight(1f).alpha(a), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = RowTitleStyle, color = titleColor ?: c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            subtitle?.let { Text(it, style = RowSubtitleStyle, color = c.muted) }
+            subtitle?.let { Text(it, style = RowSubtitleStyle, color = subtitleColor ?: c.muted) }
+            below?.invoke()
         }
         Row(Modifier.alpha(a), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
     }

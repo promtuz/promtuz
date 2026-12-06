@@ -124,7 +124,39 @@ pub(crate) fn rebuild_pending() {
 
 /// A linked device: ask main for history until all of it arrived.
 pub(crate) fn expect_history() {
+    let _ = app_prefs::remove(PROGRESS);
     let _ = app_prefs::set(ASKING, "1");
+}
+
+/// Blobs merged of `total`; `total` 0 while the snapshot isn't built or hasn't started arriving.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct HistoryProgress {
+    pub done:  u32,
+    pub total: u32,
+}
+
+/// A linked device still waiting for history from main.
+pub fn incoming() -> Option<HistoryProgress> {
+    // A link that failed after asking can leave the marker behind on what became a main.
+    if crate::data::device::is_main() {
+        return None;
+    }
+    app_prefs::get(ASKING)?;
+    let (done, total) = app_prefs::get(PROGRESS)
+        .and_then(|v| {
+            let (d, t) = v.split_once('/')?;
+            Some((d.parse().ok()?, t.parse().ok()?))
+        })
+        .unwrap_or((0, 0));
+    Some(HistoryProgress { done, total })
+}
+
+/// Main: history still being sent to `device`.
+pub fn outgoing(device: DeviceId) -> Option<HistoryProgress> {
+    if app_prefs::get(&key(device))?.starts_with("pending") {
+        return Some(HistoryProgress { done: 0, total: 0 });
+    }
+    cursor(device).map(|c| HistoryProgress { done: c.next.min(c.total), total: c.total })
 }
 
 /// Main: build a fresh snapshot for `device` and send it.
@@ -361,9 +393,10 @@ pub(super) async fn receive(me: DeviceId, msg: SyncMsg) {
                     set.insert(seq);
                 }
                 let _ = app_prefs::set(PROGRESS, &format!("{}/{total}", seq + 1));
-                if seq + 1 >= total {
-                    let _ = app_prefs::remove(ASKING);
-                }
+            }
+            // Main skips a last blob that keeps failing and finishes, so the ask can't wait on it.
+            if seq + 1 >= total {
+                let _ = app_prefs::remove(ASKING);
             }
             super::send(SyncMsg::SnapshotAck { from: me, to: from, generation, seq, merged: merged.is_ok() }).await;
         },
@@ -401,7 +434,7 @@ pub(super) async fn check_away(me: DeviceId, now: u64) {
     }
     let last = app_prefs::get(ONLINE).and_then(|v| v.parse::<u64>().ok());
     if last.is_some_and(|t| now.saturating_sub(t) > QUEUE_TTL_MS) {
-        let _ = app_prefs::set(ASKING, "1");
+        expect_history();
     }
     let _ = app_prefs::set(ONLINE, &now.to_string());
     if app_prefs::get(ASKING).is_some() {
