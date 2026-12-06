@@ -154,6 +154,13 @@ impl Relay {
 
         tx.commit()?;
 
+        // The `tests` crate pins a device to one relay, to stand it outside its account's homes.
+        let pinned = std::env::var("PROMTUZ_RELAY_PUBKEY").ok().filter(|_| cfg!(feature = "host-tests"));
+        let rows: Vec<Candidate> = match pinned {
+            Some(pk) => rows.into_iter().filter(|c| c.relay.pubkey.map(hex::encode) == Some(pk.clone())).collect(),
+            None => rows,
+        };
+
         if rows.is_empty() {
             return Err(RelayError::NoneAvailable);
         }

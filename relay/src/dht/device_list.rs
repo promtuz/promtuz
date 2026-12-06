@@ -56,8 +56,62 @@ pub(crate) fn keep(store: &Store, sessions: Option<&parking_lot::RwLock<Sessions
     store.device_list(&list.ipk.0).is_some_and(|held| !list.newer_than(&held))
 }
 
-pub(crate) fn handle_publish(dht: &Dht, list: DeviceList) -> bool {
-    holds_for(dht, &list.ipk.0) && keep(&dht.store, dht.clients.as_deref(), &list)
+/// `keep`, then the relays where removed devices hold leases are told, since their sessions there
+/// would otherwise outlive the removal. Leases live on the identity's homes, which are holders.
+/// Only a list that replaces the held one tells anyone, so a replayed old list costs nothing.
+fn keep_and_tell(dht: &Arc<Dht>, list: &DeviceList) -> bool {
+    let advances = list.verify() && dht.store.device_list(&list.ipk.0).is_none_or(|held| list.newer_than(&held));
+    if !advances {
+        return keep(&dht.store, dht.clients.as_deref(), list);
+    }
+    let mut attached: Vec<NodeId> = dht
+        .store
+        .presence_leases(&list.ipk.0, common::utils::now_ms())
+        .into_iter()
+        .filter(|lease| !list.lists(&lease.device) && lease.relay_id != dht.node_id)
+        .map(|lease| lease.relay_id)
+        .collect();
+    attached.sort();
+    attached.dedup();
+    let held = keep(&dht.store, dht.clients.as_deref(), list);
+    if held && !attached.is_empty() {
+        tokio::spawn(tell(dht.clone(), attached, list.clone()));
+    }
+    held
+}
+
+/// Boxed: the dial spawns the peer serve loop, which reaches back here.
+fn tell(
+    dht: Arc<Dht>, relays: Vec<NodeId>, list: DeviceList,
+) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        let peers: Vec<_> = {
+            let routing = dht.routing.read();
+            relays.iter().filter_map(|id| routing.get(id).map(|entry| entry.descriptor())).collect()
+        };
+        fan_out(&dht, &peers, &DhtRequest::DeviceListPublish(list), FORWARD_TIMEOUT_MS).await;
+    })
+}
+
+/// A relay that isn't a holder only rechecks the sessions it has for the identity, against the
+/// homes' list rather than the one sent, so a replayed old list can't cut off a device.
+pub(crate) async fn handle_publish(dht: &Arc<Dht>, list: DeviceList) -> bool {
+    if holds_for(dht, &list.ipk.0) {
+        return keep_and_tell(dht, &list);
+    }
+    let attached = dht.clients.as_ref().is_some_and(|c| !c.read().of(&list.ipk.0).is_empty());
+    if attached && list.verify() && let Some(current) = fetch(dht.clone(), list.ipk.0).await {
+        drop_sessions(dht, &current);
+    }
+    false
+}
+
+fn drop_sessions(dht: &Dht, list: &DeviceList) {
+    let Some(sessions) = dht.clients.as_deref() else { return };
+    let gone = sessions.write().drop_unlisted(&list.ipk.0, |id| list.entry(id).is_some());
+    for conn in gone {
+        CloseReason::Reconnecting.close(&conn);
+    }
 }
 
 pub(crate) fn handle_fetch(dht: &Dht, ipk: &[u8; 32]) -> Option<DeviceList> {
@@ -74,7 +128,7 @@ pub(crate) async fn publish(dht: Arc<Dht>, list: DeviceList) -> bool {
             }
         }
     }
-    let held = holds_for(&dht, &list.ipk.0) && keep(&dht.store, dht.clients.as_deref(), &list);
+    let held = holds_for(&dht, &list.ipk.0) && keep_and_tell(&dht, &list);
     let replies = fan_out(&dht, &homes, &DhtRequest::DeviceListPublish(list), FORWARD_TIMEOUT_MS).await;
     held || replies.iter().any(|(_, r)| matches!(r, DhtResponse::DeviceListPublish { accepted: true }))
 }
@@ -104,7 +158,7 @@ async fn fetch_inner(dht: Arc<Dht>, ipk: [u8; 32]) -> Option<DeviceList> {
     if let Some(list) = &best
         && holds_for(&dht, &ipk)
     {
-        keep(&dht.store, dht.clients.as_deref(), list);
+        keep_and_tell(&dht, list);
     }
     best
 }

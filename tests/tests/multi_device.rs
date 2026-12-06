@@ -124,12 +124,27 @@ fn a_closed_linked_device_catches_up() {
 
 /// Main removes the laptop, online or closed at the time. From then on it gets nothing sent to the
 /// account and can't reach Bob, whatever it does.
-fn removed_device_is_cut_off(offline: bool, ignores: bool) {
-    Network::start().unwrap().run(|net| {
+/// `elsewhere`: the laptop sits on a relay that holds nothing of the account, so only the homes
+/// telling that relay can end its session there.
+fn removed_device_is_cut_off(offline: bool, ignores: bool, elsewhere: bool) {
+    // The resolver takes eight relays from one address.
+    let net = if elsewhere { Network::start_with(8) } else { Network::start() };
+    net.unwrap().run(|net| {
         let mut alice = net.device("alice")?;
-        let mut laptop = net.device("alice-laptop")?;
-        let mut bob = net.device("bob")?;
         alice.enroll("Alice")?;
+        let mut relay = outside_homes(&net.relays, &alice.ipk()?);
+        while elsewhere && relay.is_none() {
+            alice = net.device("alice")?;
+            alice.enroll("Alice")?;
+            relay = outside_homes(&net.relays, &alice.ipk()?);
+        }
+        let mut laptop = net.device("alice-laptop")?;
+        if let Some(relay) = relay.filter(|_| elsewhere) {
+            laptop.stop()?;
+            std::fs::write(laptop.dir.join("relay"), hex::encode(relay))?;
+            laptop.start()?;
+        }
+        let mut bob = net.device("bob")?;
         bob.enroll("Bob")?;
         let (a, b) = (alice.ipk()?, bob.ipk()?);
         laptop.link_to(&mut alice, "Laptop")?;
@@ -146,6 +161,8 @@ fn removed_device_is_cut_off(offline: bool, ignores: bool) {
             std::fs::write(laptop.dir.join("ignore-removal"), "")?;
             laptop.start()?;
             eventually(WAIT, "the laptop reconnected", || Ok((laptop.call(serde_json::json!({ "cmd": "connection" }))? == "Connected").then_some(())))?;
+            // Its presence lease, which tells the homes where it sits, follows the connect.
+            std::thread::sleep(std::time::Duration::from_secs(3));
         }
         if offline {
             laptop.stop()?;
@@ -199,19 +216,42 @@ fn removed_device_is_cut_off(offline: bool, ignores: bool) {
     })
 }
 
+/// A relay that is no home of the identity, its KeyPackages or its Welcomes, picked as the relays do.
+fn outside_homes(relays: &[[u8; 32]], ipk: &str) -> Option<[u8; 32]> {
+    let ipk: [u8; 32] = hex::decode(ipk).unwrap().try_into().unwrap();
+    let node = |pk: &[u8; 32]| *blake3::hash(pk).as_bytes();
+    let targets = [
+        ipk,
+        *blake3::hash(&[b"kp:".as_slice(), &ipk].concat()).as_bytes(),
+        *blake3::hash(&[b"welcome:".as_slice(), &ipk].concat()).as_bytes(),
+    ];
+    let mut holders = Vec::new();
+    for t in targets {
+        let mut by_distance: Vec<_> = relays.iter().collect();
+        by_distance.sort_by_key(|pk| std::array::from_fn::<u8, 32, _>(|i| node(pk)[i] ^ t[i]));
+        holders.extend(by_distance.into_iter().take(3).copied());
+    }
+    relays.iter().find(|pk| !holders.contains(pk)).copied()
+}
+
 #[test]
 fn a_removed_online_device_is_cut_off() {
-    removed_device_is_cut_off(false, false)
+    removed_device_is_cut_off(false, false, false)
+}
+
+#[test]
+fn a_removed_device_on_another_relay_is_cut_off() {
+    removed_device_is_cut_off(false, true, true)
 }
 
 #[test]
 fn a_removed_offline_device_is_cut_off() {
-    removed_device_is_cut_off(true, false)
+    removed_device_is_cut_off(true, false, false)
 }
 
 #[test]
 fn a_removed_device_that_ignores_it_is_cut_off() {
-    removed_device_is_cut_off(false, true)
+    removed_device_is_cut_off(false, true, false)
 }
 
 fn backup_generation(d: &mut Device) -> anyhow::Result<u32> {

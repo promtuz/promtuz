@@ -60,6 +60,12 @@ fn main() {
         // SAFETY: before any thread starts.
         unsafe { std::env::set_var("PROMTUZ_IGNORE_REMOVAL", "1") };
     }
+    if let Some(dir) = std::env::var_os("PROMTUZ_DATA_DIR")
+        && let Ok(pk) = std::fs::read_to_string(std::path::Path::new(&dir).join("relay"))
+    {
+        // SAFETY: before any thread starts.
+        unsafe { std::env::set_var("PROMTUZ_RELAY_PUBKEY", pk.trim()) };
+    }
     let events = Arc::new(Events::default());
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let mut out = std::io::stdout().lock();

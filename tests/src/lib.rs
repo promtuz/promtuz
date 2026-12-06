@@ -106,6 +106,8 @@ pub struct Network {
     next_dev: usize,
     store_port: u16,
     resolver: (String, u16),
+    /// Each relay's identity key.
+    pub relays: Vec<[u8; 32]>,
 }
 
 impl Network {
@@ -154,7 +156,7 @@ impl Network {
         // The store is plain HTTP, so its port must be free over TCP.
         let store_port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         let mut net = Self {
-            dir, root_ca, seeds, servers: Vec::new(), next_dev: 0, store_port,
+            dir, root_ca, seeds, servers: Vec::new(), next_dev: 0, store_port, relays: Vec::new(),
             resolver: (resolver_hex.clone(), resolver_port),
         };
         let (dir, root_ca) = (net.dir.path().to_path_buf(), net.root_ca.clone());
@@ -179,6 +181,11 @@ impl Network {
             &[],
         )?);
 
+        for i in 0..relays {
+            let key = ed25519_dalek::SigningKey::from_pkcs8_pem(&fs::read_to_string(out.join(format!("relay-{i}.key")))?)
+                .map_err(|e| anyhow!("relay key: {e}"))?;
+            net.relays.push(key.verifying_key().to_bytes());
+        }
         let mut logs = Vec::new();
         for i in 0..relays {
             let relay_dir = dir.join(format!("relay-{i}"));
@@ -187,7 +194,7 @@ impl Network {
                 relay_dir.join("config.toml"),
                 format!(
                     "control_socket = {:?}\n[network]\naddress = \"127.0.0.1:{}\"\ncert_path = {:?}\nkey_path = {:?}\nroot_ca_path = {:?}\ntcp_fallback = true\n\
-                     [assist]\ntcp_enabled = true\n[log]\nlevel = \"info\"\n[[resolver.seed]]\nkey = \"{resolver_hex}\"\naddr = \"127.0.0.1:{resolver_port}\"\n\
+                     [assist]\ntcp_enabled = true\n[log]\nlevel = \"info\"\ndht = true\n[[resolver.seed]]\nkey = \"{resolver_hex}\"\naddr = \"127.0.0.1:{resolver_port}\"\n\
                      [dht]\nenabled = true\nallow_local_peer_addrs = true\n",
                     relay_dir.join("control.sock"),
                     free_port(),
@@ -202,6 +209,12 @@ impl Network {
         }
         for log in &logs {
             wait_for_log(log, "registered with resolver", Duration::from_secs(20))?;
+        }
+        // Each relay's walk adds it to every earlier one, so once all have walked, all know all.
+        if relays > 1 {
+            for log in &logs {
+                wait_for_log(log, "DHT bootstrap: complete", Duration::from_secs(30))?;
+            }
         }
         Ok(net)
     }

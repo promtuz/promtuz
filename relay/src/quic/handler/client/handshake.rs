@@ -55,8 +55,8 @@ pub(super) async fn handle_handshake(
     let proof = client_auth_message(&nonce, &client_auth_binding(conn)?);
     let verified = device.verify(&proof, &sig);
     // Checked only after the proof, so a stranger cannot make this relay fan out.
-    // ponytail: a non-holder asks the homes on every handshake; a removed device's open session
-    // here lasts until it reconnects, and its siblings still get every message through the homes.
+    // A non-holder asks the homes on every handshake. A removal later reaches it from the homes,
+    // through the removed device's presence lease.
     let mut list = match (verified, relay.dht.as_ref()) {
         (false, _) => None,
         (true, Some(dht)) => crate::dht::device_list::current(dht, &ipk_bytes).await,

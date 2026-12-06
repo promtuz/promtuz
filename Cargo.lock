@@ -5168,6 +5168,7 @@ name = "tests"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "core",
  "ed25519-dalek",
  "hex",

@@ -297,7 +297,7 @@ pub(crate) async fn handle_dht_request(
             super::home::handle_live_forward_rpc(dht, forward, authenticated_peer_id, now_ms()).await,
         ),
         DhtRequest::DeviceListPublish(list) => DhtResponse::DeviceListPublish {
-            accepted: super::device_list::handle_publish(dht, list),
+            accepted: super::device_list::handle_publish(dht, list).await,
         },
         DhtRequest::DeviceListFetch { ipk } => DhtResponse::DeviceListFetch {
             list: super::device_list::handle_fetch(dht, &ipk.0),
