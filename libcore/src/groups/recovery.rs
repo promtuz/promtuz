@@ -309,6 +309,7 @@ pub fn receive(
     let Some(mut operation) = Transaction::open(provider, gid, Some(branch))? else {
         let Some(group) = MlsGroupHandle::load(provider, &gid)? else {
             if let Some(conversation) = Conversation::for_group(&gid)
+                && rekeys(&conversation)
                 && Conversation::active_members(&conversation).contains(&sender)
             {
                 super::member_requests::refresh(conversation)?;
@@ -406,8 +407,8 @@ pub fn receive(
         ProcessedMessageContent::StagedCommitMessage(staged) => {
             let before = operation
                 .group
-                .group_meta()
-                .ok_or_else(|| anyhow!("not a group chat"))?
+                .meta()
+                .ok_or_else(|| anyhow!("no chat rules"))?
                 .effective();
             if let Ok(Some(signed)) = operation.group.commit_is_permitted(&staged, author)
                 && let common::proto::mls_wire::GroupChange::MemberRequest(request) = signed.change
@@ -449,7 +450,7 @@ pub fn receive(
     let result = operation.publish(candidate, &[], None, received.as_ref())?;
     if let Some(group) = MlsGroupHandle::load(provider, &gid)? {
         let conversation = crate::messaging::welcome::home_for_group(&group, &author)?;
-        if result.needs_recovery {
+        if result.needs_recovery && rekeys(&conversation) {
             super::member_requests::refresh(conversation)?;
         }
         Conversation::sync_group(&conversation, &group.roster(), group.group_meta().as_ref())?;
@@ -463,12 +464,25 @@ pub fn receive(
             )?;
         }
         reconcile_events(provider, gid, conversation)?;
+        let direct = Conversation::direct_peer(&conversation);
+        if received.is_some() && direct.is_some() {
+            // Any decryptable message proves the pair works, confirming a pending contact.
+            crate::data::contact::Contact::mark_paired(&sender, direct == Some(sender));
+        }
         deliver_plaintext(provider, gid, conversation)?;
+        if received.is_some() && direct.is_some() {
+            crate::data::receipts::schedule();
+        }
         if result.previous != result.head {
             super::resume(conversation);
         }
     }
     Ok(InboundDecoded::ApplicationBuffered)
+}
+
+/// Group chats ask a member for fresh keys; a pair is repaired or re-seated instead.
+fn rekeys(conversation: &[u8; 16]) -> bool {
+    Conversation::get(conversation).is_some_and(|c| c.kind != crate::data::conversation::KIND_DIRECT)
 }
 
 /// Applies every staged payload in arrival order. Only storage fails it: a rejected payload is
@@ -526,7 +540,7 @@ fn deliver_with(
 pub async fn reconcile(conversation: [u8; 16]) -> Result<()> {
     finish_clears()?;
     let provider = PromtuzMlsProvider::shared();
-    let gid = super::require_group(&conversation)?;
+    let gid = Conversation::group_of(&conversation).ok_or_else(|| anyhow!("no MLS state"))?;
     let (me, signer) = super::local_signer()?;
     dispatch(flush_jobs(&provider, gid)?).await;
     drain(&provider, &me, gid)?;
@@ -534,7 +548,10 @@ pub async fn reconcile(conversation: [u8; 16]) -> Result<()> {
     {
         let _operation = journal::operation_lock(&gid).lock();
         reconcile_events(&provider, gid, conversation)?;
-        restore_requests(&provider, gid, conversation, &me)?;
+        // A pair's device changes are recomputed from the device lists, not retried.
+        if rekeys(&conversation) {
+            restore_requests(&provider, gid, conversation, &me)?;
+        }
         deliver_plaintext(&provider, gid, conversation)?;
     }
     if super::member_requests::left(&gid) {
@@ -604,7 +621,7 @@ fn recover_missing_branches(
         .collect::<rusqlite::Result<Vec<_>>>()?
     };
     let members = Conversation::active_members(&conversation);
-    if senders.iter().any(|s| members.contains(s)) {
+    if rekeys(&conversation) && senders.iter().any(|s| members.contains(s)) {
         super::member_requests::refresh(conversation)?;
     }
     Ok(())

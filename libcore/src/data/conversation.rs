@@ -238,6 +238,11 @@ impl Conversation {
     }
 
     /// Any member but us, even in a group, so callers check that the chat is direct.
+    /// The other person, only in a direct chat.
+    pub fn direct_peer(id: &[u8; 16]) -> Option<[u8; 32]> {
+        Self::get(id).filter(|c| c.kind == KIND_DIRECT).and_then(|_| Self::peer_of(id))
+    }
+
     pub fn peer_of(id: &[u8; 16]) -> Option<[u8; 32]> {
         let me = Identity::local_ipk();
         let conn = core().db.messages().lock();

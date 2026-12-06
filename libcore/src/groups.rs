@@ -826,7 +826,8 @@ pub(crate) fn on_reconnect() {
         let now = now_secs();
         let groups = Conversation::list()
             .into_iter()
-            .filter(|c| (c.kind == KIND_GROUP || c.kind == KIND_SELF) && c.mls_group_id.is_some()
+            .filter(|c| (c.kind == KIND_GROUP || c.kind == KIND_SELF || journaled_pair(&c.id))
+                && c.mls_group_id.is_some()
                 && crate::privacy::require_access(&c.id).is_ok())
             .map(|c| c.id);
         for conversation in groups {
@@ -876,12 +877,13 @@ async fn follow_up(conversation: [u8; 16]) -> Result<()> {
     // Backups preserve the public group anchor and roster, not epoch secrets.
     // Request fresh keys without waiting for someone to send into the lost epoch.
     if let Some(gid) = Conversation::group_of(&conversation)
+        && Conversation::direct_peer(&conversation).is_none()
         && member_requests::known_anchor(&gid).is_some()
         && MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid)?.is_none() {
         if !member_requests::left(&gid) { member_requests::refresh(conversation)?; }
         return Ok(());
     }
-    if Conversation::has_signed_rules(&conversation) {
+    if Conversation::has_signed_rules(&conversation) || journaled_pair(&conversation) {
         recovery::reconcile(conversation).await?;
     }
     if !Conversation::has_signed_rules(&conversation) {
@@ -1133,6 +1135,13 @@ fn require_signed_rules(conversation: &[u8; 16]) -> Result<()> {
 
 fn require_state(conversation: &[u8; 16]) -> Result<GroupState> {
     Conversation::state(conversation).ok_or_else(|| anyhow!("no such group"))
+}
+
+fn journaled_pair(conversation: &[u8; 16]) -> bool {
+    Conversation::get(conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_DIRECT)
+        && Conversation::group_of(conversation).is_some_and(|gid| {
+            crate::mls::recovery::registered(&PromtuzMlsProvider::shared(), &gid).unwrap_or(false)
+        })
 }
 
 fn require_group(conversation: &[u8; 16]) -> Result<[u8; 32]> {

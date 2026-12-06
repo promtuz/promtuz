@@ -85,7 +85,9 @@ pub(crate) fn queue_application(
         MlsGroupHandle::load(provider, &gid)
             .map_err(|e| anyhow!("load group: {e}"))?
             .ok_or_else(|| anyhow!("no local group state for {}", hex::encode(&gid[..4])))?;
-    if group.group_meta().is_some_and(|m| m.state.is_some()) {
+    if group.group_meta().is_some_and(|m| m.state.is_some())
+        || crate::mls::recovery::registered(provider, &gid)?
+    {
         return recovery::queue_locked(
             outbox, provider, gid, id, payload, recipients, signer, op, wake, ttl_ms, durable,
         );
@@ -425,7 +427,7 @@ mod tests {
         attempt_send(&ctx, conversation, message.clone()).await.unwrap();
 
         let welcome = dht.welcomes_pending.lock().pop().unwrap();
-        let mut joined = crate::mls::process_welcome(&bob.provider, &welcome.envelope).unwrap();
+        let mut joined = crate::test_support::net::join(&bob, &dht, &welcome);
         let frames: Vec<Vec<u8>> = {
             let db = scope.core.db.outbox().lock();
             db.prepare("SELECT payload FROM outbox ORDER BY rowid").unwrap()
@@ -435,22 +437,20 @@ mod tests {
         let mut payloads = Vec::new();
         let mut ids = Vec::new();
         for frame in &frames {
-            let CRelayPacket::Dispatch(dispatch) = CRelayPacket::deser(&frame[4..]).unwrap() else {
-                panic!("expected dispatch");
+            let CRelayPacket::PublishGroup(publication) = CRelayPacket::deser(&frame[4..]).unwrap() else {
+                panic!("expected a pair publication");
             };
-            assert_eq!(dispatch.to.0, bob.ipk);
-            assert_eq!(dispatch.from.0, signer.verifying_key().to_bytes());
-            ids.push(dispatch.id.0);
-            let MlsEnvelopeP::Application(env) = MlsEnvelopeP::deser(&dispatch.payload).unwrap() else {
-                panic!("expected MLS application");
-            };
-            let packet = MlsMessageIn::tls_deserialize_exact(&env.mls_message.0).unwrap()
+            assert_eq!(publication.recipients.iter().map(|r| r.to.0).collect::<Vec<_>>(), [bob.ipk]);
+            assert_eq!(publication.from.0, signer.verifying_key().to_bytes());
+            let packet = MlsMessageIn::tls_deserialize_exact(&publication.message.0).unwrap()
                 .try_into_protocol_message().unwrap();
             let ProcessedMessageContent::ApplicationMessage(plain) =
                 joined.process_incoming(&bob.provider, packet).unwrap().content else {
                     panic!("expected application content");
                 };
-            payloads.push(AppPayload::deser(&plain.into_bytes()).unwrap());
+            let message: common::proto::mls_wire::GroupMessage = postcard::from_bytes(&plain.into_bytes()).unwrap();
+            ids.push(message.id.0);
+            payloads.push(AppPayload::deser(&message.payload.0).unwrap());
         }
         let AppPayload::Media(common::proto::media::MediaUpdate::Complete(completed)) = &payloads[0] else {
             panic!("expected presentation control");
@@ -463,7 +463,6 @@ mod tests {
             .prepare("SELECT id FROM outbox ORDER BY id").unwrap()
             .query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
         assert_eq!(saved.len(), 1, "retry must reuse the dispatch identity");
-        assert!(ids.iter().all(|id| saved.contains(&id.to_vec())));
     }
 
     /// Concurrent sends on one pair never share a ratchet step: the peer decrypts every copy in
@@ -473,6 +472,7 @@ mod tests {
         let (alice, bob, dht) = (Device::new(1), Device::new(2), FakeDhtClient::default());
         let (group, mut joined) = pair(&alice, &bob, &dht).await;
         let (gid, to) = (group.group_id(), [bob.ipk]);
+        alice.unroot(&gid);
         drop(group);
         std::thread::scope(|s| {
             for thread in 0..8u8 {

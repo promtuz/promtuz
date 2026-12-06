@@ -85,9 +85,12 @@ pub(crate) async fn repair_pairs() {
     let provider = PromtuzMlsProvider::shared();
     let stale = Conversation::list().into_iter().filter(|c| {
         c.kind == KIND_DIRECT
-            && Conversation::group_of(&c.id)
-                .and_then(|gid| MlsGroupHandle::load(&provider, &gid).ok().flatten())
-                .is_some_and(|g| !g.is_current())
+            && Conversation::group_of(&c.id).is_some_and(|gid| {
+                // Unrooted pairs predate the branch election; their new session gets one.
+                MlsGroupHandle::load(&provider, &gid).ok().flatten().is_some_and(|g| {
+                    !g.is_current() || crate::mls::recovery::registered(&provider, &gid).is_ok_and(|r| !r)
+                })
+            })
     });
     for c in stale {
         let repaired: Result<()> = async {
@@ -98,7 +101,7 @@ pub(crate) async fn repair_pairs() {
         }
         .await;
         if let Err(e) = repaired {
-            warn!("MESSAGE: could not move {} to X-Wing: {e}", hex::encode(&c.id[..4]));
+            warn!("MESSAGE: could not move {} to a new session: {e}", hex::encode(&c.id[..4]));
         }
     }
 }

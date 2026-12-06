@@ -277,7 +277,17 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
     if crate::groups::member_requests::left(&env.group_id.0) {
         return Ok(false);
     }
-    let recovering_group = history.is_some() && Conversation::for_group(&env.group_id.0).is_some();
+    let bound = Conversation::for_group(&env.group_id.0);
+    // A pair's chat is only ever handed back to the same person, or a stranger knowing a pair's id
+    // could take over its chat after a restore.
+    if sender_ipk != our_ipk
+        && let Some(peer) = bound.as_ref().and_then(Conversation::direct_peer)
+        && peer != sender_ipk
+    {
+        warn!("MLS: dropped a Welcome into someone else's chat");
+        return Ok(false);
+    }
+    let recovering_group = history.is_some() && bound.is_some_and(|c| Conversation::direct_peer(&c).is_none());
     let status = Contact::status(&sender_ipk);
     let invite = env.pairing.as_ref().filter(|p| Identity::verify_invite(&p.invite));
     // Our own listed device seats this one in a chat the account is in.
@@ -324,7 +334,8 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
 
     // After the gate, an accept failure is a decline rather than an error: we were invited but
     // could not build the group.
-    if history.is_none() && MlsGroupHandle::load(ctx.provider, &env.group_id.0)?.is_some() {
+    let existed = MlsGroupHandle::load(ctx.provider, &env.group_id.0)?.is_some();
+    if history.is_none() && existed {
         return Ok(false);
     }
     let accepted = if let Some(history) = history {
@@ -351,6 +362,10 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
             let error = anyhow::Error::from(e);
             if crate::utils::is_storage_error(&error) { return Err(error); }
             warn!("MLS: welcome accept failed from {}: {error}", hex::encode(&sender_ipk[..4]));
+            // A redelivered or outdated invitation to a chat we already hold declines nothing.
+            if existed {
+                return Ok(false);
+            }
             return refuse();
         },
     };

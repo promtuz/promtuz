@@ -554,7 +554,7 @@ pub fn accept_welcome(
         ensure!(history[0].branch.0 == anchor, "invitation changes group identity");
     }
     let restores_keys = refresh.is_some_and(|request| {
-        group.group_meta().and_then(|m| m.state).and_then(|s| s.last).is_some_and(|c| {
+        group.meta().and_then(|m| m.state).and_then(|s| s.last).is_some_and(|c| {
             c.change == common::proto::mls_wire::GroupChange::MemberRequest(request.clone())
         })
     });
@@ -595,8 +595,8 @@ pub fn accept_welcome(
         ensure!(anchor.is_some(), "key recovery has no identity anchor");
     }
     ensure!(
-        group.group_meta().is_some_and(|m| m.state.is_some()),
-        "invitation is not a group with signed rules"
+        group.meta().is_some_and(|m| m.state.is_some()),
+        "invitation is not a chat with signed rules"
     );
     ensure!(
         history.last().is_some_and(|p| p.branch.0 == group.branch_id()),

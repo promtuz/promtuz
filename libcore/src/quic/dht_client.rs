@@ -7,7 +7,7 @@ use std::future::Future;
 
 use common::proto::mls_wire::KeyPackageRecord;
 use common::proto::mls_wire::WelcomeEntry;
-use common::proto::mls_wire::WelcomeEnvelopeP;
+use common::proto::mls_wire::MlsEnvelopeP;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -41,10 +41,10 @@ pub trait DhtClient: Send + Sync + 'static {
         &self, target_ipk: &[u8; 32],
     ) -> impl Future<Output = DhtClientResult<Vec<KeyPackageRecord>>> + Send;
 
-    /// Push a Welcome to its recipient over the dispatch path: live when they
-    /// are online, queued otherwise.
+    /// Push a Welcome, plain or with its chat history, to its recipient over the dispatch path:
+    /// live when they are online, queued otherwise.
     fn deliver_welcome(
-        &self, envelope: &WelcomeEnvelopeP,
+        &self, envelope: &MlsEnvelopeP,
     ) -> impl Future<Output = DhtClientResult<()>> + Send;
 
     /// Drain the Welcomes queued for us at our homes.

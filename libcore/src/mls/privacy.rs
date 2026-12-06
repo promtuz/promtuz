@@ -224,8 +224,9 @@ pub(crate) fn prepare_direct_envelope(
         return Ok(());
     }
     let gid = match envelope {
-        MlsEnvelopeP::Application(e) => e.group_id.0,
-        MlsEnvelopeP::Welcome(e) if e.sender_ipk.0 == *sender => e.group_id.0,
+        MlsEnvelopeP::Application(e) | MlsEnvelopeP::GroupApplication { message: e, .. } => e.group_id.0,
+        MlsEnvelopeP::Welcome(e) | MlsEnvelopeP::GroupWelcome { welcome: e, .. }
+            if e.sender_ipk.0 == *sender => e.group_id.0,
         _ => return Ok(()),
     };
     let _configuration = core().private_configuration.lock();
@@ -254,7 +255,7 @@ pub(crate) fn prepare_direct_envelope(
         // A relay must not be able to invent replacement private sessions. Authenticate the
         // public envelope before installing metadata or doing an expensive database rewrite.
         let transcript = match envelope {
-            MlsEnvelopeP::Welcome(e) => common::proto::mls_wire::welcome_envelope_signing_input(
+            MlsEnvelopeP::Welcome(e) | MlsEnvelopeP::GroupWelcome { welcome: e, .. } => common::proto::mls_wire::welcome_envelope_signing_input(
                 common::proto::mls_wire::MLS_WIRE_VERSION,
                 &e.group_id.0,
                 &e.sender_ipk.0,
@@ -273,11 +274,23 @@ pub(crate) fn prepare_direct_envelope(
                     &e.mls_message.0,
                 )
             },
+            MlsEnvelopeP::GroupApplication { branch, message: e, .. } => {
+                let ours = crate::data::identity::Identity::local_ipk()
+                    .ok_or_else(|| anyhow::anyhow!("identity not found"))?;
+                common::proto::mls_wire::group_envelope_signing_input(
+                    common::PROTOCOL_VERSION,
+                    &ours,
+                    &e.group_id.0,
+                    e.epoch,
+                    &branch.0,
+                    &e.mls_message.0,
+                )
+            },
             _ => unreachable!(),
         };
         let signature = match envelope {
-            MlsEnvelopeP::Welcome(e) => &e.sender_sig.0,
-            MlsEnvelopeP::Application(e) => &e.sender_sig.0,
+            MlsEnvelopeP::Welcome(e) | MlsEnvelopeP::GroupWelcome { welcome: e, .. } => &e.sender_sig.0,
+            MlsEnvelopeP::Application(e) | MlsEnvelopeP::GroupApplication { message: e, .. } => &e.sender_sig.0,
             _ => unreachable!(),
         };
         (device.verify_for(sender, &transcript, signature))
@@ -604,15 +617,11 @@ mod transport_tests {
         drop(group);
         Conversation::bind_group(&conv, &gid).unwrap();
         let welcome = dht.welcomes_pending.lock().pop().unwrap();
-        let mut remote = crate::mls::process_welcome(&bob.provider, &welcome.envelope).unwrap();
+        crate::test_support::net::join(&bob, &dht, &welcome);
         crate::api::privacy::hide_conversation(conv.to_vec(), Some("hidden-transport".into())).unwrap();
         crate::api::privacy::lock_private_conversations();
-        let leaf = leaf_signer_for_group(&bob.provider, &remote, &bob.ipk).unwrap();
         let payload = AppPayload::Post { reply_to: None, body: Body::Text("hidden secret".into()) }.ser().unwrap();
-        let bytes = seal_application_message(&bob.provider, &mut remote, &leaf, &payload)
-            .unwrap()
-            .address_to(&ipk, &bob.device)
-            .unwrap();
+        let bytes = bob.seal_to(gid, &ipk, [135; 16], &payload);
         process_inbound_envelope(&ctx, &bob.device.auth, &bytes, 1000, [133; 16]).await.unwrap();
         let named = |scope: &ScopedCore| -> u32 {
             scope.core.db.mls().lock().query_row("SELECT count(*) FROM mls_private_inbox WHERE sender=?1", [bob.ipk], |r| r.get(0)).unwrap()
@@ -627,7 +636,7 @@ mod transport_tests {
         let next_gid = next.group_id();
         drop(next);
         let welcome = dht.welcomes_pending.lock().pop().unwrap();
-        let bytes = common::proto::mls_wire::MlsEnvelopeP::Welcome(welcome.envelope).ser().unwrap();
+        let bytes = crate::test_support::net::welcome_bytes(&dht, &welcome, &bob.device);
         process_inbound_envelope(&ctx, &bob.device.auth, &bytes, 2000, [134; 16]).await.unwrap();
         assert_eq!(named(&scope), 0);
         assert!(!Contact::exists(&bob.ipk));
@@ -664,17 +673,13 @@ mod transport_tests {
         drop(group);
         Conversation::bind_group(&conv, &gid).unwrap();
         let welcome = dht.welcomes_pending.lock().pop().unwrap();
-        let mut remote = crate::mls::process_welcome(&bob.provider, &welcome.envelope).unwrap();
+        crate::test_support::net::join(&bob, &dht, &welcome);
         crate::api::privacy::lock_conversation(conv.to_vec(), "transport-code".into()).unwrap();
-        let leaf = leaf_signer_for_group(&bob.provider, &remote, &bob.ipk).unwrap();
         let payload =
             AppPayload::Post { reply_to: None, body: Body::Text("buffered real secret".into()) }
                 .ser()
                 .unwrap();
-        let bytes = seal_application_message(&bob.provider, &mut remote, &leaf, &payload)
-            .unwrap()
-            .address_to(&ipk, &bob.device)
-            .unwrap();
+        let bytes = bob.seal_to(gid, &ipk, [125; 16], &payload);
         process_inbound_envelope(&ctx, &bob.device.auth, &bytes, 1000, [123; 16]).await.unwrap();
         assert!(Message::get_messages(&conv, 100, "").is_empty());
         assert_eq!(
@@ -731,7 +736,7 @@ mod transport_tests {
         let next = lazy_create_group(&bob.ctx(&dht),&bob.ipk,&bob.device,&ipk).await.unwrap();
         let next_gid=next.group_id();drop(next);
         let welcome=dht.welcomes_pending.lock().pop().unwrap();
-        let bytes=common::proto::mls_wire::MlsEnvelopeP::Welcome(welcome.envelope).ser().unwrap();
+        let bytes=crate::test_support::net::welcome_bytes(&dht,&welcome,&bob.device);
         crate::api::privacy::lock_private_conversations();
         process_inbound_envelope(&ctx,&bob.device.auth,&bytes,2000,[125;16]).await.unwrap();
         let raw:Vec<u8>=scope.core.db.mls().lock().query_row("SELECT envelope FROM mls_private_inbox WHERE group_id=?1",[next_gid],|r|r.get(0)).unwrap();

@@ -50,12 +50,19 @@ struct Commit {
 fn commit(
     by: &Party, gid: [u8; 32], change: Option<GroupChange>, adds: Vec<KeyPackage>,
 ) -> Result<Commit> {
+    let signed = change.map(|c| by.sign(&by.group(&gid), c));
+    commit_signed(by, gid, signed, adds)
+}
+
+/// `by` commits a change someone else signed.
+fn commit_signed(
+    by: &Party, gid: [u8; 32], signed: Option<common::proto::mls_wire::SignedChange>, adds: Vec<KeyPackage>,
+) -> Result<Commit> {
     let mut tx = journal::Transaction::open(&by.provider, gid, None)?.unwrap();
     let parent = tx.parent;
-    let before = tx.group.group_meta().unwrap().effective();
-    let signed = change.map(|c| by.sign(&tx.group, c));
+    let before = tx.group.meta().unwrap().effective();
     let (message, welcome) = if let Some(signed) = &signed {
-        let mut meta = tx.group.group_meta().unwrap();
+        let mut meta = tx.group.meta().unwrap();
         meta.state =
             Some(tx.group.state_after_change(&by.ipk, signed).map_err(anyhow::Error::msg)?);
         let removes = match &signed.change {
@@ -545,4 +552,86 @@ fn a_pair_on_group_machinery_settles_two_people_linking_at_once() {
     receive(&a, gid, &redo).unwrap();
     let group = a.group(&gid);
     assert_eq!((group.member_count(), group.roster().len()), (4, 2));
+}
+
+/// Two of Alice's devices both seat Bob's new laptop in their pair at the same moment. Everyone
+/// elects the same branch, and the losing device's message from its own branch is due a replay.
+#[test]
+fn two_devices_of_one_person_committing_in_a_pair_converge() {
+    let (a, b) = (Party::new(121), Party::new(122));
+    let gid = [221; 32];
+    let meta = GroupMeta::pair(a.ipk, b.ipk);
+    let group =
+        MlsGroupHandle::create(&a.provider, &a.leaf, a.credential(), &gid, Some(&meta)).unwrap();
+    journal::ensure_root(&a.provider, &group, &a.device).unwrap();
+    let kb = b.kp();
+    let initial = commit(&a, gid, None, vec![kb.clone()]).unwrap();
+    let env = invitation(&a, &b, gid, &kb, &initial);
+    journal::accept_welcome(&b.provider, &env, &initial.encrypted_history, None, None).unwrap();
+    assert!(b.group(&gid).group_meta().is_none(), "still a pair");
+
+    let a2 = sibling(&a, 2);
+    let kp = a2.kp();
+    let linked = GroupChange::Devices {
+        list:   device_list(&a, 1, &[&a, &a2]),
+        add:    vec![device_key(&a2)],
+        remove: vec![],
+    };
+    let added = commit(&a, gid, Some(linked), vec![kp.clone()]).unwrap();
+    receive(&b, gid, &added).unwrap();
+    let env = invitation(&a, &a2, gid, &kp, &added);
+    journal::accept_welcome(&a2.provider, &env, &added.encrypted_history, None, None).unwrap();
+
+    let b2 = sibling(&b, 2);
+    let seat = || GroupChange::Devices {
+        list:   device_list(&b, 1, &[&b, &b2]),
+        add:    vec![device_key(&b2)],
+        remove: vec![],
+    };
+    let (k1, k2) = (b2.kp(), b2.kp());
+    // Bob asks; whichever of Alice's devices hears it commits it.
+    let asked = b.sign(&b.group(&gid), seat());
+    let by_phone = commit_signed(&a, gid, Some(asked.clone()), vec![k1.clone()]).unwrap();
+    let by_laptop = commit_signed(&a2, gid, Some(asked), vec![k2.clone()]).unwrap();
+    assert_eq!(by_phone.proof.rank, by_laptop.proof.rank, "one person, one rank");
+
+    // Each device writes on its own head before it hears of the other's change.
+    let say = |by: &Party, id: u8| {
+        let mut tx = journal::Transaction::open(&by.provider, gid, None).unwrap().unwrap();
+        tx.group.create_application_message(&tx.provider, &by.leaf, &[id]).unwrap();
+        let replay = journal::Replay {
+            id:         [id; 16],
+            payload:    vec![id],
+            recipients: vec![b.ipk],
+            wake:       0,
+            kind:       0,
+        };
+        tx.publish(None, &[], Some(&replay), None).unwrap();
+    };
+    say(&a, 1);
+    say(&a2, 2);
+
+    receive(&a, gid, &by_laptop).unwrap();
+    receive(&a2, gid, &by_phone).unwrap();
+    receive(&b, gid, &by_phone).unwrap();
+    receive(&b, gid, &by_laptop).unwrap();
+    let head = b.group(&gid).branch_id();
+    for r in [&a, &a2] {
+        assert_eq!(r.group(&gid).branch_id(), head);
+    }
+    let phone_won = by_phone.proof.commit_hash.0 < by_laptop.proof.commit_hash.0;
+    let (winner, loser, kp, won, lost_id) = if phone_won {
+        (&a, &a2, k1, &by_phone, 2)
+    } else {
+        (&a2, &a, k2, &by_laptop, 1)
+    };
+    let pending = |p: &Party| journal::replay_needed(&p.provider, &gid).unwrap();
+    assert!(pending(winner).is_empty());
+    assert_eq!(pending(loser).iter().map(|r| r.id).collect::<Vec<_>>(), [[lost_id; 16]]);
+
+    // Bob's laptop joins from the winning Welcome.
+    let env = invitation(winner, &b2, gid, &kp, won);
+    let joined = journal::accept_welcome(&b2.provider, &env, &won.encrypted_history, None, None).unwrap();
+    assert_eq!(joined.branch_id(), head);
+    assert_eq!((joined.member_count(), joined.roster().len()), (4, 2));
 }

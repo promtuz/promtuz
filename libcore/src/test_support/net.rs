@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use common::proto::mls_wire::KeyPackageRecord;
 use common::proto::mls_wire::WelcomeEntry;
-use common::proto::mls_wire::WelcomeEnvelopeP;
+use common::proto::mls_wire::MlsEnvelopeP;
 use common::quic::protorole::ProtoRole;
 use ed25519_dalek::SigningKey;
 use parking_lot::Mutex;
@@ -33,6 +33,8 @@ pub struct FakeDhtClient {
     pub published_kps:    Mutex<HashMap<[u8; 32], Vec<KeyPackageRecord>>>,
     /// Queued for `fetch_welcomes` until acked.
     pub welcomes_pending: Mutex<Vec<WelcomeEntry>>,
+    /// The sealed chat history a pending Welcome carried, by its id.
+    pub histories:        Mutex<HashMap<[u8; 8], Vec<u8>>>,
     /// Returned once by the next fetch instead of its normal outcome.
     pub fetch_error:      Mutex<Option<DhtClientError>>,
 }
@@ -60,12 +62,20 @@ impl DhtClient for FakeDhtClient {
         Ok(vec![stash.remove(0)])
     }
 
-    async fn deliver_welcome(&self, envelope: &WelcomeEnvelopeP) -> DhtClientResult<()> {
+    async fn deliver_welcome(&self, envelope: &MlsEnvelopeP) -> DhtClientResult<()> {
+        let (welcome, history) = match envelope {
+            MlsEnvelopeP::Welcome(welcome) => (welcome, None),
+            MlsEnvelopeP::GroupWelcome { welcome, history, .. } => (welcome, Some(&history.0)),
+            _ => return Err(DhtClientError::Protocol("not a welcome".into())),
+        };
         let id: [u8; 8] =
-            blake3::hash(&envelope.welcome_blob.0).as_bytes()[..8].try_into().unwrap();
+            blake3::hash(&welcome.welcome_blob.0).as_bytes()[..8].try_into().unwrap();
+        if let Some(history) = history {
+            self.histories.lock().insert(id, history.clone());
+        }
         self.welcomes_pending
             .lock()
-            .push(WelcomeEntry { welcome_id: id.into(), envelope: envelope.clone() });
+            .push(WelcomeEntry { welcome_id: id.into(), envelope: welcome.clone() });
         Ok(())
     }
 
@@ -113,6 +123,27 @@ impl Device {
         let record = self.stash.generate_one(&self.provider, &self.device).unwrap();
         dht.publish_keypackages(&[record]).await.unwrap();
     }
+
+    /// One message on the live branch of a rooted chat, as the envelope `to` receives.
+    pub fn seal_to(&self, gid: [u8; 32], to: &[u8; 32], id: [u8; 16], payload: &[u8]) -> Vec<u8> {
+        let mut tx = crate::mls::recovery::Transaction::open(&self.provider, gid, None).unwrap().unwrap();
+        let leaf = crate::messaging::session::leaf_signer_for_group(&tx.provider, &tx.group, &self.ipk).unwrap();
+        let bytes = postcard::to_allocvec(&common::proto::mls_wire::GroupMessage {
+            id:      id.into(),
+            payload: payload.to_vec().into(),
+        })
+        .unwrap();
+        let mut sealed =
+            crate::messaging::send::seal_application_message(&tx.provider, &mut tx.group, &leaf, &bytes).unwrap();
+        sealed.branch = Some(tx.parent);
+        tx.publish(None, &[], None, None).unwrap();
+        sealed.address_to(to, &self.device).unwrap()
+    }
+
+    /// Drops the chat's root, as on a pair from before roots, to reach the path such pairs use.
+    pub fn unroot(&self, gid: &[u8; 32]) {
+        self.db.mls().lock().execute("DELETE FROM mls_recovery_roots WHERE group_id=?1", [gid]).unwrap();
+    }
 }
 
 /// `alice` starts a pair with `bob` the way a first send does, and `bob` joins from the Welcome.
@@ -125,8 +156,27 @@ pub async fn pair(
             .await
             .unwrap();
     let welcome = dht.welcomes_pending.lock().pop().unwrap();
-    let joined = crate::mls::process_welcome(&bob.provider, &welcome.envelope).unwrap();
+    let joined = join(bob, dht, &welcome);
     (group, joined)
+}
+
+/// The Welcome as it travels, with the history it carried.
+pub fn welcome_bytes(dht: &FakeDhtClient, welcome: &WelcomeEntry, sender: &crate::data::device::ThisDevice) -> Vec<u8> {
+    use common::proto::pack::Packer as _;
+    match dht.histories.lock().get(&welcome.welcome_id.0) {
+        Some(history) => crate::groups::recovery::welcome_envelope(welcome.envelope.clone(), history, sender).unwrap(),
+        None => MlsEnvelopeP::Welcome(welcome.envelope.clone()),
+    }
+    .ser()
+    .unwrap()
+}
+
+/// Joins from a Welcome the way receiving it does, rooted in the history it carried.
+pub fn join(device: &Device, dht: &FakeDhtClient, welcome: &WelcomeEntry) -> MlsGroupHandle {
+    match dht.histories.lock().get(&welcome.welcome_id.0) {
+        Some(history) => crate::mls::recovery::accept_welcome(&device.provider, &welcome.envelope, history, None, None).unwrap(),
+        None => crate::mls::process_welcome(&device.provider, &welcome.envelope).unwrap(),
+    }
 }
 
 /// Under a paused clock, time otherwise jumps to the next timer whenever every task waits, even on

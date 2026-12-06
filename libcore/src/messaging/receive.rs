@@ -1193,6 +1193,7 @@ mod tests {
     async fn envelopes_that_cannot_decrypt_get_a_typed_outcome() {
         let (alice, bob, dht) = (Device::new(3), Device::new(4), FakeDhtClient::default());
         let (mut group, joined) = pair(&alice, &bob, &dht).await;
+        bob.unroot(&joined.group_id());
         // A second pair whose Welcome Bob never processed, as after a restore.
         bob.publish_keypackage(&dht).await;
         let dead = lazy_create_group(&alice.ctx(&dht), &alice.ipk, &alice.device, &bob.ipk)
@@ -1267,6 +1268,7 @@ mod tests {
         let (alice, bob, dht) = (Device::new(7), Device::new(8), FakeDhtClient::default());
         let (mut group, joined) = pair(&alice, &bob, &dht).await;
         let (gid, epoch) = (joined.group_id(), joined.epoch());
+        bob.unroot(&gid);
         drop(joined);
         let leaf = leaf_signer_for_group(&alice.provider, &group, &alice.ipk).unwrap();
         let params = openmls::prelude::LeafNodeParameters::default();

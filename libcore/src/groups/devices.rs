@@ -12,9 +12,7 @@ use common::proto::device::DeviceList;
 use common::proto::mls_wire::AppPayload;
 use common::proto::mls_wire::GroupChange;
 use common::proto::mls_wire::GroupRequest;
-use common::proto::mls_wire::MlsEnvelopeP;
 use common::proto::mls_wire::SignedChange;
-use common::proto::pack::Packer as _;
 use std::collections::BTreeMap;
 
 use log::info;
@@ -374,22 +372,46 @@ async fn commit_pair(conversation: [u8; 16], gid: [u8; 32], signed: SignedChange
         let copies = {
             let _operation = crate::mls::recovery::operation_lock(&gid).lock();
             let provider = ctx.provider;
-            let mut group = load_group(provider, &gid)?;
+            // An old pair has no root; main moves it to a rooted one, which seats everyone anew.
+            ensure!(crate::mls::recovery::registered(provider, &gid)?, "this chat awaits its new session");
+            let root = load_group(provider, &gid)?;
+            let mut operation = crate::mls::recovery::Transaction::open(provider, gid, None)?
+                .ok_or_else(|| anyhow!("pair state missing"))?;
+            let parent = operation.parent;
+            let group = &mut operation.group;
             let mut next = group.meta().filter(|m| m.pair).ok_or_else(|| anyhow!("not a pair"))?;
-            ensure!(next.effective().committer == me, "only the committer changes a direct chat");
+            let before = next.effective();
+            ensure!(before.committer == me, "only the committer changes a direct chat");
             // One device commits for us: the lease holder once it sits here, the founder until then.
-            ensure!(!others_commit(&group, &me) || reseats_holder(&signed.change), "our lease holder commits this chat");
+            ensure!(!others_commit(group, &me) || reseats_holder(&signed.change), "our lease holder commits this chat");
             next.state = Some(group.state_after_change(&me, &signed).map_err(|e| anyhow!("{e}"))?);
-            let removes = leaves(&group, &list.ipk.0, remove);
+            let removes = leaves(group, &list.ipk.0, remove);
             ensure!(removes.len() == remove.len(), "removes a device with no leaf");
             let kept = group.member_indices_by_ipk(&list.ipk.0).len() + joiners.len() - removes.len();
             ensure!(kept >= 1, "would leave someone with no device");
             let peer = group.roster().into_iter().find(|r| *r != me).ok_or_else(|| anyhow!("no peer"))?;
-            let leaf = leaf_for(provider, &group, &me)?;
-            let epoch = group.epoch();
+            let leaf = leaf_for(&operation.provider, group, &me)?;
             let kps = joiners.iter().map(|(_, kp, _)| kp.clone()).collect();
-            let (commit, welcome) = group.commit_meta(provider, &leaf, &next, kps, removes)?;
-            let sealed = SealedMessage::from_mls_out(&commit, gid, epoch)?;
+            let (commit, welcome) = group.commit_meta(&operation.provider, &leaf, &next, kps, removes)?;
+            let mut sealed = SealedMessage::from_mls_out(&commit, gid, group.epoch())?;
+            sealed.branch = Some(parent);
+            group.merge_pending_commit(&operation.provider)?;
+            let rank = before.rank(&me, Some(&signed.change));
+            let proof = crate::mls::branch_proof::sign(group, Some(parent), rank, &sealed.mls_bytes, &signer)?;
+            let bootstrap: Option<common::proto::mls_wire::GroupBranch> = None;
+            sealed.proof = Some(crate::mls::branch_proof::seal(
+                provider,
+                &root,
+                crate::mls::branch_proof::COMMIT_LABEL,
+                &postcard::to_allocvec(&(bootstrap, &proof))?,
+            )?);
+            let history = crate::mls::recovery::next_history(provider, &gid, parent, &proof)?;
+            let history = crate::mls::branch_proof::seal(
+                &operation.provider,
+                group,
+                crate::mls::branch_proof::INVITATION_LABEL,
+                &postcard::to_allocvec(&history)?,
+            )?;
             let mut jobs = recovery::addressed(
                 &sealed,
                 crate::data::message::next_dispatch_id(),
@@ -399,25 +421,20 @@ async fn commit_pair(conversation: [u8; 16], gid: [u8; 32], signed: SignedChange
                 Wake::Message,
                 0,
             )?;
-            for (who, _, kp_ref) in welcome.iter().flat_map(|_| &joiners) {
-                let welcome = welcome.clone().expect("a commit that adds has a Welcome");
-                let env = crate::mls::make_welcome_envelope(welcome, gid, me, *who, *kp_ref, &signer)?;
-                let id = crate::data::message::next_dispatch_id();
-                let payload = MlsEnvelopeP::Welcome(env).ser()?;
-                jobs.push(crate::mls::recovery::DispatchJob {
-                    recipient: *who,
-                    id,
-                    logical_id: id,
-                    kind: OpType::Welcome as i64,
-                    frame: crate::delivery::prepare_dispatch(who, &me, &signer, &id, payload, Wake::Message, 0)?,
-                });
+            if let Some(welcome) = welcome {
+                for (who, _, kp_ref) in &joiners {
+                    jobs.push(welcome_job(&welcome, gid, me, *who, *kp_ref, &signer, &history)?);
+                }
             }
-            // ponytail: merged before it is queued, like a sent message; a failed queue forks the
-            // pair until its repair.
-            group.merge_pending_commit(provider)?;
-            let mut copies = recovery::copies(&jobs);
-            crate::delivery::enqueue_batch_in(&mut core().db.outbox().lock(), &mut copies)?;
-            copies
+            let candidate = crate::mls::recovery::Candidate {
+                rank,
+                message: sealed.mls_bytes,
+                change: Some(signed.clone()),
+                proof: Some(proof),
+            };
+            // Commit and every Welcome become durable together.
+            operation.publish(Some(candidate), &jobs, None, None)?;
+            recovery::flush_jobs(provider, gid)?
         };
         recovery::dispatch(copies).await;
         info!("DEVICES: committed {:?} in {}", signed.change, hex::encode(&conversation[..4]));

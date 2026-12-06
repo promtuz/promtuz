@@ -77,7 +77,7 @@ struct PublicState {
 
 impl PublicState {
     fn read(group: &MlsGroupHandle) -> Result<Self> {
-        let meta = group.group_meta().ok_or_else(|| anyhow!("not a group chat"))?;
+        let meta = group.meta().ok_or_else(|| anyhow!("no chat rules"))?;
         let mut roster = group.roster();
         roster.sort();
         Ok(Self {
@@ -230,7 +230,14 @@ pub fn verify_history(
         replaces: None,
     }
     .effective();
-    ensure!(state.effective() == expected, "bootstrap grants unsigned roles");
+    // A pair is founded with its other person as an admin, and nothing else.
+    let pair_root = group.meta().is_some_and(|m| m.pair)
+        && state.title.is_empty()
+        && state.state.as_ref().is_some_and(|s| {
+            let peers: Vec<_> = s.admins.iter().filter(|a| **a != state.founder).collect();
+            peers.len() == 1 && super::GroupMeta::pair(state.founder, *peers[0]).state.as_ref() == Some(s)
+        });
+    ensure!(pair_root || state.effective() == expected, "bootstrap grants unsigned roles");
     let mut used = std::collections::HashSet::new();
     for pair in history.windows(2) {
         transition(gid, &pair[0], &pair[1])?;

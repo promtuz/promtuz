@@ -7,6 +7,7 @@ use anyhow::anyhow;
 use anyhow::bail;
 use anyhow::ensure;
 use common::proto::mls_wire::MAX_WELCOME_BYTES;
+use common::proto::mls_wire::MlsEnvelopeP;
 use common::proto::mls_wire::PairingP;
 use common::utils::now_ms;
 use log::debug;
@@ -29,6 +30,7 @@ use crate::mls::MlsGroupHandle;
 use crate::mls::PROMTUZ_CIPHERSUITE;
 use crate::mls::PromtuzMlsProvider;
 use crate::mls::make_welcome_envelope;
+use crate::messaging::send::SealedMessage;
 use crate::mls::types::MlsGroupError;
 use crate::quic::dht_client::DhtClient;
 use crate::state::core;
@@ -195,61 +197,74 @@ pub async fn lazy_create_group_paired<C: DhtClient>(
 
     // A pair meta: rules for device changes, while the far side still opens a direct chat.
     let meta = crate::mls::GroupMeta::pair(*our_ipk, *to);
-    let mut group = MlsGroupHandle::create(ctx.provider, &leaf_kp, cwk, &group_id, Some(&meta))
-        .map_err(|e| anyhow!("create group: {e}"))?;
-
-    let (_commit, welcome) = group
-        .add_members(ctx.provider, &leaf_kp, &kps.iter().map(|(kp, _)| kp.clone()).collect::<Vec<_>>())
-        .map_err(|e| anyhow!("add_members: {e}"))?;
-
-    // One envelope per device: each joins with its own KeyPackage.
-    let mut envs = Vec::with_capacity(kps.len());
-    for (_, kp_ref) in &kps {
-        let mut env = make_welcome_envelope(welcome.clone(), group_id, *our_ipk, *to, *kp_ref, ipk_signer)
-            .map_err(|e| anyhow!("make_welcome_envelope: {e}"))?;
-        env.pairing = pairing.clone();
-        envs.push(env);
-    }
-
-    if envs[0].welcome_blob.0.len() > MAX_WELCOME_BYTES {
-        // Roll back the half-built group so its state does not linger in storage.
-        if let Err(de) = group.delete(ctx.provider) {
-            warn!("MLS: oversize-welcome rollback failed: {de}");
+    let built = (|| -> Result<Vec<MlsEnvelopeP>> {
+        let _operation = crate::mls::recovery::operation_lock(&group_id).lock();
+        MlsGroupHandle::create(ctx.provider, &leaf_kp, cwk, &group_id, Some(&meta))
+            .map_err(|e| anyhow!("create group: {e}"))?;
+        let root = MlsGroupHandle::load(ctx.provider, &group_id)?
+            .ok_or_else(|| anyhow!("new pair missing"))?;
+        // Rooted like a group chat, so two of one account's devices committing at once settle
+        // on one branch.
+        crate::mls::recovery::ensure_root(ctx.provider, &root, ipk_signer)?;
+        let mut operation = crate::mls::recovery::Transaction::open(ctx.provider, group_id, None)?
+            .ok_or_else(|| anyhow!("new pair missing"))?;
+        let (commit, welcome) = operation.group.add_members(
+            &operation.provider,
+            &leaf_kp,
+            &kps.iter().map(|(kp, _)| kp.clone()).collect::<Vec<_>>(),
+        )?;
+        let message = SealedMessage::from_mls_out(&commit, group_id, operation.group.epoch())?.mls_bytes;
+        operation.group.merge_pending_commit(&operation.provider)?;
+        let rank = crate::mls::policy::ROLE_OWNER;
+        let proof = crate::mls::branch_proof::sign(&operation.group, Some(operation.parent), rank, &message, ipk_signer)?;
+        let history = crate::mls::recovery::next_history(ctx.provider, &group_id, operation.parent, &proof)?;
+        let history = crate::mls::branch_proof::seal(
+            &operation.provider,
+            &operation.group,
+            crate::mls::branch_proof::INVITATION_LABEL,
+            &postcard::to_allocvec(&history)?,
+        )?;
+        // One envelope per device: each joins with its own KeyPackage.
+        let mut envs = Vec::with_capacity(kps.len());
+        for (_, kp_ref) in &kps {
+            let mut env = make_welcome_envelope(welcome.clone(), group_id, *our_ipk, *to, *kp_ref, ipk_signer)?;
+            ensure!(
+                env.welcome_blob.0.len() <= MAX_WELCOME_BYTES,
+                "welcome blob {} exceeds MAX_WELCOME_BYTES = {MAX_WELCOME_BYTES}",
+                env.welcome_blob.0.len(),
+            );
+            env.pairing = pairing.clone();
+            envs.push(crate::groups::recovery::welcome_envelope(env, &history, ipk_signer)?);
         }
-        bail!(
-            "welcome blob {} exceeds MAX_WELCOME_BYTES = {}",
-            envs[0].welcome_blob.0.len(),
-            MAX_WELCOME_BYTES
-        );
-    }
+        let candidate = crate::mls::recovery::Candidate { rank, message, change: None, proof: Some(proof) };
+        operation.publish(Some(candidate), &[], None, None)?;
+        Ok(envs)
+    })();
 
-    // On failure roll back the group, or we would keep a group the peer never got a Welcome for
-    // and every later send would encrypt to a group of one.
-    // Only persisted, code-protected state crosses the network await. A lock must not leave
-    // an in-memory group ratchet parked inside a suspended delivery future.
-    drop(group);
+    // On failure drop the pair, or we would keep a group the peer never got a Welcome for and
+    // every later send would encrypt to a group of one. Only persisted state crosses the await.
     // ponytail: any failed delivery rolls back the pair; deliver per device if partial pairs matter.
-    let mut delivered = Ok(());
-    for env in &envs {
-        if let Err(e) = ctx.dht.deliver_welcome(env).await {
-            delivered = Err(e);
-            break;
-        }
-    }
+    let delivered = match built {
+        Ok(envs) => {
+            let mut delivered = Ok(());
+            for env in &envs {
+                if let Err(e) = ctx.dht.deliver_welcome(env).await {
+                    delivered = Err(anyhow!("deliver_welcome: {e}"));
+                    break;
+                }
+            }
+            delivered
+        },
+        Err(e) => Err(e),
+    };
     if let Err(e) = delivered {
-        if let Ok(Some(mut group)) = MlsGroupHandle::load(ctx.provider, &group_id)
-            && let Err(de) = group.delete(ctx.provider) {
-            warn!("MLS: welcome-delivery rollback of group state failed: {de}");
+        if let Err(de) = ctx.provider.storage().forget_group(&group_id) {
+            warn!("MLS: rollback of an undelivered pair failed: {de}");
         }
-        return Err(anyhow!("deliver_welcome: {e}"));
+        return Err(e);
     }
-
-    let mut group = MlsGroupHandle::load(ctx.provider, &group_id)
-        .map_err(|e| anyhow!("reload group: {e}"))?
-        .ok_or_else(|| anyhow!("group disappeared during Welcome delivery"))?;
-    group.merge_pending_commit(ctx.provider).map_err(|e| anyhow!("merge_pending_commit: {e}"))?;
-
-    Ok(group)
+    MlsGroupHandle::load(ctx.provider, &group_id)?
+        .ok_or_else(|| anyhow!("group disappeared during Welcome delivery"))
 }
 
 /// Lazy-creates the group on a direct chat's first send, under a per-conversation lock so two
@@ -285,6 +300,7 @@ pub(crate) async fn group_for_conversation<C: DhtClient>(
                     || (Conversation::peer_of(conversation).is_some_and(|peer|
                         valid_initial_pair(&g.roster(), g.is_group_chat(), our_ipk, &peer))
                         && g.is_current()
+                        && crate::mls::recovery::registered(ctx.provider, &gid)?
                         && leaf_signer_for_group(ctx.provider, &g, our_ipk).is_ok()) {
                     return Ok(g);
                 }
@@ -315,6 +331,7 @@ pub(crate) async fn group_for_conversation<C: DhtClient>(
         && let Ok(Some(g)) = MlsGroupHandle::load(ctx.provider, &gid)
         && valid_initial_pair(&g.roster(), g.is_group_chat(), our_ipk, &peer)
         && g.is_current()
+        && crate::mls::recovery::registered(ctx.provider, &gid)?
         && leaf_signer_for_group(ctx.provider, &g, our_ipk).is_ok()
     {
         Conversation::bind_group(conversation, &gid)?;

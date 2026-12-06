@@ -12,7 +12,6 @@ use common::proto::mls_wire::MAX_FRAMED_MLS_BYTES;
 use common::proto::mls_wire::MLS_WIRE_VERSION;
 use common::proto::mls_wire::MlsEnvelopeP;
 use common::proto::mls_wire::WelcomeEntry;
-use common::proto::mls_wire::WelcomeEnvelopeP;
 use common::proto::mls_wire::kp_fetch_wrap_signing_input;
 use common::proto::mls_wire::kp_publish_records_digest;
 use common::proto::mls_wire::kp_publish_signing_input;
@@ -129,8 +128,13 @@ impl DhtClient for RelayDhtClient {
         }
     }
 
-    async fn deliver_welcome(&self, envelope: &WelcomeEnvelopeP) -> DhtClientResult<()> {
-        let payload = MlsEnvelopeP::Welcome(envelope.clone())
+    async fn deliver_welcome(&self, envelope: &MlsEnvelopeP) -> DhtClientResult<()> {
+        let (MlsEnvelopeP::Welcome(welcome) | MlsEnvelopeP::GroupWelcome { welcome, .. }) = envelope
+        else {
+            return Err(DhtClientError::Protocol("not a welcome".into()));
+        };
+        let to = welcome.recipient_ipk.0;
+        let payload = envelope
             .ser()
             .map_err(|e| DhtClientError::Protocol(format!("ser welcome envelope: {e}")))?;
 
@@ -142,7 +146,6 @@ impl DhtClient for RelayDhtClient {
             )));
         }
 
-        let to = envelope.recipient_ipk.0;
         let id = random_dispatch_id();
         let sig_message = dispatch_sig_message(common::PROTOCOL_VERSION, &to, &self.user_ipk, &id, &payload);
         let sig = self.sign(&sig_message)?;
