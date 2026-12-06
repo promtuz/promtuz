@@ -328,13 +328,20 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
         return Ok(false);
     }
     let accepted = if let Some(history) = history {
-        crate::mls::recovery::accept_welcome(
+        let kp_ref = env.kp_ref_used.0;
+        let accepted = crate::mls::recovery::accept_welcome(
             ctx.provider,
             &env,
             history,
             crate::groups::member_requests::refresh_request(&env.group_id.0).as_ref(),
             crate::groups::member_requests::known_anchor(&env.group_id.0),
-        )
+        );
+        if accepted.is_ok()
+            && let Err(e) = ctx.stash.on_consumed(&kp_ref)
+        {
+            warn!("MLS: stash on_consumed failed: {e}");
+        }
+        accepted
     } else {
         process_welcome_inbound_no_contacts(ctx, sender_ipk, env)
     };
