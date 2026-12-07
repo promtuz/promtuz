@@ -1,8 +1,9 @@
 //! Linking a new device to the account (spec section 5). The new device shows a code naming a relay,
-//! a rendezvous id and a key; main scans it and meets the device through that relay. Main
-//! encrypts to the key from the code, so the relay sees only ciphertext and nobody who didn't scan
-//! the code can answer it. Main certifies the device's key, publishes the longer list, and hands
-//! over the certificate, the list, the profile and the account secrets.
+//! a rendezvous id, a key and the hash of an X-Wing key; main scans it and meets the device through
+//! that relay. Main encrypts to both keys from the code, so the relay sees only ciphertext, nobody
+//! who didn't scan the code can answer it, and a recording stays sealed against a quantum computer.
+//! Main certifies the device's key, publishes the longer list, and hands over the certificate, the
+//! list, the profile and the account secrets.
 
 use std::net::SocketAddr;
 use std::sync::LazyLock;
@@ -41,7 +42,9 @@ use crate::data::device::AccountSecrets;
 use crate::data::identity::Identity;
 use crate::state::core;
 
-const SCHEME: &str = "promtuz-link:1";
+const SCHEME: &str = "promtuz-link:2";
+const KEM_INFO: &[u8] = b"promtuz-link-kem-v2";
+const MAX_KEM_BYTES: usize = 4096;
 const MAX_FRAME: usize = 512 * 1024;
 
 /// What the new device's screen shows as a QR.
@@ -49,14 +52,15 @@ const MAX_FRAME: usize = 512 * 1024;
 pub struct LinkCode {
     rendezvous: [u8; 32],
     key:        [u8; 32],
+    kem:        [u8; 32],
     relay_id:   String,
     relay_addr: SocketAddr,
 }
 
 impl std::fmt::Display for LinkCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (r, k) = (hex::encode(self.rendezvous), hex::encode(self.key));
-        write!(f, "{SCHEME}|{r}|{k}|{}@{}", self.relay_id, self.relay_addr)
+        let (r, k, m) = (hex::encode(self.rendezvous), hex::encode(self.key), hex::encode(self.kem));
+        write!(f, "{SCHEME}|{r}|{k}|{m}|{}@{}", self.relay_id, self.relay_addr)
     }
 }
 
@@ -65,16 +69,18 @@ impl std::str::FromStr for LinkCode {
 
     fn from_str(s: &str) -> Result<Self> {
         let mut parts = s.trim().split('|');
-        ensure!(parts.next() == Some(SCHEME), "not a link code");
+        let scheme = parts.next().unwrap_or_default();
+        ensure!(scheme.starts_with("promtuz-link:"), "not a link code");
+        ensure!(scheme == SCHEME, "update Promtuz on both devices to link them");
         let mut hex32 = || -> Result<[u8; 32]> {
             let part = parts.next().ok_or(anyhow!("short link code"))?;
             hex::decode(part)?.try_into().map_err(|_| anyhow!("bad link code"))
         };
-        let (rendezvous, key) = (hex32()?, hex32()?);
+        let (rendezvous, key, kem) = (hex32()?, hex32()?, hex32()?);
         let (relay_id, addr) =
             parts.next().and_then(|r| r.split_once('@')).ok_or(anyhow!("no relay in link code"))?;
         ensure!(parts.next().is_none(), "long link code");
-        Ok(Self { rendezvous, key, relay_id: relay_id.into(), relay_addr: addr.parse()? })
+        Ok(Self { rendezvous, key, kem, relay_id: relay_id.into(), relay_addr: addr.parse()? })
     }
 }
 
@@ -128,11 +134,55 @@ fn exchange(ours: &SigningKey, theirs: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>>
     Ok(shared)
 }
 
-/// `(main to new, new to main)`.
-fn keys(shared: &[u8; 32], rendezvous: &[u8; 32], eph: &[u8; 32], key: &[u8; 32]) -> [ChaCha20Poly1305; 2] {
-    let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(rendezvous), shared);
+fn hpke() -> hpke_rs::Hpke<hpke_rs_libcrux::HpkeLibcrux> {
+    use hpke_rs_crypto::types::{AeadAlgorithm, KdfAlgorithm, KemAlgorithm};
+    hpke_rs::Hpke::new(hpke_rs::Mode::Base, KemAlgorithm::XWingDraft06, KdfAlgorithm::HkdfSha256, AeadAlgorithm::ChaCha20Poly1305)
+}
+
+fn kem_hash(pk: &[u8]) -> [u8; 32] {
+    blake3::derive_key("promtuz 2026-12 link kem", pk)
+}
+
+/// Main: a fresh secret only the holder of the code's X-Wing key opens. Returns what to send.
+fn encapsulate(pk: &[u8], aad: &[u8]) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>)> {
+    let secret = Zeroizing::new(common::crypto::get_nonce::<32>());
+    let (enc, ct) = hpke()
+        .seal(&hpke_rs::HpkePublicKey::new(pk.to_vec()), KEM_INFO, aad, secret.as_slice(), None, None, None)
+        .map_err(|e| anyhow!("link KEM: {e:?}"))?;
+    Ok((postcard::to_allocvec(&(enc, ct))?, secret))
+}
+
+fn decapsulate(sk: &[u8], sent: &[u8], aad: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    let (enc, ct): (Vec<u8>, Vec<u8>) = postcard::from_bytes(sent)?;
+    let secret = Zeroizing::new(
+        hpke()
+            .open(&enc, &hpke_rs::HpkePrivateKey::new(sk.to_vec()), KEM_INFO, aad, &ct, None, None, None)
+            .map_err(|_| anyhow!("the link key doesn't match the code"))?,
+    );
+    Ok(Zeroizing::new(secret.as_slice().try_into().map_err(|_| anyhow!("bad link secret"))?))
+}
+
+async fn write_blob(tx: &mut quinn::SendStream, bytes: &[u8]) -> Result<()> {
+    tx.write_all(&(bytes.len() as u16).to_be_bytes()).await?;
+    Ok(tx.write_all(bytes).await?)
+}
+
+async fn read_blob(rx: &mut quinn::RecvStream) -> Result<Vec<u8>> {
+    let mut len = [0u8; 2];
+    rx.read_exact(&mut len).await?;
+    let len = u16::from_be_bytes(len) as usize;
+    ensure!(len <= MAX_KEM_BYTES, "link key too large");
+    let mut bytes = vec![0u8; len];
+    rx.read_exact(&mut bytes).await?;
+    Ok(bytes)
+}
+
+/// `(main to new, new to main)`, from both the X25519 and the X-Wing secret.
+fn keys(code: &LinkCode, shared: &[u8; 32], pq: &[u8; 32], eph: &[u8; 32]) -> [ChaCha20Poly1305; 2] {
+    let ikm = Zeroizing::new([shared.as_slice(), pq].concat());
+    let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(&code.rendezvous), &ikm);
     let mut okm = Zeroizing::new([0u8; 64]);
-    let info = [b"promtuz-link-v1".as_slice(), eph, key].concat();
+    let info = [b"promtuz-link-v2".as_slice(), eph, &code.key, &code.kem].concat();
     hk.expand(&info, okm.as_mut()).expect("64 bytes is a valid HKDF length");
     [
         ChaCha20Poly1305::new_from_slice(&okm[..32]).expect("32-byte key"),
@@ -206,6 +256,8 @@ fn short_name(name: &str) -> String {
 struct Waiting {
     code:   LinkCode,
     secret: SigningKey,
+    kem_sk: Zeroizing<Vec<u8>>,
+    kem_pk: Vec<u8>,
     device: SigningKey,
     kind:   DeviceKind,
     name:   String,
@@ -260,15 +312,24 @@ pub async fn offer(name: String, kind: u8) -> Result<String> {
         },
     };
     let secret = common::crypto::get_signing_key();
+    let (kem_sk, kem_pk) = crate::device_channel::kem_keypair()?;
     let code = LinkCode {
         rendezvous: common::crypto::get_nonce::<32>(),
         key:        secret.verifying_key().to_bytes(),
+        kem:        kem_hash(&kem_pk),
         relay_id:   relay.id.to_string(),
         relay_addr: SocketAddr::new(relay.host.parse()?, relay.port),
     };
     let text = code.to_string();
-    let waiting =
-        Waiting { code, secret, device: common::crypto::get_signing_key(), kind: kind_of(kind), name: short_name(&name) };
+    let waiting = Waiting {
+        code,
+        secret,
+        kem_sk,
+        kem_pk,
+        device: common::crypto::get_signing_key(),
+        kind: kind_of(kind),
+        name: short_name(&name),
+    };
     let mut state = NEW_SIDE.lock();
     state.cancel.cancel();
     *state = NewState { side: Some(NewSide::Waiting(waiting)), cancel: CancellationToken::new() };
@@ -287,11 +348,13 @@ pub async fn await_main() -> Result<LinkIntro> {
     let (side, cancel) = take_new_side();
     let Some(NewSide::Waiting(w)) = side else { bail!("show a link code first") };
     let (channel, ipk, intro) = unless_cancelled(&cancel, async {
-        let (conn, tx, mut rx) = rendezvous(w.code.relay_addr, &w.code.relay_id, w.code.rendezvous, false).await?;
+        let (conn, mut tx, mut rx) = rendezvous(w.code.relay_addr, &w.code.relay_id, w.code.rendezvous, false).await?;
+        write_blob(&mut tx, &w.kem_pk).await?;
         let mut eph = [0u8; 32];
         rx.read_exact(&mut eph).await?;
         let shared = exchange(&w.secret, &eph)?;
-        let [open, seal] = keys(&shared, &w.code.rendezvous, &eph, &w.code.key);
+        let pq = decapsulate(&w.kem_sk, &read_blob(&mut rx).await?, &[w.code.rendezvous, eph].concat())?;
+        let [open, seal] = keys(&w.code, &shared, &pq, &eph);
         let mut channel = Channel { _conn: conn, tx, rx, seal, open, sent: 0, opened: 0 };
         let LinkMsg::Intro { ipk, name, avatar } = channel.recv().await? else {
             bail!("the other device didn't introduce itself");
@@ -408,22 +471,10 @@ pub async fn scan(code: &str) -> Result<LinkCandidate> {
     ensure!(own.devices.len() < MAX_DEVICES, "you have the most devices you can link");
     let identity = Identity::get().ok_or(anyhow!("no identity"))?;
     let deadline = tokio::time::Instant::now() + DECIDE_WITHIN;
-    let (conn, mut tx, rx) = rendezvous(code.relay_addr, &code.relay_id, code.rendezvous, true).await?;
-    let eph = common::crypto::get_signing_key();
-    let eph_pub = eph.verifying_key().to_bytes();
-    let shared = exchange(&eph, &code.key)?;
-    let [seal, open] = keys(&shared, &code.rendezvous, &eph_pub, &code.key);
-    tx.write_all(&eph_pub).await?;
-    let mut channel = Channel { _conn: conn, tx, rx, seal, open, sent: 0, opened: 0 };
-    let intro = LinkMsg::Intro {
-        ipk:    Bytes(identity.ipk()),
-        name:   identity.name(),
-        avatar: identity.avatar(),
-    };
-    channel.send(&intro).await?;
-    let LinkMsg::Request { device_pk, tls_pk, kind, name } = channel.recv().await? else {
-        bail!("the other device didn't ask to link");
-    };
+    let (channel, request) = tokio::time::timeout_at(deadline, meet(&code, &identity))
+        .await
+        .map_err(|_| anyhow!("the other device stopped answering"))??;
+    let (device_pk, tls_pk, kind, name) = request;
     let name = short_name(&name);
     let candidate = LinkCandidate { name: name.clone(), kind: kind as u8 };
     let pending = Pending { channel, request: (device_pk, tls_pk, kind, name), deadline };
@@ -434,6 +485,30 @@ pub async fn scan(code: &str) -> Result<LinkCandidate> {
         });
     }
     Ok(candidate)
+}
+
+async fn meet(code: &LinkCode, identity: &Identity) -> Result<(Channel, (Bytes<32>, Bytes<32>, DeviceKind, String))> {
+    let (conn, mut tx, mut rx) = rendezvous(code.relay_addr, &code.relay_id, code.rendezvous, true).await?;
+    let kem_pk = read_blob(&mut rx).await?;
+    ensure!(kem_hash(&kem_pk) == code.kem, "the device's key doesn't match its code");
+    let eph = common::crypto::get_signing_key();
+    let eph_pub = eph.verifying_key().to_bytes();
+    let shared = exchange(&eph, &code.key)?;
+    let (sent, pq) = encapsulate(&kem_pk, &[code.rendezvous, eph_pub].concat())?;
+    let [seal, open] = keys(code, &shared, &pq, &eph_pub);
+    tx.write_all(&eph_pub).await?;
+    write_blob(&mut tx, &sent).await?;
+    let mut channel = Channel { _conn: conn, tx, rx, seal, open, sent: 0, opened: 0 };
+    let intro = LinkMsg::Intro {
+        ipk:    Bytes(identity.ipk()),
+        name:   identity.name(),
+        avatar: identity.avatar(),
+    };
+    channel.send(&intro).await?;
+    let LinkMsg::Request { device_pk, tls_pk, kind, name } = channel.recv().await? else {
+        bail!("the other device didn't ask to link");
+    };
+    Ok((channel, (device_pk, tls_pk, kind, name)))
 }
 
 /// The user tapped Link (after the device credential prompt) or Cancel.
@@ -799,27 +874,40 @@ mod tests {
     }
 
     /// The code survives its text form, and main and the new device derive the same keys only
-    /// with the key the code carries.
+    /// with both keys the code names.
     #[test]
-    fn a_code_round_trips_and_only_its_key_opens_the_channel() {
+    fn a_code_round_trips_and_only_its_keys_open_the_channel() {
         let secret = SigningKey::from_bytes(&[7; 32]);
+        let (kem_sk, kem_pk) = crate::device_channel::kem_keypair().unwrap();
         let code = LinkCode {
             rendezvous: [1; 32],
             key:        secret.verifying_key().to_bytes(),
+            kem:        kem_hash(&kem_pk),
             relay_id:   "relay-a".into(),
             relay_addr: "10.0.0.2:4433".parse().unwrap(),
         };
         assert_eq!(code.to_string().parse::<LinkCode>().unwrap(), code);
-        assert!("promtuz-link:2|00|00|a@1.2.3.4:1".parse::<LinkCode>().is_err());
+        let old = format!("promtuz-link:1|{}|{}|relay-a@10.0.0.2:4433", "01".repeat(32), "02".repeat(32));
+        let err = old.parse::<LinkCode>().unwrap_err().to_string();
+        assert!(err.contains("update"), "an old code asks for an update: {err}");
 
         let eph = SigningKey::from_bytes(&[8; 32]);
         let eph_pub = eph.verifying_key().to_bytes();
-        let [main_seal, _] = keys(&exchange(&eph, &code.key).unwrap(), &code.rendezvous, &eph_pub, &code.key);
-        let [new_open, _] = keys(&exchange(&secret, &eph_pub).unwrap(), &code.rendezvous, &eph_pub, &code.key);
+        let aad = [code.rendezvous, eph_pub].concat();
+        let (sent, pq) = encapsulate(&kem_pk, &aad).unwrap();
+        let [main_seal, _] = keys(&code, &exchange(&eph, &code.key).unwrap(), &pq, &eph_pub);
+        let opened = decapsulate(&kem_sk, &sent, &aad).unwrap();
+        let [new_open, _] = keys(&code, &exchange(&secret, &eph_pub).unwrap(), &opened, &eph_pub);
         let sealed = main_seal.encrypt(&nonce(0), b"intro".as_slice()).unwrap();
         assert_eq!(new_open.decrypt(&nonce(0), sealed.as_slice()).unwrap(), b"intro");
+
         let stranger = SigningKey::from_bytes(&[9; 32]);
-        let [wrong, _] = keys(&exchange(&stranger, &eph_pub).unwrap(), &code.rendezvous, &eph_pub, &code.key);
-        assert!(wrong.decrypt(&nonce(0), sealed.as_slice()).is_err());
+        let [wrong, _] = keys(&code, &exchange(&stranger, &eph_pub).unwrap(), &opened, &eph_pub);
+        assert!(wrong.decrypt(&nonce(0), sealed.as_slice()).is_err(), "X25519 alone is checked");
+        let [wrong, _] = keys(&code, &exchange(&secret, &eph_pub).unwrap(), &[0; 32], &eph_pub);
+        assert!(wrong.decrypt(&nonce(0), sealed.as_slice()).is_err(), "X-Wing alone is checked");
+        let (other_sk, _) = crate::device_channel::kem_keypair().unwrap();
+        assert!(decapsulate(&other_sk, &sent, &aad).is_err());
+        assert!(decapsulate(&kem_sk, &sent, &[0; 64]).is_err(), "bound to this rendezvous and key");
     }
 }
