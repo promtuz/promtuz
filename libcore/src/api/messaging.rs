@@ -402,6 +402,8 @@ pub fn subscribe_presence(contacts: Vec<Vec<u8>>) -> Result<(), CoreError> {
 pub fn set_presence(idle: bool) {
     // Apply the local upload policy synchronously, before any relay work.
     crate::transfer::sharing::set_foreground(core(), !idle);
+    // Before the keeper starts: the info it sends tells the others whether we're open.
+    core().presence_idle.store(idle, std::sync::atomic::Ordering::Relaxed);
     crate::p2p::keep_own_links(!idle);
     core().spawn(async move {
         let session = core().session();
