@@ -250,6 +250,12 @@ impl Identity {
     }
 }
 
+/// Hashed from the identity seed, which a quantum attacker can't recover from the public key.
+pub(crate) fn hidden_key() -> Result<Zeroizing<[u8; 32]>> {
+    let secret = Identity::secret_key_with_manager()?;
+    Ok(Zeroizing::new(blake3::derive_key("promtuz 2026-12 hidden chat key", &*secret)))
+}
+
 /// X25519 between our identity and `peer`, so both sides derive the same value and nobody else can.
 pub(crate) fn shared_with(peer: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
     let secret = Identity::secret_key_with_manager()?;

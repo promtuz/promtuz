@@ -65,12 +65,17 @@ fn derive(context: &str, shared: &[u8; 32], extra: &[&[u8]]) -> [u8; 32] {
 }
 /// Recognizes the person without naming them. Only our identity secret can compute it.
 pub(crate) fn marker_of(peer: &[u8; 32]) -> Result<[u8; 32]> {
-    Ok(derive("promtuz 2026-11 hidden chat marker", &*crate::data::identity::shared_with(peer)?, &[]))
+    Ok(derive("promtuz 2026-12 hidden chat marker", &*crate::data::identity::hidden_key()?, &[peer]))
 }
-/// Two characters and a color, as the design shows. Deterministic, so the other person can
-/// compute the same tag; a counter breaks collisions among our own.
+/// The current marker and the one chats hidden before 2026-12 were filed under.
+// ponytail: drop the X25519 marker once no hidden chat predates the switch.
+fn markers_of(peer: &[u8; 32]) -> Result<([u8; 32], [u8; 32])> {
+    let legacy = derive("promtuz 2026-11 hidden chat marker", &*crate::data::identity::shared_with(peer)?, &[]);
+    Ok((marker_of(peer)?, legacy))
+}
+/// Two characters and a color, as the design shows. A counter breaks collisions among our own.
 fn tag_of(peer: &[u8; 32], conv: &[u8; 16], counter: u8) -> Result<Tag> {
-    let h = derive("promtuz 2026-11 hidden chat tag", &*crate::data::identity::shared_with(peer)?, &[conv, &[counter]]);
+    let h = derive("promtuz 2026-12 hidden chat tag", &*crate::data::identity::hidden_key()?, &[peer, conv, &[counter]]);
     let bits = u16::from_be_bytes([h[0], h[1]]);
     let code = [5, 0].iter().map(|s| ALPHABET[((bits >> s) & 31) as usize] as char).collect();
     Ok(Tag { code, color: h[2] % COLORS })
@@ -100,7 +105,7 @@ pub(crate) fn tag(conv: &[u8; 16]) -> Option<Tag> {
     tag.as_deref().and_then(Tag::decode)
 }
 
-/// The marker standing in for `sender` while their hidden chat is sealed.
+/// The marker standing in for `sender` while their hidden chat is sealed, as the chat is filed.
 pub(crate) fn concealed_sender(sender: &[u8; 32]) -> Option<([u8; 32], [u8; 16])> {
     let any: bool = core()
         .db
@@ -111,19 +116,18 @@ pub(crate) fn concealed_sender(sender: &[u8; 32]) -> Option<([u8; 32], [u8; 16])
     if !any {
         return None;
     }
-    let marker = marker_of(sender).ok()?;
-    let conv: [u8; 16] = core()
+    let (marker, legacy) = markers_of(sender).ok()?;
+    core()
         .db
         .messages()
         .lock()
         .query_row(
-            "SELECT conversation_id FROM private_conversations WHERE hidden=1 AND vault IS NOT NULL AND marker=?1",
-            [marker],
-            |r| r.get(0),
+            "SELECT marker,conversation_id FROM private_conversations WHERE hidden=1 AND vault IS NOT NULL AND marker IN (?1,?2)",
+            [marker, legacy],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
-        .ok()??;
-    Some((marker, conv))
+        .ok()?
 }
 /// Our hidden chat with `peer`, sealed or open.
 pub(crate) fn chat_with(peer: &[u8; 32]) -> Option<[u8; 16]> {
@@ -136,12 +140,12 @@ pub(crate) fn chat_with(peer: &[u8; 32]) -> Option<[u8; 16]> {
     if !any {
         return None;
     }
-    let marker = marker_of(peer).ok()?;
+    let (marker, legacy) = markers_of(peer).ok()?;
     core()
         .db
         .messages()
         .lock()
-        .query_row("SELECT conversation_id FROM private_conversations WHERE hidden=1 AND marker=?1", [marker], |r| r.get(0))
+        .query_row("SELECT conversation_id FROM private_conversations WHERE hidden=1 AND marker IN (?1,?2)", [marker, legacy], |r| r.get(0))
         .optional()
         .ok()?
 }
@@ -267,8 +271,8 @@ pub(crate) fn seal_held(conv: &[u8; 16]) -> Result<()> {
         };
         let sealed = crate::privacy::seal_with_public(conv, &public, &zeroize::Zeroizing::new(postcard::to_allocvec(&person)?))?;
         core().db.messages().lock().execute(
-            "UPDATE private_conversations SET vault=?2 WHERE conversation_id=?1 AND hidden=1",
-            params![conv, sealed],
+            "UPDATE private_conversations SET vault=?2,marker=?3 WHERE conversation_id=?1 AND hidden=1",
+            params![conv, sealed, marker],
         )?;
     }
     if let Some(gid) = crate::data::conversation::Conversation::group_of(conv) {
@@ -343,7 +347,7 @@ pub(crate) fn open(conv: &[u8; 16]) -> Result<()> {
         .flatten();
     let Some(vault) = vault else { return Ok(()) };
     let person: Person = postcard::from_bytes(&zeroize::Zeroizing::new(crate::privacy::open_bytes(conv, &vault)?))?;
-    let marker = marker_of(&person.ipk)?;
+    let (marker, legacy) = markers_of(&person.ipk)?;
     for table in &person.contacts {
         insert(&core().db.contacts().lock(), table)?;
     }
@@ -360,8 +364,8 @@ pub(crate) fn open(conv: &[u8; 16]) -> Result<()> {
     }
     tx.execute("UPDATE conversations SET title=?2 WHERE id=?1 AND title=''", params![conv, person.title])?;
     tx.execute(
-        "UPDATE OR IGNORE seen_dispatch SET sender_ipk=?2 WHERE sender_ipk=?1",
-        params![marker, person.ipk],
+        "UPDATE OR IGNORE seen_dispatch SET sender_ipk=?2 WHERE sender_ipk IN (?1,?3)",
+        params![marker, person.ipk, legacy],
     )?;
     tx.execute("UPDATE private_conversations SET vault=NULL WHERE conversation_id=?1", [conv])?;
     tx.commit()?;
@@ -539,6 +543,27 @@ mod tests {
         assert_eq!(super::chat_with(&peer), None);
         assert!(super::concealed_sender(&peer).is_none());
         assert!(!Contact::exists(&peer));
+    }
+
+    #[tokio::test]
+    async fn a_chat_hidden_under_the_old_marker_is_still_found_and_moves_to_the_new_one() {
+        let scope = crate::test_support::ScopedCore::new();
+        let (peer, conv) = chat(&scope);
+        hide_conversation(conv.to_vec(), Some("old-code".into())).unwrap();
+        lock_private_conversations();
+        let (new, legacy) = super::markers_of(&peer).unwrap();
+        let db = scope.core.db.messages();
+        db.lock().execute("UPDATE private_conversations SET marker=?2 WHERE conversation_id=?1", rusqlite::params![conv, legacy]).unwrap();
+        db.lock().execute("UPDATE seen_dispatch SET sender_ipk=?2 WHERE sender_ipk=?1", rusqlite::params![new, legacy]).unwrap();
+        assert_eq!(super::concealed_sender(&peer), Some((legacy, conv)));
+        assert_eq!(super::chat_with(&peer), Some(conv));
+        assert!(Seen::contains(&peer, &[1; 16]), "deduplication holds while sealed under the old marker");
+
+        crate::privacy::unlock("old-code").unwrap();
+        assert!(Seen::contains(&peer, &[1; 16]), "deduplication filed under the old marker returns");
+        lock_private_conversations();
+        let marker: Vec<u8> = db.lock().query_row("SELECT marker FROM private_conversations WHERE conversation_id=?1", [conv], |r| r.get(0)).unwrap();
+        assert_eq!(marker, new);
     }
 
     #[tokio::test]
