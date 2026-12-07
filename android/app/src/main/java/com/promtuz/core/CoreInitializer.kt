@@ -26,6 +26,7 @@ object CoreInitializer {
         scope.launch {
             try {
                 uniffi.core.setDocumentStore(com.promtuz.chat.utils.media.PickedDocuments(app))
+                uniffi.core.setAppInfo("Promtuz ${BuildConfig.VERSION_NAME}", "Android ${android.os.Build.VERSION.RELEASE}")
                 ffiInit(KeyManager, CoreEventBus, BuildConfig.RESOLVER_SEEDS)
                 CoreNetworkMonitor.start(app)
                 com.promtuz.chat.utils.media.SendQueue.resume(app)

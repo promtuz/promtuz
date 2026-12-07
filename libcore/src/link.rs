@@ -526,23 +526,119 @@ pub struct OwnDevice {
     pub history:     Option<crate::sync::snapshot::HistoryProgress>,
     /// A live P2P link to it: true direct, false through a relay bridge.
     pub link:        Option<bool>,
+    /// "Android", "iOS", "macOS", "Windows" or "Linux"; empty until it has told us.
+    pub platform:    String,
+    /// As its app names them, e.g. "Promtuz 0.7.0" and "Android 15".
+    pub app:         String,
+    pub system:      String,
+    /// 0 when we have never heard from it.
+    pub last_seen_ms: u64,
+    pub active:      bool,
+}
+
+/// An open device repeats its info every 5 minutes.
+const ACTIVE_MS: u64 = 6 * 60_000;
+const MAX_INFO_CHARS: usize = 64;
+
+static THIS_APP: LazyLock<Mutex<(String, String)>> = LazyLock::new(Default::default);
+
+pub fn set_app_info(app: String, system: String) {
+    *THIS_APP.lock() = (app, system);
+}
+
+fn platform() -> &'static str {
+    match std::env::consts::OS {
+        "android" => "Android",
+        "ios" => "iOS",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        _ => "Linux",
+    }
+}
+
+/// What this device tells the others about itself, with every announce.
+pub(crate) fn this_info(from: DeviceId) -> common::proto::sync::SyncMsg {
+    let (app, system) = THIS_APP.lock().clone();
+    let open = !core().presence_idle.load(std::sync::atomic::Ordering::Relaxed);
+    common::proto::sync::SyncMsg::DeviceInfo { from, platform: platform().into(), app, system, open }
+}
+
+/// True when `from` is new to us, so it hasn't heard about this device either.
+pub(crate) fn told(from: DeviceId, platform: &str, app: &str, system: &str, open: bool) -> bool {
+    let me = crate::data::device::ThisDevice::get().map(|d| d.id()).ok();
+    let listed = crate::data::device::own_list().is_some_and(|l| l.entry(from).is_some());
+    if !listed || Some(from) == me {
+        return false;
+    }
+    let cut = |s: &str| s.chars().take(MAX_INFO_CHARS).collect::<String>();
+    let conn = core().db.identity().lock();
+    let new = conn
+        .query_row("SELECT platform = '' FROM own_device_status WHERE device_id = ?1", [from], |r| r.get(0))
+        .unwrap_or(true);
+    let r = conn.execute(
+        "INSERT INTO own_device_status (device_id, platform, app, system, open) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(device_id) DO UPDATE SET platform = excluded.platform, app = excluded.app, system = excluded.system, open = excluded.open",
+        (from, cut(platform), cut(app), cut(system), open),
+    );
+    if let Err(e) = r {
+        log::warn!("DEVICES: device {from}'s info not stored: {e}");
+    }
+    new
+}
+
+/// Written at most every 30 s per device.
+pub(crate) fn seen(id: DeviceId, at_ms: u64) {
+    let r = core().db.identity().lock().execute(
+        "INSERT INTO own_device_status (device_id, seen_ms) VALUES (?1, ?2)
+         ON CONFLICT(device_id) DO UPDATE SET seen_ms = excluded.seen_ms WHERE excluded.seen_ms > seen_ms + 30000",
+        (id, at_ms.min(now_ms()) as i64),
+    );
+    if let Err(e) = r {
+        log::warn!("DEVICES: device {id} last seen not stored: {e}");
+    }
+}
+
+fn statuses() -> std::collections::HashMap<DeviceId, (u64, String, String, String, bool)> {
+    let conn = core().db.identity().lock();
+    let rows = conn.prepare("SELECT device_id, seen_ms, platform, app, system, open FROM own_device_status").and_then(|mut s| {
+        s.query_map([], |r| Ok((r.get(0)?, (r.get::<_, i64>(1)? as u64, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))))?
+            .collect::<Result<_, _>>()
+    });
+    rows.unwrap_or_default()
 }
 
 pub fn own_devices() -> Vec<OwnDevice> {
     let me = crate::data::device::ThisDevice::get().map(|d| d.id()).ok();
     let Some(list) = crate::data::device::own_list() else { return Vec::new() };
+    let mut statuses = statuses();
+    let now = now_ms();
     list.devices
         .iter()
         .enumerate()
-        .map(|(i, d)| OwnDevice {
-            id:          d.device_id,
-            name:        d.name.clone(),
-            kind:        d.kind as u8,
-            added_at_ms: d.added_at,
-            this:        Some(d.device_id) == me,
-            main:        i == 0,
-            history:     if i > 0 { crate::sync::snapshot::outgoing(d.device_id) } else { None },
-            link:        crate::p2p::link_direct((list.ipk.0, d.device_id)),
+        .map(|(i, d)| {
+            let this = Some(d.device_id) == me;
+            let link = crate::p2p::link_direct((list.ipk.0, d.device_id));
+            let (last_seen_ms, platform, app, system, open) = if this {
+                let (app, system) = THIS_APP.lock().clone();
+                (now, platform().into(), app, system, true)
+            } else {
+                statuses.remove(&d.device_id).unwrap_or_default()
+            };
+            OwnDevice {
+                id: d.device_id,
+                name: d.name.clone(),
+                kind: d.kind as u8,
+                added_at_ms: d.added_at,
+                this,
+                main: i == 0,
+                history: if i > 0 { crate::sync::snapshot::outgoing(d.device_id) } else { None },
+                link,
+                platform,
+                app,
+                system,
+                active: open && now.saturating_sub(last_seen_ms) < ACTIVE_MS,
+                last_seen_ms,
+            }
         })
         .collect()
 }

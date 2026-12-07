@@ -72,6 +72,8 @@ pub enum SyncMsg {
     /// `from` is wiping itself and asks main to take it off the list. `sig` is its device key's
     /// over [`leaving_input`], so no other device can speak for it.
     Leaving { from: DeviceId, sig: crate::types::bytes::Bytes<64> },
+    /// What `from` runs and whether its app is open, for the others' Devices screen.
+    DeviceInfo { from: DeviceId, platform: String, app: String, system: String, open: bool },
 }
 
 pub fn leaving_input(ipk: &[u8; 32], from: DeviceId) -> Vec<u8> {

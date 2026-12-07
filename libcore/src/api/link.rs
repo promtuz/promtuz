@@ -45,6 +45,12 @@ pub fn own_devices() -> Vec<OwnDevice> {
     crate::link::own_devices()
 }
 
+/// The app's name and version and the system it runs on, as Settings › Devices shows them.
+#[uniffi::export]
+pub fn set_app_info(app: String, system: String) {
+    crate::link::set_app_info(app, system)
+}
+
 /// A linked device still receiving its history from main.
 #[uniffi::export]
 pub fn history_sync() -> Option<crate::sync::snapshot::HistoryProgress> {

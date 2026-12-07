@@ -344,6 +344,13 @@ pub(crate) async fn announce() {
         Ok(tops) => send(SyncMsg::Digests { from, tops }).await,
         Err(e) => warn!("SYNC: digests not computed: {e}"),
     }
+    send(crate::link::this_info(from)).await;
+}
+
+pub(crate) async fn send_info() {
+    if let Some(from) = this_device() {
+        send(crate::link::this_info(from)).await;
+    }
 }
 
 /// What a sync message from one of our own devices asks of us.
@@ -364,6 +371,12 @@ pub(crate) async fn receive(msg: SyncMsg) {
     }
     if let SyncMsg::Leaving { from, sig } = msg {
         return crate::link::left(from, sig.0).await;
+    }
+    if let SyncMsg::DeviceInfo { from, platform, app, system, open } = &msg {
+        if crate::link::told(*from, platform, app, system, *open) {
+            send(crate::link::this_info(me)).await;
+        }
+        return;
     }
     if matches!(msg, SyncMsg::Snapshot { .. } | SyncMsg::SnapshotAck { .. } | SyncMsg::SnapshotAsk { .. } | SyncMsg::LateHistory { .. }) {
         return snapshot::receive(me, msg).await;

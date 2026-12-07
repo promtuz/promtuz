@@ -466,6 +466,7 @@ pub(crate) fn keep_own_links(open: bool) {
     if let Some(old) = slot.take() {
         old.cancel();
     }
+    core().spawn(async move { crate::sync::send_info().await });
     if !open {
         return;
     }
@@ -473,7 +474,10 @@ pub(crate) fn keep_own_links(open: bool) {
     *slot = Some(cancel.clone());
     core().spawn(async move {
         let backoff: Arc<Mutex<HashMap<Peer, (Instant, Duration)>>> = Default::default();
-        loop {
+        for tick in 1u64.. {
+            if tick % OPEN_INFO_TICKS == 0 {
+                core().spawn(async move { crate::sync::send_info().await });
+            }
             if let (Ok(me), Some(list)) = (me(), crate::data::device::own_list()) {
                 drop_unlisted_own(&me.0, &list);
                 for d in list.devices.iter().map(|d| d.device_id).filter(|d| *d > me.1) {
@@ -505,6 +509,8 @@ pub(crate) fn keep_own_links(open: bool) {
 
 const OWN_LINK_TICK: Duration = Duration::from_secs(30);
 const OWN_LINK_MAX_WAIT: Duration = Duration::from_secs(300);
+/// The others count this device open while they hear from it at least this often.
+const OPEN_INFO_TICKS: u64 = 10;
 
 fn drop_unlisted_own(ipk: &[u8; 32], list: &common::proto::device::DeviceList) {
     let Some(ep) = core().p2p.endpoint.lock().clone() else { return };

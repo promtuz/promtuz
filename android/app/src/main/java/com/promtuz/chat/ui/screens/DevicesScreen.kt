@@ -1,6 +1,7 @@
 package com.promtuz.chat.ui.screens
 
 import android.os.Build
+import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -54,7 +55,9 @@ class DevicesVM : ViewModel() {
     val sheet = _sheet.asStateFlow()
 
     fun refresh() {
-        _devices.value = runCatching { CoreBridge.ownDevices() }.getOrDefault(emptyList())
+        viewModelScope.launch(Dispatchers.IO) {
+            _devices.value = runCatching { CoreBridge.ownDevices() }.getOrDefault(emptyList())
+        }
     }
 
     fun show(list: List<OwnDevice>) {
@@ -179,8 +182,10 @@ fun DevicesScreen(vm: DevicesVM = viewModel()) {
     val screenLock = rememberScreenLockCheck()
 
     val context = LocalContext.current
+    // Ticks each minute while visible, and on open.
+    val now = rememberPresenceTime()
+    LaunchedEffect(now) { vm.refresh() }
     LifecycleResumeEffect(Unit) {
-        vm.refresh()
         if (vm.isMain) vm.nameMain(deviceLabel(context))
         onPauseOrDispose {}
     }
@@ -192,7 +197,7 @@ fun DevicesScreen(vm: DevicesVM = viewModel()) {
 
     val main = devices.firstOrNull { it.main }
     val mainName = main?.let { deviceName(it) } ?: "your main phone"
-    val others = devices.filter { !it.`this` }.let { list -> if (vm.isMain) list.sortedByDescending { it.addedAtMs } else list }
+    val others = devices.filter { !it.`this` }.let { list -> list.sortedWith(compareByDescending<OwnDevice> { it.main }.thenByDescending { it.active }.thenByDescending { it.lastSeenMs }) }
     val full = devices.size >= MaxDevices
 
     GroupedScreen({ Text("Devices") }) { padding ->
@@ -355,10 +360,12 @@ private fun DeviceSheet(d: OwnDevice, isMain: Boolean, mainName: String, onRemov
                 Text(copyLine(history), style = RowSubtitleStyle, color = c.accent)
                 HistoryBar(history, Modifier.padding(horizontal = 48.dp))
             } else {
-                Text(subtitle(d), style = RowSubtitleStyle, color = c.muted)
+                Text(status(context, d), style = RowSubtitleStyle, color = if (d.active && !d.`this`) c.accent else c.muted)
             }
             Spacer(Modifier.height(8.dp))
             SettingsCard {
+                if (d.app.isNotBlank() && !d.`this`) SettingsRow("App", value = d.app)
+                if (d.system.isNotBlank()) SettingsRow("System", value = d.system)
                 SettingsRow("Linked", value = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(d.addedAtMs.toLong())))
             }
             if (isMain) {
@@ -428,8 +435,8 @@ private fun DeviceRow(d: OwnDevice, onClick: () -> Unit) {
     SettingsRow(
         deviceName(d),
         icon = kindIcon(d.kind.toInt()),
-        subtitle = history?.let(::copyLine) ?: subtitle(d),
-        subtitleColor = history?.let { Promtuz.colors.accent },
+        subtitle = history?.let(::copyLine) ?: subtitle(LocalContext.current, d),
+        subtitleColor = if (history != null || (d.active && !d.`this`)) Promtuz.colors.accent else null,
         below = history?.let { { HistoryBar(it) } },
         trailing = Trailing.Chevron,
         onClick = onClick,
@@ -456,11 +463,26 @@ private fun deviceName(d: OwnDevice): String = d.name.ifBlank {
 
 private fun copyLine(p: uniffi.core.HistoryProgress) = historyPercent(p)?.let { "Copying history $it%" } ?: "Copying history"
 
-private fun subtitle(d: OwnDevice): String {
-    val kind = when (d.kind.toInt()) { 1 -> "Tablet"; 2 -> "Computer"; else -> "Phone" }
-    val since = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(d.addedAtMs.toLong()))
+/** "5 minutes ago", "Yesterday, 21:40", "Oct 2, 21:40". */
+private fun ago(context: android.content.Context, ms: Long): String =
+    DateUtils.getRelativeDateTimeString(context, ms, DateUtils.MINUTE_IN_MILLIS, DateUtils.WEEK_IN_MILLIS, 0).toString()
+
+private fun platformOf(d: OwnDevice) = d.platform.ifBlank { when (d.kind.toInt()) { 1 -> "Tablet"; 2 -> "Computer"; else -> "Phone" } }
+
+private fun subtitle(context: android.content.Context, d: OwnDevice): String {
+    val platform = platformOf(d)
     return when {
-        d.main -> "$kind · Main device"
-        else -> "$kind · Linked $since"
+        d.`this` -> listOf(platform, d.app).filter { it.isNotBlank() }.joinToString(" · ")
+        d.active -> "$platform · Active now"
+        d.lastSeenMs > 0u -> "$platform · ${ago(context, d.lastSeenMs.toLong())}"
+        else -> "$platform · Linked ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(d.addedAtMs.toLong()))}"
     }
+}
+
+/** The sheet's line under the name, which sits above the App and Linked rows. */
+private fun status(context: android.content.Context, d: OwnDevice): String = when {
+    d.`this` -> platformOf(d)
+    d.active -> "Active now"
+    d.lastSeenMs > 0u -> "Last active ${ago(context, d.lastSeenMs.toLong())}"
+    else -> platformOf(d)
 }

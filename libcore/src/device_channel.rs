@@ -434,6 +434,7 @@ pub(crate) fn received(sender: &DeviceAuth, env: DeviceEnvelope, dispatch_id: [u
     let me = ThisDevice::get()?.id();
     let list = crate::data::device::own_list().ok_or_else(|| anyhow!("no device list"))?;
     Channel::verify(me, &list, &env)?;
+    crate::link::seen(sender.device_id, accepted_at_ms);
     let delivered = with_state(|s| {
         if s.channel.holds(env.epoch) {
             let plaintext = s.channel.open(me, &list, &env)?;

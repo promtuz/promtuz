@@ -127,6 +127,7 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
     Ok(match arg(cmd, "cmd")? {
         "init" => {
             api::init::init(Arc::new(Plain), events.clone(), arg(cmd, "seeds")?.to_owned())?;
+            api::link::set_app_info("Promtuz test".into(), "Linux test".into());
             Value::Null
         },
         "enroll" => {
@@ -228,11 +229,15 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
         "own_devices" => json!(
             api::link::own_devices()
                 .iter()
-                .map(|d| json!({ "id": d.id, "name": d.name, "this": d.this, "main": d.main, "link": d.link }))
+                .map(|d| json!({ "id": d.id, "name": d.name, "this": d.this, "main": d.main, "link": d.link, "platform": d.platform, "app": d.app, "system": d.system, "last_seen_ms": d.last_seen_ms, "active": d.active }))
                 .collect::<Vec<_>>()
         ),
         "open" => {
             api::messaging::set_presence(false);
+            json!(null)
+        },
+        "idle" => {
+            api::messaging::set_presence(true);
             json!(null)
         },
         "remove_device" => {

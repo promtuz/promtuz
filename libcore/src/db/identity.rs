@@ -63,6 +63,17 @@ const MIGRATION_ARRAY: &[M] = &[
     ),
     // This device's KEM key and device channel state, sealed.
     M::up("ALTER TABLE identity ADD COLUMN enc_channel BLOB;"),
+    // What our other devices last said about themselves, and when we last heard from each.
+    M::up(
+        "CREATE TABLE own_device_status (
+            device_id INTEGER PRIMARY KEY,
+            seen_ms   INTEGER NOT NULL DEFAULT 0,
+            platform  TEXT NOT NULL DEFAULT '',
+            app       TEXT NOT NULL DEFAULT '',
+            system    TEXT NOT NULL DEFAULT '',
+            open      INTEGER NOT NULL DEFAULT 0
+         );",
+    ),
 ];
 pub(super) const MIGRATIONS: Migrations = Migrations::from_slice(MIGRATION_ARRAY);
 

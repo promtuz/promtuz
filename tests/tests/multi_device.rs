@@ -159,6 +159,7 @@ fn removed_device_is_cut_off(offline: bool, ignores: bool, elsewhere: bool) {
             let leaves = chats.as_array().into_iter().flatten().find(|c| c["peer"] == b).and_then(|c| c["leaves"].as_u64());
             Ok((leaves == Some(3)).then_some(()))
         })?;
+        sent_once(&mut laptop, &b, "hello")?;
 
         if ignores {
             laptop.stop()?;
@@ -307,6 +308,32 @@ fn open_devices_stay_linked() {
                 Ok(d.devices()?.iter().any(|x| x["this"] == false && !x["link"].is_null()).then_some(()))
             })?;
         }
+        Ok(())
+    })
+}
+
+/// Each device learns what the others run, and sees one active only while its app is open.
+#[test]
+fn devices_see_each_others_status() {
+    Network::start().unwrap().run(|net| {
+        let mut alice = net.device("alice")?;
+        let mut laptop = net.device("alice-laptop")?;
+        alice.enroll("Alice")?;
+        laptop.link_to(&mut alice, "Laptop")?;
+        let other = |d: &mut Device| -> anyhow::Result<serde_json::Value> {
+            Ok(d.devices()?.into_iter().find(|x| x["this"] == false).expect("the other device"))
+        };
+        for (d, who) in [(&mut alice, "the phone"), (&mut laptop, "the laptop")] {
+            eventually(WAIT, &format!("{who} knows the other's app"), || {
+                let o = other(d)?;
+                let told = o["platform"] == "Linux" && o["app"] == "Promtuz test" && o["system"] == "Linux test";
+                Ok((told && o["last_seen_ms"].as_u64() > Some(0) && o["active"] == false).then_some(()))
+            })?;
+        }
+        laptop.call(serde_json::json!({ "cmd": "open" }))?;
+        eventually(WAIT, "the phone sees the laptop open", || Ok((other(&mut alice)?["active"] == true).then_some(())))?;
+        laptop.call(serde_json::json!({ "cmd": "idle" }))?;
+        eventually(WAIT, "the phone sees the laptop closed", || Ok((other(&mut alice)?["active"] == false).then_some(())))?;
         Ok(())
     })
 }
