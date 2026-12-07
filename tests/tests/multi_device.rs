@@ -152,7 +152,6 @@ fn removed_device_is_cut_off(offline: bool, ignores: bool, elsewhere: bool) {
         let to_bob = alice.chat_with(&b)?;
         alice.send(&to_bob, "hello")?;
         arrive_once(&mut bob, &a, &["hello".into()])?;
-        sent_once(&mut laptop, &b, "hello")?;
         // A KeyPackage published before the new list reaches its homes is refused, so the laptop
         // can miss the first seating and join on main's next pass.
         eventually(std::time::Duration::from_secs(100), "Alice, her laptop and Bob share the pair group", || {
