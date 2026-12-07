@@ -341,6 +341,11 @@ impl PeerLink {
     }
 
     fn still_permitted(&self) -> bool {
+        if crate::data::identity::Identity::local_ipk() == Some(self.ipk)
+            && !crate::data::device::own_list().is_some_and(|l| l.entry(self.device).is_some())
+        {
+            return false;
+        }
         match consent::may_connect(&self.ipk) {
             consent::Decision::Direct => true,
             consent::Decision::RelayedOnly => self.disclosure == Disclosure::RelayOnly,
@@ -454,7 +459,8 @@ pub fn link_direct(peer: Peer) -> Option<bool> {
 static OWN_LINKS: Mutex<Option<tokio_util::sync::CancellationToken>> = Mutex::new(None);
 
 /// While the app is open, keep a link to each of our other devices. The lower id dials, so two
-/// open devices make one link and a closed one is never woken.
+/// open devices make one link and a closed one is never woken. A device that doesn't answer is
+/// tried less often, up to every 5 minutes, since each try is a message in Saved Messages.
 pub(crate) fn keep_own_links(open: bool) {
     let mut slot = OWN_LINKS.lock();
     if let Some(old) = slot.take() {
@@ -466,14 +472,24 @@ pub(crate) fn keep_own_links(open: bool) {
     let cancel = tokio_util::sync::CancellationToken::new();
     *slot = Some(cancel.clone());
     core().spawn(async move {
+        let backoff: Arc<Mutex<HashMap<Peer, (Instant, Duration)>>> = Default::default();
         loop {
             if let (Ok(me), Some(list)) = (me(), crate::data::device::own_list()) {
+                drop_unlisted_own(&me.0, &list);
                 for d in list.devices.iter().map(|d| d.device_id).filter(|d| *d > me.1) {
                     let peer = (me.0, d);
-                    if link_direct(peer).is_none() && !core().p2p.connecting.lock().contains(&peer) {
+                    let due = backoff.lock().get(&peer).is_none_or(|(at, _)| Instant::now() >= *at);
+                    if due && link_direct(peer).is_none() && !core().p2p.connecting.lock().contains(&peer) {
+                        let backoff = backoff.clone();
                         core().spawn(async move {
-                            if let Err(e) = link_to(peer).await {
-                                log::debug!("P2P: no link to our device {d} yet: {e}");
+                            match link_to(peer).await {
+                                Ok(_) => _ = backoff.lock().remove(&peer),
+                                Err(e) => {
+                                    log::debug!("P2P: no link to our device {d} yet: {e}");
+                                    let mut b = backoff.lock();
+                                    let wait = b.get(&peer).map_or(OWN_LINK_TICK, |(_, w)| (*w * 2).min(OWN_LINK_MAX_WAIT));
+                                    b.insert(peer, (Instant::now() + wait, wait));
+                                },
                             }
                         });
                     }
@@ -481,10 +497,22 @@ pub(crate) fn keep_own_links(open: bool) {
             }
             tokio::select! {
                 _ = cancel.cancelled() => return,
-                _ = tokio::time::sleep(Duration::from_secs(30)) => {},
+                _ = tokio::time::sleep(OWN_LINK_TICK) => {},
             }
         }
     });
+}
+
+const OWN_LINK_TICK: Duration = Duration::from_secs(30);
+const OWN_LINK_MAX_WAIT: Duration = Duration::from_secs(300);
+
+fn drop_unlisted_own(ipk: &[u8; 32], list: &common::proto::device::DeviceList) {
+    let Some(ep) = core().p2p.endpoint.lock().clone() else { return };
+    let mut gone = vec![];
+    ep.links.lock().links.retain(|k, l| k.0 != *ipk || list.entry(k.1).is_some() || { gone.push(l.clone()); false });
+    for link in gone {
+        link.conn.close(0u32.into(), b"device removed");
+    }
 }
 
 pub(crate) async fn link_to(peer: Peer) -> Result<PeerLink> {

@@ -153,8 +153,13 @@ fn removed_device_is_cut_off(offline: bool, ignores: bool, elsewhere: bool) {
         alice.send(&to_bob, "hello")?;
         arrive_once(&mut bob, &a, &["hello".into()])?;
         sent_once(&mut laptop, &b, "hello")?;
-        let pair_leaves = alice.report()?["chats"].as_array().into_iter().flatten().find(|c| c["peer"] == b).and_then(|c| c["leaves"].as_u64());
-        assert_eq!(pair_leaves, Some(3), "Alice, her laptop and Bob share the pair group");
+        // A KeyPackage published before the new list reaches its homes is refused, so the laptop
+        // can miss the first seating and join on main's next pass.
+        eventually(std::time::Duration::from_secs(100), "Alice, her laptop and Bob share the pair group", || {
+            let chats = alice.report()?["chats"].clone();
+            let leaves = chats.as_array().into_iter().flatten().find(|c| c["peer"] == b).and_then(|c| c["leaves"].as_u64());
+            Ok((leaves == Some(3)).then_some(()))
+        })?;
 
         if ignores {
             laptop.stop()?;
