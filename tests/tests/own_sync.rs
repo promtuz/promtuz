@@ -554,3 +554,29 @@ fn a_device_offline_past_a_new_key_catches_up() {
         Ok(())
     })
 }
+
+fn person(d: &mut Device, ipk: &str) -> anyhow::Result<Value> {
+    d.call(json!({ "cmd": "person", "ipk": ipk }))
+}
+
+#[test]
+fn any_device_edits_the_profile_and_contacts_see_it() {
+    Network::start().unwrap().run(|net| {
+        let (mut alice, mut laptop, mut bob, a, _) = setup(net)?;
+        laptop.call(json!({ "cmd": "set_profile", "name": "Alice L", "bio": "from the laptop" }))?;
+        for (who, d) in [("the phone", &mut alice), ("Bob", &mut bob)] {
+            eventually(WAIT, &format!("{who} sees the laptop's profile"), || {
+                let p = person(d, &a)?;
+                Ok((p["name"] == "Alice L" && p["bio"] == "from the laptop").then_some(()))
+            })?;
+        }
+        alice.call(json!({ "cmd": "set_profile", "name": "Alice", "bio": "from the phone" }))?;
+        for (who, d) in [("the laptop", &mut laptop), ("Bob", &mut bob)] {
+            eventually(WAIT, &format!("{who} sees the phone's profile"), || {
+                let p = person(d, &a)?;
+                Ok((p["name"] == "Alice" && p["bio"] == "from the phone").then_some(()))
+            })?;
+        }
+        Ok(())
+    })
+}

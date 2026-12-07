@@ -264,15 +264,6 @@ pub(crate) fn shared_with(peer: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
     Ok(Zeroizing::new(theirs.mul_clamped(ours).to_bytes()))
 }
 
-// ponytail: profile reader keys still derive from the ISK, so only main publishes and reads
-// profiles; phase 1 step 6 moves them to a reader secret every device holds.
-pub(crate) fn profile_signing_key(expected_ipk: &[u8; 32]) -> Result<SigningKey> {
-    let secret = Identity::secret_key_with_manager()?;
-    let key = SigningKey::from_bytes(&secret);
-    anyhow::ensure!(&key.verifying_key().to_bytes() == expected_ipk, "identity mismatch");
-    Ok(key)
-}
-
 fn validate_nickname(name: &str) -> std::result::Result<String, String> {
     let normalized: String = name.nfc().collect();
     let trimmed = normalized.trim();
@@ -290,14 +281,14 @@ fn validate_nickname(name: &str) -> std::result::Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-pub(super) fn set_details_tx(conn: &rusqlite::Connection, name: &str, bio: &str) -> Result<()> {
+pub(crate) fn set_details_tx(conn: &rusqlite::Connection, name: &str, bio: &str) -> Result<()> {
     let name = validate_nickname(name).map_err(|e| anyhow!(e))?;
     anyhow::ensure!(bio.chars().count() <= 160, "Bio is limited to 160 characters");
     conn.execute("UPDATE identity SET name = ?1, bio = ?2 WHERE id = 0", (&name, bio.trim()))?;
     Ok(())
 }
 
-pub(super) fn set_avatar_tx(conn: &rusqlite::Connection, avif: Option<&[u8]>) -> Result<()> {
+pub(crate) fn set_avatar_tx(conn: &rusqlite::Connection, avif: Option<&[u8]>) -> Result<()> {
     if let Some(bytes) = avif {
         crate::data::peer_avatar::check_avif(bytes)?;
     }

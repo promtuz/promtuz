@@ -884,6 +884,10 @@ pub(crate) async fn forget(ipk: [u8; 32], record: bool) -> Result<(), CoreError>
     if let Err(e) = Contact::delete(&ipk) {
         log::error!("FORGET: contact delete failed: {e}");
     }
+    // Also when forgotten elsewhere: this device may have handed them a newer key meanwhile.
+    if let Err(e) = crate::profile_sync::store::forgotten(&ipk) {
+        log::warn!("PROFILE: key not replaced after forgetting a contact: {e}");
+    }
     if record && !private && let Err(e) = crate::sync::contacts::changed(&ipk) {
         log::warn!("SYNC: forgotten contact not recorded: {e}");
     }

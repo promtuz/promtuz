@@ -401,7 +401,7 @@ pub(crate) async fn receive(msg: SyncMsg) {
         match e.collection {
             Collection::Deleted => deleted::remove(e),
             Collection::Contacts if contacts::is_contact_key(&e.key) => contacts::ensure(e),
-            Collection::Contacts => prefs::applied(e),
+            Collection::Contacts | Collection::Settings => prefs::applied(e),
             Collection::Invites => invites::ensure(e),
             Collection::Stickers => stickers::ensure(e),
             _ => {},

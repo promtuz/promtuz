@@ -66,7 +66,7 @@ pub fn profile_sharing(field: ProfileField) -> Result<ProfileSharing, crate::pla
 pub fn set_profile_sharing(
     field: ProfileField, mut sharing: ProfileSharing,
 ) -> Result<(), crate::platform::CoreError> {
-    if sharing.excluded.len() > MAX_READERS || sharing.excluded.iter().any(|p| p.len() != 32) {
+    if sharing.excluded.iter().any(|p| p.len() != 32) {
         return Err(anyhow!("invalid profile exclusions").into());
     }
     sharing.excluded.sort();
@@ -82,9 +82,10 @@ pub(crate) fn wake() {
     core().profile_publish.store(true, std::sync::atomic::Ordering::Release);
     core().profile_changed.notify_one();
 }
+const MAX_PENDING: usize = 1024;
 pub(crate) fn invalidate(owner: [u8; 32]) {
     let mut pending = core().profile_refresh.lock();
-    if pending.len() < MAX_READERS {
+    if pending.len() < MAX_PENDING {
         pending.insert(owner);
     }
     core().profile_changed.notify_one();
@@ -193,25 +194,194 @@ fn own_content(identity: &Identity, field: Field) -> Content {
         Field::Avatar => Content::Avatar(identity.avatar()),
     }
 }
-fn staged(
-    conn: &Connection, owner: &[u8; 32], field: Field,
-) -> Result<Option<(Vec<u8>, Publication)>> {
+/// A row from before the v2 store doesn't decode and is sealed again.
+fn staged(conn: &Connection, owner: &[u8; 32], field: Field) -> Result<Option<(Vec<u8>, Value)>> {
     let row: Option<(Vec<u8>, Vec<u8>)> = one(
         conn,
         "SELECT fingerprint, publication FROM profile_publication WHERE owner=?1 AND field=?2",
         (owner.as_slice(), field.id()),
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    row.map(|(fingerprint, bytes)| Ok((fingerprint, Publication::deser(&bytes)?))).transpose()
+    Ok(row.and_then(|(fingerprint, bytes)| Some((fingerprint, Value::deser(&bytes).ok()?))))
+}
+
+fn key_hex(hex: &str) -> Option<[u8; 32]> {
+    hex::decode(hex).ok()?.try_into().ok()
+}
+/// Ours, per field, on every device of ours (synced as a setting). A linked device has none
+/// until the main device's syncs, and those fields wait rather than race it with another key.
+fn own_key(field: Field) -> Result<Option<[u8; 32]>> {
+    let pref = format!("profile-key:{}", field.id());
+    if let Some(key) = crate::data::app_prefs::get(&pref).as_deref().and_then(key_hex) {
+        return Ok(Some(key));
+    }
+    if !crate::data::device::is_main() {
+        return Ok(None);
+    }
+    rotate(field).map(Some)
+}
+/// What this device holds for a field, apart from any key. Read under the caller's lock.
+fn local_fingerprint(conn: &Connection, field: Field) -> Result<Vec<u8>> {
+    let column = match field {
+        Field::Name => "name",
+        Field::Bio => "bio",
+        Field::Avatar => "avatar",
+    };
+    let held: Option<Vec<u8>> =
+        conn.query_row(&format!("SELECT CAST({column} AS BLOB) FROM identity WHERE id = 0"), [], |r| r.get(0))?;
+    Ok(blake3::hash(&(field.id(), held).ser()?).as_bytes().to_vec())
+}
+fn stage(owner: &[u8; 32], field: Field, fingerprint: &[u8], value: &Value) -> Result<()> {
+    core().db.network().lock().execute(
+        "INSERT INTO profile_publication(owner,field,fingerprint,publication) VALUES (?1,?2,?3,?4)
+        ON CONFLICT(owner,field) DO UPDATE SET fingerprint=excluded.fingerprint,publication=excluded.publication",
+        (owner.as_slice(), field.id(), fingerprint, value.ser()?),
+    )?;
+    Ok(())
+}
+fn rotate(field: Field) -> Result<[u8; 32]> {
+    let key = get_nonce::<32>();
+    crate::data::app_prefs::set(&format!("profile-key:{}", field.id()), &hex::encode(key))?;
+    Ok(key)
+}
+fn peer_pref(peer: &[u8; 32], field: Field) -> String {
+    format!("profile-peer:{}:{}", hex::encode(peer), field.id())
+}
+/// A contact's keys for one field, newest first, so a fetch still matches across a rotation race.
+fn peer_keys(peer: &[u8; 32], field: Field) -> Vec<[u8; 32]> {
+    crate::data::app_prefs::get(&peer_pref(peer, field))
+        .map(|v| v.split(',').filter_map(key_hex).collect())
+        .unwrap_or_default()
+}
+fn sent_pref(peer: &[u8; 32], field: Field) -> String {
+    format!("profile-sent:{}:{}", hex::encode(peer), field.id())
+}
+
+/// Keys a contact sent in our pair chat. `None` takes the field away.
+pub(crate) fn keys_received(conversation: [u8; 16], author: [u8; 32], keys: Vec<common::proto::mls_wire::ProfileKeyP>) {
+    let direct = crate::data::conversation::Conversation::get(&conversation)
+        .is_some_and(|c| c.kind == crate::data::conversation::KIND_DIRECT);
+    if !direct || crate::data::conversation::Conversation::peer_of(&conversation) != Some(author) {
+        return log::warn!("PROFILE: ignored keys from outside their pair chat");
+    }
+    let result = keys.into_iter().try_for_each(|k| -> Result<()> {
+        let pref = peer_pref(&author, k.field);
+        match k.key {
+            Some(key) => {
+                let mut held = peer_keys(&author, k.field);
+                held.retain(|h| *h != key.0);
+                held.insert(0, key.0);
+                held.truncate(MAX_ACCESS);
+                crate::data::app_prefs::set(&pref, &held.iter().map(hex::encode).collect::<Vec<_>>().join(","))
+            },
+            None => {
+                crate::data::app_prefs::remove(&pref)?;
+                withdraw(&core().db.messages().lock(), &author, k.field)
+            },
+        }
+    });
+    if let Err(e) = result {
+        log::warn!("PROFILE: couldn't keep a contact's profile keys: {e}");
+    }
+    crate::data::peer_avatar::notify_changed();
+    crate::data::peer_profile::notify_changed();
+    invalidate(author);
+}
+
+fn audience(field: Field, peers: &[[u8; 32]]) -> Result<Vec<[u8; 32]>> {
+    let sharing = policy(field)?;
+    Ok(peers.iter().filter(|p| !left(&sharing, p)).copied().collect())
+}
+/// Taken out by a synced choice. A contact this device hasn't heard of yet hasn't left.
+fn left(sharing: &ProfileSharing, peer: &[u8; 32]) -> bool {
+    !sharing.accepted_contacts
+        || sharing.excluded.iter().any(|e| e.as_slice() == peer.as_slice())
+        || crate::requests::is_blocked(peer)
+}
+/// Who any device of ours sent this field's key to, and that key's access tag.
+fn holders(field: Field) -> Vec<([u8; 32], String)> {
+    let suffix = format!(":{}", field.id());
+    crate::data::app_prefs::with_prefix("profile-sent:")
+        .into_iter()
+        .filter_map(|(k, v)| Some((key_hex(k.strip_prefix("profile-sent:")?.strip_suffix(&suffix)?)?, v)))
+        .collect()
+}
+/// A key held by someone who left is replaced before anything is sealed with it.
+fn rotate_leaked() -> Result<()> {
+    for field in Field::ALL {
+        let sharing = policy(field)?;
+        let Some(key) = own_key(field)? else { continue };
+        let tag = hex::encode(super::crypto::access(&key));
+        if let Some((p, _)) = holders(field).iter().find(|(p, v)| *v == tag && left(&sharing, p)) {
+            log::info!("PROFILE: {} left field {}; new key", hex::encode(&p[..4]), field.id());
+            rotate(field)?;
+        }
+    }
+    Ok(())
+}
+/// Forgetting someone here replaces every key they hold; the chat to tell them is gone.
+pub(crate) fn forgotten(peer: &[u8; 32]) -> Result<()> {
+    for field in Field::ALL {
+        let pref = sent_pref(peer, field);
+        let Some(held) = crate::data::app_prefs::get(&pref) else { continue };
+        if crate::data::app_prefs::get(&format!("profile-key:{}", field.id())).as_deref().and_then(key_hex)
+            .is_some_and(|k| hex::encode(super::crypto::access(&k)) == held)
+        {
+            rotate(field)?;
+        }
+        crate::data::app_prefs::remove(&pref)?;
+    }
+    wake();
+    Ok(())
+}
+
+/// Our keys to the audience, `None` to whoever left it, after the values under them are up.
+/// Any device of ours may do this; repeats are harmless.
+async fn share_keys(peers: &[[u8; 32]]) -> Result<()> {
+    let mut out: BTreeMap<[u8; 32], Vec<common::proto::mls_wire::ProfileKeyP>> = BTreeMap::new();
+    let mut marks = Vec::new();
+    for field in Field::ALL {
+        let sharing = policy(field)?;
+        let audience = audience(field, peers)?;
+        let Some(key) = own_key(field)? else { continue };
+        let tag = hex::encode(super::crypto::access(&key));
+        for (peer, _) in holders(field) {
+            if left(&sharing, &peer) {
+                out.entry(peer).or_default().push(common::proto::mls_wire::ProfileKeyP { field, key: None });
+                marks.push((peer, field, None));
+            }
+        }
+        for peer in &audience {
+            if crate::data::app_prefs::get(&sent_pref(peer, field)).as_deref() != Some(tag.as_str()) {
+                out.entry(*peer).or_default().push(common::proto::mls_wire::ProfileKeyP { field, key: Some(key.into()) });
+                marks.push((*peer, field, Some(tag.clone())));
+            }
+        }
+    }
+    for (peer, keys) in out {
+        let conversation = crate::data::conversation::Conversation::find_direct(&core().db.messages().lock(), &peer)?;
+        // An unpaired contact can't be told; it lost the chat the key rode in.
+        let sent = match conversation {
+            Some(c) => crate::messaging::send_control(c, common::proto::mls_wire::AppPayload::ProfileKeys(keys)).await,
+            None => Ok(()),
+        };
+        if let Err(e) = sent {
+            log::warn!("PROFILE: keys for {} wait: {e}", hex::encode(&peer[..4]));
+            continue;
+        }
+        for (_, field, tag) in marks.iter().filter(|(p, _, _)| *p == peer) {
+            match tag {
+                Some(tag) => crate::data::app_prefs::set(&sent_pref(&peer, *field), tag)?,
+                None => crate::data::app_prefs::remove(&sent_pref(&peer, *field))?,
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The profile store is the only publication path; unsupported hosts leave local work pending.
 pub(super) async fn reconcile() -> Result<()> {
     let Some(identity) = Identity::get() else { return Ok(()) };
-    // Signing needs the identity key; see `identity::profile_signing_key`.
-    if !crate::data::device::is_main() {
-        return Ok(());
-    }
     let owner = identity.ipk();
     let pinned = host(&owner)?;
     let Some(session) = session(&owner, pinned.as_deref()).await? else { return Ok(()) };
@@ -220,90 +390,52 @@ pub(super) async fn reconcile() -> Result<()> {
         "relay does not support profile storage"
     );
     // Pin before any upload. A lost ACK or connection switch must not create an unmanaged copy.
+    // The pin syncs, and a linked device uses the main device's so they share one store.
     if pinned.is_none() {
+        if !crate::data::device::is_main() {
+            return Ok(());
+        }
         crate::data::app_prefs::set(
             &format!("profile-host:{}", hex::encode(owner)),
             &session.relay.id,
         )?;
     }
-    // ponytail: the reader secret is still the identity key's; linking must share it.
-    let signer = crate::data::identity::profile_signing_key(&owner)?;
     let device = crate::data::device::ThisDevice::for_ipk(&owner)?;
-    session
-        .profile_registered
-        .get_or_try_init(|| async {
-            ensure!(
-                rpc(&session, Request::Register(crypto::reader_key(&signer)?)).await?
-                    == Response::Accepted,
-                "profile registration rejected"
-            );
-            Ok::<_, anyhow::Error>(())
-        })
-        .await?;
     let peers: Vec<_> = Contact::list()
         .into_iter()
         .filter(|p| p.status == PAIR_STATUS_PAIRED)
         .filter(|p| !crate::requests::is_blocked(&p.ipk))
         .map(|p| p.ipk)
         .collect();
-    let mut keys = BTreeMap::new();
-    // Missing keys are expected during upgrade. Do not enqueue probes to those peers.
-    for chunk in peers.chunks(8) {
-        let requests =
-            chunk.iter().map(|peer| Request::ReaderKey { owner: (*peer).into() }).collect();
-        for (peer, reply) in chunk.iter().zip(batch(&session, requests).await?) {
-            match reply {
-                Response::ReaderKey(Some(key)) => {
-                    if key.owner.0 == *peer
-                        && common::crypto::verify_ed25519(peer, &key.input(), &key.signature.0)
-                            .is_ok()
-                    {
-                        keys.insert(*peer, key);
-                    } else {
-                        log::warn!("PROFILE: ignored an unauthenticated reader key");
-                    }
-                },
-                Response::ReaderKey(None) => {},
-                _ => bail!("profile key fetch failed"),
-            }
-        }
-    }
-    let mut failure = None;
+    rotate_leaked()?;
+    let mut failure = fetch_own(&session, owner).await.err();
     for field in Field::ALL {
         let result = async {
+        let Some(key) = own_key(field)? else { return Ok(()) };
         let identity = Identity::get().ok_or_else(|| anyhow!("identity unavailable"))?;
         ensure!(identity.ipk() == owner, "identity changed during profile reconciliation");
-        let sharing = policy(field)?;
-        let readers: Vec<_> = keys
-            .iter()
-            .filter(|(peer, _)| {
-                sharing.accepted_contacts
-                    && !sharing.excluded.iter().any(|p| p.as_slice() == peer.as_slice())
-                    && Contact::is_paired(peer)
-                    && !crate::requests::is_blocked(peer)
-            })
-            .map(|(_, key)| key.clone())
-            .collect();
-        ensure!(readers.len() <= MAX_READERS, "too many readers for this profile field");
-        // An empty audience is a small durable tombstone, not an encrypted copy of withdrawn data.
-        let plain =
-            if readers.is_empty() { Vec::new() } else { own_content(&identity, field).ser()? };
-        let fingerprint = blake3::hash(&(plain.as_slice(), &readers).ser()?).as_bytes().to_vec();
+        let plain = own_content(&identity, field).ser()?;
+        let fingerprint = local_fingerprint(&core().db.identity().lock(), field)?;
         let Response::Head(remote) = rpc(&session, Request::Head { field }).await? else {
             bail!("profile head fetch failed")
         };
         let old = staged(&core().db.network().lock(), &owner, field)?;
-        let publication = match old {
-            Some((hash, publication))
-                if hash == fingerprint
-                    && remote.as_ref().is_none_or(|(object, version)| {
-                        *object == publication.value.object && *version <= publication.value.version
-                    }) =>
+        let value = match old {
+            // Already ours. A newer copy at the store is another device's, so it stays.
+            Some((hash, value)) if hash == fingerprint && value.access.0 == crypto::access(&key) => {
+                if remote.is_some_and(|(object, version)| object != value.object || version >= value.version) {
+                    return Ok(());
+                }
+                value
+            },
+            // Only the key changed. Whoever published since sealed it, or will reseal it.
+            Some((hash, value))
+                if hash == fingerprint && remote.is_some_and(|r| r != (value.object, value.version)) =>
             {
-                publication
+                return Ok(());
             },
             old => {
-                let previous = old.as_ref().map(|(_, p)| &p.value);
+                let previous = old.as_ref().map(|(_, v)| v);
                 let object = remote
                     .as_ref()
                     .map(|(o, _)| o.0)
@@ -317,16 +449,14 @@ pub(super) async fn reconcile() -> Result<()> {
                     .checked_add(1)
                     .ok_or_else(|| anyhow!("profile version exhausted"))?;
                 ensure!(version <= i64::MAX as u64, "profile version exhausted");
-                let publication = crypto::seal(&device.auth, device.key(), field, object, version, &plain, &readers)?;
-                core().db.network().lock().execute("INSERT INTO profile_publication(owner,field,fingerprint,publication) VALUES (?1,?2,?3,?4)
-                    ON CONFLICT(owner,field) DO UPDATE SET fingerprint=excluded.fingerprint,publication=excluded.publication",
-                    (owner.as_slice(), field.id(), &fingerprint, publication.ser()?))?;
-                publication
+                let value = crypto::seal(&device.auth, device.key(), field, object, version, &plain, &key)?;
+                stage(&owner, field, &fingerprint, &value)?;
+                value
             },
         };
-        if remote != Some((publication.value.object, publication.value.version)) {
+        if remote != Some((value.object, value.version)) {
             ensure!(
-                rpc(&session, Request::Publish(publication)).await? == Response::Accepted,
+                rpc(&session, Request::Publish(value)).await? == Response::Accepted,
                 "profile publication rejected"
             );
         }
@@ -336,7 +466,10 @@ pub(super) async fn reconcile() -> Result<()> {
             failure = Some(error);
         }
     }
-    let fetched = fetch(&session, &signer, &peers).await;
+    if let Err(e) = share_keys(&peers).await {
+        failure.get_or_insert(e);
+    }
+    let fetched = fetch(&session, &peers).await;
     if let Some(error) = failure {
         return Err(error);
     }
@@ -346,55 +479,59 @@ pub(super) async fn reconcile() -> Result<()> {
 
 pub(super) async fn refresh_pending() -> Result<()> {
     let _update = core().profile_update.lock().await;
+    let owner = Identity::local_ipk().ok_or_else(|| anyhow!("identity unavailable"))?;
+    let mut ours = false;
     let peers = std::mem::take(&mut *core().profile_refresh.lock())
         .into_iter()
-        .filter(|p| Contact::is_paired(p) && !crate::requests::is_blocked(p))
+        .filter(|p| {
+            ours |= *p == owner;
+            Contact::is_paired(p) && !crate::requests::is_blocked(p)
+        })
         .collect::<Vec<_>>();
-    if peers.is_empty() {
+    if peers.is_empty() && !ours {
         return Ok(());
     }
-    let owner = Identity::local_ipk().ok_or_else(|| anyhow!("identity unavailable"))?;
     let pinned = host(&owner)?.ok_or_else(|| anyhow!("profile host not selected"))?;
     let session = session(&owner, Some(&pinned))
         .await?
         .ok_or_else(|| anyhow!("profile relay unavailable"))?;
-    let signer = crate::data::identity::profile_signing_key(&owner)?;
-    fetch(&session, &signer, &peers).await
+    if ours {
+        fetch_own(&session, owner).await?;
+    }
+    fetch(&session, &peers).await
 }
 
-async fn fetch(
-    session: &std::sync::Arc<crate::quic::server::Session>, signer: &ed25519_dalek::SigningKey,
-    peers: &[[u8; 32]],
-) -> Result<()> {
+async fn fetch(session: &std::sync::Arc<crate::quic::server::Session>, peers: &[[u8; 32]]) -> Result<()> {
     for field in Field::ALL {
-        for chunk in peers.chunks(8) {
+        let readable: Vec<_> = peers.iter().map(|p| (*p, peer_keys(p, field))).filter(|(_, k)| !k.is_empty()).collect();
+        for chunk in readable.chunks(8) {
             let requests = chunk
                 .iter()
-                .map(|peer| -> Result<_> {
+                .map(|(peer, keys)| -> Result<_> {
                     let known = cached(&core().db.messages().lock(), peer, field)?;
                     Ok(Request::Fetch {
                         owner: (*peer).into(),
                         field,
-                        known_version: known.map(|(_, v, _)| v),
+                        known_version: known.filter(|(_, _, withdrawn)| !withdrawn).map(|(_, v, _)| v),
+                        access: keys.iter().map(|k| crypto::access(k).into()).collect(),
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            for (&peer, reply) in chunk.iter().zip(batch(session, requests).await?) {
+            for ((peer, keys), reply) in chunk.iter().zip(batch(session, requests).await?) {
                 let received = (|| -> Result<bool> {
-                    let (value, content) = match reply {
-                        Response::Value { value, grant } => {
-                            crypto::verify(&value, &peer, field)?;
-                            let bytes = crypto::open(signer, &value, &grant)?;
-                            (value, Some(Content::deser(&bytes)?))
-                        },
-                        Response::Withdrawn { value } => {
-                            crypto::verify(&value, &peer, field)?;
-                            (value, None)
-                        },
-                        Response::Unchanged | Response::Missing => return Ok(false),
-                        _ => bail!("profile fetch failed"),
+                    let Response::Value(value) = reply else {
+                        return match reply {
+                            Response::Unchanged | Response::Missing | Response::Rotated => Ok(false),
+                            _ => bail!("profile fetch failed"),
+                        };
                     };
-                    apply(&core().db.messages().lock(), &value, content)
+                    crypto::verify(&value, peer, field)?;
+                    let key = keys
+                        .iter()
+                        .find(|k| crypto::access(k) == value.access.0)
+                        .ok_or_else(|| anyhow!("sealed under a key we don't hold"))?;
+                    let content = Content::deser(&crypto::open(&value, key)?)?;
+                    apply(&core().db.messages().lock(), &value, Some(content))
                 })();
                 match received {
                     Ok(true) => {
@@ -408,6 +545,54 @@ async fn fetch(
         }
     }
     Ok(())
+}
+
+/// Another device of ours published a newer value: it becomes ours here, staged as already up.
+async fn fetch_own(session: &std::sync::Arc<crate::quic::server::Session>, owner: [u8; 32]) -> Result<()> {
+    let mut failure = None;
+    for field in Field::ALL {
+        let result = async {
+            let Some(key) = own_key(field)? else { return Ok(()) };
+            let staged = staged(&core().db.network().lock(), &owner, field)?;
+            let current = local_fingerprint(&core().db.identity().lock(), field)?;
+            // An edit made here and not yet up goes first; publishing it settles the order.
+            if staged.as_ref().is_some_and(|(hash, _)| *hash != current) {
+                return Ok(());
+            }
+            let known = staged.map(|(_, v)| v.version);
+            let access = vec![crypto::access(&key).into()];
+            let request = Request::Fetch { owner: owner.into(), field, known_version: known, access };
+            let Response::Value(value) = rpc(session, request).await? else { return Ok(()) };
+            if known.is_some_and(|k| value.version <= k) {
+                return Ok(());
+            }
+            crypto::verify(&value, &owner, field)?;
+            let content = Content::deser(&crypto::open(&value, &key)?)?;
+            let conn = core().db.identity().lock();
+            ensure!(Identity::local_ipk_tx(&conn) == Some(owner), "identity changed during profile fetch");
+            if local_fingerprint(&conn, field)? != current {
+                return Ok(());
+            }
+            let (name, bio): (String, String) =
+                conn.query_row("SELECT name, bio FROM identity WHERE id = 0", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            match content {
+                Content::Name { name, .. } => crate::data::identity::set_details_tx(&conn, &name, &bio)?,
+                Content::Bio(bio) => crate::data::identity::set_details_tx(&conn, &name, &bio)?,
+                Content::Avatar(avif) => crate::data::identity::set_avatar_tx(&conn, avif.as_deref())?,
+            }
+            let fingerprint = local_fingerprint(&conn, field)?;
+            drop(conn);
+            stage(&owner, field, &fingerprint, &value)?;
+            crate::data::peer_avatar::notify_changed();
+            crate::data::peer_profile::notify_changed();
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        if let Err(error) = result {
+            failure = Some(error);
+        }
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 fn cached(
@@ -425,8 +610,8 @@ fn apply(conn: &Connection, value: &Value, content: Option<Content>) -> Result<b
     let tx = conn.unchecked_transaction()?;
     if let Some((object, version, withdrawn)) = cached(&tx, owner, value.field)? {
         ensure!(object == value.object.0, "profile object changed without migration");
-        if value.version < version || (value.version == version && (withdrawn || content.is_some()))
-        {
+        // The same version comes back after a key arrives for a field we lost.
+        if value.version < version || (value.version == version && !(withdrawn && content.is_some())) {
             return Ok(false);
         }
     }
@@ -480,6 +665,19 @@ fn apply(conn: &Connection, value: &Value, content: Option<Content>) -> Result<b
     Ok(true)
 }
 
+/// The owner took the field away from us: forget what we showed.
+fn withdraw(conn: &Connection, owner: &[u8; 32], field: Field) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    match field {
+        Field::Name => tx.execute("UPDATE peer_profiles SET name='',card=X'' WHERE ipk=?1", [owner.as_slice()])?,
+        Field::Bio => tx.execute("UPDATE peer_profiles SET bio='' WHERE ipk=?1", [owner.as_slice()])?,
+        Field::Avatar => tx.execute("UPDATE peer_avatars SET avif=NULL WHERE ipk=?1", [owner.as_slice()])?,
+    };
+    tx.execute("UPDATE profile_fields SET withdrawn=1 WHERE owner=?1 AND field=?2", (owner.as_slice(), field.id()))?;
+    tx.commit()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,6 +688,7 @@ mod tests {
             object: [field.id(); 32].into(),
             field,
             version,
+            access: [0; 32].into(),
             ciphertext: vec![].into(),
             device: DeviceAuth::from_bytes(&[0; DeviceAuth::LEN]).unwrap(),
             signature: [0; 64].into(),
@@ -501,32 +700,89 @@ mod tests {
         let name = || Some(Content::Name { name: "Alice".into(), card: vec![] });
         assert!(apply(&conn, &value(Field::Name, 1), name()).unwrap());
         assert!(apply(&conn, &value(Field::Bio, 20), Some(Content::Bio("hello".into()))).unwrap());
-        assert!(apply(&conn, &value(Field::Name, 2), None).unwrap());
-        assert!(!apply(&conn, &value(Field::Name, 1), name()).unwrap());
-        assert!(!apply(&conn, &value(Field::Name, 2), name()).unwrap());
+        withdraw(&conn, &[1; 32], Field::Name).unwrap();
+        assert!(!apply(&conn, &value(Field::Name, 0), name()).unwrap());
         let (n, b): (String, String) = conn
             .query_row("SELECT name,bio FROM peer_profiles", [], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap();
         assert_eq!((n, b), ("".into(), "hello".into()));
         assert!(cached(&conn, &[1; 32], Field::Name).unwrap().unwrap().2);
+        assert!(apply(&conn, &value(Field::Name, 1), name()).unwrap(), "a key back restores the same version");
+        assert!(!apply(&conn, &value(Field::Name, 1), name()).unwrap());
         conn.execute_batch("CREATE TABLE parent(id INTEGER PRIMARY KEY);
             CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
             CREATE TRIGGER fail_commit AFTER UPDATE ON peer_profiles BEGIN INSERT INTO child VALUES(1); END;").unwrap();
         assert!(apply(&conn, &value(Field::Name, 3), name()).is_err());
-        assert_eq!(cached(&conn, &[1; 32], Field::Name).unwrap().unwrap().1, 2);
+        assert_eq!(cached(&conn, &[1; 32], Field::Name).unwrap().unwrap().1, 1);
         conn.execute_batch("DROP TRIGGER fail_commit;").unwrap();
         assert!(apply(&conn, &value(Field::Name, 3), name()).unwrap());
         let mut other = value(Field::Name, 4);
         other.object = [99; 32].into();
         assert!(apply(&conn, &other, name()).is_err());
-        assert!(
-            apply(&conn, &value(Field::Avatar, 1), Some(Content::Bio("wrong".into()))).is_err()
-        );
+        assert!(apply(&conn, &value(Field::Avatar, 1), Some(Content::Bio("wrong".into()))).is_err());
         assert!(cached(&conn, &[1; 32], Field::Avatar).unwrap().is_none());
     }
 
+    /// A contact who leaves the audience while holding the current key forces a new one, is told
+    /// they lost the field, and everyone left gets the new key.
     #[tokio::test]
-    async fn reconciliation_recovers_lost_ack_switches_relays_and_cancels_without_dispatches() {
+    async fn leaving_the_audience_replaces_the_key() {
+        let scope = crate::test_support::ScopedCore::new();
+        crate::test_support::data::identity(&scope.core.db.identity().lock(), 71);
+        let (stay, leave) = ([72; 32], [73; 32]);
+        let old = own_key(Field::Bio).unwrap().unwrap();
+        let tag = |k: &[u8; 32]| hex::encode(crypto::access(k));
+        share_keys(&[stay, leave]).await.unwrap();
+        assert_eq!(crate::data::app_prefs::get(&sent_pref(&leave, Field::Bio)), Some(tag(&old)));
+        assert_eq!(own_key(Field::Bio).unwrap().unwrap(), old, "nothing changed, nothing rotates");
+        assert!(crate::sync::prefs::collection(&sent_pref(&leave, Field::Bio)).is_some(), "every device knows who holds it");
+        set_profile_sharing(ProfileField::Bio, ProfileSharing { accepted_contacts: true, excluded: vec![leave.to_vec()] }).unwrap();
+        rotate_leaked().unwrap();
+        share_keys(&[stay, leave]).await.unwrap();
+        let new = own_key(Field::Bio).unwrap().unwrap();
+        assert_ne!(new, old);
+        assert_eq!(crate::data::app_prefs::get(&sent_pref(&stay, Field::Bio)), Some(tag(&new)));
+        assert_eq!(crate::data::app_prefs::get(&sent_pref(&leave, Field::Bio)), None);
+        assert_eq!(own_key(Field::Name).unwrap().unwrap(), own_key(Field::Name).unwrap().unwrap());
+        assert_eq!(crate::data::app_prefs::get(&sent_pref(&leave, Field::Name)), Some(tag(&own_key(Field::Name).unwrap().unwrap())));
+        let unknown = [74; 32];
+        crate::data::app_prefs::set(&sent_pref(&unknown, Field::Bio), &tag(&new)).unwrap();
+        rotate_leaked().unwrap();
+        assert_eq!(own_key(Field::Bio).unwrap().unwrap(), new, "a contact not synced here yet hasn't left");
+        forgotten(&stay).unwrap();
+        assert_ne!(own_key(Field::Bio).unwrap().unwrap(), new, "forgetting someone replaces their key");
+        assert_eq!(crate::data::app_prefs::get(&sent_pref(&stay, Field::Bio)), None);
+    }
+
+    #[tokio::test]
+    async fn keys_from_a_contact_open_their_fields_and_none_takes_one_away() {
+        let scope = crate::test_support::ScopedCore::new();
+        let me = crate::test_support::data::identity(&scope.core.db.identity().lock(), 81);
+        let _ = me;
+        let peer = ed25519_dalek::SigningKey::from_bytes(&[82; 32]);
+        let peer_id = peer.verifying_key().to_bytes();
+        Contact::save(peer_id, "Peer".into()).unwrap();
+        let conv = crate::data::conversation::Conversation::for_peer(&peer_id).unwrap();
+        let key = |k| common::proto::mls_wire::ProfileKeyP { field: Field::Bio, key: k };
+        keys_received(conv, peer_id, vec![key(Some([1; 32].into()))]);
+        keys_received(conv, peer_id, vec![key(Some([2; 32].into()))]);
+        assert_eq!(peer_keys(&peer_id, Field::Bio), vec![[2; 32], [1; 32]]);
+        keys_received(conv, [9; 32], vec![key(Some([3; 32].into()))]);
+        assert_eq!(peer_keys(&[9; 32], Field::Bio), Vec::<[u8; 32]>::new(), "only the chat's own person");
+        let device = DeviceAuth::certify(&peer, 1, peer_id, peer_id);
+        let bio = crypto::seal(&device, &peer, Field::Bio, [5; 32], 7, &Content::Bio("hi".into()).ser().unwrap(), &[1; 32]).unwrap();
+        let held = peer_keys(&peer_id, Field::Bio);
+        let k = held.iter().find(|k| crypto::access(k) == bio.access.0).unwrap();
+        let content = Content::deser(&crypto::open(&bio, k).unwrap()).unwrap();
+        assert!(apply(&core().db.messages().lock(), &bio, Some(content)).unwrap());
+        assert_eq!(crate::data::peer_profile::get(&peer_id).unwrap().bio, "hi");
+        keys_received(conv, peer_id, vec![key(None)]);
+        assert!(peer_keys(&peer_id, Field::Bio).is_empty());
+        assert_eq!(crate::data::peer_profile::get(&peer_id).unwrap().bio, "");
+    }
+
+    #[tokio::test]
+        async fn reconciliation_recovers_lost_ack_switches_relays_and_cancels_without_dispatches() {
         use crate::test_support::{ScopedCore, data, net};
         use ed25519_dalek::SigningKey;
         use std::sync::Arc;
@@ -535,6 +791,8 @@ mod tests {
         let peer = SigningKey::from_bytes(&[72; 32]);
         let peer_id = peer.verifying_key().to_bytes();
         Contact::save(peer_id, "Peer".into()).unwrap();
+        let their_key = [74; 32];
+        crate::data::app_prefs::set(&peer_pref(&peer_id, Field::Name), &hex::encode(their_key)).unwrap();
         let their_name = crypto::seal(
             &DeviceAuth::certify(&peer, 1, peer_id, peer_id),
             &peer,
@@ -542,11 +800,10 @@ mod tests {
             [73; 32],
             1,
             &Content::Name { name: "Peer name".into(), card: vec![] }.ser().unwrap(),
-            &[crypto::reader_key(&me).unwrap()],
+            &their_key,
         )
         .unwrap();
-        let peer_key = crypto::reader_key(&peer).unwrap();
-        let publications = Arc::new(parking_lot::Mutex::new(BTreeMap::<u8, Publication>::new()));
+        let publications = Arc::new(parking_lot::Mutex::new(BTreeMap::<u8, Value>::new()));
         let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         use common::proto::client_rel::{
             CHandshakePacket, SHandshakePacket, ServerHandshakeResultP,
@@ -626,7 +883,7 @@ mod tests {
                             CRelayPacket::ServiceCapabilities => {
                                 let support = common::contracts::Support::new([(
                                     services::PROFILE_STORE,
-                                    vec![1],
+                                    vec![services::PROFILE_STORE_VERSION],
                                 )])
                                 .unwrap();
                                 SRelayPacket::ServiceCapabilities {
@@ -635,20 +892,15 @@ mod tests {
                             },
                             CRelayPacket::Profile(request) => {
                                 SRelayPacket::Profile(match request {
-                                    Request::Register(_) => Response::Accepted,
-                                    Request::ReaderKey { owner } => {
-                                        assert_eq!(owner.0, peer_id);
-                                        Response::ReaderKey(Some(peer_key.clone()))
-                                    },
                                     Request::Head { field } => Response::Head(
                                         publications
                                             .lock()
                                             .get(&field.id())
-                                            .map(|p| (p.value.object, p.value.version)),
+                                            .map(|p| (p.object, p.version)),
                                     ),
                                     Request::Publish(p) => {
                                         sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                        publications.lock().insert(p.value.field.id(), p);
+                                        publications.lock().insert(p.field.id(), p);
                                         if lose_ack {
                                             lose_ack = false;
                                             tx.reset(0u32.into()).unwrap();
@@ -656,17 +908,17 @@ mod tests {
                                         }
                                         Response::Accepted
                                     },
-                                    Request::Fetch { owner, field, known_version } => {
-                                        assert_eq!(owner.0, peer_id);
-                                        if field != Field::Name {
+                                    Request::Fetch { owner, field, known_version, access } => {
+                                        if owner.0 != peer_id {
+                                            publications.lock().get(&field.id()).cloned().map_or(Response::Missing, Response::Value)
+                                        } else if field != Field::Name {
                                             Response::Missing
+                                        } else if !access.contains(&their_name.access) {
+                                            Response::Rotated
                                         } else if known_version == Some(1) {
                                             Response::Unchanged
                                         } else {
-                                            Response::Value {
-                                                value: their_name.value.clone(),
-                                                grant: their_name.grants[0].clone(),
-                                            }
+                                            Response::Value(their_name.clone())
                                         }
                                     },
                                 })
@@ -705,29 +957,16 @@ mod tests {
         );
         let latest = publications.lock()[&Field::Name.id()].clone();
         let content =
-            Content::deser(&crypto::open(&peer, &latest.value, &latest.grants[0]).unwrap())
-                .unwrap();
+            Content::deser(&crypto::open(&latest, &own_key(Field::Name).unwrap().unwrap()).unwrap()).unwrap();
         assert!(matches!(content,Content::Name { name,.. } if name == "Latest edit"));
-        set_profile_sharing(
-            ProfileField::Name,
-            ProfileSharing { accepted_contacts: false, excluded: vec![] },
-        )
-        .unwrap();
-        reconcile().await.unwrap();
-        assert!(publications.lock()[&Field::Name.id()].grants.is_empty());
-        assert_eq!(
-            publications.lock()[&Field::Bio.id()].grants.len(),
-            1,
-            "bio policy remains independent"
-        );
         // Messaging reconnects elsewhere. Withdrawals must still reach the original host.
         let (other, _other_relay) = net::connection().await;
         let messaging = Arc::new(net::session(other));
         scope.core.publish(messaging.clone());
         primary.conn.close(0u32.into(), b"switch-relay");
-        Contact::delete(&peer_id).unwrap();
+        Identity::set_details("After the switch", "").unwrap();
         reconcile().await.unwrap();
-        assert!(publications.lock().values().all(|p| p.grants.is_empty()));
+        assert_eq!(sent.load(std::sync::atomic::Ordering::Relaxed), 5, "the original host gets it");
         assert_eq!(host(&me.verifying_key().to_bytes()).unwrap().as_deref(), Some("localhost"));
         assert!(messaging.conn.close_reason().is_none());
         assert_eq!(scope.core.session().unwrap().conn.stable_id(), messaging.conn.stable_id());

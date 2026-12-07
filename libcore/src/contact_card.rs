@@ -7,11 +7,10 @@ use common::types::bytes::fixed;
 use ed25519_dalek::{Signer, SigningKey};
 
 use crate::data::device::ThisDevice;
-use hpke_rs::{Hpke, HpkeKeyPair, Mode};
+use hpke_rs::{Hpke, Mode};
 use hpke_rs_crypto::types::{AeadAlgorithm, KdfAlgorithm, KemAlgorithm};
 use hpke_rs_rust_crypto::HpkeRustCrypto;
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
 const CARD_DOMAIN: &[u8] = b"promtuz-contact-card-v2";
 
@@ -29,14 +28,6 @@ pub(crate) fn hpke() -> Hpke<HpkeRustCrypto> {
         KdfAlgorithm::HkdfSha256,
         AeadAlgorithm::ChaCha20Poly1305,
     )
-}
-pub(crate) fn derive_keys(signing: &SigningKey, domain: &[u8]) -> Result<HpkeKeyPair> {
-    let seed = Zeroizing::new(signing.to_bytes());
-    let mut ikm = Zeroizing::new([0u8; 32]);
-    hkdf::Hkdf::<sha2::Sha256>::new(None, seed.as_ref())
-        .expand(domain, ikm.as_mut())
-        .map_err(|_| anyhow!("key derivation"))?;
-    hpke().derive_key_pair(ikm.as_ref()).map_err(|e| anyhow!("request key: {e:?}"))
 }
 fn card_input(ipk: &[u8; 32], name: &str) -> Result<Vec<u8>> {
     let mut bytes = CARD_DOMAIN.to_vec();

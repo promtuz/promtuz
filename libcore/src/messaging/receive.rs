@@ -940,6 +940,7 @@ fn receive_content(
         },
         Ok(AppPayload::GroupWelcome { .. }) => {}, // Retired wire ordinal.
         Ok(AppPayload::LeaseBeat { .. } | AppPayload::Sync(_)) => {},
+        Ok(AppPayload::ProfileKeys(keys)) => crate::profile_sync::store::keys_received(conv, author, keys),
         Ok(AppPayload::PairAck) => {
             // Proof of pair: delivery already marked the contact paired.
             info!("PAIR: confirmed by {}", hex::encode(&author[..4]));

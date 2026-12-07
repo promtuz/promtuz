@@ -9,7 +9,7 @@ use common::proto::{
 pub(super) async fn handle(
     request: Request, ctx: ClientCtxHandle, tx: &mut quinn::SendStream,
 ) -> Result<()> {
-    let write = matches!(request, Request::Register(_) | Request::Publish(_));
+    let write = matches!(request, Request::Publish(_));
     let allowed =
         if write { ctx.limits.profile_write.check() } else { ctx.limits.profile_read.check() };
     if allowed.is_err() {
@@ -20,26 +20,18 @@ pub(super) async fn handle(
     let store = ctx.relay.store.clone();
     let notify = if let Request::Publish(p) = &request {
         let store = store.clone();
-        let field = p.value.field;
-        let mut readers =
-            tokio::task::spawn_blocking(move || store.profiles.readers(&owner, field)).await??;
-        readers.extend(p.grants.iter().map(|g| g.reader.0));
-        readers.sort_unstable();
-        readers.dedup();
-        readers
+        let field = p.field;
+        tokio::task::spawn_blocking(move || store.profiles.readers(&owner, field)).await??
     } else {
         vec![]
     };
     let reply = tokio::task::spawn_blocking(move || -> Result<Response> {
         let accepted = match request {
-            Request::Register(key) => store.profiles.register(&owner, &key)?,
             Request::Publish(value) => store.profiles.publish(&owner, &value)?,
-            Request::ReaderKey { owner } => {
-                return Ok(Response::ReaderKey(store.profiles.reader_key(&owner.0)?));
-            },
             Request::Head { field } => return store.profiles.head(&owner, field),
-            Request::Fetch { owner: target, field, known_version } => {
-                return store.profiles.fetch(&owner, &target.0, field, known_version);
+            Request::Fetch { owner: target, field, known_version, access } => {
+                let access: Vec<[u8; 32]> = access.into_iter().map(|a| a.0).collect();
+                return store.profiles.fetch(&owner, &target.0, field, known_version, &access);
             },
         };
         Ok(if accepted { Response::Accepted } else { Response::Rejected })
@@ -90,8 +82,11 @@ mod tests {
         let SRelayPacket::Profile(reply) = replies.remove(0) else { panic!("profile response") };
         reply
     }
+    fn fetch(owner: [u8; 32], known: Option<u64>, access: [u8; 32]) -> Request {
+        Request::Fetch { owner: owner.into(), field: Field::Avatar, known_version: known, access: vec![access.into()] }
+    }
     #[tokio::test]
-    async fn local_profiles_replace_without_queueing_and_notify_revoked_readers() {
+    async fn local_profiles_replace_without_queueing_and_notify_readers_that_fetched() {
         let node = Node::start(90, false).await;
         let owner = Client::connect(&node).await;
         let viewer = Client::connect(&node).await;
@@ -101,62 +96,21 @@ mod tests {
         assert!(viewer.authenticate(&b, &b, &viewer.connection).await);
         assert!(outsider.authenticate(&c, &c, &outsider.connection).await);
         let who = a.verifying_key().to_bytes();
-        let (reader, published) = fixture(1, vec![b.verifying_key().to_bytes()]);
-        assert_eq!(request(&owner, Request::Register(reader)).await, Response::Accepted);
+        let published = fixture(1, [42; 32]);
         assert_eq!(request(&owner, Request::Publish(published.clone())).await, Response::Accepted);
-        let (_tx, mut rx) =
-            tokio::time::timeout(std::time::Duration::from_secs(5), viewer.connection.accept_bi())
-                .await
-                .unwrap()
-                .unwrap();
-        assert_eq!(
-            SRelayPacket::unpack(&mut rx).await.unwrap(),
-            SRelayPacket::ProfileChanged { owner: who.into() }
-        );
-        assert_eq!(
-            request(
-                &viewer,
-                Request::Fetch { owner: who.into(), field: Field::Avatar, known_version: None }
-            )
-            .await,
-            Response::Value { value: published.value.clone(), grant: published.grants[0].clone() }
-        );
-        assert_eq!(
-            request(
-                &viewer,
-                Request::Fetch { owner: who.into(), field: Field::Avatar, known_version: Some(1) }
-            )
-            .await,
-            Response::Unchanged
-        );
-        assert!(matches!(
-            request(
-                &outsider,
-                Request::Fetch { owner: who.into(), field: Field::Avatar, known_version: None }
-            )
-            .await,
-            Response::Withdrawn { .. }
-        ));
-        let (_, revoked) = fixture(2, vec![]);
-        assert_eq!(request(&owner, Request::Publish(revoked.clone())).await, Response::Accepted);
+        assert_eq!(request(&viewer, fetch(who, None, [42; 32])).await, Response::Value(published.clone()));
+        assert_eq!(request(&viewer, fetch(who, Some(1), [42; 32])).await, Response::Unchanged);
+        assert_eq!(request(&outsider, fetch(who, None, [0; 32])).await, Response::Rotated);
+        let rotated = fixture(2, [43; 32]);
+        assert_eq!(request(&owner, Request::Publish(rotated)).await, Response::Accepted);
         assert_eq!(request(&owner, Request::Publish(published)).await, Response::Rejected);
         let (_tx, mut rx) =
             tokio::time::timeout(std::time::Duration::from_secs(5), viewer.connection.accept_bi())
                 .await
                 .unwrap()
                 .unwrap();
-        assert!(matches!(
-            SRelayPacket::unpack(&mut rx).await.unwrap(),
-            SRelayPacket::ProfileChanged { .. }
-        ));
-        assert_eq!(
-            request(
-                &viewer,
-                Request::Fetch { owner: who.into(), field: Field::Avatar, known_version: Some(1) }
-            )
-            .await,
-            Response::Withdrawn { value: revoked.value }
-        );
+        assert_eq!(SRelayPacket::unpack(&mut rx).await.unwrap(), SRelayPacket::ProfileChanged { owner: who.into() });
+        assert_eq!(request(&viewer, fetch(who, Some(1), [42; 32])).await, Response::Rotated);
         assert_eq!(node.relay.store.messages.len().unwrap(), 0);
         assert_eq!(node.relay.store.queue.len().unwrap(), 0);
     }

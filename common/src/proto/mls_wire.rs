@@ -148,6 +148,14 @@ pub enum AppPayload {
     },
     /// App state between our own devices; only in the identity's own group.
     Sync(crate::proto::sync::SyncMsg),
+    /// The sender's profile field keys for us; `None` means we may no longer read that field.
+    ProfileKeys(Vec<ProfileKeyP>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileKeyP {
+    pub field: crate::proto::profile::Field,
+    pub key:   Option<crate::types::bytes::Bytes<32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

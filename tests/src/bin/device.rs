@@ -307,6 +307,14 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             Value::Null
         },
         "get_pref" => json!(api::messaging::get_pref(arg(cmd, "key")?.to_owned())),
+        "set_profile" => {
+            api::profile::set_profile_details(arg(cmd, "name")?.to_owned(), arg(cmd, "bio")?.to_owned())?;
+            Value::Null
+        },
+        "person" => {
+            let p = api::profile::person_profile(bytes(cmd, "ipk")?)?;
+            json!({ "name": p.name, "bio": p.bio })
+        },
         "block_request" => {
             pz::requests::block_message_request(bytes(cmd, "peer")?).await?;
             json!(null)

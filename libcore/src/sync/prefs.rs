@@ -9,9 +9,13 @@ use crate::data::app_prefs;
 pub(super) const SETTINGS: [&str; 1] = ["message_requests"];
 
 pub(crate) fn collection(key: &str) -> Option<Collection> {
-    if key.starts_with("nickname:") || key.starts_with("blocked:") {
+    if key.starts_with("nickname:") || key.starts_with("blocked:")
+        || key.starts_with("profile-peer:")
+        || key.starts_with("profile-sent:") {
         Some(Collection::Contacts)
-    } else if SETTINGS.contains(&key) {
+    } else if SETTINGS.contains(&key) || key.starts_with("profile-key:")
+        || key.starts_with("profile-sharing:")
+        || key.starts_with("profile-host:") {
         Some(Collection::Settings)
     } else {
         None
@@ -29,6 +33,9 @@ pub(crate) fn changed(key: &str, value: Option<&str>) -> Result<()> {
 }
 
 fn peer(key: &[u8]) -> Option<[u8; 32]> {
+    if let Some(rest) = key.strip_prefix(b"profile-peer:").or_else(|| key.strip_prefix(b"profile-sent:")) {
+        return hex::decode(rest.split(|b| *b == b':').next()?).ok()?.try_into().ok();
+    }
     let hex = key
         .strip_prefix(b"nickname:")
         .or_else(|| key.strip_prefix(b"blocked:"))
@@ -52,6 +59,12 @@ pub(crate) fn private_key(key: &[u8]) -> bool {
 /// After the commit: screens refresh, and a block made elsewhere also drops their request here.
 pub(super) fn applied(e: &Entry) {
     crate::data::peer_profile::notify_changed();
+    if [&b"profile-key:"[..], b"profile-sharing:", b"profile-sent:", b"profile-host:"].iter().any(|p| e.key.starts_with(p)) {
+        crate::profile_sync::store::wake();
+    }
+    if let Some(who) = peer(&e.key).filter(|_| e.key.starts_with(b"profile-peer:")) {
+        crate::profile_sync::store::invalidate(who);
+    }
     if let Some(who) = peer(&e.key).filter(|_| e.key.starts_with(b"blocked:") && !e.deleted)
         && crate::requests::is_request(&who)
     {

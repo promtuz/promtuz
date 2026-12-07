@@ -305,7 +305,6 @@ pub struct Session {
     pub(crate) dispatch_slots: tokio::sync::Semaphore,
     redraining: std::sync::atomic::AtomicBool,
     services: tokio::sync::OnceCell<common::contracts::Support>,
-    pub(crate) profile_registered: tokio::sync::OnceCell<()>,
 }
 
 impl Session {
@@ -327,7 +326,6 @@ impl Session {
             dispatch_slots: tokio::sync::Semaphore::new(8),
             redraining: std::sync::atomic::AtomicBool::new(false),
             services: tokio::sync::OnceCell::new(),
-            profile_registered: tokio::sync::OnceCell::new(),
         }
     }
 
@@ -629,7 +627,9 @@ impl Session {
                             Ok(())
                         },
                         SRelayPacket::ProfileChanged { owner } => {
-                            if crate::data::contact::Contact::is_paired(&owner.0) {
+                            if crate::data::contact::Contact::is_paired(&owner.0)
+                                || crate::data::identity::Identity::local_ipk() == Some(owner.0)
+                            {
                                 crate::profile_sync::store::invalidate(owner.0);
                             }
                             Ok(())
