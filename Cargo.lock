@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "gateway"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -3065,7 +3065,7 @@ dependencies = [
 
 [[package]]
 name = "media-bench"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "blake3",
  "promtuz-avif",
@@ -4253,7 +4253,7 @@ checksum = "ba39f3699c378cd8970968dcbff9c43159ea4cfbd88d43c00b22f2ef10a435d2"
 
 [[package]]
 name = "relay"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4324,7 +4324,7 @@ dependencies = [
 
 [[package]]
 name = "resolver"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -5165,7 +5165,7 @@ dependencies = [
 
 [[package]]
 name = "tests"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "blake3",
