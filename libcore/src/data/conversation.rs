@@ -25,7 +25,7 @@ pub use crate::mls::policy::ROLE_OWNER;
 
 /// Time-sortable, so an unordered conversation list still reads oldest-first.
 fn mint_conversation_id() -> [u8; 16] {
-    Ulid::new().to_bytes()
+    Ulid::generate().to_bytes()
 }
 
 const MAX_TITLE: usize = 64;

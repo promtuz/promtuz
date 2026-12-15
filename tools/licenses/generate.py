@@ -157,9 +157,10 @@ def rust_libraries(artifacts):
             if name in expression and not notices:
                 notices.append((name, text))
                 break
-        openmls_versions = {"openmls": "0.8.1", "openmls_basic_credential": "0.5.0",
-                           "openmls_memory_storage": "0.5.0", "openmls_rust_crypto": "0.5.1",
-                           "openmls_traits": "0.5.0"}
+        openmls_versions = {"openmls": "0.9.2", "openmls_basic_credential": "0.6.0",
+                           "openmls_libcrux_crypto": "0.4.0", "openmls_memory_storage": "0.6.0",
+                           "openmls_rust_crypto": "0.6.0", "openmls_serialization_helpers": "0.1.0",
+                           "openmls_traits": "0.6.0"}
         if openmls_versions.get(package["name"]) == version and not notices:
             notices.append(("MIT License", (NOTICES / "openmls.txt").read_text()))
         if package["name"] == "libsqlite3-sys":

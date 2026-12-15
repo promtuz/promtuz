@@ -8,4 +8,4 @@ links = "promtuz_avif"
 build = "build.rs"
 
 [build-dependencies]
-cc = "1.2.52"
+cc = "1.14.0"

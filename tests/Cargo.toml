@@ -9,9 +9,9 @@ publish = false
 pz = { package = "core", path = "../libcore", features = ["host-tests"] }
 anyhow.workspace = true
 hex.workspace = true
-blake3 = "1.8.5"
-serde_json = "1"
-tempfile = "3"
+blake3 = "1.8.9"
+serde_json = "1.0.157"
+tempfile = "3.27.0"
 ed25519-dalek = { workspace = true, features = ["pem"] }
 tokio.workspace = true
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }

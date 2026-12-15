@@ -300,7 +300,7 @@ pub fn seal(
     output.extend(
         cipher
             .encrypt(
-                Nonce::from_slice(&nonce),
+                &Nonce::from(nonce),
                 Payload { msg: &compressed, aad: &group.group_id() },
             )
             .map_err(|_| anyhow!("encrypt history"))?,
@@ -324,7 +324,7 @@ pub fn open(
         ChaCha20Poly1305::new_from_slice(&key).map_err(|_| anyhow!("invalid exporter key"))?;
     let compressed = cipher
         .decrypt(
-            Nonce::from_slice(&bytes[..12]),
+            &Nonce::try_from(&bytes[..12]).expect("12-byte nonce"),
             Payload { msg: &bytes[12..], aad: &group.group_id() },
         )
         .map_err(|_| anyhow!("invalid encrypted history"))?;

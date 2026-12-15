@@ -29,7 +29,7 @@ pub(super) fn seal(
     };
     let nonce = get_nonce::<24>();
     let ct = XChaCha20Poly1305::new(key.into())
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad: &value.context() })
+        .encrypt(&XNonce::from(nonce), Payload { msg: plain, aad: &value.context() })
         .map_err(|_| anyhow!("profile encryption failed"))?;
     value.ciphertext = [nonce.as_slice(), &ct].concat().into();
     value.signature = signing.sign(&value.input()).to_bytes().into();
@@ -54,7 +54,7 @@ pub(super) fn open(value: &Value, key: &[u8; 32]) -> Result<Vec<u8>> {
     ensure!(value.ciphertext.len() >= 40, "invalid profile ciphertext");
     let (nonce, ct) = value.ciphertext.split_at(24);
     XChaCha20Poly1305::new(key.into())
-        .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad: &value.context() })
+        .decrypt(&XNonce::try_from(nonce).expect("24-byte nonce"), Payload { msg: ct, aad: &value.context() })
         .map_err(|_| anyhow!("profile decryption failed"))
 }
 

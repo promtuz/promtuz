@@ -26,8 +26,6 @@ use common::proto::push::wake_targets;
 use common::types::bytes::Bytes;
 use common::utils::now_ms;
 use ed25519_dalek::SigningKey;
-use ed25519_dalek::ed25519::signature::rand_core::OsRng;
-use ed25519_dalek::ed25519::signature::rand_core::RngCore;
 use rusqlite::params;
 use tokio::sync::Mutex;
 use tokio::sync::Notify;
@@ -77,8 +75,7 @@ fn load_push_key(
             store.open(sealed)?.try_into().map_err(|_| anyhow!("invalid push key length"))?
         },
         None => {
-            let mut seed = [0; 32];
-            OsRng.fill_bytes(&mut seed);
+            let seed: [u8; 32] = rand::random();
             let sealed = store.seal(seed.to_vec())?;
             db.execute(
                 "INSERT INTO push_identity (singleton, sealed_key) VALUES (1, ?1)",

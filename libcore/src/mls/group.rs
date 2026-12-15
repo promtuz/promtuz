@@ -174,21 +174,19 @@ impl MlsGroupHandle {
             .sender_ratchet_configuration(super::sender_ratchet(1))
             .max_past_epochs(super::PAST_EPOCHS)
             // Welcomes carry the ratchet tree; there is no other channel to send it.
-            .use_ratchet_tree_extension(true);
+            .use_ratchet_tree_extension(true)
+            // The founder's own leaf must declare the suite and the extension too: RFC 9420 holds
+            // every member, including whoever added them, to the same bar.
+            .capabilities(Capabilities::new(
+                None,
+                Some(&[PROMTUZ_CIPHERSUITE]),
+                Some(&[GROUP_META_EXTENSION]),
+                None,
+                None,
+            ));
 
         if let Some(meta) = meta {
-            let exts = meta.extensions()?;
-            // The founder's own leaf must declare the extension too: RFC 9420 holds every member,
-            // including whoever added the extension, to the same bar.
-            create_config = create_config
-                .with_group_context_extensions(exts)
-                .capabilities(Capabilities::new(
-                    None,
-                    Some(&[PROMTUZ_CIPHERSUITE]),
-                    Some(&[GROUP_META_EXTENSION]),
-                    None,
-                    None,
-                ));
+            create_config = create_config.with_group_context_extensions(meta.extensions()?);
         }
         let create_config = create_config.build();
 
@@ -784,7 +782,6 @@ pub fn mls_message_from_bytes(bytes: &[u8]) -> Result<MlsMessageIn> {
 mod tests {
     use common::proto::mls_wire::GroupRules;
     use expect_test::expect;
-    use openmls::prelude::tls_codec::Serialize as _;
     use openmls_basic_credential::SignatureKeyPair;
     use parking_lot::Mutex;
     use sha2::Digest as _;

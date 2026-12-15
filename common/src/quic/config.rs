@@ -77,6 +77,12 @@ pub fn default_client_transport() -> TransportConfig {
     tc
 }
 
+pub fn crypto_provider() -> Arc<CryptoProvider> {
+    CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+}
+
 pub fn setup_crypto_provider() -> Result<()> {
     if CryptoProvider::get_default().is_none() {
         CryptoProvider::install_default(rustls::crypto::aws_lc_rs::default_provider())
@@ -122,7 +128,8 @@ pub fn build_server_cfg(
 
     // TODO(node-mtls): no client auth, so a server cannot read a connecting node's capability
     // cert. Require client certs on the node ALPNs; phones stay pseudonymous.
-    let mut tls = RustlsServerConfig::builder()
+    let mut tls = RustlsServerConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(certs, key)?;
 
@@ -139,7 +146,8 @@ pub fn build_server_cfg(
 }
 
 pub fn build_client_cfg(role: ProtoRole, roots: &RootCertStore) -> Result<quinn::ClientConfig> {
-    let mut tls = rustls::ClientConfig::builder()
+    let mut tls = rustls::ClientConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()?
         .with_root_certificates(roots.clone())
         .with_no_client_auth();
 
@@ -449,7 +457,8 @@ pub fn build_server_cfg_with_alpn_split(
 
     let resolver = Arc::new(AlpnAwareCertResolver { peer_cert, default_cert });
 
-    let mut tls = RustlsServerConfig::builder()
+    let mut tls = RustlsServerConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_cert_resolver(resolver);
 

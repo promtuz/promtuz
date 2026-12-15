@@ -459,14 +459,7 @@ fn commit_to(
     conversation: [u8; 16], staged: &[Staged], caption: &str, reply_to: Option<[u8; 16]>, last: bool,
 ) -> Result<()> {
     // A lone item gets no group id, so it renders as a single photo, not a one-member album.
-    let group_id: Option<[u8; 16]> = (staged.len() > 1).then(|| {
-        use ed25519_dalek::ed25519::signature::rand_core::OsRng;
-        use ed25519_dalek::ed25519::signature::rand_core::RngCore;
-
-        let mut g = [0u8; 16];
-        OsRng.fill_bytes(&mut g);
-        g
-    });
+    let group_id: Option<[u8; 16]> = (staged.len() > 1).then(rand::random);
 
     for (i, s) in staged.iter().enumerate() {
         let media = s.media_row(group_id).ok_or_else(|| anyhow!("staged item {} not ready", s.id))?;

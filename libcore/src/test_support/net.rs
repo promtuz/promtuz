@@ -198,7 +198,9 @@ pub fn tls_server(alpn: &[u8]) -> (rustls::ServerConfig, RootCertStore) {
     let mut roots = RootCertStore::empty();
     roots.add(cert.der().clone()).unwrap();
     let key = rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der());
-    let mut tls = rustls::ServerConfig::builder()
+    let mut tls = rustls::ServerConfig::builder_with_provider(common::quic::config::crypto_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert.der().clone()], key.into())
         .unwrap();

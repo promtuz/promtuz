@@ -17,24 +17,24 @@ clap.workspace = true
 base64.workspace = true
 hex.workspace = true
 rand.workspace = true
-parking_lot = "0.12.5"
+parking_lot = "0.13.0"
 # Per-connection request and per-pseudonym wake rate limiters.
 governor = "0.10.4"
 # FCM HTTP v1: rustls-only client (webpki roots, no OpenSSL) + service-account
 # JWT signing (RS256 via ring, already in the tree). serde_json builds bodies.
 # TLS uses the aws-lc-rs default enrollment installs (X25519MLKEM768), never ring.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider"] }
-jsonwebtoken = "9"
-serde_json = "1"
-httpdate = "1"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "form", "rustls-no-provider"] }
+jsonwebtoken = "12.0.0"
+serde_json = "1.0.157"
+httpdate = "1.0.4"
 # S3-compatible object storage authentication.
-sha2 = "0.11"
+sha2 = "0.11.3"
 hmac = "0.13"
 # The store's ownership/quota ledger.
-rusqlite = { version = "0.37.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "fallible_uint"] }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = "3.27.0"
 
 [package.metadata.deb]
 name = "pzgateway"

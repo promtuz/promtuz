@@ -14,14 +14,14 @@ quinn.workspace = true
 serde.workspace = true
 tokio.workspace = true
 clap.workspace = true
-parking_lot = "0.12.5"
+parking_lot = "0.13.0"
 # Per-connection RPC rate limiter.
 governor = "0.10.4"
 
 [dev-dependencies]
 ed25519-dalek.workspace = true
-rcgen = "0.14.8"
-tempfile = "3"
+rcgen = "0.14.12"
+tempfile = "3.27.0"
 
 # ---------------------------------------------------------------------------
 # Debian packaging (`cargo deb`) → `pzresolver_<version>_<arch>.deb`.

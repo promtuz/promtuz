@@ -6,5 +6,5 @@ license.workspace = true
 publish = false
 
 [dependencies]
-blake3 = "1.8.5"
+blake3 = "1.8.9"
 promtuz-avif = { path = "../../media/avif" }

@@ -65,11 +65,7 @@ fn channel_for(a: &Peer, b: &Peer) -> [u8; 8] {
 }
 
 fn rand_bytes<const N: usize>() -> [u8; N] {
-    use ed25519_dalek::ed25519::signature::rand_core::OsRng;
-    use ed25519_dalek::ed25519::signature::rand_core::RngCore;
-    let mut b = [0u8; N];
-    OsRng.fill_bytes(&mut b);
-    b
+    rand::random()
 }
 
 /// Falls back to the connected relay even without UDP assist: its authenticated tunnel may still

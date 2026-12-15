@@ -222,11 +222,7 @@ impl RelayDhtClient {
 
 /// Welcomes have no persisted dispatch id; the recipient dedups on this one.
 fn random_dispatch_id() -> [u8; 16] {
-    use ed25519_dalek::ed25519::signature::rand_core::OsRng;
-    use ed25519_dalek::ed25519::signature::rand_core::RngCore;
-    let mut id = [0u8; 16];
-    OsRng.fill_bytes(&mut id);
-    id
+    rand::random()
 }
 
 fn dht_unavailable() -> DhtClientError {

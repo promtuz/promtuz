@@ -185,7 +185,7 @@ async fn run(
     let mut rtc = config.build(std::time::Instant::now());
     rtc.direct_api().set_ice_controlling(role.controlling());
     if video {
-        rtc.bwe().set_desired_bitrate((VIDEO_MAX_BITRATE as u64).into());
+        rtc.bwe().set_bitrate(str0m::bwe::Bitrate::ZERO, (VIDEO_MAX_BITRATE as u64).into());
     }
 
     let mid = Mid::from(AUDIO_MID);
@@ -479,8 +479,8 @@ impl Session {
                 let _ = self.events.send(Event::KeyframeNeeded);
             },
             RtcEvent::EgressBitrateEstimate(kind) => {
-                let (str0m::bwe::BweKind::Twcc(bitrate) | str0m::bwe::BweKind::Remb(_, bitrate)) =
-                    kind
+                let (str0m::bwe::BweKind::Twcc { estimate: bitrate, .. }
+                | str0m::bwe::BweKind::Remb { estimate: bitrate, .. }) = kind
                 else {
                     return true;
                 };
@@ -488,7 +488,7 @@ impl Session {
                     .as_u64()
                     .clamp(VIDEO_MIN_BITRATE as u64, VIDEO_MAX_BITRATE as u64) as u32
                     / 1000;
-                self.rtc.bwe().set_desired_bitrate((VIDEO_MAX_BITRATE as u64).into());
+                self.rtc.bwe().set_bitrate(str0m::bwe::Bitrate::ZERO, (VIDEO_MAX_BITRATE as u64).into());
                 let _ = self.events.send(Event::Bitrate(kbps));
             },
             _ => {},

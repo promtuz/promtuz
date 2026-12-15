@@ -4,6 +4,7 @@ use std::time::Duration;
 use anyhow::Result;
 use common::crypto::verify_ed25519;
 use common::quic::config::Ed25519CertVerifier;
+use common::quic::config::crypto_provider;
 use quinn::ClientConfig;
 use quinn::ServerConfig;
 use quinn::TransportConfig;
@@ -26,7 +27,8 @@ fn peer_transport_cfg() -> Arc<TransportConfig> {
 }
 
 pub fn build_peer_server_cfg(key: Arc<CertifiedKey>) -> Result<ServerConfig> {
-    let mut crypto = rustls::ServerConfig::builder()
+    let mut crypto = rustls::ServerConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()?
         .with_client_cert_verifier(Arc::new(Ed25519CertVerifier))
         .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(key)));
 
@@ -41,7 +43,8 @@ pub fn build_peer_server_cfg(key: Arc<CertifiedKey>) -> Result<ServerConfig> {
 }
 
 pub fn build_peer_client_cfg(key: Arc<CertifiedKey>) -> Result<ClientConfig> {
-    let mut tls = rustls::ClientConfig::builder()
+    let mut tls = rustls::ClientConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(Ed25519CertVerifier))
         .with_client_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(key)));

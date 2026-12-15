@@ -9,10 +9,10 @@ repository.workspace = true
 promtuz-avif-sys = { path = "../avif-sys" }
 # libavif calls rav1e through its stable C ABI. Keep the ABI provider beside the
 # safe wrapper so every libavif consumer links the same pinned encoder.
-rav1e = { version = "0.7", default-features = false, features = ["threading", "capi"] }
+rav1e = { version = "0.8.1", default-features = false, features = ["threading", "capi"] }
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]
-rav1e = { version = "0.7", default-features = false, features = ["threading", "capi", "asm"] }
+rav1e = { version = "0.8.1", default-features = false, features = ["threading", "capi", "asm"] }
 
 [dev-dependencies]
 tempfile = "3"

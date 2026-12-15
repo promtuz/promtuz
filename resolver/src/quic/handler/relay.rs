@@ -170,14 +170,18 @@ mod tests {
             let loopback = SocketAddr::from(([127, 0, 0, 1], 0));
             let alpn = vec![ProtoRole::Relay.alpn().into_bytes()];
             let cert = build_self_signed_ed25519_cert(SigningKey::from_bytes(&[1; 32]));
-            let mut tls = rustls::ServerConfig::builder()
+            let mut tls = rustls::ServerConfig::builder_with_provider(common::quic::config::crypto_provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
                 .with_no_client_auth()
                 .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(cert)));
             tls.alpn_protocols = alpn.clone();
             let crypto = Arc::new(QuicServerConfig::try_from(tls).unwrap());
             let server =
                 Endpoint::server(quinn::ServerConfig::with_crypto(crypto), loopback).unwrap();
-            let mut tls = rustls::ClientConfig::builder()
+            let mut tls = rustls::ClientConfig::builder_with_provider(common::quic::config::crypto_provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(Ed25519CertVerifier))
                 .with_no_client_auth();

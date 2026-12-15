@@ -124,7 +124,7 @@ impl Stores {
         .expect("db open failed");
         migrate(&mut conn);
         if !watched.is_empty() {
-            register_change_hook(&conn, watched);
+            register_change_hook(&mut conn, watched);
         }
         Mutex::new(conn)
     }
@@ -169,14 +169,14 @@ fn prepare(conn: &mut Connection, migrations: &Migrations) {
 
 /// Calls the client's `on_db_changed` with `tables` after every commit on `conn`. The hook runs
 /// with the connection locked, so the client may only wake a flow, never block or call into core.
-pub(crate) fn register_change_hook(conn: &rusqlite::Connection, tables: &[&str]) {
+pub(crate) fn register_change_hook(conn: &mut rusqlite::Connection, tables: &[&str]) {
     let tables: Vec<String> = tables.iter().map(|s| (*s).to_string()).collect();
     conn.commit_hook(Some(move || {
         if let Some(ev) = crate::state::core().events.get() {
             ev.on_db_changed(tables.clone());
         }
         false // observe only, never roll back the commit
-    }));
+    })).expect("commit hook");
 }
 
 /// Every row of `sql`, through the connection's statement cache. A row that fails to map fails the

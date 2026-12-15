@@ -122,7 +122,7 @@ fn aad_manifest(pack: &[u8; 16]) -> Vec<u8> {
 fn seal(token: &[u8; 32], aad: &[u8], plain: &[u8]) -> Vec<u8> {
     let nonce = common::crypto::get_nonce::<24>();
     let ct = XChaCha20Poly1305::new(token.into())
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad })
+        .encrypt(&XNonce::from(nonce), Payload { msg: plain, aad })
         .expect("xchacha encrypt");
     [nonce.as_slice(), &ct].concat()
 }
@@ -133,7 +133,7 @@ fn open(token: &[u8; 32], aad: &[u8], blob: &[u8]) -> Result<Vec<u8>> {
     }
     let (nonce, ct) = blob.split_at(24);
     XChaCha20Poly1305::new(token.into())
-        .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad })
+        .decrypt(&XNonce::try_from(nonce).expect("24-byte nonce"), Payload { msg: ct, aad })
         .map_err(|_| anyhow!("wrong token or corrupted object"))
 }
 

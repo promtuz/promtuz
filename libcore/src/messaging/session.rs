@@ -48,11 +48,7 @@ pub(super) fn group_create_lock(scope: &[u8]) -> Arc<TokMutex<()>> {
 
 /// Unique by construction: the random suffix is private to the creator.
 pub(crate) fn mint_group_id(creator_ipk: &[u8; 32]) -> [u8; 32] {
-    use ed25519_dalek::ed25519::signature::rand_core::OsRng;
-    use ed25519_dalek::ed25519::signature::rand_core::RngCore;
-
-    let mut nonce = [0u8; 32];
-    OsRng.fill_bytes(&mut nonce);
+    let nonce: [u8; 32] = rand::random();
     let now_ms = now_ms();
 
     let mut hasher = blake3::Hasher::new();

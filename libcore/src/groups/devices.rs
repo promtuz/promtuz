@@ -414,7 +414,6 @@ mod tests {
     use common::proto::device::DeviceEntry;
     use common::proto::device::DeviceKind;
     use common::types::bytes::Bytes;
-    use ed25519_dalek::Signer as _;
 
     use super::*;
     use crate::test_support::ScopedCore;

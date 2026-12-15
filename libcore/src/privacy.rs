@@ -14,10 +14,7 @@ const DOMAIN: &[u8] = b"promtuz-private-history-v1";
 const SALT_PREF: &str = "private_salt";
 
 fn random<const N: usize>() -> [u8; N] {
-    use ed25519_dalek::ed25519::signature::rand_core::{OsRng, RngCore};
-    let mut v = [0; N];
-    OsRng.fill_bytes(&mut v);
-    v
+    rand::random()
 }
 fn derive(code: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     let mut key = Zeroizing::new([0; 32]);
@@ -303,7 +300,7 @@ pub(crate) fn code_opens(conv: &[u8; 16], code: &str) -> Result<bool> {
     ensure!(wrapped.len() >= 40, "invalid private key record");
     let key = derive(code, &salt)?;
     Ok(XChaCha20Poly1305::new((&*key).into())
-        .decrypt(XNonce::from_slice(&wrapped[..24]), Payload { msg: &wrapped[24..], aad: conv })
+        .decrypt(&XNonce::try_from(&wrapped[..24]).expect("24-byte nonce"), Payload { msg: &wrapped[24..], aad: conv })
         .is_ok())
 }
 
@@ -394,7 +391,7 @@ fn search(code: &str, keys: &mut Derived) -> Result<Option<([u8; 16], Zeroizing<
         ensure!(wrapped.len() >= 40, "invalid private key record");
         let key = keys.get(code, &salt)?;
         if let Ok(private) = XChaCha20Poly1305::new((&*key).into()).decrypt(
-            XNonce::from_slice(&wrapped[..24]),
+            &XNonce::try_from(&wrapped[..24]).expect("24-byte nonce"),
             Payload { msg: &wrapped[24..], aad: &conv },
         ) {
             return Ok(Some((conv, Zeroizing::new(private), salt)));
@@ -405,7 +402,7 @@ fn search(code: &str, keys: &mut Derived) -> Result<Option<([u8; 16], Zeroizing<
 fn wrap(key: &[u8; 32], conv: &[u8; 16], private: &[u8]) -> Result<Vec<u8>> {
     let nonce = random::<24>();
     let wrapped = XChaCha20Poly1305::new(key.into())
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: private, aad: conv })
+        .encrypt(&XNonce::from(nonce), Payload { msg: private, aad: conv })
         .map_err(|_| anyhow!("key encryption failed"))?;
     Ok([nonce.as_slice(), &wrapped].concat())
 }

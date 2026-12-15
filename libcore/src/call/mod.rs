@@ -180,11 +180,7 @@ enum Expiry {
 }
 
 fn rand_id() -> [u8; 16] {
-    use ed25519_dalek::ed25519::signature::rand_core::OsRng;
-    use ed25519_dalek::ed25519::signature::rand_core::RngCore;
-    let mut b = [0u8; 16];
-    OsRng.fill_bytes(&mut b);
-    b
+    rand::random()
 }
 
 fn emit(event: CallEvent) {

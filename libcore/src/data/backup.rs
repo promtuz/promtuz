@@ -6,7 +6,6 @@ use anyhow::anyhow;
 use chacha20poly1305::XChaCha20Poly1305;
 use chacha20poly1305::XNonce;
 use chacha20poly1305::aead::Aead;
-use chacha20poly1305::aead::AeadInPlace;
 use chacha20poly1305::aead::KeyInit;
 use hkdf::Hkdf;
 use serde::Deserialize;
@@ -125,12 +124,7 @@ fn encode(key: &BackupKey, payload: &BackupPayload, suffixes: &Suffixes) -> Resu
     let compressed = lz4_flex::compress_prepend_size(&plain);
     drop(plain);
 
-    let mut nonce = [0u8; 24];
-    {
-        use ed25519_dalek::ed25519::signature::rand_core::OsRng;
-        use ed25519_dalek::ed25519::signature::rand_core::RngCore;
-        OsRng.fill_bytes(&mut nonce);
-    }
+    let nonce: [u8; 24] = rand::random();
     let generation = key.generation.to_be_bytes();
     let header = MAGIC.len() + 1 + generation.len() + nonce.len();
     let mut out = Vec::with_capacity(header + compressed.len() + 16);
@@ -138,12 +132,14 @@ fn encode(key: &BackupKey, payload: &BackupPayload, suffixes: &Suffixes) -> Resu
     out.push(VERSION);
     out.extend_from_slice(&generation);
     out.extend_from_slice(&nonce);
-    out.extend_from_slice(&compressed);
-    drop(compressed);
-    let tag = XChaCha20Poly1305::new((&key.key).into())
-        .encrypt_in_place_detached(XNonce::from_slice(&nonce), &generation, &mut out[header..])
+    let sealed = XChaCha20Poly1305::new((&key.key).into())
+        .encrypt(
+            &XNonce::from(nonce),
+            chacha20poly1305::aead::Payload { msg: &compressed, aad: &generation },
+        )
         .map_err(|_| anyhow!("encrypt failed"))?;
-    out.extend_from_slice(&tag);
+    drop(compressed);
+    out.extend_from_slice(&sealed);
     Ok(out)
 }
 
@@ -164,7 +160,7 @@ fn unseal(key: &BackupKey, blob: &[u8]) -> Result<Vec<u8>> {
     let aad = if blob[MAGIC.len()] == UNNUMBERED { Vec::new() } else { generation.to_be_bytes().to_vec() };
 
     let compressed = XChaCha20Poly1305::new((&key.key).into())
-        .decrypt(XNonce::from_slice(nonce), chacha20poly1305::aead::Payload { msg: ct, aad: &aad })
+        .decrypt(&XNonce::try_from(nonce).expect("24-byte nonce"), chacha20poly1305::aead::Payload { msg: ct, aad: &aad })
         .map_err(|_| anyhow!("decrypt failed — wrong identity or corrupted blob"))?;
     lz4_flex::decompress_size_prepended(&compressed).map_err(|e| anyhow!("decompress: {e}"))
 }

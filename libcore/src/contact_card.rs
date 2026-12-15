@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow, ensure};
 use common::proto::device::DeviceAuth;
 use common::types::bytes::Bytes;
 use common::types::bytes::fixed;
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::Signer;
 
 use crate::data::device::ThisDevice;
 use hpke_rs::{Hpke, Mode};
@@ -95,6 +95,8 @@ pub fn chat_from_card(bytes: Vec<u8>) -> Result<Vec<u8>, crate::platform::CoreEr
 
 #[cfg(test)]
 mod tests {
+    use ed25519_dalek::SigningKey;
+
     use super::*;
 
     #[test]

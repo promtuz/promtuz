@@ -236,7 +236,7 @@ impl Channel {
         let message = Zeroizing::new(chain.step());
         let header = env.header(&auth.ipk.0);
         env.ciphertext.0 = cipher(&message)
-            .encrypt(Nonce::from_slice(&env.nonce.0), Payload { msg: plaintext, aad: &header })
+            .encrypt(&Nonce::from(env.nonce.0), Payload { msg: plaintext, aad: &header })
             .map_err(|_| anyhow!("device channel encryption failed"))?;
         env.sig = Bytes(me.sign(&[header, env.ciphertext.0.clone()].concat()).to_bytes());
         self.chains.insert((epoch, from), chain);
@@ -265,7 +265,7 @@ impl Channel {
             chain.step()
         });
         let plaintext = cipher(&message)
-            .decrypt(Nonce::from_slice(&env.nonce.0), Payload { msg: &env.ciphertext.0, aad: &header })
+            .decrypt(&Nonce::from(env.nonce.0), Payload { msg: &env.ciphertext.0, aad: &header })
             .map_err(|_| anyhow!("device envelope doesn't decrypt"))?;
         self.chains.insert((env.epoch, env.from), chain);
         Ok(plaintext)

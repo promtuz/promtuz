@@ -36,15 +36,10 @@ impl DiscoKey {
 
     pub fn seal(&self, msg: &DiscoMsg) -> Vec<u8> {
         let plain = postcard::to_allocvec(msg).expect("disco encode is infallible");
-        let mut nonce = [0u8; NONCE_LEN];
-        {
-            use ed25519_dalek::ed25519::signature::rand_core::OsRng;
-            use ed25519_dalek::ed25519::signature::rand_core::RngCore;
-            OsRng.fill_bytes(&mut nonce);
-        }
+        let nonce: [u8; NONCE_LEN] = rand::random();
         let ct = self
             .cipher
-            .encrypt(XNonce::from_slice(&nonce), plain.as_slice())
+            .encrypt(&XNonce::from(nonce), plain.as_slice())
             .expect("disco seal is infallible for a small plaintext");
         let mut out = Vec::with_capacity(HEADER_LEN + ct.len());
         out.extend_from_slice(&MAGIC);
@@ -60,7 +55,7 @@ impl DiscoKey {
         }
         let nonce = &pkt[MAGIC.len() + CHAN_LEN..HEADER_LEN];
         let ct = &pkt[HEADER_LEN..];
-        let plain = self.cipher.decrypt(XNonce::from_slice(nonce), ct).ok()?;
+        let plain = self.cipher.decrypt(&XNonce::try_from(nonce).expect("24-byte nonce"), ct).ok()?;
         postcard::from_bytes(&plain).ok()
     }
 }

@@ -171,11 +171,7 @@ impl Identity {
 
     /// A bearer invite: whoever holds it may add us until it expires.
     pub fn mint_invite() -> Result<Invite> {
-        use ed25519_dalek::ed25519::signature::rand_core::OsRng;
-        use ed25519_dalek::ed25519::signature::rand_core::RngCore;
-
-        let mut id = [0u8; 16];
-        OsRng.fill_bytes(&mut id);
+        let id: [u8; 16] = rand::random();
         let expiry_ms = now_ms() + INVITE_TTL_MS;
 
         let msg = invite_signing_input(MLS_WIRE_VERSION, &id, expiry_ms);

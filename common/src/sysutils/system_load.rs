@@ -34,7 +34,7 @@ async fn avg_cpu_usage(sys: &mut System) -> u8 {
 
     for cpu in sys.cpus() {
         n += 1;
-        usage += (cpu.cpu_usage() - usage) / n as f32
+        usage += (cpu.usage() - usage) / n as f32
     }
 
     usage.clamp(0.0, 100.0) as u8
@@ -62,7 +62,9 @@ fn memory_percent(used: u64, total: u64) -> u8 {
 }
 
 pub async fn system_load() -> SystemLoad {
-    let mut sys = System::new_with_specifics(RefreshKind::everything().without_processes());
+    let Ok(mut sys) = System::new_with_specifics(RefreshKind::everything().without_processes()) else {
+        return SystemLoad(0, 0);
+    };
 
     let cpu = avg_cpu_usage(&mut sys).await;
     let ram = memory_usage(&mut sys);

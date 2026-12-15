@@ -13,8 +13,7 @@ const SLOT: u64 = (24 + BLOCK + 16) as u64;
 const MAGIC: &[u8; 8] = b"PZFILE01";
 
 fn random<const N: usize>() -> [u8; N] {
-    use ed25519_dalek::ed25519::signature::rand_core::{OsRng, RngCore};
-    let mut bytes = [0; N]; OsRng.fill_bytes(&mut bytes); bytes
+    rand::random()
 }
 fn io_error(e: impl std::fmt::Display) -> io::Error { io::Error::other(e.to_string()) }
 
@@ -107,13 +106,13 @@ impl StorageFile {
         if nonce.iter().all(|b| *b == 0) && cipher.iter().all(|b| *b == 0) {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "encrypted block is not written"));
         }
-        let plain = XChaCha20Poly1305::new(key.into()).decrypt(XNonce::from_slice(&nonce),
+        let plain = XChaCha20Poly1305::new(key.into()).decrypt(&XNonce::from(nonce),
             Payload { msg: &cipher, aad: &index.to_le_bytes() }).map_err(|_| io_error("file authentication failed"))?;
         Ok(Zeroizing::new(plain))
     }
     fn write_block(&mut self, index: u64, key: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
         let nonce = random::<24>();
-        let cipher = XChaCha20Poly1305::new(key.into()).encrypt(XNonce::from_slice(&nonce),
+        let cipher = XChaCha20Poly1305::new(key.into()).encrypt(&XNonce::from(nonce),
             Payload { msg: bytes, aad: &index.to_le_bytes() }).map_err(io_error)?;
         self.file.seek(SeekFrom::Start(8 + index.checked_mul(SLOT).ok_or_else(|| io_error("file offset overflow"))?))?;
         self.file.write_all(&nonce)?; self.file.write_all(&cipher)

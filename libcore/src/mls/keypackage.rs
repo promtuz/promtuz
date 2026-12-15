@@ -89,7 +89,7 @@ fn is_current(kp_bytes: &[u8]) -> bool {
         Ok(kp) => kp,
         // openmls checks the lifetime against the device clock, which may be far off; ours are
         // built from the corrected clock, and expiry is tracked on the stash row.
-        Err(openmls::prelude::KeyPackageVerifyError::InvalidLifetime) => return true,
+        Err(openmls::prelude::KeyPackageVerifyError::LifetimeError(_)) => return true,
         Err(_) => return false,
     };
     kp.leaf_node()

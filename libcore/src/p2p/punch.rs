@@ -169,12 +169,7 @@ impl PunchState {
     }
 
     fn ping(&mut self, addr: SocketAddr) -> Vec<u8> {
-        let mut tx = [0u8; 8];
-        {
-            use ed25519_dalek::ed25519::signature::rand_core::OsRng;
-            use ed25519_dalek::ed25519::signature::rand_core::RngCore;
-            OsRng.fill_bytes(&mut tx);
-        }
+        let tx: [u8; 8] = rand::random();
         if self.sent.len() == MAX_PENDING_PROBES {
             self.sent.pop_front();
         }

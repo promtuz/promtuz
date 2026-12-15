@@ -132,7 +132,7 @@ pub fn verify_leaf(
         bail!("provided certificate does not certify own key");
     }
     let roots = load_root_ca(&ca_path.to_path_buf()).context("failed to load root ca")?;
-    let verifier = WebPkiServerVerifier::builder(Arc::new(roots))
+    let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), crate::quic::config::crypto_provider())
         .build()
         .with_context(|| "failed to forge verified with root ca")?;
     let server_name = ServerName::try_from(node_id.to_string())
