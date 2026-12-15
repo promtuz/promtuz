@@ -44,9 +44,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import coil.compose.AsyncImage
-import coil.decode.VideoFrameDecoder
-import coil.request.ImageRequest
+import coil3.compose.AsyncImage
+import coil3.video.VideoFrameDecoder
+import coil3.request.ImageRequest
 import com.promtuz.chat.R
 import com.promtuz.chat.ui.appearance.LocalChatColors
 import com.promtuz.chat.ui.text.clock

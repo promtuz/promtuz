@@ -93,6 +93,7 @@ val rustLicenseArtifacts = layout.buildDirectory.file("intermediates/licenses/ru
 android {
     namespace = "com.promtuz.chat"
     compileSdk = 37
+    compileSdkMinor = 2
     ndkVersion = "30.0.16248370"
 
     defaultConfig {

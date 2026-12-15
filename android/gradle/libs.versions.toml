@@ -1,37 +1,37 @@
 [versions]
-emojipicker = "1.5.0"
-agp = "9.4.1"
+emojipicker = "1.7.0"
+agp = "9.5.3"
 barcodeScanning = "17.3.0"
 capturable = "3.0.1"
 core = "3.5.4"
 coreSplashscreen = "1.2.0"
-firebaseBom = "34.19.0"
-haze = "2.1.0"
+firebaseBom = "35.3.0"
+haze = "2.2.0"
 jna = "5.19.1"
-kotlin = "2.4.20"
+kotlin = "2.5.0"
 coreKtx = "1.19.1"
 appcompat = "1.8.0"
 junit = "4.13.2"
 androidxTest = "1.7.0"
 androidxTestExtJunit = "1.3.0"
 kotlinxCoroutinesCore = "1.11.0"
-lifecycleRuntimeKtx = "2.11.0"
+lifecycleRuntimeKtx = "2.11.1"
 activityCompose = "1.13.0"
-composeBom = "2026.09.00"
+composeBom = "2026.12.00"
 
 material = "1.14.0"
-material3 = "1.5.0-alpha29"
+material3 = "1.6.0-alpha02"
 
-nav3Core = "1.2.0"
-lifecycleViewmodelNav3 = "2.11.0"
-kotlinxSerializationCore = "1.11.0"
-kotlinSerialization = "2.4.20"
+nav3Core = "1.2.2"
+lifecycleViewmodelNav3 = "2.11.1"
+kotlinxSerializationCore = "1.13.0"
+kotlinSerialization = "2.5.0"
 
 material3AdaptiveNav3 = "1.3.0"
 
 
-cameraCore = "1.6.2"
-coil = "2.7.0"
+cameraCore = "1.7.0"
+coil = "3.7.0"
 media3 = "1.11.1"
 lottie = "6.7.1"
 
@@ -46,8 +46,8 @@ androidx-emojipicker = { module = "androidx.emoji2:emoji2-emojipicker", version.
 androidx-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "appcompat" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "kotlinxCoroutinesCore" }
-coil-compose = { module = "io.coil-kt:coil-compose", version.ref = "coil" }
-coil-video = { module = "io.coil-kt:coil-video", version.ref = "coil" }
+coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
+coil-video = { module = "io.coil-kt.coil3:coil-video", version.ref = "coil" }
 androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "cameraCore" }
 androidx-camera-core = { module = "androidx.camera:camera-core", version.ref = "cameraCore" }
 androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "cameraCore" }
