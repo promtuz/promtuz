@@ -20,6 +20,7 @@ pub(crate) mod rpc;
 pub(crate) mod store;
 pub(crate) mod sync;
 pub(crate) mod tls_extract;
+pub(crate) mod tree;
 
 use std::collections::HashMap;
 use std::sync::Arc;

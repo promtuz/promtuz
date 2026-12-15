@@ -100,7 +100,9 @@ impl RpcClass {
             // The largest payloads: a `welcome_blob` reaches `MAX_WELCOME_BYTES`.
             DhtRequest::WelcomePublish(_)
             | DhtRequest::WelcomeFetch(_)
-            | DhtRequest::WelcomeAck(_) => RpcClass::Bulk,
+            | DhtRequest::WelcomeAck(_)
+            | DhtRequest::TreePut { .. }
+            | DhtRequest::TreeGet { .. } => RpcClass::Bulk,
         }
     }
 }

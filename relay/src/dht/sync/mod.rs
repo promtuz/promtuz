@@ -138,6 +138,7 @@ async fn run_bucket_refresh(dht: Arc<Dht>) {
 }
 
 pub(crate) async fn run_drift_migration_sweep(dht: Arc<Dht>) {
+    super::tree::migrate(&dht, config::MAX_MIGRATE_PER_SWEEP).await;
     let candidates = super::store::plan_drift_migrations(&dht, config::MAX_MIGRATE_PER_SWEEP);
     if candidates.is_empty() {
         return;

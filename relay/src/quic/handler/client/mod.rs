@@ -64,6 +64,7 @@ pub(crate) struct ClientLimits {
     pub dispatch:           DirectLimiter,
     pub profile_read:       DirectLimiter,
     pub profile_write:      DirectLimiter,
+    pub tree_get:           DirectLimiter,
 }
 
 impl ClientLimits {
@@ -72,6 +73,7 @@ impl ClientLimits {
         Self {
             profile_read:       per_minute(8192),
             profile_write:      per_minute(30),
+            tree_get:           per_minute(120),
             dispatch:           RateLimiter::direct(quota(DISPATCH_PER_MIN, DISPATCH_BURST)),
             subscribe_presence: per_minute(SUBSCRIBE_PRESENCE_PER_MIN),
             set_presence:       per_minute(SET_PRESENCE_PER_MIN),

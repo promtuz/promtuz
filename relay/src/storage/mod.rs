@@ -2,6 +2,7 @@ pub mod db;
 pub mod key_packages;
 pub mod queue;
 pub mod profiles;
+pub mod trees;
 
 use common::proto::client_rel::DispatchP;
 use common::proto::device::DeviceId;

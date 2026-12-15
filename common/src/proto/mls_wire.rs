@@ -565,6 +565,16 @@ pub const MAX_WELCOMES_PER_RECIPIENT: usize = 32;
 /// Matches [`KEYPACKAGE_LIFETIME_MS`]: an older Welcome references an expired KeyPackage anyway.
 pub const WELCOME_LIFETIME_MS: u64 = 30 * 24 * 3_600_000;
 
+/// A sealed ratchet tree travels in chunks of at most this, each stored by its hash.
+pub const MAX_TREE_CHUNK: usize = 512 * 1024;
+/// A tree must outlive the Welcome that names it; a re-put never extends it.
+pub const TREE_LIFETIME_MS: u64 = WELCOME_LIFETIME_MS;
+
+/// What a tree chunk is stored and fetched by.
+pub fn tree_chunk_hash(chunk: &[u8]) -> [u8; 32] {
+    *blake3::hash(chunk).as_bytes()
+}
+
 pub const MAX_WELCOME_ACK_IDS: usize = MAX_WELCOMES_PER_RECIPIENT;
 
 /// Home-generated random id that tells concurrent Welcomes apart; opaque to the recipient.

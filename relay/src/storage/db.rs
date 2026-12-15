@@ -70,6 +70,7 @@ pub struct Store {
     pub(super) payloads: Queue,
     pub key_packages: super::key_packages::KeyPackages,
     pub profiles: super::profiles::Profiles,
+    pub trees: super::trees::Trees,
     pub welcome: Queue,
     /// IPK -> unix ms (u64 BE) when the client last left foreground-active.
     pub last_seen: Keyspace,
@@ -113,6 +114,7 @@ impl Store {
         let queue = open(KS_DHT_QUEUE)?;
         let key_packages = super::key_packages::KeyPackages::open(&db)?;
         let profiles = super::profiles::Profiles::open(&db)?;
+        let trees = super::trees::Trees::open(&db)?;
         let welcome = open(KS_DHT_WELCOME)?;
         let [messages, queue, welcome, payloads] =
             Queue::open(&db, messages, queue, welcome).context("index queued messages")?;
@@ -151,6 +153,7 @@ impl Store {
             payloads,
             key_packages,
             profiles,
+            trees,
             welcome,
             last_seen,
             presence_consent,

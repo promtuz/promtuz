@@ -358,6 +358,10 @@ pub enum CRelayPacket {
     PublishDeviceList(crate::proto::device::DeviceList),
     /// Replied with [`SRelayPacket::DeviceList`].
     FetchDeviceList { ipk: Bytes<32> },
+    /// Replied with [`SRelayPacket::TreeChunkStored`] once the homes hold it.
+    PutTreeChunk { chunk: ByteVec },
+    /// Replied with [`SRelayPacket::TreeChunk`].
+    GetTreeChunk { hash: Bytes<32> },
 }
 
 /// Variant ordinals are wire format: append only.
@@ -423,6 +427,8 @@ pub enum SRelayPacket {
     DeviceListAck { accepted: bool },
     /// The newest list the homes hold.
     DeviceList(Option<crate::proto::device::DeviceList>),
+    TreeChunkStored { stored: bool },
+    TreeChunk(Option<ByteVec>),
 }
 
 impl Sender for CRelayPacket {}

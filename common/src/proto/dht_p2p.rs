@@ -633,6 +633,9 @@ pub enum DhtRequest {
     KeyPackageInventory { request: ByteVec },
     DeviceListPublish(crate::proto::device::DeviceList),
     DeviceListFetch { ipk: Bytes<32> },
+    /// `first_put_ms` carries a migrated chunk's age; a home keeps the earlier of it and now.
+    TreePut { chunk: ByteVec, first_put_ms: u64 },
+    TreeGet { hash: Bytes<32> },
 }
 
 /// Pairs 1:1 with [`DhtRequest`].
@@ -660,6 +663,8 @@ pub enum DhtResponse {
     KeyPackageInventory { inventory: ByteVec },
     DeviceListPublish { accepted: bool },
     DeviceListFetch { list: Option<crate::proto::device::DeviceList> },
+    TreePut { stored: bool },
+    TreeGet { chunk: Option<ByteVec> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

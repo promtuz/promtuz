@@ -19,7 +19,7 @@ use crate::dht::Dht;
 /// client and peer connections; delegation checks the target independently.
 pub(crate) fn service_support() -> common::contracts::Support {
     use common::contracts::{Support,services};
-    Support::new([(services::KEY_PACKAGE_CUSTODY,vec![services::KEY_PACKAGE_CUSTODY_VERSION]), (services::KEY_PACKAGE_INVENTORY,vec![services::KEY_PACKAGE_INVENTORY_VERSION])]).expect("fixed supported service versions")
+    Support::new([(services::KEY_PACKAGE_CUSTODY,vec![services::KEY_PACKAGE_CUSTODY_VERSION]), (services::KEY_PACKAGE_INVENTORY,vec![services::KEY_PACKAGE_INVENTORY_VERSION]), (services::TREE_STORE,vec![services::TREE_STORE_VERSION])]).expect("fixed supported service versions")
 }
 
 fn hourly_quota(per_hour: u32) -> Quota {

@@ -302,6 +302,10 @@ pub(crate) async fn handle_dht_request(
         DhtRequest::DeviceListFetch { ipk } => DhtResponse::DeviceListFetch {
             list: super::device_list::handle_fetch(dht, &ipk.0),
         },
+        DhtRequest::TreePut { chunk, first_put_ms } => DhtResponse::TreePut {
+            stored: super::tree::handle_put(dht, chunk.0, first_put_ms, authenticated_peer_id).await,
+        },
+        DhtRequest::TreeGet { hash } => DhtResponse::TreeGet { chunk: super::tree::handle_get(dht, hash.0).await.map(Into::into) },
         DhtRequest::PushPseudonymPublish(publish) => DhtResponse::PushPseudonymPublish(
             super::push_replication::handle_publish(dht, publish, now_ms()),
         ),

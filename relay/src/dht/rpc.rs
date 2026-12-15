@@ -94,6 +94,9 @@ fn required_service(req: &DhtRequest) -> Option<(u16, u16)> {
         DhtRequest::KeyPackagePublish(_) | DhtRequest::KeyPackageFetch(_) => {
             Some((services::KEY_PACKAGE_CUSTODY, services::KEY_PACKAGE_CUSTODY_VERSION))
         },
+        DhtRequest::TreePut { .. } | DhtRequest::TreeGet { .. } => {
+            Some((services::TREE_STORE, services::TREE_STORE_VERSION))
+        },
         DhtRequest::KeyPackageInventory { .. } => {
             Some((services::KEY_PACKAGE_INVENTORY, services::KEY_PACKAGE_INVENTORY_VERSION))
         },

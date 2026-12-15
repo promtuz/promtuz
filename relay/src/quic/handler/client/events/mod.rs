@@ -122,6 +122,8 @@ pub(super) async fn handle_packet(
         TurnCredentials => misc::handle_turn_credentials(ctx.clone(), tx).await,
         PublishDeviceList(list) => misc::handle_publish_device_list(list, ctx.clone(), tx).await,
         FetchDeviceList { ipk } => misc::handle_fetch_device_list(ipk.0, ctx.clone(), tx).await,
+        PutTreeChunk { chunk } => misc::handle_put_tree_chunk(chunk.0, ctx.clone(), tx).await,
+        GetTreeChunk { hash } => misc::handle_get_tree_chunk(hash.0, ctx.clone(), tx).await,
         KeyPackageInventory { request } => {
             mls_relay::handle_keypackage_inventory(ctx.clone(), &request.0, tx).await
         },
@@ -130,6 +132,7 @@ pub(super) async fn handle_packet(
             use common::contracts::{Support, services};
             let mut offers = vec![(services::DURABLE_PRESENCE, vec![services::DURABLE_PRESENCE_VERSION])];
             offers.push((services::PROFILE_STORE, vec![services::PROFILE_STORE_VERSION]));
+            offers.push((services::TREE_STORE, vec![services::TREE_STORE_VERSION]));
             offers.extend([
                 (services::KEY_PACKAGE_CUSTODY, vec![services::KEY_PACKAGE_CUSTODY_VERSION]),
                 (services::KEY_PACKAGE_INVENTORY, vec![services::KEY_PACKAGE_INVENTORY_VERSION]),

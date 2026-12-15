@@ -20,3 +20,7 @@ pub const DURABLE_PRESENCE_VERSION: u16 = 1;
 /// Atomic, locally durable latest encrypted profile fields and reader grants, without DHT.
 pub const PROFILE_STORE: u16 = 4;
 pub const PROFILE_STORE_VERSION: u16 = 2;
+
+/// Sealed ratchet trees by chunk hash, kept 30 days from the first put. Peers must offer it too.
+pub const TREE_STORE: u16 = 5;
+pub const TREE_STORE_VERSION: u16 = 1;
