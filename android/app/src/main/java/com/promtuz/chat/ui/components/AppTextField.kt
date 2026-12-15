@@ -11,13 +11,19 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
@@ -38,12 +44,45 @@ import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.tooling.preview.Preview
 import com.promtuz.chat.R
 import com.promtuz.chat.ui.animation.QueuedAnimatedNumber
 import com.promtuz.chat.ui.theme.PromtuzTheme
+
+// Value echoes can arrive after later keystrokes; consume them instead of resetting the field.
+@Composable
+internal fun rememberSyncedTextFieldState(value: String, onValueChange: (String) -> Unit): TextFieldState {
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val pending = remember { ArrayDeque<String>() }
+    val syncing = remember { BooleanArray(1) }
+    val state = rememberTextFieldState(initialText = value, onTextChanged = { text ->
+        if (!syncing[0]) {
+            val next = text.toString()
+            pending.addLast(next)
+            latestOnValueChange(next)
+        }
+    })
+    LaunchedEffect(value) {
+        if (value == state.text.toString()) {
+            pending.clear()
+        } else {
+            val echo = pending.indexOf(value)
+            if (echo >= 0) {
+                repeat(echo + 1) { pending.removeFirst() }
+            } else {
+                pending.clear()
+                syncing[0] = true
+                try {
+                    state.setTextAndPlaceCursorAtEnd(value)
+                } finally {
+                    syncing[0] = false
+                }
+            }
+        }
+    }
+    return state
+}
 
 @Immutable
 data class AppTextFieldColors(
@@ -102,9 +141,9 @@ fun AppTextField(
     minLines: Int = 1,
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     textStyle: TextStyle = AppTextFieldDefaults.textStyle(),
-    visualTransformation: VisualTransformation = VisualTransformation.None,
+    inputTransformation: InputTransformation? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    onKeyboardAction: KeyboardActionHandler? = null,
     interactionSource: MutableInteractionSource? = null,
     leadingIcon: (@Composable () -> Unit)? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
@@ -133,8 +172,8 @@ fun AppTextField(
             modifier = Modifier.focusRequester(focus).semantics { if (label != null) contentDescription = label },
             placeholder = placeholder, enabled = enabled, readOnly = readOnly, isError = isError,
             singleLine = singleLine, minLines = minLines, maxLines = maxLines,
-            textStyle = textStyle, visualTransformation = visualTransformation,
-            keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
+            textStyle = textStyle, inputTransformation = inputTransformation,
+            keyboardOptions = keyboardOptions, onKeyboardAction = onKeyboardAction,
             interactionSource = interactionSource,
             leadingIcon = leadingIcon, trailingIcon = trailingIcon, prefix = prefix, suffix = suffix,
             colors = colors,
@@ -210,9 +249,9 @@ fun AppTextFieldInput(
     minLines: Int = 1,
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     textStyle: TextStyle = AppTextFieldDefaults.textStyle(),
-    visualTransformation: VisualTransformation = VisualTransformation.None,
+    inputTransformation: InputTransformation? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    onKeyboardAction: KeyboardActionHandler? = null,
     interactionSource: MutableInteractionSource? = null,
     leadingIcon: (@Composable () -> Unit)? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
@@ -223,24 +262,24 @@ fun AppTextFieldInput(
 ) {
     val style = textStyle.copy(color = if (textStyle.color == Color.Unspecified) colors.text else textStyle.color)
     val direction = LocalLayoutDirection.current
+    val state = rememberSyncedTextFieldState(value, onValueChange)
+    val lineLimits = if (singleLine) TextFieldLineLimits.SingleLine
+        else TextFieldLineLimits.MultiLine(minHeightInLines = minLines, maxHeightInLines = maxLines)
     BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        enabled = enabled,
-        readOnly = readOnly,
-        singleLine = singleLine,
-        minLines = minLines,
-        maxLines = maxLines,
-        textStyle = style,
-        visualTransformation = visualTransformation,
-        keyboardOptions = keyboardOptions,
-        keyboardActions = keyboardActions,
-        interactionSource = interactionSource,
-        cursorBrush = SolidColor(if (isError) colors.error else colors.cursor),
+        state = state,
         modifier = modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
             if (isError) error("Invalid input")
         },
-        decorationBox = { inner ->
+        enabled = enabled,
+        readOnly = readOnly,
+        inputTransformation = inputTransformation,
+        textStyle = style,
+        keyboardOptions = keyboardOptions,
+        onKeyboardAction = onKeyboardAction,
+        lineLimits = lineLimits,
+        interactionSource = interactionSource,
+        cursorBrush = SolidColor(if (isError) colors.error else colors.cursor),
+        decorator = { inner ->
             CompositionLocalProvider(LocalContentColor provides colors.supporting) {
                 ProvideTextStyle(style) {
                     Row(
@@ -259,7 +298,7 @@ fun AppTextFieldInput(
                             top = contentPadding.calculateTopPadding(),
                             bottom = contentPadding.calculateBottomPadding(),
                         ), contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart) {
-                            if (value.isEmpty() && placeholder != null) Text(
+                            if (state.text.isEmpty() && placeholder != null) Text(
                                 placeholder, style = style, color = colors.placeholder,
                                 maxLines = if (singleLine) 1 else maxLines,
                             )

@@ -94,7 +94,7 @@ object VoicePlayer {
 
     fun stop() {
         ticker?.cancel()
-        player?.let { runCatching { it.stop() }; it.release() }
+        player?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
         player = null
         audioSource?.close()
         audioSource = null

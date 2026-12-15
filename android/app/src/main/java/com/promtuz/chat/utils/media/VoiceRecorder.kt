@@ -86,7 +86,7 @@ class VoiceRecorder(private val context: Context) {
         val m = mime
         // A recorder that hit its own cap has already stopped and finalised
         // the file; stop() then throws, and the file is still the note.
-        runCatching { r.stop() }
+        try { r.stop() } catch (_: Exception) {}
         val bytes = runCatching {
             privateCapture?.let { capture ->
                 context.contentResolver.openInputStream(capture.uri)?.use { input ->
@@ -103,7 +103,7 @@ class VoiceRecorder(private val context: Context) {
 
     fun cancel() {
         val r = recorder ?: return
-        runCatching { r.stop() }
+        try { r.stop() } catch (_: Exception) {}
         release()
     }
 
@@ -112,7 +112,7 @@ class VoiceRecorder(private val context: Context) {
         recorder = null
         file?.delete()
         file = null
-        runCatching { outputDescriptor?.close() }
+        try { outputDescriptor?.close() } catch (_: Exception) {}
         outputDescriptor = null
         privateCapture?.close()
         privateCapture = null

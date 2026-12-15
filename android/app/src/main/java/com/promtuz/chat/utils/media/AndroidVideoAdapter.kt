@@ -150,7 +150,7 @@ suspend fun render(
             val duration = input.durationUs.takeIf { it <= Long.MAX_VALUE.toULong() }?.toLong()
                 ?: throw VideoPreparationException("The video's duration is invalid.")
             val range = trim?.toRangeUs(duration) ?: 0L..duration
-            if (plan.keepHdr) HdrTranscoder.run(context, source, outputPath, plan, range, cancelled, onProgress)
+            if (plan.keepHdr) HdrTranscoder.run(context, source, outputPath, plan, range, input.audioTracks > 0u, cancelled, onProgress)
             else PlatformVideoTranscoder(context, source, output, input, plan, range, cancelled, onProgress).run()
         }
     }
@@ -218,12 +218,12 @@ private class PlatformVideoTranscoder(
         } catch (error: Exception) {
             throw VideoPreparationException("The video could not be encoded on this device.", error)
         } finally {
-            runCatching { decoder?.stop() }
-            runCatching { encoder?.stop() }
-            runCatching { decoder?.release() }
-            runCatching { encoder?.release() }
-            runCatching { bridge?.close() }
-            runCatching { muxer?.release() }
+            try { decoder?.stop() } catch (_: Exception) {}
+            try { encoder?.stop() } catch (_: Exception) {}
+            try { decoder?.release() } catch (_: Exception) {}
+            try { encoder?.release() } catch (_: Exception) {}
+            try { bridge?.close() } catch (_: Exception) {}
+            try { muxer?.release() } catch (_: Exception) {}
             extractor.release()
         }
     }
@@ -451,8 +451,8 @@ private class PlatformVideoTranscoder(
             }
             format?.let { EncodedAudio(it, samples) }
         } finally {
-            runCatching { decoder?.stop() }; runCatching { encoder?.stop() }
-            runCatching { decoder?.release() }; runCatching { encoder?.release() }; extractor.release()
+            try { decoder?.stop() } catch (_: Exception) {}; try { encoder?.stop() } catch (_: Exception) {}
+            try { decoder?.release() } catch (_: Exception) {}; try { encoder?.release() } catch (_: Exception) {}; extractor.release()
         }
     } catch (error: VideoPreparationException) {
         throw error
@@ -570,15 +570,15 @@ private class CodecSurfaceBridge(
     }
 
     override fun close() {
-        runCatching { decoderSurface.release() }
-        runCatching { surfaceTexture.release() }
-        runCatching { GLES20.glDeleteProgram(program) }
-        runCatching { GLES20.glDeleteTextures(1, intArrayOf(texture), 0) }
-        runCatching { EGL14.eglDestroySurface(display, window) }
-        runCatching { EGL14.eglDestroyContext(display, context) }
-        runCatching { EGL14.eglTerminate(display) }
+        try { decoderSurface.release() } catch (_: Exception) {}
+        try { surfaceTexture.release() } catch (_: Exception) {}
+        try { GLES20.glDeleteProgram(program) } catch (_: Exception) {}
+        try { GLES20.glDeleteTextures(1, intArrayOf(texture), 0) } catch (_: Exception) {}
+        try { EGL14.eglDestroySurface(display, window) } catch (_: Exception) {}
+        try { EGL14.eglDestroyContext(display, context) } catch (_: Exception) {}
+        try { EGL14.eglTerminate(display) } catch (_: Exception) {}
         callbackThread.quitSafely()
-        runCatching { callbackThread.join() }
+        try { callbackThread.join() } catch (_: Exception) {}
     }
 
     private companion object {
@@ -778,7 +778,7 @@ private object HdrTranscoder {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     suspend fun run(
         context: Context, source: Uri, outputPath: String, plan: VideoEncodingPlanRecord, trim: LongRange,
-        cancelled: () -> Boolean, onProgress: (Float) -> Unit,
+        hasAudio: Boolean, cancelled: () -> Boolean, onProgress: (Float) -> Unit,
     ) = withContext(Dispatchers.Main) {
         if (android.os.Build.VERSION.SDK_INT < 33) throw VideoPreparationException("HDR encoding needs Android 13.")
         val item = androidx.media3.common.MediaItem.Builder().setUri(source).setClippingConfiguration(
@@ -791,9 +791,10 @@ private object HdrTranscoder {
             androidx.media3.effect.FrameDropEffect.createDefaultFrameDropEffect(plan.maxFrameRate.toFloat()),
         ))
         val edited = androidx.media3.transformer.EditedMediaItem.Builder(item).setEffects(effects).build()
-        val composition = androidx.media3.transformer.Composition.Builder(
-            androidx.media3.transformer.EditedMediaItemSequence.Builder(edited).build(),
-        ).setHdrMode(androidx.media3.transformer.Composition.HDR_MODE_KEEP_HDR).build()
+        val sequence = if (hasAudio) androidx.media3.transformer.EditedMediaItemSequence.withAudioAndVideoFrom(listOf(edited))
+            else androidx.media3.transformer.EditedMediaItemSequence.withVideoFrom(listOf(edited))
+        val composition = androidx.media3.transformer.Composition.Builder(sequence)
+            .setHdrMode(androidx.media3.transformer.Composition.HDR_MODE_KEEP_HDR).build()
         val encoders = androidx.media3.transformer.DefaultEncoderFactory.Builder(context)
             .setRequestedVideoEncoderSettings(androidx.media3.transformer.VideoEncoderSettings.Builder()
                 .setBitrate(plan.videoBitrate.toInt()).build())

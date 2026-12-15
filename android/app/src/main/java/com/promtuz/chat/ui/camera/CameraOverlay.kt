@@ -271,7 +271,7 @@ private fun LiveCamera(request: CameraRequest, onClose: () -> Unit) {
         val stream = try { secure?.let { android.os.ParcelFileDescriptor.AutoCloseOutputStream(it.descriptor(context)) } }
             catch (_: Exception) { secure?.close(); busy = false; return }
         val captured = if (secure != null) CapturedMedia(secure.uri, secure::close)
-            else CapturedMedia(android.net.Uri.fromFile(file), { file?.delete(); Unit })
+            else CapturedMedia(android.net.Uri.fromFile(file), { file?.delete() })
         if (secure != null) {
             // CameraX's file-saving callback uses an intermediate JPEG file even for an OutputStream.
             // Capture the image in memory and write directly to the encrypted descriptor instead.
@@ -290,7 +290,7 @@ private fun LiveCamera(request: CameraRequest, onClose: () -> Unit) {
                     image.close()
                     oriented?.takeIf { it !== raw }?.recycle()
                     raw?.recycle()
-                    runCatching { stream?.close() }
+                    try { stream?.close() } catch (_: Exception) {}
                     ContextCompat.getMainExecutor(context).execute {
                         if (error != null || discard || CameraLauncher.request !== request) {
                             captured.close()
@@ -300,7 +300,7 @@ private fun LiveCamera(request: CameraRequest, onClose: () -> Unit) {
                     }
                 }
                 override fun onError(exception: ImageCaptureException) {
-                    runCatching { stream?.close() }
+                    try { stream?.close() } catch (_: Exception) {}
                     captured.close()
                     ContextCompat.getMainExecutor(context).execute {
                         busy = false
@@ -314,13 +314,13 @@ private fun LiveCamera(request: CameraRequest, onClose: () -> Unit) {
             else ImageCapture.OutputFileOptions.Builder(requireNotNull(file)).build()
         imageCapture.takePicture(options, ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                runCatching { stream?.close() }
+                try { stream?.close() } catch (_: Exception) {}
                 if (discard || CameraLauncher.request !== request) { captured.close(); return }
                 request.onCaptured(captured, false)
                 onClose()
             }
             override fun onError(exception: ImageCaptureException) {
-                runCatching { stream?.close() }
+                try { stream?.close() } catch (_: Exception) {}
                 captured.close()
                 busy = false
                 if (!discard) Toast.makeText(context, "Couldn’t take the photo", Toast.LENGTH_SHORT).show()
@@ -334,7 +334,7 @@ private fun LiveCamera(request: CameraRequest, onClose: () -> Unit) {
         val file = if (secure == null) output("mp4") else null
         val descriptor = try { secure?.descriptor(context) } catch (_: Exception) { secure?.close(); return }
         val captured = if (secure != null) CapturedMedia(secure.uri, secure::close)
-            else CapturedMedia(android.net.Uri.fromFile(file), { file?.delete(); Unit })
+            else CapturedMedia(android.net.Uri.fromFile(file), { file?.delete() })
         val audio = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         try {
             val pending = if (descriptor != null) videoCapture.output.prepareRecording(context,
@@ -347,7 +347,7 @@ private fun LiveCamera(request: CameraRequest, onClose: () -> Unit) {
             recording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
                 if (event is VideoRecordEvent.Finalize) {
                     recording = null
-                    runCatching { descriptor?.close() }
+                    try { descriptor?.close() } catch (_: Exception) {}
                     camera?.cameraControl?.enableTorch(false)
                     val nonempty = runCatching { secure?.size() ?: file?.length() ?: 0L }.getOrDefault(0L) > 0
                     val usable = !event.hasError() || event.error == VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED
@@ -362,7 +362,7 @@ private fun LiveCamera(request: CameraRequest, onClose: () -> Unit) {
                 }
             }
         } catch (_: Exception) {
-            runCatching { descriptor?.close() }
+            try { descriptor?.close() } catch (_: Exception) {}
             captured.close()
             busy = false
             if (!discard) Toast.makeText(context, "Couldn’t record", Toast.LENGTH_SHORT).show()

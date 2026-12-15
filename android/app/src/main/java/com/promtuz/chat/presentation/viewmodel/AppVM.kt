@@ -116,7 +116,7 @@ class AppVM(
                 bridge.connection.filter { it == CS.Connected },
                 observeQuery(setOf("contacts")) { bridge.contacts().map { it.ipk } },
             ) { _, ipks -> ipks }
-                .collect { ipks -> runCatching { bridge.subscribePresence(ipks) } }
+                .collect { ipks -> try { bridge.subscribePresence(ipks) } catch (_: Exception) {} }
         }
 
         // Each member times out, since an offline peer never sends a stop.
@@ -240,7 +240,7 @@ class AppVM(
     }
 
     fun markConversationRead(conversationHex: String) = viewModelScope.launch {
-        runCatching { bridge.markConversationRead(conversationHex.fromHex()) }
+        try { bridge.markConversationRead(conversationHex.fromHex()) } catch (_: Exception) {}
     }
 
     /** A direct chat forgets the contact too, since half-forgetting one leaves a phantom row.

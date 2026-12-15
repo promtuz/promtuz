@@ -4,6 +4,7 @@ import com.promtuz.chat.ui.components.TextButton
 import com.promtuz.chat.ui.components.AppAlertDialog
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -43,7 +44,7 @@ fun ContactInfoScreen(conversation: String?, peer: String, fallbackName: String 
     val hidden = chat?.hidden == true
     val lockSummary = rememberLockSummary(chat?.conversationHex, locked)
     val tag by produceState<uniffi.core.HiddenTag?>(null, chat?.conversationHex, hidden) {
-        value = if (hidden && chat != null) runCatching { CoreBridge.hiddenTag(chat.conversationHex.fromHex()) }.getOrNull() else null
+        value = if (hidden) runCatching { CoreBridge.hiddenTag(chat.conversationHex.fromHex()) }.getOrNull() else null
     }
     var hiding by remember { mutableStateOf(false) }
     var hideBusy by remember { mutableStateOf(false) }
@@ -155,7 +156,8 @@ fun ContactInfoScreen(conversation: String?, peer: String, fallbackName: String 
     }
     nickname?.let { draft -> AppAlertDialog(onDismissRequest = { if (!busy) nickname = null }, title = { Text("Nickname") },
         text = { Column {
-            AppTextField(draft, { if (it.length <= 32) nickname = it }, singleLine = true, enabled = !busy,
+            AppTextField(draft, { nickname = it }, singleLine = true, enabled = !busy,
+                inputTransformation = InputTransformation.maxLengthReject(32),
                 label = "Name", supportingText = { Text("Leave empty to use their profile name.") })
             error?.let { Text(it, style = FootnoteStyle, color = Promtuz.colors.danger) }
         } },

@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -201,19 +202,24 @@ private fun SendToBar(
         val joint by androidx.compose.animation.core.animateDpAsState(if (picked) 16.dp else Radii.field,
             ChatMotion.spec(), label = "field joint")
         Row(verticalAlignment = Alignment.CenterVertically) {
-            BasicTextField(comment, onComment, enabled = !busy, maxLines = 5,
-                textStyle = RowTitleStyle.copy(color = c.text),
-                cursorBrush = SolidColor(c.accentFill),
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            val state = rememberSyncedTextFieldState(comment, onComment)
+            BasicTextField(
+                state = state,
                 modifier = Modifier.weight(1f).heightIn(min = 46.dp)
                     .clip(RoundedCornerShape(Radii.field, joint, joint, Radii.field))
                     .background(raisedFill()),
-                decorationBox = { inner ->
+                enabled = !busy,
+                textStyle = RowTitleStyle.copy(color = c.text),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
+                cursorBrush = SolidColor(c.accentFill),
+                decorator = { inner ->
                     Box(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
-                        if (comment.isEmpty()) Text(commentHint, style = RowTitleStyle, color = c.muted)
+                        if (state.text.isEmpty()) Text(commentHint, style = RowTitleStyle, color = c.muted)
                         inner()
                     }
-                })
+                },
+            )
             // While leaving, the button keeps the look it had: unpicking the last chat must not grey it or drop its count first.
             var shownCount by remember { mutableIntStateOf(selected.size) }
             if (picked) shownCount = selected.size

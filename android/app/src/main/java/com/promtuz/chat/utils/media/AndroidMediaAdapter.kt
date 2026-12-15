@@ -171,10 +171,10 @@ class AndroidMediaAdapter private constructor(
             released = true
             val frames = videoFrames
             videoFrames = null
-            runCatching { input.close() }
+            try { input.close() } catch (_: Exception) {}
             frames
         }
-        runCatching { frames?.close() }
+        try { frames?.close() } catch (_: Exception) {}
         privateSource?.delete()
         privateCapture?.close()
     }

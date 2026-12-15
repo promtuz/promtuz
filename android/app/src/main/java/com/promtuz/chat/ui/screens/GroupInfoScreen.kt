@@ -212,7 +212,7 @@ internal fun GroupInfoContent(state: GroupInfoState, actions: GroupInfoActions, 
                             trailing = Trailing.Chevron, onClick = { app.navigator.push(Routes.LockSettings(conversation!!, displayName)) }) }
                         if (manage) SettingsRow("Group settings", icon = R.drawable.i_settings,
                             subtitle = "Who can send, edit info and add people", trailing = Trailing.Chevron,
-                            onClick = { app.navigator.push(Routes.GroupSettings(conversation!!)) })
+                            onClick = { app.navigator.push(Routes.GroupSettings(conversation)) })
                         if (media > 0 && conversation != null) SettingsRow("Shared media", icon = R.drawable.i_image,
                             value = media.toString(), trailing = Trailing.Chevron,
                             onClick = { app.navigator.push(Routes.SharedMedia(conversation, displayName)) })

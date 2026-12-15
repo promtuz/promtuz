@@ -4,7 +4,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.RippleConfiguration
-import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.MaterialExpressiveTheme
 import com.promtuz.chat.ui.components.PressHighlight
 import androidx.compose.runtime.Composable
@@ -57,7 +56,7 @@ fun PromtuzTheme(
             CompositionLocalProvider(
                 LocalIndication provides PressHighlight,
                 LocalRippleConfiguration provides remember(palette) {
-                    RippleConfiguration(palette.text, RippleAlpha(0.1f, 0.1f, 0.06f, 0.1f))
+                    RippleConfiguration(palette.text)
                 },
                 content = content,
             )

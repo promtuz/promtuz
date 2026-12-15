@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -134,7 +135,7 @@ class DevicesVM : ViewModel() {
     }
 
     private fun decline() {
-        detached.launch { runCatching { CoreBridge.linkDecide(false) } }
+        detached.launch { try { CoreBridge.linkDecide(false) } catch (_: Exception) {} }
     }
 
     fun remove(id: UInt) {
@@ -260,7 +261,8 @@ fun DevicesScreen(vm: DevicesVM = viewModel()) {
 
     sheet?.let { s ->
         val linking by rememberUpdatedState(s is LinkSheet.Linking)
-        val sheetState = androidx.compose.material3.rememberModalBottomSheetState(
+        val sheetState = androidx.compose.material3.rememberBottomSheetState(
+            initialValue = androidx.compose.material3.SheetValue.Hidden,
             confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden || !linking },
         )
         AppBottomSheet(onDismissRequest = vm::dismiss, sheetState = sheetState, dismissEnabled = s !is LinkSheet.Linking) {
@@ -346,7 +348,7 @@ private fun DeviceSheet(d: OwnDevice, isMain: Boolean, mainName: String, onRemov
     var renaming by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val app = context.applicationContext
-    val wipe = { app.getSystemService(android.app.ActivityManager::class.java).clearApplicationUserData() }
+    val wipe: () -> Unit = { app.getSystemService(android.app.ActivityManager::class.java).clearApplicationUserData() }
     AppBottomSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 28.dp, bottom = 24.dp).navigationBarsPadding(),
@@ -386,7 +388,8 @@ private fun DeviceSheet(d: OwnDevice, isMain: Boolean, mainName: String, onRemov
         AppAlertDialog(
             onDismissRequest = { renaming = null },
             title = { Text("Rename device") },
-            text = { AppTextField(value = name, onValueChange = { renaming = it.take(32) }, modifier = Modifier.fillMaxWidth()) },
+            text = { AppTextField(value = name, onValueChange = { renaming = it }, modifier = Modifier.fillMaxWidth(),
+                inputTransformation = InputTransformation.maxLengthTrim(32)) },
             confirmButton = { TextButton({ renaming = null; onRename(name) }, enabled = name.isNotBlank()) { Text("Save") } },
             dismissButton = { TextButton({ renaming = null }) { Text("Cancel") } },
         )

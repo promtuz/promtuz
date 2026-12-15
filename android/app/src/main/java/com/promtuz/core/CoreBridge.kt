@@ -162,7 +162,7 @@ object CoreBridge {
 
     fun setFollowing(dispatchId: ByteArray, follow: Boolean) {
         transferReader.launch {
-            runCatching { if (follow) uniffi.core.followPreparing(dispatchId) else uniffi.core.unfollowPreparing(dispatchId) }
+            try { if (follow) uniffi.core.followPreparing(dispatchId) else uniffi.core.unfollowPreparing(dispatchId) } catch (_: Exception) {}
         }
     }
 

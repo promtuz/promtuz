@@ -53,7 +53,7 @@ class CallActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             call?.video == true && call.phase == CallController.Phase.Connected
         ) {
-            runCatching { enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().build()) }
+            try { enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().build()) } catch (_: Exception) {}
         }
     }
 

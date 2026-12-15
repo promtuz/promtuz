@@ -19,7 +19,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
@@ -62,7 +63,8 @@ fun StickerPackSheet(
 
     var dismissRequested by remember { mutableStateOf(false) }
     val currentBusy by rememberUpdatedState(busy)
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !currentBusy })
+    val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded), confirmValueChange = { !currentBusy })
     LaunchedEffect(dismissRequested, busy) {
         if (dismissRequested && !busy) {
             sheetState.hide()

@@ -101,7 +101,7 @@ fun LockChatScreen(
                     // The old sealed code is gone; seal the new one if fingerprint unlock was on.
                     if (fingerprint && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         runCatching { BiometricUnlock.seal(context, id, chosen) }.getOrNull()
-                            ?.let { runCatching { uniffi.core.setPrivateUnlockKey(id, it) } }
+                            ?.let { try { uniffi.core.setPrivateUnlockKey(id, it) } catch (_: Exception) {} }
                     }
                     delay(400)
                     onBack()
@@ -115,7 +115,7 @@ fun LockChatScreen(
             }
                 .onSuccess {
                     com.promtuz.core.call.CallNotifications.clearConversation(context, conversation.fromHex())
-                    runCatching { com.promtuz.core.push.PushNotifier.refresh() }
+                    try { com.promtuz.core.push.PushNotifier.refresh() } catch (_: Exception) {}
                     haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                     done = true
                     delay(600)
@@ -181,7 +181,7 @@ fun LockChatScreen(
             }
             Spacer(Modifier.height(28.dp))
             if (pin) CodeBoxes(code, done, Modifier.shake(shakes))
-            else PasswordField(code, { if (!busy && !done) code = it }, enabled = !busy && !done,
+            else PasswordField(code, { code = it }, enabled = !busy && !done,
                 onDone = ::submit, modifier = Modifier.shake(shakes))
             Box(Modifier.height(52.dp), contentAlignment = Alignment.Center) {
                 Crossfade(error, animationSpec = tween(180), label = "hint") { message ->

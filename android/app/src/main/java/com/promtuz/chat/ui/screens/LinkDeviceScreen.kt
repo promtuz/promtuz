@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -137,6 +138,7 @@ fun LinkDeviceScreen(onLinked: () -> Unit) {
                 onValueChange = vm::rename,
                 label = "Shows up as",
                 readOnly = intro != null,
+                inputTransformation = InputTransformation.maxLengthTrim(32),
                 modifier = Modifier.fillMaxWidth(),
             )
         }

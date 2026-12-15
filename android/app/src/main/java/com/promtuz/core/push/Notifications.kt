@@ -77,8 +77,8 @@ object Notifications {
         val legacy = nm.getNotificationChannel(LEGACY_MESSAGES)
         AlertKind.entries.forEach {
             val fresh = legacy != null && nm.getNotificationChannel(channel(ctx, it)) == null
-            if (fresh) adopt(ctx, it, legacy!!)
-            createKind(ctx, nm, it, blocked = fresh && legacy!!.importance == NotificationManager.IMPORTANCE_NONE)
+            if (fresh) adopt(ctx, it, legacy)
+            createKind(ctx, nm, it, blocked = fresh && legacy.importance == NotificationManager.IMPORTANCE_NONE)
         }
         if (legacy != null) nm.deleteNotificationChannel(LEGACY_MESSAGES)
         // Banners while the app is open; Promtuz plays its own sound for those, per the in-app settings.
@@ -123,7 +123,7 @@ object Notifications {
         }
         nm.createNotificationChannel(NotificationChannel(channel(ctx, kind), kind.label, importance).apply {
             if (s.sound.isNotEmpty()) setSound(s.soundUri, AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
             when (s.vibe) {
                 Vibe.Default -> {}

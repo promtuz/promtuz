@@ -41,7 +41,7 @@ suspend fun stagePickedDocument(context: Context, uri: Uri, conversationId: Byte
             val metadata = pickedMetadata(context, uri)
             val media = CoreBridge.importMedia(context, uri, conversationId)
             val id = try { media.stageAttachment(metadata.first, metadata.second, keepOriginal(context, uri)).also { accepted = it } }
-                catch (error: Throwable) { runCatching { media.discard() }; throw error }
+                catch (error: Throwable) { try { media.discard() } catch (_: Exception) {}; throw error }
             StagedPickedAttachment(id, metadata.first, null, false)
         }
         caller.ensureActive()
@@ -67,7 +67,7 @@ class PickedDocuments(private val context: Context) : uniffi.core.DocumentStore 
         runCatching { context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.detachFd() }.getOrNull()
 
     override fun release(uri: String) {
-        runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        try { context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
     }
 }
 
@@ -106,7 +106,7 @@ suspend fun describePick(context: Context, uri: Uri, media: Boolean): PickedSour
         ?: "application/octet-stream"
     val size = runCatching { resolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull() ?: -1L
     var width = 0; var height = 0; var duration = 0L
-    if (mime.startsWith("video/")) runCatching {
+    if (mime.startsWith("video/")) try {
         android.media.MediaMetadataRetriever().use { r ->
             r.setDataSource(context, uri)
             fun key(k: Int) = r.extractMetadata(k)?.toIntOrNull() ?: 0
@@ -115,11 +115,11 @@ suspend fun describePick(context: Context, uri: Uri, media: Boolean): PickedSour
             height = key(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
             if (key(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0) { val w = width; width = height; height = w }
         }
-    } else if (mime.startsWith("image/")) runCatching {
+    } catch (_: Exception) {} else if (mime.startsWith("image/")) try {
         val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, o) }
         width = o.outWidth.coerceAtLeast(0); height = o.outHeight.coerceAtLeast(0)
-    }
+    } catch (_: Exception) {}
     PickedSource(uri, mime, name, size.coerceAtLeast(0), duration, width, height,
         media && (mime.startsWith("image/") || mime.startsWith("video/")))
 }

@@ -446,13 +446,13 @@ object PushNotifier {
         val style = Notifications.style(app, kind)
         val ringer = app.getSystemService(AudioManager::class.java).ringerMode
         if (sound && ringer == AudioManager.RINGER_MODE_NORMAL) style.soundUri?.let { uri ->
-            runCatching {
+            try {
                 RingtoneManager.getRingtone(app, uri)?.apply {
                     audioAttributes = AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
                 }?.play()
-            }
+            } catch (_: Exception) {}
         }
         if (vibrate && style.vibe != Vibe.Off && ringer != AudioManager.RINGER_MODE_SILENT) {
             val pattern = style.vibe.pattern ?: longArrayOf(0, 180)

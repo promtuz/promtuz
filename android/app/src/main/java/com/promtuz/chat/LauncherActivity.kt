@@ -94,6 +94,7 @@ class LauncherActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
         PrivateChatSession.beginHandoff()
         try { super.startActivityForResult(intent, requestCode, options) }

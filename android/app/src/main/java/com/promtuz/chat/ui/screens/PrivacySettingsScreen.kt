@@ -48,7 +48,7 @@ fun PrivacySettingsScreen(nav: AppNavigator) {
                         selected = current,
                         onSelect = { v ->
                             everyone = v
-                            scope.launch { runCatching { CoreBridge.setMessageRequestsEnabled(v) } }
+                            scope.launch { try { CoreBridge.setMessageRequestsEnabled(v) } catch (_: Exception) {} }
                         },
                     )
                 } ?: SettingsRow("Who can message me")
@@ -125,7 +125,7 @@ fun BlockedPeopleScreen() {
             confirmButton = {
                 TextButton(onClick = {
                     unblocking = null
-                    scope.launch { runCatching { CoreBridge.unblock(person.ipk) } }
+                    scope.launch { try { CoreBridge.unblock(person.ipk) } catch (_: Exception) {} }
                 }) { Text("Unblock") }
             },
             dismissButton = { TextButton(onClick = { unblocking = null }) { Text("Cancel") } },

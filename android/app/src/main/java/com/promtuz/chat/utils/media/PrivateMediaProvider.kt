@@ -198,8 +198,8 @@ object PrivateMediaAccess {
 
     private fun remove(token: String) {
         val item = synchronized(entries) { entries.remove(token) } ?: return
-        runCatching { application?.revokeUriPermission(uri(token), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        synchronized(item) { runCatching { item.source.close() } }
+        try { application?.revokeUriPermission(uri(token), Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+        synchronized(item) { try { item.source.close() } catch (_: Exception) {} }
     }
 
     fun clear() {

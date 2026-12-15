@@ -17,6 +17,8 @@ import kotlinx.coroutines.tasks.await
 import timber.log.Timber
 
 class PushRegistrationWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    // The push backend registers FCM tokens, not installation IDs.
+    @Suppress("DEPRECATION")
     override suspend fun doWork(): Result = try {
         val token = FirebaseMessaging.getInstance().token.await()
         CoreBridge.registerPushToken(token.toByteArray())

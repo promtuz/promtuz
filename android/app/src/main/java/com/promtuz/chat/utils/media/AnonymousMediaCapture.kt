@@ -34,8 +34,8 @@ internal class AnonymousMediaCapture(private val maxBytes: Long) : PrivateMediaA
         closed = true
         // Truncate all duplicate descriptors, then forbid the recorder from growing/writing again.
         try {
-            runCatching { Os.ftruncate(descriptor.fileDescriptor, 0) }
-            runCatching { Os.fcntlInt(descriptor.fileDescriptor, F_ADD_SEALS, F_SEAL_SHRINK or F_SEAL_GROW or F_SEAL_WRITE) }
+            try { Os.ftruncate(descriptor.fileDescriptor, 0) } catch (_: Exception) {}
+            try { Os.fcntlInt(descriptor.fileDescriptor, F_ADD_SEALS, F_SEAL_SHRINK or F_SEAL_GROW or F_SEAL_WRITE) } catch (_: Exception) {}
         } finally { descriptor.close() }
     }
 

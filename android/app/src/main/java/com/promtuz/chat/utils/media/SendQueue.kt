@@ -81,9 +81,9 @@ object SendQueue {
             )
         }
         items.forEach { o ->
-            if (!private && o.source.uri.scheme == "content") runCatching {
+            if (!private && o.source.uri.scheme == "content") try {
                 context.contentResolver.takePersistableUriPermission(o.source.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
+            } catch (_: Exception) {}
         }
         val ids = uniffi.core.beginPreparing(conversation, records, caption, reply)
         ids.zip(items).forEach { (id, o) ->
@@ -121,7 +121,7 @@ object SendQueue {
                         Timber.tag("SendQueue").w(e, "job failed")
                         val reason = (e as? uniffi.core.CoreException.Refused)?.msg ?: "Couldn't prepare this"
                         if (job.revise != null) failures.tryEmit(job.conversation.toHex() to reason)
-                        else runCatching { uniffi.core.failPreparing(job.conversation, job.dispatchId, reason) }
+                        else try { uniffi.core.failPreparing(job.conversation, job.dispatchId, reason) } catch (_: Exception) {}
                     }
                 } finally { done(job) }
             }
@@ -132,7 +132,7 @@ object SendQueue {
         val job = jobs[key] ?: return
         cancelled += key
         cancels[key]?.invoke()
-        if (job.revise == null) scope.launch { runCatching { uniffi.core.cancelPreparing(job.conversation, job.dispatchId) } }
+        if (job.revise == null) scope.launch { try { uniffi.core.cancelPreparing(job.conversation, job.dispatchId) } catch (_: Exception) {} }
     }
 
     suspend fun poster(context: Context, key: String): ImageBitmap? {
@@ -166,7 +166,7 @@ object SendQueue {
             return try { stageFile(job, Uri.fromFile(file)) } finally { file.parentFile?.deleteRecursively() }
         }
         val media = CoreBridge.importMedia(app, job.uri, job.conversation) { report(job.key, it) }
-        cancels[job.key] = { runCatching { media.discard() } }
+        cancels[job.key] = { try { media.discard() } catch (_: Exception) {} }
         return withContext(Dispatchers.IO) {
             when (media.mediaKind().toInt()) {
                 1 -> media.beginChatImage(hd).also { j -> cancels[job.key] = j::cancel }.stage().id
@@ -213,7 +213,7 @@ object SendQueue {
         _progress.update { it - job.key }
         // Encoded copies no longer need the source; Original keeps its own grant for serving.
         if (job.media && job.quality != SendQuality.Original && job.uri.scheme == "content") {
-            runCatching { app.contentResolver.releasePersistableUriPermission(job.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            try { app.contentResolver.releasePersistableUriPermission(job.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
         }
         TransferService.sync(app)
     }

@@ -36,7 +36,7 @@ class CallVideoDecoder(private val surface: Surface) {
                     }
                 }
                 override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
-                    runCatching { codec.releaseOutputBuffer(index, info.size != 0) }
+                    try { codec.releaseOutputBuffer(index, info.size != 0) } catch (_: Exception) {}
                 }
                 override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
                     Timber.tag("Call").w(e, "video decoder error")
@@ -66,17 +66,17 @@ class CallVideoDecoder(private val surface: Surface) {
         val buffer = codec.getInputBuffer(index) ?: return
         buffer.clear()
         buffer.put(frame)
-        runCatching {
+        try {
             codec.queueInputBuffer(index, 0, frame.size, System.nanoTime() / 1000, 0)
-        }
+        } catch (_: Exception) {}
     }
 
     fun stop() {
         if (!started) return
         started = false
         handler.post {
-            runCatching { codec?.stop() }
-            runCatching { codec?.release() }
+            try { codec?.stop() } catch (_: Exception) {}
+            try { codec?.release() } catch (_: Exception) {}
             codec = null
             thread.quitSafely()
         }

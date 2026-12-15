@@ -503,20 +503,20 @@ private class StageHolder {
     fun prewarm(k: Any, layoutState: SubcomposeLayoutState) {
         val e = entities[k] ?: return
         if (e.measuredH > 0 || k in warm) return
-        runCatching {
+        try {
             val handle = layoutState.precompose(k, e.content)
             handle.premeasure(0, Constraints(maxWidth = lastWidthPx))
             warm[k] = handle
-        }
+        } catch (_: Exception) {}
     }
 
     fun disposeWarm() {
-        warm.values.forEach { runCatching { it.dispose() } }
+        warm.values.forEach { try { it.dispose() } catch (_: Exception) {} }
         warm.clear()
     }
 
     private fun dropWarm(k: Any) {
-        warm.remove(k)?.let { runCatching { it.dispose() } }
+        warm.remove(k)?.let { try { it.dispose() } catch (_: Exception) {} }
     }
 
     fun stackEstimate(key: Any): Float? {

@@ -872,7 +872,7 @@ class ChatVM(
         // This owner survives viewModelScope cancellation and waits for in-flight acceptance.
         releasingStaging = kotlinx.coroutines.CoroutineScope(Dispatchers.Main.immediate).launch {
             sending?.join()
-            owned.toList().forEach { runCatching { CoreBridge.discardStaged(it) } }
+            owned.toList().forEach { try { CoreBridge.discardStaged(it) } catch (_: Exception) {} }
             owned.clear()
             previews.clear()
             picks.forEach { it.capture?.close() }
@@ -890,7 +890,7 @@ class ChatVM(
 
     fun download(fileIdHex: String) = fire { CoreBridge.downloadAttachment(fileIdHex.fromHex()) }
 
-    private fun fire(block: suspend () -> Unit) = viewModelScope.launch { runCatching { block() } }
+    private fun fire(block: suspend () -> Unit) = viewModelScope.launch { try { block() } catch (_: Exception) {} }
 
     private companion object {
         const val ALBUM_MAX = 10

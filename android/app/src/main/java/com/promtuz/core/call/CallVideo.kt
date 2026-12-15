@@ -58,10 +58,10 @@ class CallVideo(private val context: Context, private val handler: Handler) {
         if (!running) return
         running = false
         handler.post {
-            runCatching { camera?.close() }
+            try { camera?.close() } catch (_: Exception) {}
             camera = null
-            runCatching { encoder?.stop() }
-            runCatching { encoder?.release() }
+            try { encoder?.stop() } catch (_: Exception) {}
+            try { encoder?.release() } catch (_: Exception) {}
             encoder = null
             encoderSurface?.release()
             encoderSurface = null
@@ -72,7 +72,7 @@ class CallVideo(private val context: Context, private val handler: Handler) {
         if (!running) return
         handler.post {
             frontFacing = !frontFacing
-            runCatching { camera?.close() }
+            try { camera?.close() } catch (_: Exception) {}
             camera = null
             openCamera()
         }
@@ -80,12 +80,12 @@ class CallVideo(private val context: Context, private val handler: Handler) {
 
     fun requestKeyframe() {
         val bundle = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
-        runCatching { encoder?.setParameters(bundle) }
+        try { encoder?.setParameters(bundle) } catch (_: Exception) {}
     }
 
     fun setBitrate(kbps: Int) {
         val bundle = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, kbps * 1000) }
-        runCatching { encoder?.setParameters(bundle) }
+        try { encoder?.setParameters(bundle) } catch (_: Exception) {}
     }
 
     private fun startEncoder() {
@@ -104,7 +104,7 @@ class CallVideo(private val context: Context, private val handler: Handler) {
             override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
                 val buffer = codec.getOutputBuffer(index)
                 if (buffer != null) emit(buffer, info)
-                runCatching { codec.releaseOutputBuffer(index, false) }
+                try { codec.releaseOutputBuffer(index, false) } catch (_: Exception) {}
             }
             override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
                 Timber.tag("Call").w(e, "video encoder error")
@@ -163,7 +163,7 @@ class CallVideo(private val context: Context, private val handler: Handler) {
         device.createCaptureSession(targets, object : android.hardware.camera2.CameraCaptureSession.StateCallback() {
             override fun onConfigured(session: android.hardware.camera2.CameraCaptureSession) {
                 if (!running) return
-                runCatching { session.setRepeatingRequest(request.build(), null, handler) }
+                try { session.setRepeatingRequest(request.build(), null, handler) } catch (_: Exception) {}
             }
             override fun onConfigureFailed(session: android.hardware.camera2.CameraCaptureSession) {
                 Timber.tag("Call").w("camera session config failed")

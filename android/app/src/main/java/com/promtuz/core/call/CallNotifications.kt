@@ -127,7 +127,7 @@ object CallNotifications {
             .setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(context, conversation.contentHashCode(), open, pendingFlags()))
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(conversation.toHex(), MISSED_ID, notif) }
+        try { NotificationManagerCompat.from(context).notify(conversation.toHex(), MISSED_ID, notif) } catch (_: Exception) {}
     }
 
     private fun fullScreenIntent(context: Context): PendingIntent {
@@ -157,6 +157,6 @@ object CallNotifications {
     private fun pendingFlags() = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
     private fun post(context: Context, id: Int, notif: Notification) {
-        runCatching { NotificationManagerCompat.from(context).notify(id, notif) }
+        try { NotificationManagerCompat.from(context).notify(id, notif) } catch (_: Exception) {}
     }
 }

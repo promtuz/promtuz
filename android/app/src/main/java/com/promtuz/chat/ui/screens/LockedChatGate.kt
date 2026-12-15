@@ -11,9 +11,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,7 +31,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.promtuz.chat.R
 import com.promtuz.chat.presentation.viewmodel.AppVM
@@ -130,7 +130,7 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
             try {
                 BiometricUnlock.open(context, id, sealed)?.let { open(it) }
             } catch (_: android.security.keystore.KeyPermanentlyInvalidatedException) {
-                runCatching { uniffi.core.setPrivateUnlockKey(id, null) }
+                try { uniffi.core.setPrivateUnlockKey(id, null) } catch (_: Exception) {}
                 fingerprint = false; fingerprintGone = true
             } catch (_: Exception) {
                 // A code that no longer opens it, or a stale key: the keypad still works.
@@ -187,7 +187,7 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
                     }
                 }
             } else {
-                PasswordField(code, { if (idle) { code = it; wrong = false } }, enabled = idle,
+                PasswordField(code, { code = it; wrong = false }, enabled = idle,
                     onDone = { open() }, modifier = Modifier.shake(shakes))
                 if (fingerprint) com.promtuz.chat.ui.components.IconButton(onClick = ::useFingerprint, Modifier.padding(top = 16.dp)) {
                     DrawableIcon(R.drawable.oi_fingerprint, desc = "Use fingerprint", size = 28.dp)
@@ -224,7 +224,7 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
             resetError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         } },
         confirmButton = { TextButton(enabled = !resetting && option != null, onClick = {
-            val reset = {
+            val reset: () -> Unit = {
                 resetting = true
                 scope.launch {
                     // Once reset, the chat is no longer locked and its entry opens it.
@@ -241,6 +241,8 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
     )
 }
 
+private val RejectPasswordInput = InputTransformation { revertAllChanges() }
+
 /** Borderless centered password entry over a hairline, with a round check button, after Telegram's. */
 @Composable
 fun PasswordField(value: String, onChange: (String) -> Unit, enabled: Boolean, onDone: () -> Unit, modifier: Modifier = Modifier) {
@@ -248,18 +250,19 @@ fun PasswordField(value: String, onChange: (String) -> Unit, enabled: Boolean, o
     LaunchedEffect(Unit) { focus.requestFocus() }
     val colors = MaterialTheme.colorScheme
     val ready = enabled && value.length >= PIN_LENGTH
+    val state = rememberSyncedTextFieldState(value, onChange)
     Box(modifier.fillMaxWidth().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
         Column(Modifier.padding(horizontal = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            BasicTextField(
-                value, onChange,
+            BasicSecureTextField(
+                state = state,
                 modifier = Modifier.fillMaxWidth().focusRequester(focus).padding(vertical = 8.dp),
-                // Never read-only: that drops the keyboard during a check or a wait. The caller ignores input instead.
-                singleLine = true,
+                // Keep focus through checks and waits; blocked input is rejected by the transformation instead.
+                inputTransformation = if (enabled) null else RejectPasswordInput,
                 textStyle = MaterialTheme.typography.headlineSmall.copy(color = colors.onSurface, textAlign = TextAlign.Center),
-                cursorBrush = SolidColor(colors.primary),
-                visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { onDone() }),
+                onKeyboardAction = { onDone() },
+                cursorBrush = SolidColor(colors.primary),
+                textObfuscationMode = TextObfuscationMode.Hidden,
             )
             Box(Modifier.fillMaxWidth().height(1.dp).background(colors.outlineVariant))
         }

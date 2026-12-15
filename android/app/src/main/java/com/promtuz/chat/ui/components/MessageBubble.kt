@@ -173,7 +173,7 @@ fun MessageBubble(
                 if (showSender || forwardedFrom != null) Column(
                     if (bleeds) Modifier.padding(start = BubblePadH, end = BubblePadH, top = BubblePadV) else Modifier,
                 ) {
-                    if (showSender) SenderLabel(msg.senderName ?: "Unknown", msg.senderHex, onClick = onSenderClick)
+                    if (showSender) SenderLabel(msg.senderName, msg.senderHex, onClick = onSenderClick)
                     if (forwardedFrom != null) ForwardedLabel(forwardedFrom, if (outgoing) textColor else chat.accent)
                 }
                 msg.quote?.let { q ->

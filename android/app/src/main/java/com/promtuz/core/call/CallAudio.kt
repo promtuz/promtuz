@@ -104,8 +104,8 @@ class CallAudio(private val audioManager: AudioManager) {
         playback?.join(500)
         capture = null
         playback = null
-        runCatching { record?.stop() }
-        runCatching { track?.stop() }
+        try { record?.stop() } catch (_: Exception) {}
+        try { track?.stop() } catch (_: Exception) {}
         record?.release()
         track?.release()
         record = null

@@ -29,7 +29,7 @@ fun Modifier.tapOnly(onTap: () -> Unit): Modifier = this
             val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                 waitForUpOrCancellation()
             } ?: return@awaitEachGesture
-            if (up == null || up.isConsumed) return@awaitEachGesture
+            if (up.isConsumed) return@awaitEachGesture
             if ((up.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
             onTap()
         }

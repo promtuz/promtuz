@@ -9,8 +9,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -127,18 +127,20 @@ fun ProfileScreen(viewModel: ProfileVM, onChoosePhoto: (Uri) -> Unit) {
             item("name") {
                 AppTextField(
                     value = name,
-                    onValueChange = { if (it.length <= NameLimit) name = it },
+                    onValueChange = { name = it },
+                    inputTransformation = InputTransformation.maxLengthReject(NameLimit),
                     label = "Name",
                     placeholder = "Your name",
                     enabled = editable,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
-                    keyboardActions = KeyboardActions(onNext = { focus.moveFocus(FocusDirection.Next) }),
+                    onKeyboardAction = { focus.moveFocus(FocusDirection.Next) },
                 )
             }
             item("about") {
                 AppTextField(
                     value = bio,
-                    onValueChange = { if (it.length <= AboutLimit) bio = it },
+                    onValueChange = { bio = it },
+                    inputTransformation = InputTransformation.maxLengthReject(AboutLimit),
                     label = "About",
                     placeholder = "A few words about you",
                     enabled = editable,

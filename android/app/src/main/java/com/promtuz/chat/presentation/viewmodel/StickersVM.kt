@@ -52,7 +52,7 @@ class StickersVM(private val application: Application) : ViewModel() {
             CoreBridge.recentStickers(RECENT_LIMIT).map { it.toRef() }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    fun refresh() = viewModelScope.launch { runCatching { CoreBridge.refreshStickerPacks() } }
+    fun refresh() = viewModelScope.launch { try { CoreBridge.refreshStickerPacks() } catch (_: Exception) {} }
 
     /** Installed packs can be previewed offline. */
     suspend fun preview(ref: StickerRef): Result<UiPackPreview> {

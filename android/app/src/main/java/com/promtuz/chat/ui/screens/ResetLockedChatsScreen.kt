@@ -87,7 +87,7 @@ fun ResetLockedChatsScreen() {
                 error?.let { Text(it, color = Promtuz.colors.danger) }
             } },
             confirmButton = { TextButton(enabled = !busy, onClick = {
-                val reset = {
+                val reset: () -> Unit = {
                     busy = true
                     scope.launch {
                         runCatching { CoreBridge.resetPrivateConversation(option.conversationId) }

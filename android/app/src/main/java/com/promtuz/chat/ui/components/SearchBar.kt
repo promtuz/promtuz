@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -104,10 +105,9 @@ fun HomeSearchBar(
             }
             Box(Modifier.weight(1f).padding(end = 16.dp), contentAlignment = Alignment.CenterStart) {
                 if (expanded) {
+                    val state = rememberSyncedTextFieldState(query, onQueryChange)
                     BasicTextField(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        singleLine = true,
+                        state = state,
                         textStyle = searchTextStyle().copy(color = Promtuz.colors.text),
                         cursorBrush = SolidColor(if (motion.transitioning) Color.Transparent else Promtuz.colors.accentFill),
                         keyboardOptions = KeyboardOptions(
@@ -116,11 +116,12 @@ fun HomeSearchBar(
                             keyboardType = KeyboardType.Password,
                             imeAction = ImeAction.Search,
                         ),
+                        lineLimits = TextFieldLineLimits.SingleLine,
                         modifier = Modifier.fillMaxWidth().then(
                             if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
-                        decorationBox = { inner ->
+                        decorator = { inner ->
                             Box(contentAlignment = Alignment.CenterStart) {
-                                if (query.isEmpty()) SearchHint()
+                                if (state.text.isEmpty()) SearchHint()
                                 inner()
                             }
                         },

@@ -100,11 +100,11 @@ object ChatPrefs {
         set(v) = put(UPDATE_CHANNEL, v.orEmpty())
 
     fun togglePin(convHex: String, pinned: Boolean) = scope.launch {
-        runCatching { CoreBridge.setConversationPinned(convHex.fromHex(), pinned) }
+        try { CoreBridge.setConversationPinned(convHex.fromHex(), pinned) } catch (_: Exception) {}
     }
 
     fun toggleMute(convHex: String, muted: Boolean) = scope.launch {
-        runCatching { CoreBridge.setConversationMuted(convHex.fromHex(), muted) }
+        try { CoreBridge.setConversationMuted(convHex.fromHex(), muted) } catch (_: Exception) {}
     }
 
     // Blocking reads, since composition and the notification path both want an answer now.

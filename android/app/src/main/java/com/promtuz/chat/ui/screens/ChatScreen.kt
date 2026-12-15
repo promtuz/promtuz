@@ -101,7 +101,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private fun openAttachment(context: Context, path: String, mime: String?) {
-    runCatching { com.promtuz.chat.utils.media.openMediaPath(context, path, mime) }
+    try { com.promtuz.chat.utils.media.openMediaPath(context, path, mime) } catch (_: Exception) {}
 }
 
 @Composable

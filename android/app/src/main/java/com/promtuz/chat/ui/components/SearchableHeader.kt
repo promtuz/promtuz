@@ -8,8 +8,8 @@ import androidx.compose.ui.draw.clipToBounds
 import com.promtuz.chat.ui.constants.Tweens
 import com.promtuz.chat.ui.animation.QueuedAnimatedNumber
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
@@ -66,19 +66,24 @@ fun SearchableHeader(
                 if (search) {
                     val focus = remember { FocusRequester() }
                     LaunchedEffect(searching) { if (searching) focus.requestFocus() }
-                    BasicTextField(query, onQuery, enabled = enabled && searching, singleLine = true,
+                    val state = rememberSyncedTextFieldState(query, onQuery)
+                    BasicTextField(
+                        state = state,
                         modifier = Modifier.fillMaxSize().focusRequester(focus).semantics { contentDescription = searchLabel },
+                        enabled = enabled && searching,
                         textStyle = searchTextStyle().copy(color = Promtuz.colors.text),
-                        cursorBrush = SolidColor(Promtuz.colors.accentFill),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
-                        decorationBox = { inner ->
+                        onKeyboardAction = { keyboard?.hide() },
+                        lineLimits = TextFieldLineLimits.SingleLine,
+                        cursorBrush = SolidColor(Promtuz.colors.accentFill),
+                        decorator = { inner ->
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-                                if (query.isEmpty()) Text(searchLabel, color = Promtuz.colors.muted,
+                                if (state.text.isEmpty()) Text(searchLabel, color = Promtuz.colors.muted,
                                     style = searchTextStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 inner()
                             }
-                        })
+                        },
+                    )
                 } else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart,
                     propagateMinConstraints = false) {
                     AnimatedContent(selectionCount != null, Modifier.fillMaxWidth().clipToBounds(),

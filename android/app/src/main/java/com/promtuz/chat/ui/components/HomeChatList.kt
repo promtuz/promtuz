@@ -98,7 +98,7 @@ fun HomeChatList(innerPadding: PaddingValues, appViewModel: AppVM, menuState: Ho
             val context = LocalContext.current
             WarningBanner(
                 R.drawable.i_clock, "Your phone's clock is wrong", "It's $clockOff off. Set the date and time to automatic.",
-                "Open settings", { runCatching { context.startActivity(Intent(Settings.ACTION_DATE_SETTINGS)) } },
+                "Open settings", { try { context.startActivity(Intent(Settings.ACTION_DATE_SETTINGS)) } catch (_: Exception) {} },
                 Modifier.animateItem().padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }

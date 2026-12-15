@@ -38,7 +38,7 @@ class EmojiFieldController {
             view.post {
                 if (request == keyboardRequest && editor === view && view.isAttachedToWindow && view.hasFocus()) {
                     view.context.getSystemService(InputMethodManager::class.java)
-                        .showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+                        .showSoftInput(view, 0)
                 }
             }
         }

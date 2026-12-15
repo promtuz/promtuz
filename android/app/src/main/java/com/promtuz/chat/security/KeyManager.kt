@@ -58,11 +58,11 @@ object KeyManager : SecureStore {
     }
 
     private fun logSecurityLevel(key: SecretKey) {
-        runCatching {
+        try {
             val info = SecretKeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE)
                 .getKeySpec(key, KeyInfo::class.java) as KeyInfo
             Timber.tag("KeyManager").i("identity key securityLevel=${info.securityLevel}")
-        }
+        } catch (_: Exception) {}
     }
 
     override fun seal(plaintext: ByteArray): ByteArray = try {

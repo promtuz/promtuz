@@ -37,8 +37,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
@@ -287,26 +287,26 @@ private fun SearchField(chatVM: ChatVM, query: String) {
     val chatTheme = LocalChatColors.current
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-            BasicTextField(
-                value = query,
-                onValueChange = { chatVM.searchQuery.value = it },
-                singleLine = true,
-                textStyle = searchTextStyle().copy(color = colors.onSurface),
-                cursorBrush = SolidColor(chatTheme.accent),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { chatVM.nextHit() }),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Search messages" },
-                decorationBox = { inner ->
-                    Box {
-                        if (query.isEmpty()) Text(
-                            "Search",
-                            style = searchTextStyle(),
-                            color = colors.onSurfaceVariant,
-                        )
-                        inner()
-                    }
-                },
-            )
+    val state = rememberSyncedTextFieldState(query) { chatVM.searchQuery.value = it }
+    BasicTextField(
+        state = state,
+        modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Search messages" },
+        textStyle = searchTextStyle().copy(color = colors.onSurface),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        onKeyboardAction = { chatVM.nextHit() },
+        lineLimits = TextFieldLineLimits.SingleLine,
+        cursorBrush = SolidColor(chatTheme.accent),
+        decorator = { inner ->
+            Box {
+                if (state.text.isEmpty()) Text(
+                    "Search",
+                    style = searchTextStyle(),
+                    color = colors.onSurfaceVariant,
+                )
+                inner()
+            }
+        },
+    )
 }
 
 @Composable

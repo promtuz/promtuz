@@ -74,7 +74,7 @@ fun LockSettingsScreen(conversation: String, name: String) {
                     "Unlock with fingerprint", current.fingerprint,
                     { on ->
                         if (on) app.navigator.push(Routes.LockChat(conversation, mode = LockMode.Fingerprint))
-                        else runCatching { uniffi.core.setPrivateUnlockKey(id, null) }
+                        else try { uniffi.core.setPrivateUnlockKey(id, null) } catch (_: Exception) {}
                     },
                 )
             }

@@ -10,6 +10,8 @@ import com.promtuz.chat.update.UpdateWorker
 
 /** Pushes carry no content; each job fetches and verifies its own before notifying. */
 class PushService : FirebaseMessagingService() {
+    // The push backend registers FCM tokens, not installation IDs.
+    @Suppress("OVERRIDE_DEPRECATION")
     override fun onNewToken(token: String) {
         PushRegistrationWorker.enqueue(applicationContext, tokenChanged = true)
         UpdateWorker.enqueue(applicationContext, replace = true)

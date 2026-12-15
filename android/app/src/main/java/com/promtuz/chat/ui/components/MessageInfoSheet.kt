@@ -69,7 +69,8 @@ fun MessageInfoSheet(conversationHex: String, message: UiMessage, onDismiss: () 
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     AppBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)),
         contentWindowInsets = { WindowInsets(0) },
     ) {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = maxHeight),

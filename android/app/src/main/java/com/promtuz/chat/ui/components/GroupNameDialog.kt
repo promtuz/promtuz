@@ -3,7 +3,6 @@ package com.promtuz.chat.ui.components
 import com.promtuz.chat.ui.theme.Promtuz
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,7 +39,7 @@ fun GroupNameDialog(
                 AppTextField(value, onValueChange, Modifier.focusRequester(focus), label = "Group name",
                     enabled = !busy, isError = length > 64,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { if (valid) onConfirm() }),
+                    onKeyboardAction = { if (valid) onConfirm() },
                     suffix = { AppTextFieldCounter(length, 64) })
                 GroupWorkFeedback(work)
             }

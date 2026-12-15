@@ -100,7 +100,7 @@ private suspend fun writeToGallery(
         } catch (_: Exception) {
             false
         } finally {
-            if (!complete) created?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
+            if (!complete) created?.let { uri -> try { resolver.delete(uri, null, null) } catch (_: Exception) {} }
         }
     }
 

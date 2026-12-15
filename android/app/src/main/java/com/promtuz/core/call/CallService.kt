@@ -106,7 +106,7 @@ class CallService : Service() {
     private fun unwatchNetwork() {
         val cb = networkCallback ?: return
         val cm = getSystemService(ConnectivityManager::class.java)
-        runCatching { cm?.unregisterNetworkCallback(cb) }
+        try { cm?.unregisterNetworkCallback(cb) } catch (_: Exception) {}
         networkCallback = null
     }
 
