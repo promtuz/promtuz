@@ -36,8 +36,8 @@ class PrivateSessionPolicyTest {
         assertTrue(policy.expire(60_000))
         policy.arm()
         policy.handoff(100_000)
-        assertTrue(policy.screenOff())
-        assertFalse(policy.screenOff())
+        assertTrue(policy.screenOff(100_000))
+        assertFalse(policy.screenOff(100_000))
     }
     @Test fun recreationAndClearNeverRetainException() {
         val policy = PrivateSessionPolicy()
