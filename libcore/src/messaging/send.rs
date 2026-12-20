@@ -168,7 +168,10 @@ impl SealedMessage {
 pub async fn attempt_send<C: DhtClient>(
     ctx: &MlsContext<'_, C>, conversation: [u8; 16], msg: Message,
 ) -> Result<()> {
-    let payload_bytes = rebuild_pending_payload(&conversation, &msg)?;
+    let payload_bytes = {
+        let _access = crate::privacy::require_access(&conversation)?;
+        rebuild_pending_payload(&conversation, &msg)?
+    };
     send_payload(ctx, conversation, &msg, payload_bytes).await
 }
 
@@ -188,54 +191,63 @@ pub(crate) fn kept_here(conversation: &[u8; 16], msg: &Message) -> Result<bool> 
 pub(super) async fn send_payload<C: DhtClient>(
     ctx: &MlsContext<'_, C>, conversation: [u8; 16], msg: &Message, payload_bytes: Vec<u8>,
 ) -> Result<()> {
-    let msg_id = msg.inner.id;
-    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
-    // Saved Messages: our own identity is its one recipient, reached through our other devices.
-    let saved = Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF);
-    let current_recipients = if saved { vec![our_ipk] } else { Conversation::recipients(&conversation) };
-    let mut recipients = crate::data::receipts::audience(&msg_id.to_string(), &current_recipients)?;
-    // Alone in a group, a message still goes to our other devices.
-    let siblings = crate::data::device::own_list().is_some_and(|l| l.devices.len() > 1);
-    if recipients.is_empty() && !siblings {
-        Message::mark_failed(&msg_id);
-        MessageEv::Failed {
-            id: msg_id,
-            conversation,
-            reason: "conversation has no members".into(),
+    let (msg_id, our_ipk, saved, current_recipients, recipients, id) = {
+        let _access = crate::privacy::require_access(&conversation)?;
+        let msg_id = msg.inner.id;
+        let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+        // Saved Messages: our own identity is its one recipient, reached through our other devices.
+        let saved = Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF);
+        let current_recipients = if saved { vec![our_ipk] } else { Conversation::recipients(&conversation) };
+        let recipients = crate::data::receipts::audience(&msg_id.to_string(), &current_recipients)?;
+        // Alone in a group, a message still goes to our other devices.
+        let siblings = crate::data::device::own_list().is_some_and(|l| l.devices.len() > 1);
+        if recipients.is_empty() && !siblings {
+            Message::mark_failed(&msg_id);
+            MessageEv::Failed {
+                id: msg_id,
+                conversation,
+                reason: "conversation has no members".into(),
+            }
+            .emit();
+            return Err(anyhow!("conversation has no members"));
         }
-        .emit();
-        return Err(anyhow!("conversation has no members"));
-    }
-
-    if kept_here(&conversation, msg)? {
-        return Ok(());
-    }
-    let id: [u8; 16] = msg.inner.dispatch_id.as_slice().try_into().expect("dispatch_id is 16 bytes");
+        if kept_here(&conversation, msg)? {
+            return Ok(());
+        }
+        let id: [u8; 16] = msg.inner.dispatch_id.as_slice().try_into().expect("dispatch_id is 16 bytes");
+        (msg_id, our_ipk, saved, current_recipients, recipients, id)
+    };
     if saved {
         // Our other devices, on the device channel; unsealed, it stays pending for the next retry.
-        let payload_bytes = match AppPayload::deser(&payload_bytes) {
-            Ok(post) => match super::preparation::completion_for_post(&conversation, &id, &post)? {
-                Some(completed) => AppPayload::Media(common::proto::media::MediaUpdate::Complete(completed)).ser()?,
-                None => payload_bytes,
-            },
-            Err(_) => payload_bytes,
+        let payload_bytes = {
+            let _access = crate::privacy::require_access(&conversation)?;
+            match AppPayload::deser(&payload_bytes) {
+                Ok(post) => match super::preparation::completion_for_post(&conversation, &id, &post)? {
+                    Some(completed) => AppPayload::Media(common::proto::media::MediaUpdate::Complete(completed)).ser()?,
+                    None => payload_bytes,
+                },
+                Err(_) => payload_bytes,
+            }
         };
         if let Err(e) = crate::device_channel::send_message(payload_bytes, id).await {
             info!("MESSAGE: Saved Messages post left pending: {e}");
         }
         return Ok(());
     }
-    if !crate::groups::may_post(&conversation, &our_ipk) {
-        Message::mark_failed(&msg_id);
-        MessageEv::Failed {
-            id: msg_id,
-            conversation,
-            reason: "Only admins can send messages".into(),
+    let ipk_signer = {
+        let _access = crate::privacy::require_access(&conversation)?;
+        if !crate::groups::may_post(&conversation, &our_ipk) {
+            Message::mark_failed(&msg_id);
+            MessageEv::Failed {
+                id: msg_id,
+                conversation,
+                reason: "Only admins can send messages".into(),
+            }
+            .emit();
+            return Err(anyhow!("only admins can send messages in this group"));
         }
-        .emit();
-        return Err(anyhow!("only admins can send messages in this group"));
-    }
-    let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
+        crate::data::device::ThisDevice::for_ipk(&our_ipk)?
+    };
 
     let group = match group_for_conversation(ctx, &conversation, &our_ipk, &ipk_signer).await {
         Ok(g) => g,
@@ -249,106 +261,112 @@ pub(super) async fn send_payload<C: DhtClient>(
                 info!("MESSAGE: left pending until this device is seated in the chat");
                 return Ok(());
             }
+            let _access = crate::privacy::require_access(&conversation)?;
             Message::mark_failed(&msg_id);
             MessageEv::Failed { id: msg_id, conversation, reason: e.to_string() }.emit();
             return Err(e);
         },
     };
 
-    if let Err(e) = leaf_signer_for_group(ctx.provider, &group, &our_ipk) {
-        Message::mark_failed(&msg_id);
-        MessageEv::Failed { id: msg_id, conversation, reason: e.to_string() }.emit();
-        return Err(e);
-    }
-
-    let sharing = match AppPayload::deser(&payload_bytes) {
-        _ if saved => None,
-        Ok(AppPayload::Post { body: Body::Attachment { file_id, size, .. }, .. }
-            | AppPayload::Forward { body: Body::Attachment { file_id, size, .. }, .. }) => {
-            crate::transfer::sharing::for_outgoing(
-                &conversation,
-                &group.group_id(),
-                &our_ipk,
-                id,
-                file_id,
-                size,
-                &recipients,
-                &group.roster(),
-            )?
-        },
-        _ => None,
-    };
-
-    // Only current members the roster holds are reached; the rest fail at once.
-    let roster = group.roster();
-    for to in
-        recipients.extract_if(.., |to| !current_recipients.contains(to) || !roster.contains(to))
-    {
-        crate::data::receipts::send_result(
-            &id,
-            Some(to),
-            crate::data::message::STATUS_FAILED,
-            None,
-        )?;
-    }
-    let gid = group.group_id();
-    drop(group); // Do not retain plaintext ratchet state across network awaits.
-    // Our other devices get the post too (3.5); they are never part of its receipt audience.
-    let with_ours =
-        if saved { recipients.clone() } else { crate::groups::devices::with_siblings(recipients.clone(), our_ipk) };
-
-    // Queue the whole fan-out before the first network await: once one copy is sent the message is
-    // no longer pending, so a restart must find every other copy queued.
-    let mut copies = Vec::new();
-    if let Some((control_id, offer)) = &sharing {
-        let ttl = offer.expires_at.saturating_sub(now_secs()).saturating_mul(1000);
-        if ttl > 0 {
-            let grantees: Vec<_> =
-                offer.recipients.iter().copied().filter(|r| recipients.contains(r)).collect();
-            copies.extend(queue_application(
-                core().db.outbox(),
-                ctx.provider,
-                gid,
-                *control_id,
-                AppPayload::AttachmentSharing(offer.clone()).ser()?,
-                &grantees,
-                &ipk_signer,
-                OpType::Control,
-                Wake::No,
-                ttl,
-                true,
-            )?);
+    let copies = {
+        let _access = crate::privacy::require_access(&conversation)?;
+        if let Err(e) = leaf_signer_for_group(ctx.provider, &group, &our_ipk) {
+            Message::mark_failed(&msg_id);
+            MessageEv::Failed { id: msg_id, conversation, reason: e.to_string() }.emit();
+            return Err(e);
         }
-    }
-    // A finished video goes as its completion, which carries the presentation the Post lacks.
-    let payload_bytes = match AppPayload::deser(&payload_bytes) {
-        Ok(post) => match super::preparation::completion_for_post(&conversation, &id, &post)? {
-            Some(completed) => AppPayload::Media(common::proto::media::MediaUpdate::Complete(completed)).ser()?,
-            None => payload_bytes,
-        },
-        Err(_) => payload_bytes,
+
+        let sharing = match AppPayload::deser(&payload_bytes) {
+            _ if saved => None,
+            Ok(AppPayload::Post { body: Body::Attachment { file_id, size, .. }, .. }
+                | AppPayload::Forward { body: Body::Attachment { file_id, size, .. }, .. }) => {
+                crate::transfer::sharing::for_outgoing(
+                    &conversation,
+                    &group.group_id(),
+                    &our_ipk,
+                    id,
+                    file_id,
+                    size,
+                    &recipients,
+                    &group.roster(),
+                )?
+            },
+            _ => None,
+        };
+
+        // Only current members the roster holds are reached; the rest fail at once.
+        let roster = group.roster();
+        let mut recipients = recipients;
+        for to in
+            recipients.extract_if(.., |to| !current_recipients.contains(to) || !roster.contains(to))
+        {
+            crate::data::receipts::send_result(
+                &id,
+                Some(to),
+                crate::data::message::STATUS_FAILED,
+                None,
+            )?;
+        }
+        let gid = group.group_id();
+        drop(group); // Do not retain plaintext ratchet state across network awaits.
+        // Our other devices get the post too (3.5); they are never part of its receipt audience.
+        let with_ours =
+            if saved { recipients.clone() } else { crate::groups::devices::with_siblings(recipients.clone(), our_ipk) };
+
+        // Queue the whole fan-out before the first network await: once one copy is sent the message is
+        // no longer pending, so a restart must find every other copy queued.
+        let mut copies = Vec::new();
+        if let Some((control_id, offer)) = &sharing {
+            let ttl = offer.expires_at.saturating_sub(now_secs()).saturating_mul(1000);
+            if ttl > 0 {
+                let grantees: Vec<_> =
+                    offer.recipients.iter().copied().filter(|r| recipients.contains(r)).collect();
+                copies.extend(queue_application(
+                    core().db.outbox(),
+                    ctx.provider,
+                    gid,
+                    *control_id,
+                    AppPayload::AttachmentSharing(offer.clone()).ser()?,
+                    &grantees,
+                    &ipk_signer,
+                    OpType::Control,
+                    Wake::No,
+                    ttl,
+                    true,
+                )?);
+            }
+        }
+        // A finished video goes as its completion, which carries the presentation the Post lacks.
+        let payload_bytes = match AppPayload::deser(&payload_bytes) {
+            Ok(post) => match super::preparation::completion_for_post(&conversation, &id, &post)? {
+                Some(completed) => AppPayload::Media(common::proto::media::MediaUpdate::Complete(completed)).ser()?,
+                None => payload_bytes,
+            },
+            Err(_) => payload_bytes,
+        };
+        let queued = queue_application(
+            core().db.outbox(),
+            ctx.provider,
+            gid,
+            id,
+            payload_bytes,
+            &with_ours,
+            &ipk_signer,
+            OpType::Message,
+            Wake::Message,
+            0,
+            true,
+        );
+        // A message its group refuses to seal or send is failed rather than retried.
+        if let Err(e) = &queued
+            && (e.downcast_ref::<MlsGroupError>().is_some()
+                || e.downcast_ref::<crate::groups::recovery::Refused>().is_some())
+        {
+            Message::mark_failed(&msg_id);
+        }
+        copies.extend(queued?);
+        copies
     };
-    let queued = queue_application(
-        core().db.outbox(),
-        ctx.provider,
-        gid,
-        id,
-        payload_bytes,
-        &with_ours,
-        &ipk_signer,
-        OpType::Message,
-        Wake::Message,
-        0,
-        true,
-    );
-    // A message its group refuses to seal or send is failed rather than retried.
-    if let Err(e) = &queued
-        && (e.downcast_ref::<MlsGroupError>().is_some()
-            || e.downcast_ref::<crate::groups::recovery::Refused>().is_some())
-    {
-        Message::mark_failed(&msg_id);
-    }
-    copies.extend(queued?);
     for (to, dispatch, op, bytes) in copies {
         if op == OpType::Control {
             let _ = tokio::time::timeout(

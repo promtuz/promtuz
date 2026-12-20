@@ -235,6 +235,9 @@ object CoreBridge {
     suspend fun unlockPrivateConversation(code: String, generation: Long): ByteArray? = withContext(Dispatchers.IO) {
         uniffi.core.unlockPrivateConversation(code, generation.toULong())
     }
+    suspend fun unlockPrivateConversationFor(conversation: ByteArray, code: String, generation: Long): ByteArray? = withContext(Dispatchers.IO) {
+        uniffi.core.unlockPrivateConversationFor(conversation, code, generation.toULong())
+    }
     /** Locks with [code] first when it's given; otherwise the chat must be open. */
     suspend fun hideConversation(id: ByteArray, code: String?): uniffi.core.HiddenTag = withContext(Dispatchers.IO) {
         check(com.promtuz.core.call.CallController.state.value?.conversation?.contentEquals(id) != true) {
@@ -404,10 +407,15 @@ object CoreBridge {
 
     /** The conversation is captured before dispatch; lock races cannot turn a private import into a public one. */
     suspend fun importMedia(
-        context: Context, uri: Uri, conversationId: ByteArray? = null, onProgress: (Float) -> Unit = {},
+        context: Context, uri: Uri, conversationId: ByteArray? = null, forChat: Boolean = true,
+        onProgress: (Float) -> Unit = {},
     ): MediaImport {
-        val privateId = conversationId?.takeIf { id -> privateConversationIds().any { it.contentEquals(id) } }
-            ?: com.promtuz.chat.security.PrivateChatSession.active.value?.fromHex()
+        // An explicit ordinary chat never borrows the open private chat's protection.
+        val privateId = when {
+            conversationId != null -> conversationId.takeIf { id -> privateConversationIds().any { it.contentEquals(id) } }
+            forChat -> com.promtuz.chat.security.PrivateChatSession.active.value?.fromHex()
+            else -> null
+        }
         return withContext(Dispatchers.IO) {
             val source = AndroidMediaAdapter.open(context, uri).also { it.onProgress = onProgress }
             if (privateId != null) MediaImport.fromPrivateSource(source, privateId) else MediaImport.fromSource(source)
@@ -415,10 +423,9 @@ object CoreBridge {
     }
 
     suspend fun importMedia(context: Context, bytes: ByteArray): MediaImport {
-        val privateId = com.promtuz.chat.security.PrivateChatSession.active.value?.fromHex()
         return withContext(Dispatchers.IO) {
-            val source = AndroidMediaAdapter.openBytes(context, bytes, privateId?.toHex())
-            if (privateId != null) MediaImport.fromPrivateSource(source, privateId) else MediaImport.fromSource(source)
+            val source = AndroidMediaAdapter.openBytes(context, bytes, null)
+            MediaImport.fromSource(source)
         }
     }
 
@@ -448,11 +455,11 @@ object CoreBridge {
     suspend fun prepareImportedAvatar(
         context: Context, uri: Uri, crop: uniffi.core.ImageCropRecord,
     ): uniffi.core.PreparedImageRecord = withContext(Dispatchers.IO) {
-        importMedia(context, uri).beginAvatar(crop).prepare()
+        importMedia(context, uri, forChat = false).beginAvatar(crop).prepare()
     }
 
     suspend fun prepareImportedSticker(context: Context, uri: Uri): uniffi.core.PreparedStickerRecord =
-        withContext(Dispatchers.IO) { importMedia(context, uri).beginSticker(null).prepare() }
+        withContext(Dispatchers.IO) { importMedia(context, uri, forChat = false).beginSticker(null).prepare() }
 
     fun inspectAvif(bytes: ByteArray): uniffi.core.AvifInfoRecord? = uniffi.core.inspectAvif(bytes)
 

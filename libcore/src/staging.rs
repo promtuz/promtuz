@@ -424,8 +424,9 @@ pub fn commit_all(
         bail!("staged item {} is not ready ({})", s.id, s.error.as_deref().unwrap_or("preparing"));
     }
 
+    let mut access = Vec::new();
     for conversation in conversations {
-        crate::privacy::require_access(conversation)?;
+        access.push(crate::privacy::require_access(conversation)?);
         for item in &staged {
             if let Some((conv,generation))=item.privacy {
                 anyhow::ensure!(conv==*conversation,"This media belongs to another chat");

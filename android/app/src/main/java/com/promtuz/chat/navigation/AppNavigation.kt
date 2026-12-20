@@ -4,7 +4,6 @@ import com.promtuz.chat.security.PrivateChatSession
 import com.promtuz.chat.ui.screens.ForwardScreen
 import com.promtuz.chat.ui.screens.LockChatScreen
 import com.promtuz.chat.ui.screens.LockedChatGate
-import com.promtuz.chat.utils.extensions.fromHex
 import androidx.compose.foundation.background
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
@@ -54,38 +53,41 @@ fun AppNavigation(
                 val session = PrivateChatSession
                 val active by session.active.collectAsState()
                 session.revision.collectAsState().value
+                val privateIds by appViewModel.privateIds.collectAsState()
+                val chatEpochs by appViewModel.chatEpochs.collectAsState()
                 // Process-local: a restored entry never carries a session, so it asks for the code again.
                 var opened by remember(key) { mutableStateOf(key.sessionId) }
                 if (opened == null && active == key.conversation) opened = session.sessionId
-                val hidden = com.promtuz.core.CoreBridge.privateConversationIds().any {
-                    it.contentEquals(key.conversation.fromHex())
-                }
+                val hidden = privateIds?.contains(key.conversation) == true
                 val locked = hidden && (!appViewModel.canOpenChat(key.conversation) || active != key.conversation ||
                         opened == null || opened != session.sessionId)
                 androidx.compose.foundation.layout.Box {
-                    if (!locked) {
-                        // A locked chat's model wipes itself when its session ends, so each unlock gets a new one.
-                        val chatVM = koinViewModel<ChatVM>(key = "chat:${key.conversation}:${if (hidden) opened else "open"}",
-                            parameters = { parametersOf(key.conversation) })
-                        LaunchedEffect(chatVM) {
-                            chatVM.init()
+                    if (privateIds != null) {
+                        if (!locked) {
+                            val access = chatEpochs[key.conversation] ?: 0L
+                            // A locked chat's model wipes itself when its session ends, so each unlock gets a new one.
+                            val chatVM = koinViewModel<ChatVM>(key = "chat:${key.conversation}:${if (hidden) "p$opened" else "open"}:$access",
+                                parameters = { parametersOf(key.conversation) })
+                            LaunchedEffect(chatVM) {
+                                chatVM.init()
+                            }
+                            ChatScreen(key.name, chatVM)
                         }
-                        ChatScreen(key.name, chatVM)
-                    }
-                    // The fade waits for the chat's first, slow frame so it isn't swallowed by it.
-                    var covering by remember(key) { mutableStateOf(locked) }
-                    LaunchedEffect(locked) {
-                        if (!locked) { withFrameNanos {}; withFrameNanos {} }
-                        covering = locked
-                    }
-                    // Locking again covers the chat at once.
-                    androidx.compose.animation.AnimatedVisibility(
-                        locked || covering,
-                        enter = androidx.compose.animation.EnterTransition.None,
-                        exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(420,
-                            easing = androidx.compose.animation.core.EaseOutQuint)),
-                    ) {
-                        LockedChatGate(appViewModel, key.conversation, key.name) { opened = it }
+                        // The fade waits for the chat's first, slow frame so it isn't swallowed by it.
+                        var covering by remember(key) { mutableStateOf(locked) }
+                        LaunchedEffect(locked) {
+                            if (!locked) { withFrameNanos {}; withFrameNanos {} }
+                            covering = locked
+                        }
+                        // Locking again covers the chat at once.
+                        androidx.compose.animation.AnimatedVisibility(
+                            locked || covering,
+                            enter = androidx.compose.animation.EnterTransition.None,
+                            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(420,
+                                easing = androidx.compose.animation.core.EaseOutQuint)),
+                        ) {
+                            LockedChatGate(appViewModel, key.conversation, key.name) { opened = it }
+                        }
                     }
                 }
             }

@@ -107,7 +107,7 @@ pub fn set_contact_nickname(ipk: Vec<u8>, nickname: String) -> Result<(), CoreEr
 #[uniffi::export]
 pub fn group_picture(conversation_id: Vec<u8>) -> Result<Option<Vec<u8>>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    crate::privacy::require_access(&conv)?;
+    let _access = crate::privacy::require_access(&conv)?;
     Ok(crate::data::group_picture::snapshot(&conv).and_then(|(_, avif)| avif))
 }
 
@@ -135,7 +135,7 @@ async fn update_group_picture(
 ) -> Result<(), CoreError> {
     let _one = core().groups.picture_write.lock().await;
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    crate::privacy::require_access(&conv)?;
+    let _access = crate::privacy::require_access(&conv)?;
     let me = Identity::local_ipk().ok_or_else(|| anyhow::anyhow!("no identity"))?;
     if !crate::data::conversation::Conversation::may_edit(&conv, &me) {
         return Err(anyhow::anyhow!("only admins can change the group's photo").into());
@@ -148,12 +148,21 @@ async fn update_group_picture(
         .checked_add(1)
         .ok_or_else(|| anyhow::anyhow!("revision overflow"))?;
     crate::data::group_picture::receive(conv, me, revision, avif.clone())?;
-    core().spawn(async move {
-        let _ = crate::messaging::send_control(
-            conv,
-            common::proto::mls_wire::AppPayload::GroupPicture { revision, avif },
-        )
-        .await;
-    });
+    let queued = crate::messaging::queue_control(
+        conv,
+        common::proto::mls_wire::AppPayload::GroupPicture { revision, avif },
+        common::proto::client_rel::Wake::No,
+        None,
+    );
+    match queued {
+        Ok(queued) => {
+            core().spawn(async move {
+                if let Err(e) = queued.dispatch().await {
+                    log::debug!("MESSAGE: group picture send failed: {e}");
+                }
+            });
+        },
+        Err(e) => log::debug!("MESSAGE: group picture send failed: {e}"),
+    }
     Ok(())
 }

@@ -34,7 +34,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import uniffi.core.MessageRecord
@@ -126,6 +128,17 @@ class AppVM(
             }
         }
 
+        // A lock or removal applied from another device closes the core session first.
+        viewModelScope.launch {
+            bridge.dbChanged.collect { tables ->
+                if ("private_sessions" in tables || "private_conversations" in tables) {
+                    PrivateChatSession.syncFromCore()
+                    _privateSummary.value = _privateSummary.value
+                        ?.takeIf { it.conversationHex == PrivateChatSession.active.value }
+                }
+            }
+        }
+
         viewModelScope.launch {
             var titleResetJob: Job? = null
 
@@ -160,12 +173,24 @@ class AppVM(
         private const val ACTIVITY_TTL_MS = 6_000L
     }
 
-    val privateIds = observeQuery(setOf("messages", "conversations")) {
+    val privateIds = observeQuery(setOf("messages", "conversations", "private_conversations")) {
         bridge.privateConversationIds().map { it.toHex() }.toSet()
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+    }.retryWhen { _, _ ->
+        delay(1000)
+        true
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val _privateSummary = MutableStateFlow<ChatSummary?>(null)
     val privateSummary = _privateSummary.asStateFlow()
+
+    private val _chatEpochs = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val chatEpochs = _chatEpochs.asStateFlow()
+
+    fun invalidateChat(conversationHex: String) {
+        _chatEpochs.update { epochs ->
+            epochs + (conversationHex to ((epochs[conversationHex] ?: 0L) + 1))
+        }
+    }
 
     suspend fun privateSearchResult(id: ByteArray): ChatSummary? {
         val generation = PrivateChatSession.generation

@@ -185,57 +185,60 @@ pub async fn lazy_create_group_paired<C: DhtClient>(
     let kps = fetch_verified_keypackages(ctx, to).await?;
 
     let group_id = mint_group_id(our_ipk);
-    crate::mls::privacy::prepare_outgoing_direct(ctx.provider, to, &group_id)?;
+    let built = {
+        let _access = access_for_peer(ctx.provider, to)?;
+        crate::mls::privacy::prepare_outgoing_direct(ctx.provider, to, &group_id)?;
 
-    let (leaf_kp, cwk) =
-        build_self_credential(ipk_signer).map_err(|e| anyhow!("build credential: {e}"))?;
-    leaf_kp.store(ctx.provider.storage()).map_err(|e| anyhow!("store leaf kp: {e:?}"))?;
+        let (leaf_kp, cwk) =
+            build_self_credential(ipk_signer).map_err(|e| anyhow!("build credential: {e}"))?;
+        leaf_kp.store(ctx.provider.storage()).map_err(|e| anyhow!("store leaf kp: {e:?}"))?;
 
-    // A pair meta: rules for device changes, while the far side still opens a direct chat.
-    let meta = crate::mls::GroupMeta::pair(*our_ipk, *to);
-    let built = (|| -> Result<Vec<MlsEnvelopeP>> {
-        let _operation = crate::mls::recovery::operation_lock(&group_id).lock();
-        MlsGroupHandle::create(ctx.provider, &leaf_kp, cwk, &group_id, Some(&meta))
-            .map_err(|e| anyhow!("create group: {e}"))?;
-        let root = MlsGroupHandle::load(ctx.provider, &group_id)?
-            .ok_or_else(|| anyhow!("new pair missing"))?;
-        // Rooted like a group chat, so two of one account's devices committing at once settle
-        // on one branch.
-        crate::mls::recovery::ensure_root(ctx.provider, &root, ipk_signer)?;
-        let mut operation = crate::mls::recovery::Transaction::open(ctx.provider, group_id, None)?
-            .ok_or_else(|| anyhow!("new pair missing"))?;
-        let (commit, welcome) = operation.group.add_members(
-            &operation.provider,
-            &leaf_kp,
-            &kps.iter().map(|(kp, _)| kp.clone()).collect::<Vec<_>>(),
-        )?;
-        let message = SealedMessage::from_mls_out(&commit, group_id, operation.group.epoch())?.mls_bytes;
-        operation.group.merge_pending_commit(&operation.provider)?;
-        let rank = crate::mls::policy::ROLE_OWNER;
-        let proof = crate::mls::branch_proof::sign(&operation.group, Some(operation.parent), rank, &message, ipk_signer)?;
-        let history = crate::mls::recovery::next_history(ctx.provider, &group_id, operation.parent, &proof)?;
-        let history = crate::mls::branch_proof::seal(
-            &operation.provider,
-            &operation.group,
-            crate::mls::branch_proof::INVITATION_LABEL,
-            &postcard::to_allocvec(&history)?,
-        )?;
-        // One envelope per device: each joins with its own KeyPackage.
-        let mut envs = Vec::with_capacity(kps.len());
-        for (_, kp_ref) in &kps {
-            let mut env = make_welcome_envelope(welcome.clone(), group_id, *our_ipk, *to, *kp_ref, ipk_signer)?;
-            ensure!(
-                env.welcome_blob.0.len() <= MAX_WELCOME_BYTES,
-                "welcome blob {} exceeds MAX_WELCOME_BYTES = {MAX_WELCOME_BYTES}",
-                env.welcome_blob.0.len(),
-            );
-            env.pairing = pairing.clone();
-            envs.push(crate::groups::recovery::welcome_envelope(env, &history, ipk_signer)?);
-        }
-        let candidate = crate::mls::recovery::Candidate { rank, message, change: None, proof: Some(proof) };
-        operation.publish(Some(candidate), &[], None, None)?;
-        Ok(envs)
-    })();
+        // A pair meta: rules for device changes, while the far side still opens a direct chat.
+        let meta = crate::mls::GroupMeta::pair(*our_ipk, *to);
+        (|| -> Result<Vec<MlsEnvelopeP>> {
+            let _operation = crate::mls::recovery::operation_lock(&group_id).lock();
+            MlsGroupHandle::create(ctx.provider, &leaf_kp, cwk, &group_id, Some(&meta))
+                .map_err(|e| anyhow!("create group: {e}"))?;
+            let root = MlsGroupHandle::load(ctx.provider, &group_id)?
+                .ok_or_else(|| anyhow!("new pair missing"))?;
+            // Rooted like a group chat, so two of one account's devices committing at once settle
+            // on one branch.
+            crate::mls::recovery::ensure_root(ctx.provider, &root, ipk_signer)?;
+            let mut operation = crate::mls::recovery::Transaction::open(ctx.provider, group_id, None)?
+                .ok_or_else(|| anyhow!("new pair missing"))?;
+            let (commit, welcome) = operation.group.add_members(
+                &operation.provider,
+                &leaf_kp,
+                &kps.iter().map(|(kp, _)| kp.clone()).collect::<Vec<_>>(),
+            )?;
+            let message = SealedMessage::from_mls_out(&commit, group_id, operation.group.epoch())?.mls_bytes;
+            operation.group.merge_pending_commit(&operation.provider)?;
+            let rank = crate::mls::policy::ROLE_OWNER;
+            let proof = crate::mls::branch_proof::sign(&operation.group, Some(operation.parent), rank, &message, ipk_signer)?;
+            let history = crate::mls::recovery::next_history(ctx.provider, &group_id, operation.parent, &proof)?;
+            let history = crate::mls::branch_proof::seal(
+                &operation.provider,
+                &operation.group,
+                crate::mls::branch_proof::INVITATION_LABEL,
+                &postcard::to_allocvec(&history)?,
+            )?;
+            // One envelope per device: each joins with its own KeyPackage.
+            let mut envs = Vec::with_capacity(kps.len());
+            for (_, kp_ref) in &kps {
+                let mut env = make_welcome_envelope(welcome.clone(), group_id, *our_ipk, *to, *kp_ref, ipk_signer)?;
+                ensure!(
+                    env.welcome_blob.0.len() <= MAX_WELCOME_BYTES,
+                    "welcome blob {} exceeds MAX_WELCOME_BYTES = {MAX_WELCOME_BYTES}",
+                    env.welcome_blob.0.len(),
+                );
+                env.pairing = pairing.clone();
+                envs.push(crate::groups::recovery::welcome_envelope(env, &history, ipk_signer)?);
+            }
+            let candidate = crate::mls::recovery::Candidate { rank, message, change: None, proof: Some(proof) };
+            operation.publish(Some(candidate), &[], None, None)?;
+            Ok(envs)
+        })()
+    };
 
     // On failure drop the pair, or we would keep a group the peer never got a Welcome for and
     // every later send would encrypt to a group of one. Only persisted state crosses the await.
@@ -254,13 +257,42 @@ pub async fn lazy_create_group_paired<C: DhtClient>(
         Err(e) => Err(e),
     };
     if let Err(e) = delivered {
-        if let Err(de) = ctx.provider.storage().forget_group(&group_id) {
-            warn!("MLS: rollback of an undelivered pair failed: {de}");
-        }
+        rollback_pair(ctx.provider, &group_id);
         return Err(e);
     }
+    let _access = match access_for_peer(ctx.provider, to) {
+        Ok(access) => access,
+        Err(e) => {
+            rollback_pair(ctx.provider, &group_id);
+            return Err(e);
+        },
+    };
     MlsGroupHandle::load(ctx.provider, &group_id)?
         .ok_or_else(|| anyhow!("group disappeared during Welcome delivery"))
+}
+
+fn rollback_pair(provider: &PromtuzMlsProvider, gid: &[u8; 32]) {
+    let _gate = crate::sync::private_chat::gate_read();
+    let _configuration = core().private_configuration.lock();
+    let _operation = crate::mls::recovery::operation_lock(gid).lock();
+    if let Err(de) = provider.storage().forget_group(gid) {
+        warn!("MLS: rollback of an undelivered pair failed: {de}");
+    }
+}
+
+fn access_for_peer(
+    provider: &PromtuzMlsProvider, peer: &[u8; 32],
+) -> Result<Option<crate::sync::private_chat::GateRead>> {
+    if !core().db.owns_mls_connection(&provider.storage().connection()) {
+        return Ok(None);
+    }
+    let found = {
+        let conn = core().db.messages().lock();
+        Conversation::find_direct(&conn, peer).ok().flatten()
+    };
+    let conv = found.or_else(|| crate::hidden::chat_with(peer));
+    let Some(conv) = conv.filter(|conv| crate::privacy::is_private(conv)) else { return Ok(None) };
+    Ok(Some(crate::privacy::require_access(&conv)?))
 }
 
 /// Lazy-creates the group on a direct chat's first send, under a per-conversation lock so two
@@ -268,77 +300,102 @@ pub async fn lazy_create_group_paired<C: DhtClient>(
 pub(crate) async fn group_for_conversation<C: DhtClient>(
     ctx: &MlsContext<'_, C>, conversation: &[u8; 16], our_ipk: &[u8; 32], ipk_signer: &crate::data::device::ThisDevice,
 ) -> Result<MlsGroupHandle> {
-    crate::privacy::require_access(conversation)?;
-    ensure!(!crate::requests::is_request_chat(conversation), "Accept the request first");
-    ensure!(
-        !Conversation::peer_of(conversation).is_some_and(|p| crate::requests::declined_us(&p)),
-        "They declined your message request"
-    );
+    {
+        let _access = crate::privacy::require_access(conversation)?;
+        ensure!(!crate::requests::is_request_chat(conversation), "Accept the request first");
+        ensure!(
+            !Conversation::peer_of(conversation).is_some_and(|p| crate::requests::declined_us(&p)),
+            "They declined your message request"
+        );
+    }
     let lock = group_create_lock(conversation);
     let _guard = lock.lock().await;
 
     // Re-read under the lock: a racing send may have just bound a group.
-    let row = Conversation::get(conversation)
-        .ok_or_else(|| anyhow!("no such conversation {}", hex::encode(&conversation[..4])))?;
-    let bound: Option<[u8; 32]> =
-        row.mls_group_id.as_ref().and_then(|g| g.as_slice().try_into().ok());
+    let (bound, peer) = {
+        let _access = crate::privacy::require_access(conversation)?;
+        let row = Conversation::get(conversation)
+            .ok_or_else(|| anyhow!("no such conversation {}", hex::encode(&conversation[..4])))?;
+        let bound: Option<[u8; 32]> =
+            row.mls_group_id.as_ref().and_then(|g| g.as_slice().try_into().ok());
 
-    if let Some(gid) = bound {
-        match MlsGroupHandle::load(ctx.provider, &gid) {
-            // A classical group chat is being re-founded; its messages wait for the move.
-            Ok(Some(g)) if row.kind == crate::data::conversation::KIND_GROUP && !g.is_current() => {
-                bail!(super::send::AwaitsSeat)
-            },
-            Ok(Some(g)) => {
-                // A damaged pair session is replaceable without removing its
-                // conversation. A real group must use its authenticated recovery.
-                if row.kind != crate::data::conversation::KIND_DIRECT
-                    || (Conversation::peer_of(conversation).is_some_and(|peer|
-                        valid_initial_pair(&g.roster(), g.is_group_chat(), our_ipk, &peer))
-                        && g.is_current()
-                        && crate::mls::recovery::registered(ctx.provider, &gid)?
-                        && leaf_signer_for_group(ctx.provider, &g, our_ipk).is_ok()) {
-                    return Ok(g);
-                }
-                if !crate::data::device::is_main() { bail!(super::send::AwaitsSeat); }
-                warn!("MESSAGE: repairing unusable direct-chat encryption");
-            },
-            // The conversation points at a group with no local state. Recreate and repoint it;
-            // history is keyed on the conversation, so it stays.
-            // On a linked device it's the account's pair, and our seat in it is on the way.
-            Ok(None) if !crate::data::device::is_main() => bail!(super::send::AwaitsSeat),
-            Ok(None) => warn!("MESSAGE: conversation's group has no local state; recreating"),
-            Err(e) => bail!("load group: {e}"),
+        if let Some(gid) = bound {
+            match MlsGroupHandle::load(ctx.provider, &gid) {
+                // A classical group chat is being re-founded; its messages wait for the move.
+                Ok(Some(g)) if row.kind == crate::data::conversation::KIND_GROUP && !g.is_current() => {
+                    bail!(super::send::AwaitsSeat)
+                },
+                Ok(Some(g)) => {
+                    // A damaged pair session is replaceable without removing its
+                    // conversation. A real group must use its authenticated recovery.
+                    if row.kind != crate::data::conversation::KIND_DIRECT
+                        || (Conversation::peer_of(conversation).is_some_and(|peer|
+                            valid_initial_pair(&g.roster(), g.is_group_chat(), our_ipk, &peer))
+                            && g.is_current()
+                            && crate::mls::recovery::registered(ctx.provider, &gid)?
+                            && leaf_signer_for_group(ctx.provider, &g, our_ipk).is_ok()) {
+                        return Ok(g);
+                    }
+                    if !crate::data::device::is_main() { bail!(super::send::AwaitsSeat); }
+                    warn!("MESSAGE: repairing unusable direct-chat encryption");
+                },
+                // The conversation points at a group with no local state. Recreate and repoint it;
+                // history is keyed on the conversation, so it stays.
+                // On a linked device it's the account's pair, and our seat in it is on the way.
+                Ok(None) if !crate::data::device::is_main() => bail!(super::send::AwaitsSeat),
+                Ok(None) => warn!("MESSAGE: conversation's group has no local state; recreating"),
+                Err(e) => bail!("load group: {e}"),
+            }
         }
-    }
 
-    if row.kind == crate::data::conversation::KIND_GROUP {
-        bail!("group conversation has no MLS group; it must be created explicitly");
-    }
-    let peer = Conversation::peer_of(conversation)
-        .ok_or_else(|| anyhow!("direct conversation has no peer to pair with"))?;
+        if row.kind == crate::data::conversation::KIND_GROUP {
+            bail!("group conversation has no MLS group; it must be created explicitly");
+        }
+        let peer = Conversation::peer_of(conversation)
+            .ok_or_else(|| anyhow!("direct conversation has no peer to pair with"))?;
+        (bound, peer)
+    };
 
     // Pairing makes the pair group before any chat row is bound to it; the first send adopts it
     // instead of welcoming the peer into a second one. A pairing still running holds this lock.
     let pair_lock = group_create_lock(&peer);
     let _pairing = pair_lock.lock().await;
-    if bound.is_none()
-        && let Some(gid) = Contact::get(&peer).and_then(|c| c.inner.mls_group_id)
-        && let Ok(Some(g)) = MlsGroupHandle::load(ctx.provider, &gid)
-        && valid_initial_pair(&g.roster(), g.is_group_chat(), our_ipk, &peer)
-        && g.is_current()
-        && crate::mls::recovery::registered(ctx.provider, &gid)?
-        && leaf_signer_for_group(ctx.provider, &g, our_ipk).is_ok()
-    {
-        Conversation::bind_group(conversation, &gid)?;
-        crate::state::core().spawn(crate::groups::devices::seat_siblings(gid));
+    let existing = {
+        let _access = crate::privacy::require_access(conversation)?;
+        if bound.is_none()
+            && let Some(gid) = Contact::get(&peer).and_then(|c| c.inner.mls_group_id)
+            && let Ok(Some(g)) = MlsGroupHandle::load(ctx.provider, &gid)
+            && valid_initial_pair(&g.roster(), g.is_group_chat(), our_ipk, &peer)
+            && g.is_current()
+            && crate::mls::recovery::registered(ctx.provider, &gid)?
+            && leaf_signer_for_group(ctx.provider, &g, our_ipk).is_ok()
+        {
+            Conversation::bind_group(conversation, &gid)?;
+            crate::state::core().spawn(crate::groups::devices::seat_siblings(gid));
+            Some(g)
+        } else {
+            None
+        }
+    };
+    if let Some(g) = existing {
         return Ok(g);
     }
-    if !crate::data::device::is_main() && Contact::get(&peer).is_some_and(|c| c.inner.mls_group_id.is_some()) {
-        bail!(super::send::AwaitsSeat);
+    {
+        let _access = crate::privacy::require_access(conversation)?;
+        if !crate::data::device::is_main() && Contact::get(&peer).is_some_and(|c| c.inner.mls_group_id.is_some()) {
+            bail!(super::send::AwaitsSeat);
+        }
     }
 
     let group = lazy_create_group(ctx, our_ipk, ipk_signer, &peer).await?;
+    let _access = match crate::privacy::require_access(conversation) {
+        Ok(access) => access,
+        Err(e) => {
+            let gid = group.group_id();
+            rollback_pair(ctx.provider, &gid);
+            return Err(e);
+        },
+    };
     Conversation::bind_group(conversation, &group.group_id())?;
     crate::state::core().spawn(crate::groups::devices::seat_siblings(group.group_id()));
     let status = Contact::status(&peer);

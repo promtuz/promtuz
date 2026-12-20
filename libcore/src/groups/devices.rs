@@ -135,17 +135,23 @@ async fn seat_once(gid: [u8; 32]) -> bool {
         .filter(|c| matches!(c, GroupChange::Devices { list, .. } if list.ipk.0 == me));
     let mut done = true;
     for change in ours {
-        if apply(conversation, gid, change.clone()).await.is_ok() {
-            continue;
-        }
-        // One device with no KeyPackage would keep the others out too, so each goes alone.
-        let GroupChange::Devices { list, add, remove } = change else { continue };
-        let singles = add.into_iter().map(|d| GroupChange::Devices { list: list.clone(), add: vec![d], remove: Vec::new() });
-        for single in singles.chain((!remove.is_empty()).then(|| GroupChange::Devices { list: list.clone(), add: Vec::new(), remove })) {
-            if let Err(e) = apply(conversation, gid, single).await {
-                warn!("DEVICES: seating our devices in {} failed: {e}", hex::encode(&conversation[..4]));
-                done = false;
-            }
+        done &= apply_fanned(conversation, gid, change).await;
+    }
+    done
+}
+
+/// One device with no KeyPackage would keep the others out too, so on failure each goes alone.
+async fn apply_fanned(conversation: [u8; 16], gid: [u8; 32], change: GroupChange) -> bool {
+    if apply(conversation, gid, change.clone()).await.is_ok() {
+        return true;
+    }
+    let GroupChange::Devices { list, add, remove } = change else { return true };
+    let mut done = true;
+    let singles = add.into_iter().map(|d| GroupChange::Devices { list: list.clone(), add: vec![d], remove: Vec::new() });
+    for single in singles.chain((!remove.is_empty()).then(|| GroupChange::Devices { list: list.clone(), add: Vec::new(), remove })) {
+        if let Err(e) = apply(conversation, gid, single).await {
+            warn!("DEVICES: seating devices in {} failed: {e}", hex::encode(&conversation[..4]));
+            done = false;
         }
     }
     done
@@ -174,18 +180,7 @@ pub(crate) async fn reconcile() {
             continue;
         }
         for change in changes {
-            if let Err(e) = apply(row.id, gid, change.clone()).await {
-                // A device that has published no KeyPackage yet waits; its removals don't.
-                let GroupChange::Devices { list, add, remove } = change else { continue };
-                if add.is_empty() || remove.is_empty() {
-                    warn!("DEVICES: reconcile in {} failed: {e}", hex::encode(&row.id[..4]));
-                    continue;
-                }
-                let only_removals = GroupChange::Devices { list, add: Vec::new(), remove };
-                if let Err(e) = apply(row.id, gid, only_removals).await {
-                    warn!("DEVICES: reconcile in {} failed: {e}", hex::encode(&row.id[..4]));
-                }
-            }
+            apply_fanned(row.id, gid, change).await;
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
@@ -235,9 +230,12 @@ async fn ask_reseat_once() -> bool {
             let (last, count) = asked.get(&gid).copied().unwrap_or((0, 0));
             if now.saturating_sub(*first.entry(gid).or_insert(now)) < 600 {
                 waiting = true;
-            } else if count < ASKS_PER_CHAT && now.saturating_sub(last) >= 3600 {
-                asked.insert(gid, (now, count + 1));
-                due.push(gid);
+            } else if count < ASKS_PER_CHAT {
+                waiting = true;
+                if now.saturating_sub(last) >= 3600 {
+                    asked.insert(gid, (now, count + 1));
+                    due.push(gid);
+                }
             }
         }
         (due, waiting)

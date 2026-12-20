@@ -401,6 +401,7 @@ pub async fn await_grant() -> Result<()> {
     // Main takes the device back off the list unless this arrives.
     if let Err(err) = channel.send(&LinkMsg::Linked).await {
         core().db.identity().lock().execute("DELETE FROM identity WHERE id = 0", [])?;
+        core().channel_state.lock().take();
         bail!("lost the connection to your other device: {err}");
     }
     channel.tx.finish().ok();
@@ -434,6 +435,8 @@ fn install(
             enc_secrets,
         ],
     )?;
+    *core().hidden.write() = None;
+    core().channel_state.lock().take();
     Ok(())
 }
 
@@ -553,7 +556,11 @@ pub async fn decide(approve: bool) -> Result<()> {
             avatar: identity.avatar(),
             secrets: {
                 let key = crate::data::backup::account_backup_key()?;
-                AccountSecrets { backup_key: key.key, generation: key.generation }
+                AccountSecrets {
+                    backup_key: key.key,
+                    generation: key.generation,
+                    hidden_key: *crate::data::identity::hidden_key()?,
+                }
             },
         };
         channel.send(&grant).await?;

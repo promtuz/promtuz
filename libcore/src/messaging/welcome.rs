@@ -441,7 +441,7 @@ pub fn process_welcome_inbound_no_contacts<C: DhtClient>(
         bail!("welcome envelope sender_ipk mismatch with DispatchP.from");
     }
     let kp_ref = env.kp_ref_used.0;
-    let group = process_welcome(ctx.provider, &env).map_err(|e| anyhow!("process_welcome: {e}"))?;
+    let group = process_welcome(ctx.provider, &env)?;
     if let Err(e) = ctx.stash.on_consumed(&kp_ref) {
         warn!("MLS: stash on_consumed failed: {e}");
     }
@@ -459,6 +459,7 @@ pub async fn poll_welcomes<C: DhtClient>(ctx: &MlsContext<'_, C>) -> Result<usiz
     let retries = &core().messaging.welcome_retries;
     let mut ack_ids: Vec<[u8; 8]> = Vec::with_capacity(entries.len());
     let mut count = 0usize;
+    let mut fatal = None;
     for entry in entries {
         // Made for a sibling's KeyPackage: acking would delete it before that device fetches it.
         // ponytail: siblings' Welcomes are refetched each poll; name the device in the envelope
@@ -472,7 +473,66 @@ pub async fn poll_welcomes<C: DhtClient>(ctx: &MlsContext<'_, C>) -> Result<usiz
         let welcome_id = entry.welcome_id.0;
         let known_contact = Contact::exists(&sender_ipk);
         let gid = entry.envelope.group_id.0;
-        match process_welcome_inbound(ctx, sender_ipk, entry.envelope, None) {
+        let envelope = common::proto::mls_wire::MlsEnvelopeP::Welcome(entry.envelope.clone());
+        let prepared = crate::mls::privacy::prepare_direct_envelope(
+            ctx.provider, &envelope, &entry.envelope.sender_device,
+        );
+        let outcome = match prepared {
+            Err(error) if crate::utils::is_storage_error(&error) => {
+                fatal = Some(error);
+                break;
+            },
+            Err(error) => Err(error),
+            Ok(private) => {
+                let _gate = crate::sync::private_chat::gate_read();
+                let deferred = match crate::mls::privacy::welcome_deferred(ctx.provider, &gid) {
+                    Ok(deferred) => deferred,
+                    Err(error) => {
+                        fatal = Some(error);
+                        break;
+                    },
+                };
+                if deferred && !private {
+                    Err(anyhow!("welcome does not belong to the private chat"))
+                } else if deferred {
+                    let payload = match postcard::to_allocvec(&envelope) {
+                        Ok(payload) => payload,
+                        Err(error) => {
+                            fatal = Some(error.into());
+                            break;
+                        },
+                    };
+                    let mut hasher = blake3::Hasher::new_derive_key("promtuz 2026-12 private welcome buffer");
+                    hasher.update(&welcome_id);
+                    hasher.update(&sender_ipk);
+                    hasher.update(&gid);
+                    let buffer_id: [u8; 16] = hasher.finalize().as_bytes()[..16].try_into().expect("16-byte id");
+                    match crate::mls::privacy::maybe_buffer(
+                        ctx.provider,
+                        &envelope,
+                        &entry.envelope.sender_device,
+                        &payload,
+                        common::utils::now_ms(),
+                        &buffer_id,
+                    ) {
+                        Ok(true) => {
+                            ack_ids.push(welcome_id);
+                            retries.lock().remove(&welcome_id);
+                            continue;
+                        },
+                        Ok(false) => process_welcome_inbound(ctx, sender_ipk, entry.envelope, None),
+                        Err(error) if crate::utils::is_storage_error(&error) => {
+                            fatal = Some(error);
+                            break;
+                        },
+                        Err(error) => Err(error),
+                    }
+                } else {
+                    process_welcome_inbound(ctx, sender_ipk, entry.envelope, None)
+                }
+            },
+        };
+        match outcome {
             Ok(accepted) => {
                 if accepted {
                     super::early::replay(ctx, &gid).await;
@@ -482,6 +542,10 @@ pub async fn poll_welcomes<C: DhtClient>(ctx: &MlsContext<'_, C>) -> Result<usiz
                 retries.lock().remove(&welcome_id);
             },
             Err(e) => {
+                if crate::utils::is_storage_error(&e) {
+                    fatal = Some(e);
+                    break;
+                }
                 if known_contact {
                     // Re-fetching the same bytes from a known contact will not help, so ack.
                     log::warn!(
@@ -521,6 +585,9 @@ pub async fn poll_welcomes<C: DhtClient>(ctx: &MlsContext<'_, C>) -> Result<usiz
         && let Err(e) = ctx.dht.ack_welcomes(&ack_ids).await
     {
         log::warn!("MLS: poll_welcomes: ack_welcomes failed: {e}");
+    }
+    if let Some(error) = fatal {
+        return Err(error);
     }
 
     Ok(count)

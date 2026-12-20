@@ -49,6 +49,27 @@ pub(super) fn cached_or_open(
     Ok(Zeroizing::new(SecretKey::from(secret)))
 }
 
+pub(super) fn cached_bytes(
+    cache: &RwLock<Option<CachedIsk>>,
+    current_ipk: [u8; 32],
+    open: impl FnOnce() -> Result<[u8; 32]>,
+) -> Result<Zeroizing<[u8; 32]>> {
+    if let Some(c) = cache.read().as_ref()
+        && c.ipk == current_ipk
+    {
+        return Ok(Zeroizing::new(*c.secret));
+    }
+    let mut guard = cache.write();
+    if let Some(c) = guard.as_ref()
+        && c.ipk == current_ipk
+    {
+        return Ok(Zeroizing::new(*c.secret));
+    }
+    let secret = open()?;
+    *guard = Some(CachedIsk { ipk: current_ipk, secret: Zeroizing::new(secret) });
+    Ok(Zeroizing::new(secret))
+}
+
 pub struct Identity {
     inner: IdentityRow,
 }
@@ -247,9 +268,20 @@ impl Identity {
 }
 
 /// Hashed from the identity seed, which a quantum attacker can't recover from the public key.
+/// Main derives it; a linked device was handed it in its account secrets when linked.
 pub(crate) fn hidden_key() -> Result<Zeroizing<[u8; 32]>> {
-    let secret = Identity::secret_key_with_manager()?;
-    Ok(Zeroizing::new(blake3::derive_key("promtuz 2026-12 hidden chat key", &*secret)))
+    if crate::data::device::is_main() {
+        let secret = Identity::secret_key_with_manager()?;
+        return Ok(Zeroizing::new(blake3::derive_key("promtuz 2026-12 hidden chat key", &*secret)));
+    }
+    let ipk = Identity::local_ipk().ok_or_else(|| anyhow!("no identity"))?;
+    cached_bytes(&core().hidden, ipk, || {
+        let secrets = crate::data::device::account_secrets()?;
+        if secrets.hidden_key == [0; 32] {
+            return Err(anyhow!("Link this device again to open hidden chats"));
+        }
+        Ok(secrets.hidden_key)
+    })
 }
 
 /// X25519 between our identity and `peer`, so both sides derive the same value and nobody else can.
@@ -258,6 +290,21 @@ pub(crate) fn shared_with(peer: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
     let ours = SigningKey::from_bytes(&secret).to_scalar_bytes();
     let theirs = ed25519_dalek::VerifyingKey::from_bytes(peer)?.to_montgomery();
     Ok(Zeroizing::new(theirs.mul_clamped(ours).to_bytes()))
+}
+
+pub(crate) struct LegacyHiddenMarker(Zeroizing<[u8; 32]>);
+impl LegacyHiddenMarker {
+    pub(crate) fn load() -> Option<Self> {
+        crate::data::device::is_main()
+            .then(|| Identity::secret_key_with_manager().ok().map(Self))
+            .flatten()
+    }
+    pub(crate) fn matches(&self, peer: &[u8; 32], marker: &[u8]) -> bool {
+        let Ok(theirs) = ed25519_dalek::VerifyingKey::from_bytes(peer) else { return false };
+        let ours = SigningKey::from_bytes(&self.0).to_scalar_bytes();
+        let shared = theirs.to_montgomery().mul_clamped(ours).to_bytes();
+        blake3::derive_key("promtuz 2026-11 hidden chat marker", &shared).as_slice() == marker
+    }
 }
 
 fn validate_nickname(name: &str) -> std::result::Result<String, String> {

@@ -29,7 +29,9 @@ use crate::quic::server::Session;
 pub struct Core {
     pub(crate) private_configuration: Mutex<()>,
     pub(crate) private_generation: AtomicU64,
+    pub(crate) private_lock_epoch: AtomicU64,
     pub(crate) private_sessions: parking_lot::RwLock<std::collections::HashMap<[u8; 16], zeroize::Zeroizing<Vec<u8>>>>,
+    pub(crate) channel_state: Mutex<Option<crate::device_channel::State>>,
     pub db: Stores,
     /// The runtime every core task runs on.
     pub runtime: Handle,
@@ -57,6 +59,7 @@ pub struct Core {
     pub(crate) presence_update: tokio::sync::Mutex<()>,
     pub(crate) isk: RwLock<Option<CachedIsk>>,
     pub(crate) dsk: RwLock<Option<CachedIsk>>,
+    pub(crate) hidden: RwLock<Option<CachedIsk>>,
     pub(crate) avatar_generation: AtomicU64,
     pub(crate) kp_publish_ready: AtomicBool,
     pub(crate) mls_operations: [Mutex<()>; 64],
@@ -103,6 +106,7 @@ impl Core {
             presence_update: tokio::sync::Mutex::new(()),
             isk: RwLock::new(None),
             dsk: RwLock::new(None),
+            hidden: RwLock::new(None),
             avatar_generation: AtomicU64::new(0),
             kp_publish_ready: AtomicBool::new(false),
             mls_operations: [const { Mutex::new(()) }; 64],
@@ -120,7 +124,9 @@ impl Core {
             messaging: Default::default(),
             receipts: Default::default(),
             private_sessions: Default::default(),
+            channel_state: Mutex::new(None),
             private_generation: AtomicU64::new(0),
+            private_lock_epoch: AtomicU64::new(0),
             private_configuration: Mutex::new(()),
         }
     }

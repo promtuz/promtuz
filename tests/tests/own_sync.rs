@@ -580,3 +580,61 @@ fn any_device_edits_the_profile_and_contacts_see_it() {
         Ok(())
     })
 }
+
+
+/// A locked or hidden chat reaches the other device with its code and keeps the same history.
+#[test]
+fn locked_and_hidden_chats_sync() {
+    Network::start().unwrap().run(|net| {
+        let (mut alice, mut laptop, mut bob, a, b) = setup(net)?;
+        let phone_chat = alice.find_chat(&b)?.unwrap();
+        let laptop_chat = laptop.find_chat(&b)?.unwrap();
+        let bob_chat = bob.find_chat(&a)?.unwrap();
+        bob.send(&bob_chat, "secret note")?;
+        eventually(WAIT, "the note on the phone", || row(&mut alice, &phone_chat, "secret note"))?;
+        eventually(WAIT, "the note on the laptop", || row(&mut laptop, &laptop_chat, "secret note"))?;
+
+        alice.call(json!({ "cmd": "lock", "conversation": phone_chat, "code": "246813" }))?;
+        eventually(WAIT, "the laptop locks with it", || {
+            Ok((chat(&mut laptop, &laptop_chat)?["locked"] == true).then_some(()))
+        })?;
+        assert_eq!(
+            laptop.call(json!({ "cmd": "unlock", "code": "246813" }))?.as_str(),
+            Some(laptop_chat.as_str())
+        );
+        assert!(row(&mut laptop, &laptop_chat, "secret note")?.is_some());
+
+        assert_eq!(
+            alice.call(json!({ "cmd": "unlock", "code": "246813" }))?.as_str(),
+            Some(phone_chat.as_str())
+        );
+        let tag = alice.call(json!({ "cmd": "hide", "conversation": phone_chat }))?;
+        assert!(tag["code"].as_str().is_some_and(|c| c.len() == 2));
+        eventually(WAIT, "the laptop hides it too", || {
+            Ok((chat(&mut laptop, &laptop_chat)?["hidden"] == true).then_some(()))
+        })?;
+        laptop.call(json!({ "cmd": "lock_all" }))?;
+        eventually(WAIT, "the laptop conceals it", || {
+            Ok(direct(&mut laptop, &b)?.is_none().then_some(()))
+        })?;
+        assert_eq!(
+            laptop.call(json!({ "cmd": "unlock", "code": "246813" }))?.as_str(),
+            Some(laptop_chat.as_str())
+        );
+        let hidden = chat(&mut laptop, &laptop_chat)?;
+        assert_eq!((hidden["locked"].as_bool(), hidden["hidden"].as_bool()), (Some(true), Some(true)));
+        assert!(row(&mut laptop, &laptop_chat, "secret note")?.is_some());
+
+        laptop.call(json!({ "cmd": "unhide", "conversation": laptop_chat }))?;
+        eventually(WAIT, "the phone shows it unhidden", || {
+            let c = chat(&mut alice, &phone_chat)?;
+            Ok((c["locked"] == true && c["hidden"] == false).then_some(()))
+        })?;
+        laptop.call(json!({ "cmd": "remove_lock", "conversation": laptop_chat }))?;
+        eventually(WAIT, "the phone lock goes too", || {
+            Ok((chat(&mut alice, &phone_chat)?["locked"] == false).then_some(()))
+        })?;
+        assert!(row(&mut alice, &phone_chat, "secret note")?.is_some());
+        Ok(())
+    })
+}

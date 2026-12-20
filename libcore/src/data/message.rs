@@ -73,7 +73,7 @@ impl Message {
     pub fn save_outgoing(
         conversation_id: [u8; 16], content: &str, reply_to: Option<[u8; 16]>,
     ) -> Result<Self> {
-        crate::privacy::require_access(&conversation_id)?;
+        let _access = crate::privacy::require_access(&conversation_id)?;
         let me = super::identity::Identity::local_ipk();
         let mut conn = core().db.messages().lock();
         let tx = conn.transaction()?;

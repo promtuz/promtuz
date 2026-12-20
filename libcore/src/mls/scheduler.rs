@@ -185,17 +185,17 @@ mod tests {
         let party = Party::new(0xAA);
         let stash = KeyPackageStash::new(party.db.clone());
         stash.ensure_stash_full(&party.provider, &party.device).unwrap();
-        // The stash as it stands a week after minting at time 100.
-        let sql = "UPDATE mls_keypackage_stash SET generated_at_ms = 100";
-        party.db.lock().execute(sql, []).unwrap();
-        let due = 100 + KP_SCHEDULED_ROTATION_MS;
-        let at = |now| {
-            let (outcome, records) = tick(&party.provider, &stash, &party.device, now).unwrap();
+        // The stash as it stands a week after minting.
+        let now = now_ms();
+        let sql = "UPDATE mls_keypackage_stash SET generated_at_ms = ?1";
+        party.db.lock().execute(sql, [now as i64 - KP_SCHEDULED_ROTATION_MS as i64]).unwrap();
+        let at = |at| {
+            let (outcome, records) = tick(&party.provider, &stash, &party.device, at).unwrap();
             (outcome, records.len())
         };
-        assert_eq!(at(due - 1), (SchedulerOutcome::NoOp, 0));
+        assert_eq!(at(now - 1), (SchedulerOutcome::NoOp, 0));
         let rotated = SchedulerOutcome::Rotated { count: KP_STASH_TARGET + 1 };
-        assert_eq!(at(due), (rotated, KP_STASH_TARGET + 1));
-        assert_eq!(at(due), (SchedulerOutcome::NoOp, 0), "the new generation is not due");
+        assert_eq!(at(now), (rotated, KP_STASH_TARGET + 1));
+        assert_eq!(at(now), (SchedulerOutcome::NoOp, 0), "the new generation is not due");
     }
 }

@@ -66,12 +66,27 @@ object PrivateChatSession {
         _secure.value = guarded()
     }
     fun clear() {
+        try {
+            resetLocal()
+        } finally {
+            // Lock even when no result has appeared: an in-flight unlock may still be running.
+            uniffi.core.lockPrivateConversations()
+        }
+    }
+    /** Core already closed the session (a lock or removal synced in): drop the UI capability only. */
+    fun syncFromCore() {
+        val conversation = _active.value ?: return
+        val open = runCatching { uniffi.core.isPrivateConversationUnlocked(conversation.fromHex()) }.getOrDefault(false)
+        if (!open) {
+            uniffi.core.cancelPrivateUnlocks()
+            resetLocal()
+        }
+    }
+    private fun resetLocal() {
         val hadPrivateContent = _active.value != null
         sessionId = null
         policy.clear()
         handler.removeCallbacks(expiry)
-        // Lock even when no result has appeared: an in-flight unlock may still be running.
-        uniffi.core.lockPrivateConversations()
         _active.value = null
         screenshots = false
         _revision.value++
@@ -101,6 +116,7 @@ object PrivateChatSession {
     }
     fun resumed(screenInteractive: Boolean) {
         foreground = true
+        syncFromCore()
         if (!screenInteractive || policy.resume(SystemClock.elapsedRealtime())) lock()
     }
     fun paused() {

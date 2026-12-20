@@ -713,6 +713,13 @@ const MIGRATION_ARRAY: &[M] = &[
     // One Saved Messages chat, however many paths race to make it.
     M::up("CREATE UNIQUE INDEX idx_conversations_saved ON conversations(kind) WHERE kind = 2;")
         .down("DROP INDEX idx_conversations_saved;"),
+    // A locked chat's shared key for the private sync collection, kept while its roster is sealed,
+    // and the AAD its wrapped key was bound to (shared key when we made it, a conversation id
+    // when carried from a device that locked before sharing).
+    M::up("ALTER TABLE private_conversations ADD COLUMN sync_key BLOB;
+           ALTER TABLE private_conversations ADD COLUMN wrap_aad BLOB;")
+        .down("ALTER TABLE private_conversations DROP COLUMN wrap_aad;
+               ALTER TABLE private_conversations DROP COLUMN sync_key;"),
 ];
 /// A migration's index is its schema version, so the array is append-only: an insert shifts every
 /// later version, and a device already past it runs the wrong statements.

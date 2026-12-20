@@ -37,6 +37,22 @@ fn sealed(bytes: &[u8]) -> bool {
     bytes.starts_with(b"pz-private-v1:")
 }
 
+/// Whether this group already carries the wanted private mirror.
+pub(crate) fn installed(gid: &[u8; 32], conv: &[u8; 16], public: &[u8]) -> bool {
+    let conn = core().db.mls();
+    let conn = conn.lock();
+    conn.query_row(
+        "SELECT complete FROM mls_private_conversations
+         WHERE group_id=?1 AND conversation_id=?2 AND public_key=?3",
+        params![gid, conv, public],
+        |r| r.get::<_, u32>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    == Some(2)
+}
+
 /// Caller holds the group's operation lock. The messages DB already owns the code-wrapped key.
 /// Publish the mirror before conversion: a failed conversion then blocks use instead of allowing
 /// a late transport operation to write plaintext. Startup retries before opening network sessions.
@@ -217,17 +233,17 @@ fn envelope_group(envelope: &common::proto::mls_wire::MlsEnvelopeP) -> Option<[u
 pub(crate) fn prepare_direct_envelope(
     provider: &super::PromtuzMlsProvider, envelope: &common::proto::mls_wire::MlsEnvelopeP,
     device: &common::proto::device::DeviceAuth,
-) -> Result<()> {
+) -> Result<bool> {
     use common::proto::mls_wire::MlsEnvelopeP;
     let sender = &device.ipk.0;
     if !core().db.owns_mls_connection(&provider.storage().connection()) {
-        return Ok(());
+        return Ok(false);
     }
     let gid = match envelope {
         MlsEnvelopeP::Application(e) | MlsEnvelopeP::GroupApplication { message: e, .. } => e.group_id.0,
         MlsEnvelopeP::Welcome(e) | MlsEnvelopeP::GroupWelcome { welcome: e, .. }
             if e.sender_ipk.0 == *sender => e.group_id.0,
-        _ => return Ok(()),
+        _ => return Ok(false),
     };
     let _configuration = core().private_configuration.lock();
     let private: Option<([u8; 16], Vec<u8>, Vec<u8>, Vec<u8>)> = {
@@ -251,7 +267,8 @@ pub(crate) fn prepare_direct_envelope(
             None => None,
         },
     };
-    if let Some((conv, public, salt, wrapped)) = private {
+    let Some((conv, public, salt, wrapped)) = private else { return Ok(false) };
+    {
         // A relay must not be able to invent replacement private sessions. Authenticate the
         // public envelope before installing metadata or doing an expensive database rewrite.
         let transcript = match envelope {
@@ -298,7 +315,7 @@ pub(crate) fn prepare_direct_envelope(
         let _operation = super::recovery::operation_lock(&gid).lock();
         install(&gid, &conv, &public, &salt, &wrapped)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Install protection before creating a replacement outgoing direct session. This must run
@@ -332,6 +349,16 @@ pub(crate) fn prepare_outgoing_direct(
     Ok(())
 }
 
+/// Whether a Welcome's group maps to a private chat that is locked or sealed for backup.
+pub(crate) fn welcome_deferred(provider: &super::PromtuzMlsProvider, gid: &[u8; 32]) -> Result<bool> {
+    let target = provider.storage().with_conn(|conn| metadata(conn, gid, false))?;
+    Ok(target.is_some_and(|(conv, _)| {
+        crate::hidden::sealed_for_backup(&conv)
+            || crate::hidden::vault_present(&conv)
+            || !core().private_sessions.read().contains_key(&conv)
+    }))
+}
+
 /// Only called on authenticated transport dispatches. The inner MLS signature and authorization
 /// are rechecked when draining. A full inbox is a storage failure so delivery stays unacknowledged.
 pub(crate) fn maybe_buffer(
@@ -340,16 +367,24 @@ pub(crate) fn maybe_buffer(
 ) -> Result<bool> {
     let sender = &device.ipk.0;
     let Some(gid) = envelope_group(envelope) else { return Ok(false) };
-    if !provider.storage().with_conn(|conn| metadata(conn, &gid, false))?.is_some() {
+    let Some(conv) = provider.storage().with_conn(|conn| metadata(conn, &gid, false))?.map(|(conv, _)| conv) else {
         return Ok(false);
-    }
-    let concealed = crate::hidden::concealed_sender(sender);
+    };
     let _operation = super::recovery::operation_lock(&gid).lock();
+    let vaulted = crate::hidden::vault_present(&conv);
+    let hidden_target = crate::hidden::is_hidden(&conv);
+    let concealed = crate::hidden::concealed_sender(sender);
+    let sealed_marker = crate::hidden::marker_of(sender).ok();
     let buffered: bool = provider.storage().with_tx(|conn| -> Result<bool> {
-        let Some((conv,public))=metadata(conn,&gid,false)? else{return Ok(false)};
-        if core().private_sessions.read().contains_key(&conv) {return Ok(false)}
+        let Some((mapped,public))=metadata(conn,&gid,false)? else{return Ok(false)};
+        if mapped != conv { return Ok(false); }
+        let backup_sealed = crate::hidden::sealed_for_backup(&conv);
+        if !backup_sealed && !vaulted && core().private_sessions.read().contains_key(&conv) {return Ok(false)}
         let (key,hidden)=match &concealed {
             Some((marker,c)) if *c==conv => (*marker,true),
+            _ if backup_sealed || vaulted || hidden_target => {
+                (sealed_marker.ok_or_else(|| anyhow::anyhow!("hidden chat key unavailable"))?, true)
+            },
             _ => (*sender,false),
         };
         let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM mls_private_inbox WHERE group_id=?1 AND sender=?2 AND dispatch_id=?3)",params![gid,key,id],|r|r.get(0))?;
@@ -370,8 +405,21 @@ pub(crate) fn maybe_buffer(
         Ok(true)
     })?;
     // Locked chats set to notify count these arrivals.
-    if buffered && let Some(events) = core().events.get() {
-        events.on_db_changed(vec!["private_conversations".into()]);
+    if buffered {
+        if let Some(events) = core().events.get() {
+            events.on_db_changed(vec!["private_conversations".into()]);
+        }
+        let session = core().private_sessions.read().contains_key(&conv);
+        let open = !crate::hidden::sealed_for_backup(&conv)
+            && session
+            && !crate::hidden::vault_present(&conv);
+        if open {
+            core().spawn(async move {
+                if let Err(error) = drain(conv).await {
+                    log::warn!("PRIVATE: buffered inbox remains pending: {error:#}");
+                }
+            });
+        }
     }
     Ok(buffered)
 }
@@ -389,7 +437,7 @@ pub(crate) async fn drain(conv: [u8; 16]) -> Result<()> {
         dht: session.dht.as_ref(),
     };
     drain_with(&ctx, conv).await?;
-    if crate::privacy::require_access(&conv).is_ok() { crate::groups::resume(conv); }
+    if let Ok(_access) = crate::privacy::require_access(&conv) { crate::groups::resume(conv); }
     Ok(())
 }
 
@@ -404,9 +452,11 @@ async fn drain_generation<C: crate::quic::dht_client::DhtClient>(
 ) -> Result<()> {
     let provider = ctx.provider;
     let current=|| {
-        let sessions=core().private_sessions.read();
-        generation==core().private_generation.load(std::sync::atomic::Ordering::SeqCst)
-            && sessions.contains_key(&conv)
+        let generation_now = generation == core().private_generation.load(std::sync::atomic::Ordering::SeqCst);
+        let session = core().private_sessions.read().contains_key(&conv);
+        generation_now && session
+            && !crate::hidden::sealed_for_backup(&conv)
+            && !crate::hidden::vault_present(&conv)
     };
     let rows=provider.storage().with_conn(|conn| -> Result<Vec<(i64,[u8;32],[u8;16],u64,Vec<u8>,bool)>> {
         Ok(crate::db::all(conn,"SELECT i.rowid,i.sender,i.dispatch_id,i.accepted_at_ms,i.envelope,i.hidden FROM mls_private_inbox i JOIN mls_private_conversations p ON p.group_id=i.group_id WHERE p.conversation_id=?1 ORDER BY i.rowid",[conv],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?)
@@ -453,12 +503,14 @@ async fn drain_generation<C: crate::quic::dht_client::DhtClient>(
             }
             log::debug!("PRIVATE: discarded a rejected buffered envelope");
         }
+        let vaulted = crate::hidden::vault_present(&conv);
         provider.storage().with_conn(|conn| {
             // The database then capability lock order matches storage opens. Keep the final
             // validation and deletion together so rapid relocking cannot acknowledge old work.
-            let sessions=core().private_sessions.read();
-            if generation!=core().private_generation.load(std::sync::atomic::Ordering::SeqCst)
-                || !sessions.contains_key(&conv) { return Ok(0); }
+            let generation_now = generation == core().private_generation.load(std::sync::atomic::Ordering::SeqCst);
+            let session = core().private_sessions.read().contains_key(&conv);
+            if !generation_now || !session || vaulted
+                || crate::hidden::sealed_for_backup(&conv) { return Ok(0); }
             conn.execute("DELETE FROM mls_private_inbox WHERE rowid=?1", [row])
         })?;
     }

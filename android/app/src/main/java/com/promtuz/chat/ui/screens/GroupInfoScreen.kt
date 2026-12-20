@@ -136,7 +136,7 @@ internal fun GroupInfoContent(state: GroupInfoState, actions: GroupInfoActions, 
     var deleting by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     val privateIds by app.privateIds.collectAsState()
-    val locked = conversation != null && conversation in privateIds
+    val locked = conversation != null && privateIds?.contains(conversation) != false
     val lockSummary = rememberLockSummary(conversation, locked)
     val busy = work is GroupWork.Busy
     BackHandler(busy) { }

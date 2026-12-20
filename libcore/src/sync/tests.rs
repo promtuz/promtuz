@@ -127,7 +127,7 @@ fn digests_skip_stamps_and_expired_tombstones_and_far_clocks_are_refused() {
 }
 
 fn exchange(to: &Connection, me: DeviceId, msg: SyncMsg, now: u64) -> Vec<SyncMsg> {
-    handle(to, me, msg, now).unwrap().0
+    handle(to, me, msg, now).unwrap().0.into_iter().map(|(msg, _)| msg).collect()
 }
 
 /// A device back after the horizon sends nothing first and takes the peer's state, so a
@@ -151,6 +151,8 @@ fn a_stale_device_takes_state_without_bringing_deletions_back() {
     exchange(&stale, 7, answer.into_iter().next().unwrap(), now);
     assert_eq!(state(&a), state(&stale));
     assert!(load(&a, c, b"x").unwrap().is_none());
+    TAKEN.lock().retain(|t| !(t.from == 1 && t.collection == c));
+    LATEST.lock().retain(|(f, col, _, _)| !(*f == 1 && *col == c));
 }
 
 /// A replacement spread over chunks deletes only what no chunk carried, and only at the end.
@@ -172,6 +174,91 @@ fn a_chunked_replacement_drops_only_what_no_chunk_carried() {
     assert_eq!(replies.len(), 1);
     let keys: Vec<Vec<u8>> = state(&stale).into_iter().map(|x| x.key).collect();
     assert_eq!(keys, [b"keep".to_vec(), b"other".to_vec()]);
+    TAKEN.lock().retain(|t| !(t.from == 2 && t.collection == c));
+    LATEST.lock().retain(|(f, col, _, _)| !(*f == 2 && *col == c));
+}
+
+/// Replacement chunks carry their own id: an interleaved digest keeps earlier chunks, and an
+/// abandoned replacement cannot protect its keys from the next one.
+#[test]
+fn a_replacement_keeps_its_chunks_and_drops_abandoned_taken_keys() {
+    const FROM: DeviceId = 0x51A7_E001;
+    const ME: DeviceId = 0x51A7_E002;
+    let now = now_ms();
+    let c = Collection::Settings;
+    let stale = db();
+    app_prefs::set_tx(&stale, MATCHED, &(now - HORIZON_MS - DAY_MS).to_string()).unwrap();
+    for k in ["a", "b", "c"] {
+        merge(&stale, &e(c, k, b"old", false, 1, 8)).unwrap();
+    }
+    let all: Vec<u8> = (0..=255).collect();
+    let chunk = |stamp: u64, id: [u8; 8], index: u32, total: u32, entries: Vec<Entry>, last: bool| {
+        let mut entries = entries;
+        entries.push(chunk_marker(c, id, index, total, FROM, stamp));
+        SyncMsg::Entries {
+            from: FROM,
+            to: ME,
+            collection: c,
+            buckets: all.clone(),
+            entries,
+            reply: false,
+            last,
+        }
+    };
+    let ab = vec![e(c, "a", b"new", false, 2, FROM), e(c, "b", b"new", false, 2, FROM)];
+    assert!(exchange(&stale, ME, chunk(10, [1; 8], 0, 2, vec![ab[0].clone()], false), now).is_empty());
+    assert!(!exchange(&stale, ME, SyncMsg::Digests { from: FROM, tops: vec![(c, [9; 32])] }, now).is_empty());
+    assert!(exchange(&stale, ME, chunk(10, [1; 8], 1, 2, vec![ab[1].clone()], true), now).is_empty());
+    let keys: Vec<Vec<u8>> = state(&stale).into_iter().map(|x| x.key).collect();
+    assert_eq!(keys, [b"a".to_vec(), b"b".to_vec()]);
+
+    exchange(&stale, ME, chunk(20, [2; 8], 0, 2, vec![e(c, "d", b"gone", false, 3, FROM)], false), now);
+    let next = vec![ab[0].clone(), ab[1].clone(), e(c, "e", b"next", false, 4, FROM)];
+    exchange(&stale, ME, chunk(30, [3; 8], 0, 1, next, true), now);
+    let keys: Vec<Vec<u8>> = state(&stale).into_iter().map(|x| x.key).collect();
+    assert_eq!(keys, [b"a".to_vec(), b"b".to_vec(), b"e".to_vec()]);
+
+    // A newer replacement wins even when an older one finishes later.
+    exchange(&stale, ME, chunk(50, [5; 8], 0, 1, vec![ab[0].clone()], true), now);
+    exchange(&stale, ME, chunk(40, [4; 8], 0, 1, vec![e(c, "z", b"old", false, 5, FROM)], true), now);
+    let keys: Vec<Vec<u8>> = state(&stale).into_iter().map(|x| x.key).collect();
+    assert_eq!(keys, [b"a".to_vec()]);
+    TAKEN.lock().retain(|t| t.from != FROM || t.collection != c);
+    LATEST.lock().retain(|(f, col, _, _)| *f != FROM || *col != c);
+}
+
+
+/// A replacement replies only once every chunk arrived, even when the last chunk was first.
+#[test]
+fn a_replacement_replies_after_out_of_order_chunks_are_whole() {
+    const FROM: DeviceId = 0x51A7_E101;
+    const ME: DeviceId = 0x51A7_E102;
+    let now = now_ms();
+    let c = Collection::Settings;
+    let stale = db();
+    app_prefs::set_tx(&stale, MATCHED, &(now - HORIZON_MS - DAY_MS).to_string()).unwrap();
+    for k in ["a", "b"] {
+        merge(&stale, &e(c, k, b"old", false, 1, 8)).unwrap();
+    }
+    let all: Vec<u8> = (0..=255).collect();
+    let chunk = |index: u32, total: u32, entries: Vec<Entry>, reply: bool, last: bool| {
+        let mut entries = entries;
+        entries.push(chunk_marker(c, [7; 8], index, total, FROM, 10));
+        exchange(&stale, ME, SyncMsg::Entries {
+            from: FROM,
+            to: ME,
+            collection: c,
+            buckets: all.clone(),
+            entries,
+            reply,
+            last,
+        }, now)
+    };
+    assert!(chunk(1, 2, vec![e(c, "b", b"new", false, 2, FROM)], true, true).is_empty());
+    let replies = chunk(0, 2, vec![e(c, "a", b"new", false, 2, FROM)], false, false);
+    assert!(matches!(replies.as_slice(), [SyncMsg::Entries { entries, .. }] if entries.len() == 2));
+    TAKEN.lock().retain(|t| t.from != FROM || t.collection != c);
+    LATEST.lock().retain(|(f, col, _, _)| *f != FROM || *col != c);
 }
 
 /// A delete-for-me made elsewhere refuses the message even if this chat never held it.

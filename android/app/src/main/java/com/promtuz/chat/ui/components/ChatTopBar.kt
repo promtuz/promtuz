@@ -82,7 +82,7 @@ fun ChatTopBar(name: String, chatVM: ChatVM, haze: HazeState) {
     val chats by appVM.chats.collectAsState()
     val privateSummary by appVM.privateSummary.collectAsState()
     val privateIds by appVM.privateIds.collectAsState()
-    val hidden = chatVM.conversationHex in privateIds || privateSummary?.conversationHex == chatVM.conversationHex
+    val hidden = privateIds?.contains(chatVM.conversationHex) == true || privateSummary?.conversationHex == chatVM.conversationHex
     val summary by remember(chatVM.conversationHex, privateSummary) {
         derivedStateOf { chats.firstOrNull { it.conversationHex == chatVM.conversationHex } ?: privateSummary?.takeIf { it.conversationHex == chatVM.conversationHex } }
     }

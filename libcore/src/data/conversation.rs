@@ -199,20 +199,37 @@ impl Conversation {
 
     /// A group backs at most one conversation, so binding evicts any stale pointer to it first.
     pub fn bind_group(id: &[u8; 16], group_id: &[u8; 32]) -> Result<()> {
-        let conn = core().db.messages().lock();
-        Self::bind_group_tx(&conn, id, group_id)?;
-        let private:Option<(Vec<u8>,Vec<u8>,Vec<u8>)>=conn.query_row(
-            "SELECT public_key,salt,wrapped_key FROM private_conversations WHERE conversation_id=?1",[id],
-            |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-        drop(conn);
+        let private: Option<(u8, Vec<u8>, Vec<u8>, Vec<u8>)> = {
+            let conn = core().db.messages().lock();
+            Self::bind_group_tx(&conn, id, group_id)?;
+            conn.query_row(
+                "SELECT c.kind,p.public_key,p.salt,p.wrapped_key FROM private_conversations p
+                 JOIN conversations c ON c.id=p.conversation_id WHERE p.conversation_id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+        };
         // New/recovered direct sessions must be protected before the caller can send any
         // application payload. No messages mutex is held while opening the MLS connection.
-        if let Some((public,salt,wrapped))=private {
-            crate::mls::privacy::install(group_id,id,&public,&salt,&wrapped)?;
+        if let Some((kind, public, salt, wrapped)) = private {
+            crate::mls::privacy::install(group_id, id, &public, &salt, &wrapped)?;
+            // Callers may hold this group's recovery lock; the record follows the binding once
+            // that lock is free.
+            let id = *id;
+            drop(core().spawn_blocking(move || {
+                if let Err(e) = crate::sync::private_chat::rebound(&id) {
+                    log::warn!("SYNC: a rebound lock was not shared: {e:#}");
+                }
+            }));
+            if kind != crate::data::conversation::KIND_DIRECT && kind != KIND_GROUP {
+                crate::sync::private_chat::kick_group(group_id);
+            }
+        } else {
+            crate::sync::private_chat::kick_group(group_id);
         }
         Ok(())
     }
-
     pub fn bind_group_tx(conn: &Connection, id: &[u8; 16], group_id: &[u8; 32]) -> Result<()> {
         conn.execute(
             "UPDATE conversations SET mls_group_id = NULL WHERE mls_group_id = ?1 AND id <> ?2",
@@ -493,6 +510,7 @@ impl Conversation {
     }
 
     pub fn clear_history(id: &[u8; 16]) -> Result<()> {
+        let _access = crate::privacy::require_access(id)?;
         let gid = Self::group_of(id);
         let _operation = gid.as_ref().map(|g| crate::mls::recovery::operation_lock(g).lock());
         let clear = crate::groups::recovery::clear_marker(id)?;

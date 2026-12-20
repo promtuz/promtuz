@@ -129,7 +129,7 @@ pub fn finish(conversation: [u8; 16], dispatch_id: [u8; 16], staged_id: u64) -> 
 }
 
 fn swap(conversation: [u8; 16], dispatch_id: [u8; 16], staged_id: u64) -> Result<Option<Message>> {
-    crate::privacy::require_access(&conversation)?;
+    let _access = crate::privacy::require_access(&conversation)?;
     let staged = crate::staging::list().into_iter().find(|s| s.id == staged_id)
         .ok_or_else(|| anyhow!("staged item {staged_id} is gone"))?;
     let mut db = core().db.messages().lock();
@@ -172,7 +172,7 @@ fn swap(conversation: [u8; 16], dispatch_id: [u8; 16], staged_id: u64) -> Result
 
 /// Nothing was dispatched, so cancelling removes the message for good.
 pub fn cancel(conversation: [u8; 16], dispatch_id: [u8; 16]) -> Result<()> {
-    crate::privacy::require_access(&conversation)?;
+    let _access = crate::privacy::require_access(&conversation)?;
     let preparing: bool = core().db.messages().lock().query_row(
         "SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2 AND status = ?3)",
         (conversation.as_slice(), dispatch_id.as_slice(), STATUS_PREPARING), |r| r.get(0),
@@ -247,7 +247,7 @@ pub fn resumable() -> Vec<Job> {
     };
     let mut jobs = Vec::new();
     for (conversation, dispatch_id, job) in rows {
-        if crate::privacy::require_access(&conversation).is_err() { continue }
+        let Ok(_access) = crate::privacy::require_access(&conversation) else { continue };
         match job.filter(|(source, ..)| !source.is_empty()) {
             Some((source, mime, name, quality)) => jobs.push(Job { conversation, dispatch_id, source, mime, name, quality }),
             None => fail(conversation, dispatch_id, "The app closed before this was ready"),

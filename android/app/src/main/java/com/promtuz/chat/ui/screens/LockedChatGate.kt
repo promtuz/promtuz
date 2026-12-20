@@ -33,6 +33,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.promtuz.chat.R
+import com.promtuz.chat.navigation.Routes
 import com.promtuz.chat.presentation.viewmodel.AppVM
 import com.promtuz.chat.security.PrivateChatSession
 import com.promtuz.chat.security.BiometricUnlock
@@ -43,8 +44,10 @@ import com.promtuz.chat.ui.components.*
 import com.promtuz.chat.utils.extensions.fromHex
 import com.promtuz.chat.utils.media.rememberAvatar
 import com.promtuz.core.CoreBridge
+import com.promtuz.core.observeQuery
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -58,10 +61,26 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val pin = remember(conversation) { CoreBridge.privateCodeIsPin(conversation.fromHex()) }
-    val settings = remember(conversation) { uniffi.core.lockSettings(conversation.fromHex()) }
+    val initialPin = remember(conversation) {
+        runCatching { CoreBridge.privateCodeIsPin(conversation.fromHex()) }.getOrDefault(false)
+    }
+    val initialSettings = remember(conversation) {
+        runCatching { uniffi.core.lockSettings(conversation.fromHex()) }.getOrNull()
+    }
+    var pin by remember(conversation) { mutableStateOf(initialPin) }
+    var settings by remember(conversation) { mutableStateOf(initialSettings) }
     var fingerprint by remember(conversation) {
-        mutableStateOf(settings?.fingerprint == true && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && BiometricUnlock.available(context))
+        mutableStateOf(initialSettings?.fingerprint == true && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && BiometricUnlock.available(context))
+    }
+    LaunchedEffect(conversation) {
+        observeQuery(setOf("private_conversations", "private_sessions")) {
+            val id = conversation.fromHex()
+            CoreBridge.privateCodeIsPin(id) to uniffi.core.lockSettings(id)
+        }.collect { (isPin, current) ->
+            pin = isPin
+            settings = current
+            if (current?.fingerprint != true) fingerprint = false
+        }
     }
     var fingerprintGone by remember { mutableStateOf(false) }
     val screenLock = rememberScreenLockCheck()
@@ -73,6 +92,7 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
     var checking by remember { mutableStateOf(false) }
     var opened by remember { mutableStateOf(false) }
     var wrong by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
     var shakes by remember { mutableIntStateOf(0) }
     var forgot by remember { mutableStateOf(false) }
     var resetting by remember { mutableStateOf(false) }
@@ -90,11 +110,40 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
     fun open(attempt: String = code) {
         if (!idle || attempt.length < PIN_LENGTH) return
         checking = true
+        failure = null
         scope.launch {
             val epoch = PrivateChatSession.generation
-            val id = runCatching { CoreBridge.unlockPrivateConversation(attempt, epoch) }.getOrNull()
-            // Another chat's code is a valid unlock too, but it must not open this one.
-            if (id != null && CoreBridge.isPrivateConversationUnlocked(conversation.fromHex()) &&
+            val result = try {
+                Result.success(CoreBridge.unlockPrivateConversationFor(conversation.fromHex(), attempt, epoch))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+            val error = result.exceptionOrNull()
+            if (error != null) {
+                checking = false
+                val message = error.message.orEmpty()
+                if (!message.contains("Unlock cancelled")) {
+                    failure = if (message.contains("Chat code changed")) "The code changed on another device."
+                        else "Couldn't check the code."
+                }
+                code = ""
+                return@launch
+            }
+            val id = result.getOrNull()
+            val stillLocked = id != null && runCatching {
+                CoreBridge.privateConversationIds().any { it.contentEquals(conversation.fromHex()) }
+            }.getOrDefault(true)
+            if (id != null && !stillLocked) {
+                // Another device removed the lock; the chat opens as an ordinary conversation.
+                Throttle.reset(context)
+                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                checking = false
+                opened = true
+                // Reroute the chat entry: its hidden flag is now false, so it leaves this gate.
+                onOpened(0L)
+            } else if (id != null && CoreBridge.isPrivateConversationUnlocked(conversation.fromHex()) &&
                 PrivateChatSession.arm(conversation)) {
                 Throttle.reset(context)
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
@@ -102,12 +151,18 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
                 opened = true
                 delay(180)
                 PrivateChatSession.sessionId?.let(onOpened)
+            } else if (id != null) {
+                // The code was right, but the chat locked or went to background before it opened.
+                PrivateChatSession.clear()
+                code = ""
+                checking = false
+                failure = "Couldn't open this chat. Try again."
             } else {
                 // Another chat's code opens nothing from here.
-                if (id != null) PrivateChatSession.clear()
                 haptic.performHapticFeedback(HapticFeedbackType.Reject)
                 code = ""
                 checking = false
+                failure = null
                 wrong = true
                 retryAt = Throttle.fail(context)
                 delay(150)
@@ -118,10 +173,11 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
     fun type(c: Char) {
         if (!idle || code.length >= PIN_LENGTH) return
         wrong = false
+        failure = null
         code += c
         if (code.length == PIN_LENGTH) open()
     }
-    fun erase() { if (idle) { code = code.dropLast(1); wrong = false } }
+    fun erase() { if (idle) { code = code.dropLast(1); wrong = false; failure = null } }
     fun useFingerprint() {
         if (!idle || !fingerprint || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val id = conversation.fromHex()
@@ -161,13 +217,14 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
             Spacer(Modifier.height(4.dp))
             val hint = when {
                 throttled && !pin -> "Too many tries. Try again in $waitSeconds ${if (waitSeconds == 1) "second" else "seconds"}"
+                failure != null -> failure.orEmpty()
                 wrong -> "Wrong code"
                 fingerprintGone -> "Fingerprints changed. Enter your code."
                 pin -> "Enter code"
                 else -> "Enter password"
             }
             Text(hint, style = MaterialTheme.typography.bodyMedium,
-                color = if (wrong && !throttled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                color = if ((wrong || failure != null) && !throttled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(24.dp))
 
             if (pin) {
@@ -187,7 +244,7 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
                     }
                 }
             } else {
-                PasswordField(code, { code = it; wrong = false }, enabled = idle,
+                PasswordField(code, { code = it; wrong = false; failure = null }, enabled = idle,
                     onDone = { open() }, modifier = Modifier.shake(shakes))
                 if (fingerprint) com.promtuz.chat.ui.components.IconButton(onClick = ::useFingerprint, Modifier.padding(top = 16.dp)) {
                     DrawableIcon(R.drawable.oi_fingerprint, desc = "Use fingerprint", size = 28.dp)
@@ -229,7 +286,12 @@ fun LockedChatGate(app: AppVM, conversation: String, name: String, onOpened: (Lo
                 scope.launch {
                     // Once reset, the chat is no longer locked and its entry opens it.
                     runCatching { CoreBridge.resetPrivateConversation(conversation.fromHex()) }
-                        .onSuccess { forgot = false; PrivateChatSession.clear(); app.clearPrivateSummary() }
+                        .onSuccess {
+                            forgot = false
+                            PrivateChatSession.clear()
+                            app.clearPrivateSummary()
+                            app.navigator.reset(Routes.App)
+                        }
                         .onFailure { resetError = "Couldn't reset this chat" }
                     resetting = false
                 }

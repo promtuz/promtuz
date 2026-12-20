@@ -19,6 +19,7 @@ pub(crate) mod contacts;
 pub(crate) mod deleted;
 pub(crate) mod invites;
 pub(crate) mod prefs;
+pub(crate) mod private_chat;
 pub(crate) mod snapshot;
 pub(crate) mod stickers;
 
@@ -50,7 +51,7 @@ const ALL: [Collection; 12] = [
 ];
 
 /// Read only: `ThisDevice::get` would mint a device as a side effect of a pref write.
-fn this_device() -> Option<DeviceId> {
+pub(crate) fn this_device() -> Option<DeviceId> {
     let auth = crate::data::device::ThisDevice::auth_tx(&core().db.identity().lock()).ok().flatten();
     auth.map(|a| a.device_id)
 }
@@ -247,7 +248,7 @@ async fn send_mutations(entries: Vec<Entry>) {
 
 const SEEDED: &str = "sync_seeded";
 /// Bumped when a collection joins the seed; seeding only fills keys nobody has.
-const SEED_VERSION: &str = "2";
+const SEED_VERSION: &str = "3";
 
 /// Puts what this device held before sync into sync_state once. Clock 0, so any real change made
 /// elsewhere wins and a seed only fills a key nobody has.
@@ -256,12 +257,15 @@ fn seed(me: DeviceId) -> Result<()> {
     if app_prefs::get(SEEDED).as_deref() == Some(SEED_VERSION) {
         return Ok(());
     }
+    let markers = crate::hidden::MarkerKeys::load();
+    let origin = this_device();
     let mut held = contacts::held();
     held.extend(stickers::held());
     {
         let conn = core().db.messages().lock();
         held.extend(prefs::held(&conn)?);
         held.extend(chat_state::held(&conn, ipk)?);
+        held.extend(private_chat::held(&conn, ipk, markers.as_ref(), origin)?);
     }
     // Checked without the lock: finding a hidden chat's person takes it.
     let held: Vec<_> = held.into_iter().filter(|(_, key, _)| !prefs::private_key(key)).collect();
@@ -276,7 +280,9 @@ fn seed(me: DeviceId) -> Result<()> {
                 seeded.push(e);
             }
         }
-        app_prefs::set_tx(&tx, SEEDED, SEED_VERSION)?;
+        if markers.is_some() {
+            app_prefs::set_tx(&tx, SEEDED, SEED_VERSION)?;
+        }
         tx.commit()?;
         seeded
     };
@@ -286,6 +292,7 @@ fn seed(me: DeviceId) -> Result<()> {
 
 /// Rewrites app state from sync_state, for rows a crash skipped or chats that arrived later.
 fn reapply() -> Result<()> {
+    private_chat::finish_dropped();
     let rest = {
         let mut conn = core().db.messages().lock();
         let tx = conn.transaction()?;
@@ -297,6 +304,7 @@ fn reapply() -> Result<()> {
         rest.retain(|e| contacts::is_contact_key(&e.key));
         rest.extend(entries(&tx, Collection::Invites)?);
         rest.extend(entries(&tx, Collection::Stickers)?);
+        rest.extend(entries(&tx, Collection::Private)?);
         tx.commit()?;
         rest
     };
@@ -304,6 +312,11 @@ fn reapply() -> Result<()> {
         match e.collection {
             Collection::Invites => invites::ensure(e),
             Collection::Stickers => stickers::ensure(e),
+            Collection::Private => {
+                if let Err(err) = private_chat::reconcile_key(&e.key) {
+                    warn!("SYNC: private chat state not applied: {err}");
+                }
+            },
             _ => contacts::ensure(e),
         }
     }
@@ -316,8 +329,10 @@ pub(crate) async fn announce() {
     if let Err(e) = seed(from) {
         warn!("SYNC: existing state not seeded: {e}");
     }
-    if let Err(e) = reapply() {
-        warn!("SYNC: state not reapplied: {e}");
+    match core().spawn_blocking(reapply).await {
+        Ok(Ok(())) => {},
+        Ok(Err(e)) => warn!("SYNC: state not reapplied: {e}"),
+        Err(e) => warn!("SYNC: state reapply task failed: {e}"),
     }
     snapshot::check_away(from, now_ms()).await;
     snapshot::resume();
@@ -383,6 +398,8 @@ pub(crate) async fn receive(msg: SyncMsg) {
     }
     let (replies, applied) = {
         let mut conn = core().db.messages().lock();
+        let saved_taken = TAKEN.lock().clone();
+        let saved_latest = LATEST.lock().clone();
         let result = (|| {
             let tx = conn.transaction()?;
             let (replies, applied) = handle(&tx, me, msg, now_ms())?;
@@ -394,9 +411,14 @@ pub(crate) async fn receive(msg: SyncMsg) {
         })();
         match result {
             Ok(done) => done,
-            Err(e) => return warn!("SYNC: message not applied: {e}"),
+            Err(e) => {
+                *TAKEN.lock() = saved_taken;
+                *LATEST.lock() = saved_latest;
+                return warn!("SYNC: message not applied: {e}");
+            },
         }
     };
+    let mut private = Vec::new();
     for e in &applied {
         match e.collection {
             Collection::Deleted => deleted::remove(e),
@@ -404,27 +426,99 @@ pub(crate) async fn receive(msg: SyncMsg) {
             Collection::Contacts | Collection::Settings => prefs::applied(e),
             Collection::Invites => invites::ensure(e),
             Collection::Stickers => stickers::ensure(e),
+            Collection::Private => private.push(e.clone()),
             _ => {},
         }
     }
-    for reply in replies {
+    if !private.is_empty() {
+        let task = core().spawn_blocking(move || {
+            for e in private {
+                let present = {
+                    let conn = core().db.messages().lock();
+                    load(&conn, Collection::Private, &e.key).ok().flatten().is_some()
+                };
+                let result = if private_chat::is_retirement(&e) {
+                    Ok(())
+                } else if e.deleted && !present {
+                    private_chat::dropped(&e.key)
+                } else {
+                    private_chat::reconcile_key(&e.key)
+                };
+                if let Err(err) = result {
+                    warn!("SYNC: private chat state not applied: {err}");
+                }
+            }
+        });
+        if let Err(err) = task.await {
+            warn!("SYNC: private chat apply task failed: {err}");
+        }
+    }
+    for (reply, stamp) in replies {
         match reply {
             SyncMsg::Entries { from, to, collection, buckets, entries, reply, .. } => {
-                send_chunks(from, to, collection, buckets, entries, reply).await
+                send_chunks(from, to, collection, buckets, entries, reply, stamp.unwrap_or_else(next_chunk_stamp)).await
             },
             other => send(other).await,
         }
     }
 }
 
+const CHUNK_MARKER: &[u8] = b"promtuz-sync-replacement-v1:";
+
+fn marker_collection(collection: Collection) -> Collection {
+    if collection == Collection::Deleted { Collection::Settings } else { Collection::Deleted }
+}
+
+fn next_chunk_stamp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = now_ms();
+    let mut prev = LAST.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(prev.saturating_add(1));
+        match LAST.compare_exchange_weak(prev, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(current) => prev = current,
+        }
+    }
+}
+
+fn chunk_marker(
+    collection: Collection, id: [u8; 8], index: u32, total: u32, from: DeviceId, stamp: u64,
+) -> Entry {
+    Entry {
+        collection: marker_collection(collection),
+        key: [CHUNK_MARKER, &id, &index.to_be_bytes(), &total.to_be_bytes()].concat(),
+        value: Vec::new(),
+        deleted: false,
+        hlc: stamp,
+        origin: from,
+    }
+}
+
+fn parse_marker(entries: &[Entry], collection: Collection) -> Option<(u64, [u8; 8], usize, usize)> {
+    entries.iter().find_map(|e| {
+        if e.collection == collection {
+            return None;
+        }
+        let rest = e.key.strip_prefix(CHUNK_MARKER)?;
+        let id: [u8; 8] = rest.get(..8)?.try_into().ok()?;
+        let index = u32::from_be_bytes(rest.get(8..12)?.try_into().ok()?) as usize;
+        let total = u32::from_be_bytes(rest.get(12..16)?.try_into().ok()?) as usize;
+        (total > 0 && total <= 1 << 16 && index < total).then_some((e.hlc, id, index, total))
+    })
+}
+
 /// Splits a bucket set across messages; only the last asks for a reply or ends a replacement.
 async fn send_chunks(
-    from: DeviceId, to: DeviceId, collection: Collection, buckets: Vec<u8>, entries: Vec<Entry>, reply: bool,
+    from: DeviceId, to: DeviceId, collection: Collection, buckets: Vec<u8>, entries: Vec<Entry>, reply: bool, stamp: u64,
 ) {
     let chunks: Vec<Vec<Entry>> =
         if entries.is_empty() { vec![vec![]] } else { entries.chunks(BATCH).map(<[Entry]>::to_vec).collect() };
     let n = chunks.len();
-    for (i, entries) in chunks.into_iter().enumerate() {
+    let id: [u8; 8] = rand::random();
+    for (i, mut entries) in chunks.into_iter().enumerate() {
+        entries.push(chunk_marker(collection, id, i as u32, n as u32, from, stamp));
         let last = i + 1 == n;
         send(SyncMsg::Entries { from, to, collection, buckets: buckets.clone(), entries, reply: reply && last, last })
             .await;
@@ -437,11 +531,27 @@ fn stale(conn: &Connection, now: u64) -> bool {
         .is_some_and(|t| now.saturating_sub(t) > HORIZON_MS)
 }
 
-/// Keys a stale device took from each peer during one replacement, until its last chunk.
-static TAKEN: Mutex<Vec<(DeviceId, Collection, Vec<u8>)>> = Mutex::new(Vec::new());
+#[derive(Clone)]
+struct Taken {
+    id: Option<[u8; 8]>,
+    stamp: u64,
+    updated: u64,
+    from: DeviceId,
+    collection: Collection,
+    total: usize,
+    seen: std::collections::BTreeSet<usize>,
+    keys: Vec<Vec<u8>>,
+    last: Option<Vec<u8>>,
+    reply: bool,
+}
+
+/// Keys a stale device took from each peer during one replacement, until all its chunks arrive.
+static TAKEN: Mutex<Vec<Taken>> = Mutex::new(Vec::new());
+/// Newest replacement stamp seen from each peer for a collection.
+static LATEST: Mutex<Vec<(DeviceId, Collection, u64, u64)>> = Mutex::new(Vec::new());
 
 /// Merges or answers one message. Returns the replies and the entries the app tables need.
-fn handle(conn: &Connection, me: DeviceId, msg: SyncMsg, now: u64) -> Result<(Vec<SyncMsg>, Vec<Entry>)> {
+fn handle(conn: &Connection, me: DeviceId, msg: SyncMsg, now: u64) -> Result<(Vec<(SyncMsg, Option<u64>)>, Vec<Entry>)> {
     let mut applied = Vec::new();
     let mut replies = Vec::new();
     match msg {
@@ -458,7 +568,7 @@ fn handle(conn: &Connection, me: DeviceId, msg: SyncMsg, now: u64) -> Result<(Ve
                 let ours = buckets(conn, c, now)?;
                 if top(&ours) != theirs {
                     differ = true;
-                    replies.push(SyncMsg::Buckets { from: me, to: from, collection: c, digests: ours });
+                    replies.push((SyncMsg::Buckets { from: me, to: from, collection: c, digests: ours }, None));
                 }
             }
             if !differ {
@@ -474,7 +584,8 @@ fn handle(conn: &Connection, me: DeviceId, msg: SyncMsg, now: u64) -> Result<(Ve
             } else {
                 // A stale device sends nothing first: its expired deletions would come back.
                 let entries = if stale(conn, now) { vec![] } else { in_buckets(conn, collection, &differ, now)? };
-                replies.push(SyncMsg::Entries {
+                let stamp = next_chunk_stamp();
+                replies.push((SyncMsg::Entries {
                     from: me,
                     to: from,
                     collection,
@@ -482,40 +593,129 @@ fn handle(conn: &Connection, me: DeviceId, msg: SyncMsg, now: u64) -> Result<(Ve
                     entries,
                     reply: true,
                     last: true,
-                });
+                }, Some(stamp)));
             }
         },
         SyncMsg::Entries { from, to, collection, buckets, entries, reply, last } if to == me => {
+            let marker = parse_marker(&entries, collection);
             let incoming = entries
                 .into_iter()
                 .filter(|e| e.collection == collection && buckets.contains(&bucket(&e.key)));
-            if stale(conn, now) {
+            let was_stale = stale(conn, now);
+            if was_stale {
                 // Theirs are the truth for these buckets: take each entry, then drop what they lack.
-                for e in incoming {
-                    if accept(conn, &e, now)? {
-                        TAKEN.lock().push((from, collection, e.key.clone()));
-                        if load(conn, collection, &e.key)?.as_ref() != Some(&e) {
-                            store(conn, &e)?;
-                            applied.push(e);
+                let superseded = if let Some((stamp, _, _, _)) = marker {
+                    let mut latest = LATEST.lock();
+                    latest.retain(|(_, _, _, updated)| now.saturating_sub(*updated) <= EXCHANGE_TTL_MS);
+                    match latest.iter_mut().find(|(f, c, _, _)| *f == from && *c == collection) {
+                        Some((_, _, latest_stamp, updated)) => {
+                            if stamp < *latest_stamp {
+                                true
+                            } else {
+                                if stamp > *latest_stamp {
+                                    *latest_stamp = stamp;
+                                }
+                                *updated = now;
+                                false
+                            }
+                        },
+                        None => {
+                            latest.push((from, collection, stamp, now));
+                            false
+                        },
+                    }
+                } else {
+                    false
+                };
+                if !superseded {
+                    // ponytail: markerless old senders share one replacement bucket until TTL.
+                    let (stamp, index, id, total) = match marker {
+                        Some((stamp, id, index, total)) => (stamp, index, Some(id), total),
+                        None => (0, 0, None, 1),
+                    };
+                    let mut keys = Vec::new();
+                    for e in incoming {
+                        if accept(conn, &e, now)? {
+                            keys.push(e.key.clone());
+                            if load(conn, collection, &e.key)?.as_ref() != Some(&e) {
+                                store(conn, &e)?;
+                                applied.push(e);
+                            }
                         }
                     }
-                }
-                if last {
-                    let taken: Vec<Vec<u8>> = {
+                    let completion = {
                         let mut all = TAKEN.lock();
-                        let (mine, rest) = std::mem::take(&mut *all)
-                            .into_iter()
-                            .partition(|(f, c, _)| *f == from && *c == collection);
-                        *all = rest;
-                        mine.into_iter().map(|(_, _, k)| k).collect()
+                        all.retain(|t| now.saturating_sub(t.updated) <= EXCHANGE_TTL_MS);
+                        if id.is_some() {
+                            all.retain(|t| {
+                                !(t.from == from && t.collection == collection && t.stamp != stamp)
+                            });
+                        }
+                        let idx = match all.iter().position(|t| {
+                            t.id == id
+                                && t.stamp == stamp
+                                && t.from == from
+                                && t.collection == collection
+                                && t.total == total
+                        }) {
+                            Some(idx) => idx,
+                            None => {
+                                all.push(Taken {
+                                    id,
+                                    stamp,
+                                    updated: now,
+                                    from,
+                                    collection,
+                                    total,
+                                    seen: Default::default(),
+                                    keys: Vec::new(),
+                                    last: None,
+                                    reply: false,
+                                });
+                                all.len() - 1
+                            },
+                        };
+                        let state = &mut all[idx];
+                        state.updated = now;
+                        if index < total {
+                            state.seen.insert(index);
+                        }
+                        state.keys.extend(keys);
+                        state.reply |= reply;
+                        if last {
+                            state.last = Some(buckets.clone());
+                        }
+                        if state.last.is_some() && state.seen.len() == total {
+                            let state = all.remove(idx);
+                            Some((state.last.expect("checked"), state.keys, state.reply))
+                        } else {
+                            None
+                        }
                     };
-                    for held in in_buckets(conn, collection, &buckets, now)? {
-                        if !taken.contains(&held.key) {
-                            conn.execute(
-                                "DELETE FROM sync_state WHERE collection = ?1 AND key = ?2",
-                                (collection as u8, &held.key),
-                            )?;
-                            applied.push(Entry { deleted: true, value: vec![], ..held });
+                    if let Some((buckets, taken, wants_reply)) = completion {
+                        for held in in_buckets(conn, collection, &buckets, now)? {
+                            if !taken.contains(&held.key) {
+                                conn.execute(
+                                    "DELETE FROM sync_state WHERE collection = ?1 AND key = ?2",
+                                    (collection as u8, &held.key),
+                                )?;
+                                if !private_chat::is_retirement(&held) {
+                                    applied.push(Entry { deleted: true, value: vec![], ..held });
+                                }
+                            }
+                        }
+                        if wants_reply {
+                            let entries = in_buckets(conn, collection, &buckets, now)?;
+                            let stamp = next_chunk_stamp();
+                            replies.push((SyncMsg::Entries {
+                                from: me,
+                                to: from,
+                                collection,
+                                buckets,
+                                entries,
+                                reply: false,
+                                last: true,
+                            }, Some(stamp)));
                         }
                     }
                 }
@@ -526,9 +726,10 @@ fn handle(conn: &Connection, me: DeviceId, msg: SyncMsg, now: u64) -> Result<(Ve
                     }
                 }
             }
-            if reply && last {
+            if reply && last && !was_stale {
                 let entries = in_buckets(conn, collection, &buckets, now)?;
-                replies.push(SyncMsg::Entries { from: me, to: from, collection, buckets, entries, reply: false, last: true });
+                let stamp = next_chunk_stamp();
+                replies.push((SyncMsg::Entries { from: me, to: from, collection, buckets, entries, reply: false, last: true }, Some(stamp)));
             }
         },
         _ => {},

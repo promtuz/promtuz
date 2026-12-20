@@ -308,7 +308,7 @@ pub fn save_outgoing_full(
     conv: &[u8; 16], caption: &str, reply_to: Option<[u8; 16]>, r: Option<&MediaRow>,
     forwarded: Option<&str>,
 ) -> Result<crate::data::message::Message> {
-    crate::privacy::require_access(conv)?;
+    let _access = crate::privacy::require_access(conv)?;
     let me = crate::data::identity::Identity::local_ipk();
     let mut db = core().db.messages().lock();
     let tx = db.transaction()?;

@@ -135,6 +135,7 @@ impl KeyPackageStash {
         // fast would mint packages that aren't valid yet anywhere else. Backdated by an hour.
         let lifetime_secs = KEYPACKAGE_LIFETIME_MS / 1000;
         let now = common::utils::now_secs();
+        let generated_at_ms = now_ms();
         let lifetime = Lifetime::init(now.saturating_sub(3600), now + lifetime_secs);
         let expires_at_ms = lifetime.not_after().saturating_mul(1000);
 
@@ -201,7 +202,7 @@ impl KeyPackageStash {
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     &kp_ref_bytes,
-                    now as i64,
+                    generated_at_ms as i64,
                     expires_at_ms as i64,
                     if last_resort { 3 } else { 0 },
                     &record_blob

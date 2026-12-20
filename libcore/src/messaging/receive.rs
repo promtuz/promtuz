@@ -274,11 +274,20 @@ pub async fn process_inbound_envelope<C: DhtClient>(
             );
             let input = common::proto::mls_wire::group_welcome_signing_input(&welcome, &history.0);
             sender.verify_for(&sender_ipk, &input, &signature.0)?;
-            Ok(if process_welcome_inbound(ctx, sender_ipk, welcome, Some(&history.0))? {
-                InboundDecoded::Welcome
+            let _gate = crate::sync::private_chat::gate_read();
+            if crate::mls::privacy::welcome_deferred(ctx.provider, &welcome.group_id.0)?
+                && crate::mls::privacy::maybe_buffer(
+                    ctx.provider, &MlsEnvelopeP::deser(payload)?, sender, payload, accepted_at_ms, &dispatch_id,
+                )?
+            {
+                Ok(InboundDecoded::ApplicationBuffered)
             } else {
-                InboundDecoded::WelcomeDropped
-            })
+                Ok(if process_welcome_inbound(ctx, sender_ipk, welcome, Some(&history.0))? {
+                    InboundDecoded::Welcome
+                } else {
+                    InboundDecoded::WelcomeDropped
+                })
+            }
         },
         MlsEnvelopeP::GroupApplication { branch, message, proof } => {
             let ours = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
@@ -293,11 +302,22 @@ pub async fn process_inbound_envelope<C: DhtClient>(
                 accepted_at_ms,
             )?)
         },
-        MlsEnvelopeP::Welcome(env) => Ok(if process_welcome_inbound(ctx, sender_ipk, env, None)? {
-            InboundDecoded::Welcome
-        } else {
-            InboundDecoded::WelcomeDropped
-        }),
+        MlsEnvelopeP::Welcome(env) => {
+            let _gate = crate::sync::private_chat::gate_read();
+            if crate::mls::privacy::welcome_deferred(ctx.provider, &env.group_id.0)?
+                && crate::mls::privacy::maybe_buffer(
+                    ctx.provider, &MlsEnvelopeP::deser(payload)?, sender, payload, accepted_at_ms, &dispatch_id,
+                )?
+            {
+                Ok(InboundDecoded::ApplicationBuffered)
+            } else {
+                Ok(if process_welcome_inbound(ctx, sender_ipk, env, None)? {
+                    InboundDecoded::Welcome
+                } else {
+                    InboundDecoded::WelcomeDropped
+                })
+            }
+        },
         MlsEnvelopeP::Application(env) => process_application_inbound(ctx, sender, env, accepted_at_ms, dispatch_id),
         // Retired with message requests. Dropped like a refused Welcome, which
         // acknowledges it, so a queued one cannot hold up the drain.
@@ -454,6 +474,7 @@ pub fn process_application_inbound_for<C: DhtClient>(
     ctx: &MlsContext<'_, C>, sender: &DeviceAuth, our_ipk: &[u8; 32], env: MlsApplicationEnvelopeP,
     accepted_at_ms: u64, dispatch_id: [u8; 16],
 ) -> Result<InboundDecoded> {
+    let _backup = crate::sync::private_chat::gate_read();
     let sender_ipk = sender.ipk.0;
     let input = envelope_signing_input(
         common::PROTOCOL_VERSION, our_ipk, &env.group_id.0, env.epoch, &env.mls_message.0,

@@ -55,6 +55,10 @@ pub(crate) struct Table {
     columns: Vec<String>,
     rows: Vec<Vec<Cell>>,
 }
+impl Table {
+    pub(crate) fn name(&self) -> &str { &self.name }
+    pub(crate) fn is_empty(&self) -> bool { self.rows.is_empty() }
+}
 #[derive(Serialize, Deserialize)]
 pub(crate) struct History {
     id: [u8; 16],
@@ -64,16 +68,23 @@ pub(crate) struct History {
 fn columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
     Ok(crate::db::all(conn, &format!("PRAGMA table_info({table})"), [], |r| r.get(1))?)
 }
-/// `filter` binds `?1` to `value`.
-pub(crate) fn dump_where(conn: &Connection, name: &str, filter: &str, value: &[u8]) -> Result<Table> {
+fn dump_sql<P: rusqlite::Params>(conn: &Connection, name: &str, filter: &str, params: P) -> Result<Table> {
     let columns = columns(conn, name)?;
     let mut query = conn.prepare(&format!("SELECT * FROM {name} WHERE {filter}"))?;
-    let mut rows = query.query([value])?;
+    let mut rows = query.query(params)?;
     let mut saved = Vec::new();
     while let Some(row) = rows.next()? {
         saved.push((0..columns.len()).map(|i| Cell::read(row.get_ref(i)?)).collect::<Result<Vec<_>>>()?);
     }
     Ok(Table { name: name.into(), columns, rows: saved })
+}
+/// `filter` binds `?1` to `value`.
+pub(crate) fn dump_where(conn: &Connection, name: &str, filter: &str, value: &[u8]) -> Result<Table> {
+    dump_sql(conn, name, filter, [value])
+}
+/// `filter` binds `?1` to `text`.
+pub(crate) fn dump_text(conn: &Connection, name: &str, filter: &str, text: &str) -> Result<Table> {
+    dump_sql(conn, name, filter, [text])
 }
 pub(crate) fn insert(conn: &Connection, table: &Table) -> Result<()> {
     let actual = columns(conn, &table.name)?;

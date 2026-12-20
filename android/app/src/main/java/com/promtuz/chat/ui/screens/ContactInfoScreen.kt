@@ -41,7 +41,7 @@ fun ContactInfoScreen(conversation: String?, peer: String, fallbackName: String 
     // A hidden chat opened from search may not be in the list yet.
     val chat = (chats + listOfNotNull(privateSummary))
         .firstOrNull { !it.isGroup && (it.conversationHex == conversation || it.peerHex == peer) }
-    val locked = chat != null && chat.conversationHex in privateIds
+    val locked = chat != null && privateIds?.contains(chat.conversationHex) != false
     val hidden = chat?.hidden == true
     val lockSummary = rememberLockSummary(chat?.conversationHex, locked)
     val tag by produceState<uniffi.core.HiddenTag?>(null, chat?.conversationHex, hidden) {

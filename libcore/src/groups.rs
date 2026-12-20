@@ -211,35 +211,48 @@ async fn bind_founded(conversation: [u8; 16], group_id: [u8; 32]) -> Result<()> 
 /// No pre-join history: forward secrecy means its keys no longer exist. Returns whether it is
 /// done or was asked of the committer.
 pub async fn add_members(conversation: [u8; 16], who: Vec<[u8; 32]>) -> Result<bool> {
-    require_signed_rules(&conversation)?;
-    // Marks the adds we asked for, so we deliver only the Welcomes we wanted
-    // delivered.
-    for w in &who {
-        crate::data::app_prefs::set(&asked_key(&conversation, w), "1")?;
+    {
+        let _access = crate::privacy::require_access(&conversation)?;
+        require_signed_rules(&conversation)?;
+        // Marks the adds we asked for, so we deliver only the Welcomes we wanted
+        // delivered.
+        for w in &who {
+            crate::data::app_prefs::set(&asked_key(&conversation, w), "1")?;
+        }
     }
     ask(conversation, GroupChange::Add { who: who.into_iter().map(Into::into).collect() }).await
 }
 
 /// The removing commit refreshes the group's keys, so their device cannot read what follows.
 pub async fn remove_member(conversation: [u8; 16], who: [u8; 32]) -> Result<bool> {
-    require_signed_rules(&conversation)?;
+    {
+        let _access = crate::privacy::require_access(&conversation)?;
+        require_signed_rules(&conversation)?;
+    }
     ask(conversation, GroupChange::Remove { who: who.into() }).await
 }
 
 /// `role` is 0 member, 1 admin or 2 owner.
 pub async fn set_role(conversation: [u8; 16], who: [u8; 32], role: u8) -> Result<bool> {
-    require_signed_rules(&conversation)?;
+    {
+        let _access = crate::privacy::require_access(&conversation)?;
+        require_signed_rules(&conversation)?;
+    }
     ask(conversation, GroupChange::Role { who: who.into(), role }).await
 }
 
 pub async fn set_rules(conversation: [u8; 16], rules: GroupRules) -> Result<bool> {
-    require_signed_rules(&conversation)?;
+    {
+        let _access = crate::privacy::require_access(&conversation)?;
+        require_signed_rules(&conversation)?;
+    }
     ask(conversation, GroupChange::Rules(rules)).await
 }
 
 /// The conversation and its history stay. The signed departure survives epoch changes and local
 /// deletion, and the chat shows us gone at once while delivery finishes.
 pub async fn leave(conversation: [u8; 16]) -> Result<()> {
+    let _access = crate::privacy::require_access(&conversation)?;
     require_signed_rules(&conversation)?;
     let me = local_ipk()?;
     member_requests::leave(conversation)?;
@@ -256,16 +269,21 @@ pub async fn leave(conversation: [u8; 16]) -> Result<()> {
 /// Carries `change` when we commit for the group; otherwise asks the committer, again at every
 /// new epoch until it is carried. Returns whether it is done.
 async fn ask(conversation: [u8; 16], change: GroupChange) -> Result<bool> {
-    let me = local_ipk()?;
-    let state = require_state(&conversation)?;
-    permitted(&state, &Conversation::active_members(&conversation), &me, &change)
-        .map_err(|e| anyhow!("{e}"))?;
-    remember(&conversation, change.clone())?;
-    if state.committer == me {
-        commit_change(conversation, sign(&conversation, change)?).await?;
+    let (committer, signed) = {
+        let _access = crate::privacy::require_access(&conversation)?;
+        let me = local_ipk()?;
+        let state = require_state(&conversation)?;
+        permitted(&state, &Conversation::active_members(&conversation), &me, &change)
+            .map_err(|e| anyhow!("{e}"))?;
+        remember(&conversation, change.clone())?;
+        let signed = if state.committer == me { Some(sign(&conversation, change.clone())?) } else { None };
+        (state.committer, signed)
+    };
+    if let Some(signed) = signed {
+        commit_change(conversation, signed).await?;
         return Ok(true);
     }
-    send_change(conversation, change, state.committer).await?;
+    send_change(conversation, change, committer).await?;
     Ok(false)
 }
 
@@ -349,47 +367,56 @@ async fn carry_request(conversation: [u8; 16], from: [u8; 32], signed: SignedCha
 /// Commit `signed` as the group's committer, or as the admin taking its place.
 async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<()> {
     let _one = core().groups.membership.lock().await;
-    let (our_ipk, ipk_signer) = local_signer()?;
-    let group_id = require_group(&conversation)?;
+    let (our_ipk, ipk_signer, group_id) = {
+        let _access = crate::privacy::require_access(&conversation)?;
+        let (our_ipk, ipk_signer) = local_signer()?;
+        (our_ipk, ipk_signer, require_group(&conversation)?)
+    };
     with_mls!(ctx, {
-        if let GroupChange::MemberRequest(request) = &signed.change
-            && member_requests::completed(ctx.provider, &group_id, request)?
-        {
-            return Ok(());
-        }
-        // Validate before fetching, then validate again against the snapshot
-        // after the network await. An incoming commit may have advanced us.
-        load_group(ctx.provider, &group_id)?
-            .state_after_change(&our_ipk, &signed)
-            .map_err(|e| anyhow!("{e}"))?;
-        let mut joiners = Vec::new();
-        let adding = match &signed.change {
-            GroupChange::Add { who } => who.clone(),
-            GroupChange::MemberRequest(request)
-                if request.action == common::proto::mls_wire::GroupMemberAction::Refresh =>
+        let (adding, wanted, refreshing) = {
+            let _access = crate::privacy::require_access(&conversation)?;
+            if let GroupChange::MemberRequest(request) = &signed.change
+                && member_requests::completed(ctx.provider, &group_id, request)?
             {
-                vec![request.who]
-            },
-            GroupChange::Devices { list, add, .. } if !add.is_empty() => vec![list.ipk],
-            _ => Vec::new(),
+                return Ok(());
+            }
+            // Validate before fetching, then validate again against the snapshot
+            // after the network await. An incoming commit may have advanced us.
+            load_group(ctx.provider, &group_id)?
+                .state_after_change(&our_ipk, &signed)
+                .map_err(|e| anyhow!("{e}"))?;
+            let adding = match &signed.change {
+                GroupChange::Add { who } => who.clone(),
+                GroupChange::MemberRequest(request)
+                    if request.action == common::proto::mls_wire::GroupMemberAction::Refresh =>
+                {
+                    vec![request.who]
+                },
+                GroupChange::Devices { list, add, .. } if !add.is_empty() => vec![list.ipk],
+                _ => Vec::new(),
+            };
+            // A refresh replaces only the asking device's leaf; an add seats every device.
+            // A refresh replaces only the asking device's leaf and a device change seats only the
+            // devices it names; an add seats every device.
+            let refreshing = matches!(&signed.change, GroupChange::MemberRequest(r)
+                if r.action == common::proto::mls_wire::GroupMemberAction::Refresh);
+            let wanted = match &signed.change {
+                GroupChange::MemberRequest(request) if refreshing => Some(vec![request.device.device_id]),
+                GroupChange::Devices { add, .. } => Some(add.clone()),
+                _ => None,
+            };
+            (adding, wanted, refreshing)
         };
-        // A refresh replaces only the asking device's leaf; an add seats every device.
-        // A refresh replaces only the asking device's leaf and a device change seats only the
-        // devices it names; an add seats every device.
-        let refreshing = matches!(&signed.change, GroupChange::MemberRequest(r)
-            if r.action == common::proto::mls_wire::GroupMemberAction::Refresh);
-        let wanted = match &signed.change {
-            GroupChange::MemberRequest(request) if refreshing => Some(vec![request.device.device_id]),
-            GroupChange::Devices { add, .. } => Some(add.clone()),
-            _ => None,
-        };
+        let mut joiners = Vec::new();
         for w in adding {
             let fetched = crate::messaging::session::fetch_verified_keypackages(&ctx, &w.0)
                 .await
                 .map_err(|e| no_keys_error(&w.0, e))?;
+            let _access = crate::privacy::require_access(&conversation)?;
             joiners.extend(devices::seat(w.0, fetched, wanted.as_deref())?);
         }
         let copies = {
+            let _access = crate::privacy::require_access(&conversation)?;
             let _operation = crate::mls::recovery::operation_lock(&group_id).lock();
             let root = load_group(ctx.provider, &group_id)?;
             crate::mls::recovery::ensure_root(ctx.provider, &root, &ipk_signer)?;
@@ -554,7 +581,9 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             recovery::flush_jobs(ctx.provider, group_id)?
         };
         recovery::dispatch(copies).await;
-        resume(conversation);
+        if let Ok(_access) = crate::privacy::require_access(&conversation) {
+            resume(conversation);
+        }
         info!("GROUP: committed {:?} in {}", signed.change, hex::encode(&conversation[..4]));
         Ok(())
     })
@@ -892,60 +921,72 @@ pub(crate) fn on_reconnect() {
 async fn follow_up(conversation: [u8; 16]) -> Result<()> {
     after_drain().await;
     let _one = core().groups.follow_up.lock().await;
-    if crate::privacy::require_access(&conversation).is_err() { return Ok(()); }
-    // Backups preserve the public group anchor and roster, not epoch secrets.
-    // Request fresh keys without waiting for someone to send into the lost epoch.
-    if let Some(gid) = Conversation::group_of(&conversation)
-        && Conversation::direct_peer(&conversation).is_none()
-        && member_requests::known_anchor(&gid).is_some()
-        && MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid)?.is_none() {
-        if !member_requests::left(&gid) { member_requests::refresh(conversation)?; }
-        return Ok(());
+    {
+        let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+        // Backups preserve the public group anchor and roster, not epoch secrets.
+        // Request fresh keys without waiting for someone to send into the lost epoch.
+        if let Some(gid) = Conversation::group_of(&conversation)
+            && Conversation::direct_peer(&conversation).is_none()
+            && member_requests::known_anchor(&gid).is_some()
+            && MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid)?.is_none()
+        {
+            if !member_requests::left(&gid) { member_requests::refresh(conversation)?; }
+            return Ok(());
+        }
     }
-    if Conversation::has_signed_rules(&conversation) || journaled_pair(&conversation) {
+    let reconcile_now = {
+        let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+        Conversation::has_signed_rules(&conversation) || journaled_pair(&conversation)
+    };
+    if reconcile_now {
         recovery::reconcile(conversation).await?;
     }
-    if !Conversation::has_signed_rules(&conversation) {
-        return Ok(());
-    }
-    let mut list = pending(&conversation);
-    if list.is_empty() {
-        return Ok(());
-    }
-    let me = local_ipk()?;
-    let state = require_state(&conversation)?;
-    let members = Conversation::active_members(&conversation);
-    let leaving = list.iter().any(|p| matches!(p.change, GroupChange::Leave { .. }));
-    if leaving && !members.contains(&me) {
-        // Our leave was carried.
-        keep_pending(&conversation, &[])?;
-        if let Some(gid) = Conversation::group_of(&conversation) {
-            member_requests::leave_carried(&gid)?;
+    let (me, list) = {
+        let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+        if !Conversation::has_signed_rules(&conversation) {
+            return Ok(());
         }
-        forget_group(&conversation);
-        if delete_pending(&conversation) {
-            Conversation::delete(&conversation)?;
-            crate::data::app_prefs::remove(&format!("group_delete:{}", hex::encode(conversation)))?;
+        let mut list = pending(&conversation);
+        if list.is_empty() {
+            return Ok(());
         }
-        return Ok(());
-    }
-    let now = now_secs();
-    list.retain(|p| {
-        if let GroupChange::MemberRequest(request) = &p.change
-            && let Some(gid) = Conversation::group_of(&conversation)
-            && member_requests::completed(&PromtuzMlsProvider::shared(), &gid, request)
-                .unwrap_or(false)
-        {
-            return false;
+        let me = local_ipk()?;
+        let state = require_state(&conversation)?;
+        let members = Conversation::active_members(&conversation);
+        let leaving = list.iter().any(|p| matches!(p.change, GroupChange::Leave { .. }));
+        if leaving && !members.contains(&me) {
+            // Our leave was carried.
+            keep_pending(&conversation, &[])?;
+            if let Some(gid) = Conversation::group_of(&conversation) {
+                member_requests::leave_carried(&gid)?;
+            }
+            forget_group(&conversation);
+            if delete_pending(&conversation) {
+                Conversation::delete(&conversation)?;
+                crate::data::app_prefs::remove(&format!("group_delete:{}", hex::encode(conversation)))?;
+            }
+            return Ok(());
         }
-        wanted(&state, &members, &me, p, now)
-    });
-    keep_pending(&conversation, &list)?;
+        let now = now_secs();
+        list.retain(|p| {
+            if let GroupChange::MemberRequest(request) = &p.change
+                && let Some(gid) = Conversation::group_of(&conversation)
+                && member_requests::completed(&PromtuzMlsProvider::shared(), &gid, request)
+                    .unwrap_or(false)
+            {
+                return false;
+            }
+            wanted(&state, &members, &me, p, now)
+        });
+        keep_pending(&conversation, &list)?;
+        (me, list)
+    };
     // One that keeps failing, say an invitee with no keys published, mustn't
     // hold up the rest.
     let mut failed = None;
     for p in list {
         if matches!(p.change, GroupChange::Leave { .. }) {
+            let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
             member_requests::leave(conversation)?;
             continue;
         }
@@ -957,31 +998,45 @@ async fn follow_up(conversation: [u8; 16]) -> Result<()> {
 }
 
 async fn carry_or_ask(conversation: [u8; 16], me: &[u8; 32], change: GroupChange) -> Result<()> {
-    let mut state = require_state(&conversation)?;
-    let change = match change {
-        GroupChange::Leave { .. } => {
-            // A committer can't commit its own removal: pass the role on.
+    if matches!(change, GroupChange::Leave { .. }) {
+        // A committer can't commit its own removal: pass the role on.
+        let handover = {
+            let _access = crate::privacy::require_access(&conversation)?;
+            let state = require_state(&conversation)?;
             if state.committer == *me {
                 let members = Conversation::active_members(&conversation);
                 let to = successor(&state, &members, me)
                     .ok_or_else(|| anyhow!("nobody to hand the group to"))?;
-                commit_change(
-                    conversation,
-                    sign(&conversation, GroupChange::Handover { to: to.into() })?,
-                )
-                .await?;
-                state = require_state(&conversation)?;
+                Some(sign(&conversation, GroupChange::Handover { to: to.into() })?)
+            } else {
+                None
             }
-            leave_change(&state, me)
-        },
-        change => change,
+        };
+        if let Some(signed) = handover {
+            commit_change(conversation, signed).await?;
+        }
+    }
+    let (commit, send) = {
+        let _access = crate::privacy::require_access(&conversation)?;
+        let state = require_state(&conversation)?;
+        let change = match change {
+            GroupChange::Leave { .. } => leave_change(&state, me),
+            change => change,
+        };
+        let special_request =
+            matches!(&change, GroupChange::MemberRequest(r) if r.who.0 == state.committer);
+        if state.committer == *me || special_request {
+            (Some(sign(&conversation, change)?), None)
+        } else {
+            (None, Some((change, state.committer)))
+        }
     };
-    let special_request =
-        matches!(&change, GroupChange::MemberRequest(r) if r.who.0 == state.committer);
-    if state.committer == *me || special_request {
-        commit_change(conversation, sign(&conversation, change)?).await
+    if let Some(signed) = commit {
+        commit_change(conversation, signed).await
+    } else if let Some((change, committer)) = send {
+        send_change(conversation, change, committer).await
     } else {
-        send_change(conversation, change, state.committer).await
+        Ok(())
     }
 }
 
@@ -1045,7 +1100,10 @@ fn sign_in(group_id: &[u8; 32], change: GroupChange) -> Result<SignedChange> {
 async fn send_change(
     conversation: [u8; 16], change: GroupChange, committer: [u8; 32],
 ) -> Result<()> {
-    let signed = sign(&conversation, change)?;
+    let signed = {
+        let _access = crate::privacy::require_access(&conversation)?;
+        sign(&conversation, change)?
+    };
     let request = AppPayload::GroupRequest(GroupRequest::Change(signed));
     crate::messaging::send_control_wake_to(conversation, request, committer).await
 }

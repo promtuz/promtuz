@@ -298,7 +298,7 @@ const RESEND_EVERY_MS: u64 = 60 * 1000;
 
 /// What this device keeps, sealed in `identity.enc_channel`.
 #[derive(Serialize, Deserialize)]
-struct State {
+pub(crate) struct State {
     kem_sk:     Vec<u8>,
     kem_pk:     Vec<u8>,
     channel:    Channel,
@@ -333,33 +333,44 @@ impl State {
     }
 }
 
-// ponytail: opens and seals through the platform store on every use; cache it in core state if
-// channel traffic makes that show up.
-fn with_state<T>(f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
-    static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-    let _one = ONE.lock();
-    let core = crate::state::core();
-    let store = core.secure_store.get().ok_or_else(|| retry_later("API is not initialized"))?;
+fn load_state(core: &crate::state::Core, store: &dyn crate::platform::SecureStore) -> Result<(State, bool)> {
     let sealed: Option<Vec<u8>> =
         core.db.identity().lock().query_row("SELECT enc_channel FROM identity WHERE id = 0", [], |r| r.get(0))?;
-    let mut state = match sealed {
+    Ok(match sealed {
         Some(sealed) => {
             let plain = Zeroizing::new(store.open(sealed).map_err(|e| retry_later(&format!("open failed: {e}")))?);
             match postcard::from_bytes(&plain) {
-                Ok(state) => state,
+                Ok(state) => (state, false),
                 // Main grants a fresh KEM key again; held envelopes are lost.
                 Err(e) => {
                     log::warn!("DEVICES: unreadable channel state, starting over: {e}");
-                    State::new()?
+                    (State::new()?, true)
                 },
             }
         },
-        None => State::new()?,
+        None => (State::new()?, true),
+    })
+}
+
+fn with_state<T>(f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
+    let core = crate::state::core();
+    let store = core.secure_store.get().ok_or_else(|| retry_later("API is not initialized"))?;
+    let mut slot = core.channel_state.lock();
+    let (mut state, fresh) = match slot.take() {
+        Some(state) => (state, false),
+        None => load_state(core, store.as_ref())?,
     };
+    let before = postcard::to_allocvec(&state)?;
     let out = f(&mut state)?;
-    let plain = Zeroizing::new(postcard::to_allocvec(&state)?);
-    let sealed = store.seal(plain.to_vec()).map_err(|e| retry_later(&format!("seal failed: {e}")))?;
-    core.db.identity().lock().execute("UPDATE identity SET enc_channel = ?1 WHERE id = 0", [sealed])?;
+    let after = postcard::to_allocvec(&state)?;
+    if fresh || after != before {
+        let sealed = store.seal(after).map_err(|e| retry_later(&format!("seal failed: {e}")))?;
+        let written = core.db.identity().lock().execute("UPDATE identity SET enc_channel = ?1 WHERE id = 0", [sealed])?;
+        if written == 0 {
+            return Err(retry_later("identity disappeared while saving the device channel"));
+        }
+    }
+    *slot = Some(state);
     Ok(out)
 }
 

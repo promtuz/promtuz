@@ -39,7 +39,7 @@ impl MediaCancellation {
     pub(crate) fn check(&self) -> Result<()> {
         if let Some((conv,generation))=self.privacy {
             anyhow::ensure!(generation==crate::state::core().private_generation.load(Ordering::SeqCst),"Chat is locked");
-            crate::privacy::require_access(&conv)?;
+            let _access = crate::privacy::require_access(&conv)?;
         }
         if self.cancelled.load(Ordering::Acquire) { bail!("Media preparation was cancelled.") }
         Ok(())

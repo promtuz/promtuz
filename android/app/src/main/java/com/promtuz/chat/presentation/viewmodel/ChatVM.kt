@@ -318,24 +318,30 @@ class ChatVM(
     fun init() {
         if (started) return
         started = true
+        var wiped = false
+        fun wipe() {
+            if (wiped) return
+            wiped = true
+            cancelRecording()
+            _messages.value = null
+            input.value = ""
+            composerAction.value = null
+            savedDraft = null
+            editDrafts.clear()
+            previews.clear()
+            _staged.value = emptyList()
+            searchQuery.value = null
+            _hits.value = emptyList()
+            releaseStaging()
+            app.invalidateChat(conversationHex)
+            // Cancel pending loads before they can republish decrypted messages.
+            viewModelScope.cancel()
+        }
         if (privateSession != null) viewModelScope.launch {
-            PrivateChatSession.revision.collect {
-                if (!sessionValid()) {
-                    cancelRecording()
-                    _messages.value = null
-                    input.value = ""
-                    composerAction.value = null
-                    savedDraft = null
-                    editDrafts.clear()
-                    previews.clear()
-                    _staged.value = emptyList()
-                    searchQuery.value = null
-                    _hits.value = emptyList()
-                    releaseStaging()
-                    // Cancel pending loads before they can republish decrypted messages.
-                    viewModelScope.cancel()
-                }
-            }
+            PrivateChatSession.revision.collect { if (!sessionValid()) wipe() }
+        } else viewModelScope.launch {
+            observeQuery(setOf("private_conversations", "private_sessions")) { app.canOpenChat(conversationHex) }
+                .collect { if (!it) wipe() }
         }
         syncTyping()
 

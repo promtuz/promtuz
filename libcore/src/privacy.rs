@@ -35,12 +35,13 @@ pub(crate) fn is_private_tx(conn: &Connection, conv: &[u8; 16]) -> Result<bool> 
 pub(crate) fn is_private(conv: &[u8; 16]) -> bool {
     is_private_tx(&core().db.messages().lock(), conv).unwrap_or(true)
 }
-pub(crate) fn require_access(conv: &[u8; 16]) -> Result<()> {
-    ensure!(
-        !is_private(conv) || core().private_sessions.read().contains_key(conv),
-        "Chat is locked"
-    );
-    Ok(())
+pub(crate) fn require_access(conv: &[u8; 16]) -> Result<crate::sync::private_chat::GateRead> {
+    if !is_private(conv) {
+        return Ok(crate::sync::private_chat::GateRead::idle());
+    }
+    let gate = crate::sync::private_chat::gate_read();
+    ensure!(core().private_sessions.read().contains_key(conv), "Chat is locked");
+    Ok(gate)
 }
 pub(crate) fn seal_bytes_tx(conn: &Connection, conv: &[u8; 16], bytes: &[u8]) -> Result<Vec<u8>> {
     let public: Option<Vec<u8>> = conn
@@ -92,6 +93,14 @@ pub(crate) fn ids_tx(conn: &Connection) -> Result<Vec<[u8; 16]>> {
     Ok(crate::db::all(conn, "SELECT conversation_id FROM private_conversations", [], |r| r.get(0))?)
 }
 pub(crate) fn lock(conv: &[u8; 16], code: &str) -> Result<()> {
+    lock_with(conv, code, false)
+}
+/// Locks and leaves the chat open as if its code had just been entered.
+pub(crate) fn lock_open(conv: &[u8; 16], code: &str) -> Result<()> {
+    lock_with(conv, code, true)
+}
+fn lock_with(conv: &[u8; 16], code: &str, open: bool) -> Result<()> {
+    let _apply = crate::sync::private_chat::apply_lock();
     let _configuration = core().private_configuration.lock();
     let group = crate::data::conversation::Conversation::group_of(conv);
     let _operation = group.as_ref().map(|gid| crate::mls::recovery::operation_lock(gid).lock());
@@ -105,7 +114,62 @@ pub(crate) fn lock(conv: &[u8; 16], code: &str) -> Result<()> {
         .map_err(|_| anyhow!("private key generation failed"))?;
     let salt = shared_salt()?;
     let key = keys.get(code, &salt)?;
-    let wrapped = wrap(&key, conv, pair.private_key().as_slice())?;
+    let me = crate::data::identity::Identity::local_ipk();
+    let hidden = crate::data::identity::hidden_key().ok();
+    let sync_key = {
+        let conn = core().db.messages().lock();
+        crate::sync::private_chat::key_for_conversation_tx_with(&conn, conv, me, hidden.as_deref())
+    };
+    let wrap_aad: Vec<u8> = sync_key.map_or_else(|| conv.to_vec(), |k| k.to_vec());
+    let wrapped = wrap(&key, &wrap_aad, pair.private_key().as_slice())?;
+    store_lock(conv, &LockSpec {
+        wrap_aad: &wrap_aad,
+        salt: &salt,
+        public: pair.public_key().as_slice(),
+        wrapped: &wrapped,
+        pin: is_pin(code),
+        locked_at: common::utils::now_secs(),
+        hidden: false,
+        tag: None,
+        marker: None,
+        sync_key: sync_key.as_ref(),
+    })?;
+    if open {
+        core().private_sessions.write().insert(*conv, Zeroizing::new(pair.private_key().as_slice().to_vec()));
+        sessions_changed();
+    }
+    if let Some(gid) = group {
+        crate::mls::privacy::install(
+            &gid,
+            conv,
+            pair.public_key().as_slice(),
+            &salt,
+            &wrapped,
+        )?;
+    }
+    Ok(())
+}
+
+struct LockSpec<'a> {
+    wrap_aad: &'a [u8],
+    salt: &'a [u8],
+    public: &'a [u8],
+    wrapped: &'a [u8],
+    pin: bool,
+    locked_at: u64,
+    hidden: bool,
+    tag: Option<&'a str>,
+    marker: Option<&'a [u8]>,
+    sync_key: Option<&'a [u8; 32]>,
+}
+
+/// Inserts the lock row and seals everything the chat already holds under `spec.public`.
+fn store_lock(conv: &[u8; 16], spec: &LockSpec<'_>) -> Result<()> {
+    ensure!(spec.public.len() == 32, "invalid private key record");
+    ensure!((16..=64).contains(&spec.wrap_aad.len()), "invalid private key record");
+    ensure!((40..=256).contains(&spec.wrapped.len()), "invalid private key record");
+    ensure!(spec.salt.len() <= 64, "invalid private key record");
+    ensure!(spec.marker.is_none_or(|m| m.len() == 32), "invalid private key record");
     let mut conn = core().db.messages().lock();
     ensure!(!is_private_tx(&conn, conv)?, "Chat is already locked");
     ensure!(
@@ -117,14 +181,20 @@ pub(crate) fn lock(conv: &[u8; 16], code: &str) -> Result<()> {
     );
     let tx = conn.transaction()?;
     tx.execute(
-        "INSERT INTO private_conversations(conversation_id,salt,public_key,wrapped_key,pin,locked_at) VALUES(?1,?2,?3,?4,?5,?6)",
+        "INSERT INTO private_conversations(conversation_id,salt,public_key,wrapped_key,pin,locked_at,hidden,tag,marker,sync_key,wrap_aad)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
         rusqlite::params![
             conv,
-            salt.as_slice(),
-            pair.public_key().as_slice(),
-            &wrapped,
-            is_pin(code),
-            common::utils::now_secs()
+            spec.salt,
+            spec.public,
+            spec.wrapped,
+            spec.pin,
+            spec.locked_at,
+            spec.hidden,
+            spec.tag,
+            spec.marker,
+            spec.sync_key.map(|k| k.as_slice()),
+            spec.wrap_aad,
         ],
     )?;
     let messages: Vec<(String, String, Option<String>)> = crate::db::all(
@@ -173,27 +243,71 @@ pub(crate) fn lock(conv: &[u8; 16], code: &str) -> Result<()> {
     )?;
     drop(conn);
     crate::data::peer_avatar::notify_changed();
-    if let Some(gid) = group {
-        crate::mls::privacy::install(
-            &gid,
-            conv,
-            pair.public_key().as_slice(),
-            &salt,
-            &wrapped,
-        )?;
-    }
     Ok(())
 }
-/// Turns a lock off for good: unseals everything `lock` sealed, using the open session's key.
-pub(crate) fn remove_lock(conv: &[u8; 16]) -> Result<()> {
+
+/// Applies a lock made on another of our devices: our copy of the chat is sealed under the same
+/// public key, so the code opens it here too.
+pub(crate) fn lock_from_record(
+    conv: &[u8; 16], public: &[u8], salt: &[u8], wrapped: &[u8], wrap_aad: &[u8], pin: bool, locked_at: u64,
+    hidden: bool, tag: Option<&str>, marker: Option<&[u8]>, sync_key: &[u8; 32],
+) -> Result<()> {
     let _configuration = core().private_configuration.lock();
     let group = crate::data::conversation::Conversation::group_of(conv);
     let _operation = group.as_ref().map(|gid| crate::mls::recovery::operation_lock(gid).lock());
+    store_lock(conv, &LockSpec { wrap_aad, salt, public, wrapped, pin, locked_at, hidden, tag, marker, sync_key: Some(sync_key) })?;
+    if hidden {
+        crate::hidden::seal_held(conv)?;
+    }
+    if let Some(gid) = group {
+        crate::mls::privacy::install(&gid, conv, public, salt, wrapped)?;
+    }
+    Ok(())
+}
+
+/// Rewraps or relabels a lock whose public key is already ours (the code moved on another device).
+pub(crate) fn update_lock_meta(
+    conv: &[u8; 16], public: &[u8], salt: &[u8], wrapped: &[u8], wrap_aad: &[u8], pin: bool, locked_at: u64,
+    sync_key: &[u8; 32],
+) -> Result<()> {
+    let _configuration = core().private_configuration.lock();
+    let group = crate::data::conversation::Conversation::group_of(conv);
+    let _operation = group.as_ref().map(|g| crate::mls::recovery::operation_lock(g).lock());
+    ensure!(public.len() == 32, "invalid private key record");
+    ensure!((16..=64).contains(&wrap_aad.len()), "invalid private key record");
+    ensure!((40..=256).contains(&wrapped.len()), "invalid private key record");
+    ensure!(salt.len() <= 64, "invalid private key record");
+    let conn = core().db.messages().lock();
+    let stored: Option<(Vec<u8>, Vec<u8>)> = conn
+        .query_row(
+            "SELECT public_key,wrapped_key FROM private_conversations WHERE conversation_id=?1",
+            [conv],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((stored_public, stored_wrapped)) = stored else { return Err(anyhow!("Chat is not locked")) };
+    ensure!(stored_public == public, "private key differs");
+    let sql = if stored_wrapped == wrapped {
+        "UPDATE private_conversations SET salt=?2,wrapped_key=?3,pin=?4,locked_at=?5,sync_key=?6,wrap_aad=?7 WHERE conversation_id=?1"
+    } else {
+        "UPDATE private_conversations SET salt=?2,wrapped_key=?3,pin=?4,locked_at=?5,sync_key=?6,wrap_aad=?7,unlock_key=NULL WHERE conversation_id=?1"
+    };
+    let changed = conn.execute(sql, rusqlite::params![conv, salt, wrapped, pin, locked_at, sync_key.as_slice(), wrap_aad])?;
+    ensure!(changed == 1, "Chat is not locked");
+    drop(conn);
+    core().db.mls().lock().execute(
+        "UPDATE mls_private_conversations SET salt=?2,wrapped_key=?3 WHERE conversation_id=?1",
+        rusqlite::params![conv, salt, wrapped],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn remove_lock_precheck(conv: &[u8; 16]) -> Result<()> {
     ensure!(is_private(conv), "Chat is not locked");
     ensure!(core().private_sessions.read().contains_key(conv), "Chat is locked");
-    // The vault goes with the row, so a person who stayed sealed would be lost for good.
+    let conn = core().db.messages().lock();
     ensure!(
-        !core().db.messages().lock().query_row(
+        !conn.query_row(
             "SELECT hidden=1 AND vault IS NOT NULL FROM private_conversations WHERE conversation_id=?1",
             [conv],
             |r| r.get::<_, bool>(0),
@@ -201,13 +315,23 @@ pub(crate) fn remove_lock(conv: &[u8; 16]) -> Result<()> {
         "Chat is locked"
     );
     ensure!(
-        !core().db.messages().lock().query_row(
+        !conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM private_files WHERE conversation_id=?1 AND complete=0)",
             [conv],
             |r| r.get::<_, bool>(0),
         )?,
         "Wait for downloads in this chat to finish"
     );
+    Ok(())
+}
+
+/// Turns a lock off for good: unseals everything `lock` sealed, using the open session's key.
+pub(crate) fn remove_lock(conv: &[u8; 16]) -> Result<()> {
+    let _apply = crate::sync::private_chat::apply_lock();
+    let _configuration = core().private_configuration.lock();
+    let group = crate::data::conversation::Conversation::group_of(conv);
+    let _operation = group.as_ref().map(|gid| crate::mls::recovery::operation_lock(gid).lock());
+    remove_lock_precheck(conv)?;
     // Transport first: a vault row left behind on failure still opens it, and startup repair
     // reseals it. The reverse order could strand sealed transport with no row able to open it.
     if let Some(gid) = &group {
@@ -260,13 +384,18 @@ pub(crate) fn remove_lock(conv: &[u8; 16]) -> Result<()> {
     for path in encrypted {
         let _ = std::fs::remove_file(path);
     }
-    core().private_sessions.write().remove(conv);
+    let closed = core().private_sessions.write().remove(conv).is_some();
+    if closed {
+        core().private_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        sessions_changed();
+    }
     crate::data::peer_avatar::notify_changed();
     Ok(())
 }
 
 /// Rewraps the open chat's key under a new code. A biometric copy of the old code is dropped.
 pub(crate) fn change_code(conv: &[u8; 16], code: &str) -> Result<()> {
+    let _apply = crate::sync::private_chat::apply_lock();
     let _configuration = core().private_configuration.lock();
     ensure!(valid(code), "Use a code with at least 6 characters");
     let private = core().private_sessions.read().get(conv).cloned().ok_or_else(|| anyhow!("Chat is locked"))?;
@@ -276,10 +405,21 @@ pub(crate) fn change_code(conv: &[u8; 16], code: &str) -> Result<()> {
     }
     let salt = shared_salt()?;
     let key = keys.get(code, &salt)?;
-    let wrapped = wrap(&key, conv, &private)?;
+    let aad: Vec<u8> = {
+        let conn = core().db.messages().lock();
+        conn.query_row("SELECT sync_key,wrap_aad FROM private_conversations WHERE conversation_id=?1", [conv], |r| {
+            Ok((r.get::<_, Option<Vec<u8>>>(0)?, r.get::<_, Option<Vec<u8>>>(1)?))
+        })
+        .optional()?
+        .map_or_else(
+            || conv.to_vec(),
+            |(sync_key, stored)| sync_key.filter(|k| k.len() == 32).or(stored).unwrap_or_else(|| conv.to_vec()),
+        )
+    };
+    let wrapped = wrap(&key, &aad, &private)?;
     let changed = core().db.messages().lock().execute(
-        "UPDATE private_conversations SET salt=?2,wrapped_key=?3,pin=?4,unlock_key=NULL WHERE conversation_id=?1",
-        rusqlite::params![conv, salt, wrapped, is_pin(code)],
+        "UPDATE private_conversations SET salt=?2,wrapped_key=?3,pin=?4,unlock_key=NULL,wrap_aad=?5 WHERE conversation_id=?1",
+        rusqlite::params![conv, salt, wrapped, is_pin(code), &aad],
     )?;
     ensure!(changed == 1, "Chat is not locked");
     core().db.mls().lock().execute(
@@ -293,15 +433,17 @@ pub(crate) fn code_opens(conv: &[u8; 16], code: &str) -> Result<bool> {
     if !valid(code) {
         return Ok(false);
     }
-    let row: Option<(Vec<u8>, Vec<u8>)> = core().db.messages().lock()
-        .query_row("SELECT salt,wrapped_key FROM private_conversations WHERE conversation_id=?1", [conv], |r| Ok((r.get(0)?, r.get(1)?)))
+    let row: Option<(Vec<u8>, Vec<u8>, Option<Vec<u8>>)> = core().db.messages().lock()
+        .query_row("SELECT salt,wrapped_key,wrap_aad FROM private_conversations WHERE conversation_id=?1", [conv], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
-    let Some((salt, wrapped)) = row else { return Ok(false) };
+    let Some((salt, wrapped, aad)) = row else { return Ok(false) };
     ensure!(wrapped.len() >= 40, "invalid private key record");
     let key = derive(code, &salt)?;
-    Ok(XChaCha20Poly1305::new((&*key).into())
-        .decrypt(&XNonce::try_from(&wrapped[..24]).expect("24-byte nonce"), Payload { msg: &wrapped[24..], aad: conv })
-        .is_ok())
+    Ok(aes_for(aad.as_deref(), conv).into_iter().any(|aad| {
+        XChaCha20Poly1305::new((&*key).into())
+            .decrypt(&XNonce::try_from(&wrapped[..24]).expect("24-byte nonce"), Payload { msg: &wrapped[24..], aad: &aad })
+            .is_ok()
+    }))
 }
 
 #[cfg(test)]
@@ -310,12 +452,20 @@ pub(crate) fn unlock(code: &str) -> Result<Option<[u8; 16]>> {
 }
 /// `generation` is read by the caller before it decides to unlock, so a lock in between cancels.
 pub(crate) fn unlock_at(code: &str, generation: u64) -> Result<Option<[u8; 16]>> {
+    unlock_target(code, None, generation)
+}
+/// Unlocks only `conv`, so a code another locked chat shares cannot open the wrong one.
+pub(crate) fn unlock_conv_at(conv: &[u8; 16], code: &str, generation: u64) -> Result<Option<[u8; 16]>> {
+    unlock_target(code, Some(*conv), generation)
+}
+fn unlock_target(code: &str, target: Option<[u8; 16]>, generation: u64) -> Result<Option<[u8; 16]>> {
+    let _apply = crate::sync::private_chat::apply_lock();
     repair_transport()?;
     if !valid(code) {
         return Ok(None);
     }
     let mut keys = Derived::new();
-    let Some((conv, private, salt)) = search(code, &mut keys)? else { return Ok(None) };
+    let Some((conv, private, salt)) = search_target(code, target, &mut keys)? else { return Ok(None) };
     {
         let mut sessions = core().private_sessions.write();
         ensure!(
@@ -325,11 +475,31 @@ pub(crate) fn unlock_at(code: &str, generation: u64) -> Result<Option<[u8; 16]>>
         sessions.insert(conv, Zeroizing::new(private.to_vec()));
     }
     sessions_changed();
-    if let Err(error) = rewrap(&conv, &private, &salt, code, &mut keys) {
+    if let Err(error) = crate::hidden::open(&conv) {
+        core().private_sessions.write().remove(&conv);
+        core().private_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Err(cleanup) = crate::hidden::seal_held_forced(&conv) {
+            log::warn!("HIDDEN: could not reseal after a failed unlock: {cleanup:#}");
+        }
+        sessions_changed();
+        return Err(error);
+    }
+    let key = crate::sync::private_chat::key_of(&conv);
+    let aad: Vec<u8> = key.map_or_else(|| conv.to_vec(), |key| key.to_vec());
+    // A synced record owns the wrapped key; reconciling pending changes comes first. Rewrapping
+    // locally is only an unshared lock moving onto this device's shared salt.
+    let known = key.is_some_and(|key| crate::sync::private_chat::has_entry(&key));
+    if !known
+        && let Err(error) = rewrap(&conv, &private, &salt, code, &mut keys, &aad)
+    {
         log::warn!("PRIVATE: key stays under its own salt: {error:#}");
     }
-    if let Err(error) = crate::hidden::open(&conv) {
-        log::warn!("HIDDEN: the person stays sealed until the next unlock: {error:#}");
+    crate::sync::private_chat::after_unlock(&conv);
+    // A lock that lost a code race is rekeyed from this open session, which then has no key for
+    // the winning code; report it locked so the gate asks for that code.
+    let open = core().private_sessions.read().contains_key(&conv);
+    if !open && is_private(&conv) {
+        return Err(anyhow!("Chat code changed"));
     }
     Ok(Some(conv))
 }
@@ -380,44 +550,71 @@ fn shared_salt() -> Result<Vec<u8>> {
     crate::data::app_prefs::set_tx(&conn, SALT_PREF, &hex::encode(salt))?;
     Ok(salt.to_vec())
 }
+fn aes_for(row_aad: Option<&[u8]>, conv: &[u8; 16]) -> Vec<Vec<u8>> {
+    match row_aad {
+        Some(aad) => vec![aad.to_vec()],
+        None => vec![conv.to_vec()],
+    }
+}
+
 fn search(code: &str, keys: &mut Derived) -> Result<Option<([u8; 16], Zeroizing<Vec<u8>>, Vec<u8>)>> {
-    let rows: Vec<([u8; 16], Vec<u8>, Vec<u8>)> = crate::db::all(
-        &core().db.messages().lock(),
-        "SELECT conversation_id,salt,wrapped_key FROM private_conversations",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    for (conv, salt, wrapped) in rows {
+    search_target(code, None, keys)
+}
+fn search_target(
+    code: &str, target: Option<[u8; 16]>, keys: &mut Derived,
+) -> Result<Option<([u8; 16], Zeroizing<Vec<u8>>, Vec<u8>)>> {
+    let rows: Vec<([u8; 16], Vec<u8>, Vec<u8>, Option<Vec<u8>>)> = match target {
+        Some(conv) => crate::db::all(
+            &core().db.messages().lock(),
+            "SELECT conversation_id,salt,wrapped_key,wrap_aad FROM private_conversations WHERE conversation_id=?1",
+            [conv.as_slice()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?,
+        None => crate::db::all(
+            &core().db.messages().lock(),
+            "SELECT conversation_id,salt,wrapped_key,wrap_aad FROM private_conversations",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?,
+    };
+    for (conv, salt, wrapped, aad) in rows {
         ensure!(wrapped.len() >= 40, "invalid private key record");
         let key = keys.get(code, &salt)?;
-        if let Ok(private) = XChaCha20Poly1305::new((&*key).into()).decrypt(
-            &XNonce::try_from(&wrapped[..24]).expect("24-byte nonce"),
-            Payload { msg: &wrapped[24..], aad: &conv },
-        ) {
-            return Ok(Some((conv, Zeroizing::new(private), salt)));
+        for aad in aes_for(aad.as_deref(), &conv) {
+            if let Ok(private) = XChaCha20Poly1305::new((&*key).into()).decrypt(
+                &XNonce::try_from(&wrapped[..24]).expect("24-byte nonce"),
+                Payload { msg: &wrapped[24..], aad: &aad },
+            ) {
+                return Ok(Some((conv, Zeroizing::new(private), salt)));
+            }
         }
     }
     Ok(None)
 }
-fn wrap(key: &[u8; 32], conv: &[u8; 16], private: &[u8]) -> Result<Vec<u8>> {
+fn wrap(key: &[u8; 32], aad: &[u8], private: &[u8]) -> Result<Vec<u8>> {
     let nonce = random::<24>();
     let wrapped = XChaCha20Poly1305::new(key.into())
-        .encrypt(&XNonce::from(nonce), Payload { msg: private, aad: conv })
+        .encrypt(&XNonce::from(nonce), Payload { msg: private, aad })
         .map_err(|_| anyhow!("key encryption failed"))?;
     Ok([nonce.as_slice(), &wrapped].concat())
 }
 /// Moves a key locked before the shared salt onto it, so later attempts skip its derivation.
-fn rewrap(conv: &[u8; 16], private: &[u8], salt: &[u8], code: &str, keys: &mut Derived) -> Result<()> {
+fn rewrap(conv: &[u8; 16], private: &[u8], salt: &[u8], code: &str, keys: &mut Derived, aad: &[u8]) -> Result<bool> {
     let _configuration = core().private_configuration.lock();
+    let group = crate::data::conversation::Conversation::group_of(conv);
+    let _operation = group.as_ref().map(|g| crate::mls::recovery::operation_lock(g).lock());
     let shared = shared_salt()?;
-    if shared == salt {
-        return Ok(());
+    let current: Option<Option<Vec<u8>>> = core().db.messages().lock()
+        .query_row("SELECT wrap_aad FROM private_conversations WHERE conversation_id=?1", [conv], |r| r.get(0))
+        .optional()?;
+    if shared == salt && current.flatten().as_deref() == Some(aad) {
+        return Ok(false);
     }
     let key = keys.get(code, &shared)?;
-    let wrapped = wrap(&key, conv, private)?;
+    let wrapped = wrap(&key, aad, private)?;
     let changed = core().db.messages().lock().execute(
-        "UPDATE private_conversations SET salt=?2,wrapped_key=?3 WHERE conversation_id=?1 AND salt=?4",
-        rusqlite::params![conv, shared, wrapped, salt],
+        "UPDATE private_conversations SET salt=?2,wrapped_key=?3,wrap_aad=?5 WHERE conversation_id=?1 AND salt=?4",
+        rusqlite::params![conv, shared, wrapped, salt, aad],
     )?;
     if changed == 1 {
         core().db.mls().lock().execute(
@@ -425,7 +622,7 @@ fn rewrap(conv: &[u8; 16], private: &[u8], salt: &[u8], code: &str, keys: &mut D
             rusqlite::params![conv, shared, wrapped],
         )?;
     }
-    Ok(())
+    Ok(changed == 1)
 }
 
 #[cfg(test)]

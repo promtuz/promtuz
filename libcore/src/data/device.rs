@@ -147,9 +147,23 @@ fn mint_main_device() -> Result<DeviceAuth> {
 pub struct AccountSecrets {
     pub backup_key: [u8; 32],
     pub generation: u32,
+    pub hidden_key: [u8; 32],
 }
 
 impl Drop for AccountSecrets {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.backup_key);
+        zeroize::Zeroize::zeroize(&mut self.hidden_key);
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct LegacySecrets {
+    backup_key: [u8; 32],
+    generation: u32,
+}
+
+impl Drop for LegacySecrets {
     fn drop(&mut self) {
         zeroize::Zeroize::zeroize(&mut self.backup_key);
     }
@@ -164,11 +178,16 @@ pub(crate) fn account_secrets() -> Result<AccountSecrets> {
     )?;
     let sealed = sealed.ok_or(anyhow!("this device was not given the account secrets"))?;
     let plain = zeroize::Zeroizing::new(store.open(sealed).map_err(|e| anyhow!("open failed: {e}"))?);
-    // Devices linked before key generations hold the bare key, which is generation 0.
-    match postcard::from_bytes(&plain) {
-        Ok(secrets) => Ok(secrets),
-        Err(_) => Ok(AccountSecrets { backup_key: postcard::from_bytes(&plain)?, generation: 0 }),
+    // Older links carry only the backup key, or the key and generation before the hidden-chat
+    // key joined them. They work without it until linked again.
+    if let Ok(secrets) = postcard::from_bytes(&plain) {
+        return Ok(secrets);
     }
+    if let Ok(old) = postcard::from_bytes::<LegacySecrets>(&plain) {
+        return Ok(AccountSecrets { backup_key: old.backup_key, generation: old.generation, hidden_key: [0; 32] });
+    }
+    let key: zeroize::Zeroizing<[u8; 32]> = zeroize::Zeroizing::new(postcard::from_bytes(&plain)?);
+    Ok(AccountSecrets { backup_key: *key, generation: 0, hidden_key: [0; 32] })
 }
 
 pub(crate) fn store_account_secrets(secrets: &AccountSecrets) -> Result<()> {
@@ -176,6 +195,7 @@ pub(crate) fn store_account_secrets(secrets: &AccountSecrets) -> Result<()> {
     let plain = zeroize::Zeroizing::new(postcard::to_allocvec(secrets)?);
     let sealed = store.seal(plain.to_vec()).map_err(|e| anyhow!("seal failed: {e}"))?;
     core().db.identity().lock().execute("UPDATE identity SET enc_secrets = ?1 WHERE id = 0", [sealed])?;
+    *core().hidden.write() = None;
     Ok(())
 }
 

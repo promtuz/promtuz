@@ -291,6 +291,7 @@ pub fn receive(
     envelope: MlsApplicationEnvelopeP, sealed_proof: Option<Vec<u8>>, dispatch: [u8; 16],
     accepted_at_ms: u64,
 ) -> Result<InboundDecoded> {
+    let _backup = crate::sync::private_chat::gate_read();
     let gid = envelope.group_id.0;
     let sender = device.ipk.0;
     let _operation = journal::operation_lock(&gid).lock();
@@ -505,6 +506,7 @@ pub fn deliver_plaintext(
 fn deliver_with(
     provider: &PromtuzMlsProvider, gid: [u8; 32], mut apply: impl FnMut(&Received) -> Result<()>,
 ) -> Result<()> {
+    let _backup = crate::sync::private_chat::gate_read();
     let pending = provider.storage().with_conn(|conn| -> Result<Vec<Received>> {
         let mut q = conn.prepare("SELECT sender,dispatch_id,accepted_at_ms,payload FROM mls_group_received WHERE group_id=?1 AND applied=0 ORDER BY rowid")?;
         Ok(q.query_map([gid], |r| {
@@ -538,14 +540,23 @@ fn deliver_with(
 }
 
 pub async fn reconcile(conversation: [u8; 16]) -> Result<()> {
-    finish_clears()?;
     let provider = PromtuzMlsProvider::shared();
-    let gid = Conversation::group_of(&conversation).ok_or_else(|| anyhow!("no MLS state"))?;
-    let (me, signer) = super::local_signer()?;
-    dispatch(flush_jobs(&provider, gid)?).await;
-    drain(&provider, &me, gid)?;
-    recover_missing_branches(&provider, gid, conversation)?;
+    let (gid, me, signer, copies) = {
+        let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+        finish_clears()?;
+        let gid = Conversation::group_of(&conversation).ok_or_else(|| anyhow!("no MLS state"))?;
+        let (me, signer) = super::local_signer()?;
+        let copies = flush_jobs(&provider, gid)?;
+        (gid, me, signer, copies)
+    };
+    dispatch(copies).await;
     {
+        let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+        drain(&provider, &me, gid)?;
+        recover_missing_branches(&provider, gid, conversation)?;
+    }
+    {
+        let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
         let _operation = journal::operation_lock(&gid).lock();
         reconcile_events(&provider, gid, conversation)?;
         // A pair's device changes are recomputed from the device lists, not retried.
@@ -554,55 +565,70 @@ pub async fn reconcile(conversation: [u8; 16]) -> Result<()> {
         }
         deliver_plaintext(&provider, gid, conversation)?;
     }
-    if super::member_requests::left(&gid) {
-        journal::prune(&provider, &gid, now_secs())?;
-        return Ok(());
-    }
-    for replay in journal::replay_needed(&provider, &gid)? {
-        let kind = OpType::from_u8(replay.kind as u8)
-            .ok_or_else(|| anyhow!("unknown group dispatch kind"))?;
-        let Some(group) = MlsGroupHandle::load(&provider, &gid)? else { break };
-        let available = kind != OpType::Message
-            || crate::data::message::Message::get_by_dispatch(&conversation, &replay.id)
-                .is_some_and(|m| !m.inner.deleted);
-        if !available
-            || !group.roster().contains(&me)
-            || !group.application_is_permitted(&me, &replay.payload)
-            || !replay.recipients.iter().any(|r| group.roster().contains(r))
-        {
-            journal::discard_replay(&provider, &gid, &replay.id)?;
-            if let Some(message) =
-                crate::data::message::Message::get_by_dispatch(&conversation, &replay.id)
+    let replays = {
+        let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+        if super::member_requests::left(&gid) {
+            journal::prune(&provider, &gid, now_secs())?;
+            return Ok(());
+        }
+        journal::replay_needed(&provider, &gid)?
+    };
+    'replays: for replay in replays {
+        let copies = {
+            let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+            let kind = OpType::from_u8(replay.kind as u8)
+                .ok_or_else(|| anyhow!("unknown group dispatch kind"))?;
+            let Some(group) = MlsGroupHandle::load(&provider, &gid)? else { break 'replays };
+            let available = kind != OpType::Message
+                || crate::data::message::Message::get_by_dispatch(&conversation, &replay.id)
+                    .is_some_and(|m| !m.inner.deleted);
+            if !available
+                || !group.roster().contains(&me)
+                || !group.application_is_permitted(&me, &replay.payload)
+                || !replay.recipients.iter().any(|r| group.roster().contains(r))
             {
-                crate::data::message::Message::mark_failed(&message.inner.id);
+                journal::discard_replay(&provider, &gid, &replay.id)?;
+                if let Some(message) =
+                    crate::data::message::Message::get_by_dispatch(&conversation, &replay.id)
+                {
+                    crate::data::message::Message::mark_failed(&message.inner.id);
+                }
+                None
+            } else {
+                let wake = match replay.wake {
+                    0 => Wake::No,
+                    1 => Wake::Message,
+                    _ => Wake::Call,
+                };
+                match crate::messaging::send::queue_application(
+                    core().db.outbox(),
+                    &provider,
+                    gid,
+                    replay.id,
+                    replay.payload,
+                    &replay.recipients,
+                    &signer,
+                    kind,
+                    wake,
+                    0,
+                    true,
+                ) {
+                    Ok(copies) => Some(copies),
+                    Err(e) => {
+                        log::warn!("GROUP: replay remains pending: {e}");
+                        None
+                    },
+                }
             }
-            continue;
-        }
-        let wake = match replay.wake {
-            0 => Wake::No,
-            1 => Wake::Message,
-            _ => Wake::Call,
         };
-        match crate::messaging::send::queue_application(
-            core().db.outbox(),
-            &provider,
-            gid,
-            replay.id,
-            replay.payload,
-            &replay.recipients,
-            &signer,
-            kind,
-            wake,
-            0,
-            true,
-        ) {
-            Ok(copies) => {
-                dispatch(copies).await;
-            },
-            Err(e) => log::warn!("GROUP: replay remains pending: {e}"),
+        if let Some(copies) = copies {
+            dispatch(copies).await;
         }
     }
-    journal::prune(&provider, &gid, now_secs())?;
+    {
+        let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+        journal::prune(&provider, &gid, now_secs())?;
+    }
     Ok(())
 }
 

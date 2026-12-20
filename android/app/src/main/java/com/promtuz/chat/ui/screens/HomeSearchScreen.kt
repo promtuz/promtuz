@@ -83,6 +83,7 @@ fun HomeSearchScreen(app: AppVM) {
                 val id = runCatching { CoreBridge.unlockPrivateConversation(expected, epoch) }.getOrNull()
                 if (id != null) {
                     if (currentQuery == expected && currentForeground && PrivateChatSession.generation == epoch &&
+                        CoreBridge.privateConversationIds().any { it.contentEquals(id) } &&
                         PrivateChatSession.arm(id.toHex())) {
                         revealedId = id.toHex()
                         if (currentQuery != expected || !currentForeground || !PrivateChatSession.foreground || PrivateChatSession.generation != epoch) {
@@ -113,9 +114,8 @@ fun HomeSearchScreen(app: AppVM) {
     }
     DisposableEffect(Unit) {
         onDispose {
-            // Opening the chat retains its session; leaving search without opening it does not.
-            val top = app.backStack.lastOrNull()
-            if (top !is Routes.Chat) {
+            // A chat opened from search retains its session through its own sub-screens.
+            if (app.backStack.none { it is Routes.Chat }) {
                 PrivateChatSession.clear()
                 app.clearPrivateSummary()
             }

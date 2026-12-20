@@ -2,22 +2,31 @@
 use crate::{platform::CoreError, state::core};
 use common::types::bytes::fixed;
 use zeroize::Zeroizing;
+fn lockable(conv: &[u8; 16]) -> anyhow::Result<()> {
+    let record = crate::data::conversation::Conversation::get(conv)
+        .ok_or_else(|| anyhow::anyhow!("Chat not found"))?;
+    anyhow::ensure!(
+        record.mls_group_id.is_some()
+            && record.kind != crate::data::conversation::KIND_SELF
+            && !crate::requests::is_request_chat(conv),
+        "Only established chats can be locked"
+    );
+    anyhow::ensure!(
+        !crate::call::current().is_some_and(|call| call.conversation == *conv),
+        "End the call before locking this chat"
+    );
+    Ok(())
+}
 #[uniffi::export]
 pub fn lock_conversation(conversation_id: Vec<u8>, code: String) -> Result<(), CoreError> {
+    let _apply = crate::sync::private_chat::apply_lock();
     let code = Zeroizing::new(code);
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let record = crate::data::conversation::Conversation::get(&conv)
-        .ok_or_else(|| anyhow::anyhow!("Chat not found"))?;
-    if record.mls_group_id.is_none()
-        || record.kind == crate::data::conversation::KIND_SELF
-        || crate::requests::is_request_chat(&conv)
-    {
-        return Err(anyhow::anyhow!("Only established chats can be locked").into());
-    }
-    if crate::call::current().is_some_and(|call| call.conversation == conv) {
-        return Err(anyhow::anyhow!("End the call before locking this chat").into());
-    }
+    lockable(&conv)?;
     crate::privacy::lock(&conv, &code)?;
+    if let Err(err) = crate::sync::private_chat::changed_explicit(&conv) {
+        log::warn!("SYNC: new private lock was not shared: {err}");
+    }
     // A snapshot built for a linked device still carries the chat.
     crate::sync::snapshot::rebuild_pending();
     settings_changed();
@@ -37,33 +46,56 @@ impl From<crate::hidden::Tag> for HiddenTag {
 /// Locks the chat first when `code` is given; otherwise it must be locked and open.
 #[uniffi::export]
 pub fn hide_conversation(conversation_id: Vec<u8>, code: Option<String>) -> Result<HiddenTag, CoreError> {
+    let _apply = crate::sync::private_chat::apply_lock();
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     let direct = crate::data::conversation::Conversation::get(&conv)
         .is_some_and(|c| c.kind == crate::data::conversation::KIND_DIRECT);
     if !direct {
         return Err(anyhow::anyhow!("Only a chat with one person can be hidden").into());
     }
+    let mut locked = false;
     match code {
         Some(code) => {
             let code = Zeroizing::new(code);
-            let generation = private_generation();
-            lock_conversation(conversation_id, code.to_string())?;
+            lockable(&conv)?;
             // The person just chose the code, so the chat stays open as if they had entered it.
-            crate::privacy::unlock_at(&code, generation)?;
+            crate::privacy::lock_open(&conv, &code)?;
+            locked = true;
         },
         None if !core().private_sessions.read().contains_key(&conv) => {
             return Err(anyhow::anyhow!("Chat is locked").into());
         },
         None => {},
     }
-    let tag = crate::hidden::hide(&conv)?;
+    let tag = match crate::hidden::hide(&conv) {
+        Ok(tag) => tag,
+        Err(error) => {
+            if locked
+                && let Err(undo) = crate::privacy::remove_lock(&conv)
+            {
+                log::warn!("PRIVATE: hiding failed and the new lock stays: {undo:#}");
+            }
+            return Err(error.into());
+        },
+    };
+    if let Err(err) = crate::sync::private_chat::changed_explicit(&conv) {
+        log::warn!("SYNC: hidden chat state was not shared: {err}");
+    }
+    if locked {
+        // A snapshot built for a linked device still carries the chat.
+        crate::sync::snapshot::rebuild_pending();
+    }
     settings_changed();
     Ok(tag.into())
 }
 #[uniffi::export]
 pub fn unhide_conversation(conversation_id: Vec<u8>) -> Result<(), CoreError> {
+    let _apply = crate::sync::private_chat::apply_lock();
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     crate::hidden::unhide(&conv)?;
+    if let Err(err) = crate::sync::private_chat::changed_explicit(&conv) {
+        log::warn!("SYNC: hidden chat state was not shared: {err}");
+    }
     settings_changed();
     Ok(())
 }
@@ -78,8 +110,26 @@ pub fn hidden_tag(conversation_id: Vec<u8>) -> Option<HiddenTag> {
 }
 #[uniffi::export]
 pub fn unlock_private_conversation(code: String, generation: u64) -> Result<Option<Vec<u8>>, CoreError> {
+    let _apply = crate::sync::private_chat::apply_lock();
     let code = Zeroizing::new(code);
     let conversation = crate::privacy::unlock_at(&code, generation)?;
+    if let Some(conv) = conversation {
+        core().spawn(async move {
+            if let Err(error) = crate::mls::privacy::drain(conv).await {
+                log::warn!("PRIVATE: buffered inbox remains pending: {error:#}");
+            }
+        });
+    }
+    Ok(conversation.map(|c| c.to_vec()))
+}
+#[uniffi::export]
+pub fn unlock_private_conversation_for(
+    conversation_id: Vec<u8>, code: String, generation: u64,
+) -> Result<Option<Vec<u8>>, CoreError> {
+    let _apply = crate::sync::private_chat::apply_lock();
+    let conv = fixed::<16>(&conversation_id, "conversation id")?;
+    let code = Zeroizing::new(code);
+    let conversation = crate::privacy::unlock_conv_at(&conv, &code, generation)?;
     if let Some(conv) = conversation {
         core().spawn(async move {
             if let Err(error) = crate::mls::privacy::drain(conv).await {
@@ -102,10 +152,12 @@ pub fn cancel_private_unlocks() {
 }
 #[uniffi::export]
 pub fn lock_private_conversations() {
+    let _apply = crate::sync::private_chat::apply_unsealed();
     let closed = {
         let _operations = core().mls_operations.iter().map(|lock| lock.lock()).collect::<Vec<_>>();
         let mut sessions = core().private_sessions.write();
         core().private_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        core().private_lock_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let open = !sessions.is_empty();
         sessions.clear();
         open
@@ -127,10 +179,36 @@ pub fn lock_private_conversations() {
         });
     }
 }
+fn undo_tombstone(conv: &[u8; 16], key: Option<[u8; 32]>, previous: Option<Vec<u8>>) {
+    if !crate::privacy::is_private(conv) {
+        return;
+    }
+    let Some(key) = key else { return };
+    match crate::sync::private_chat::restore_live(&key, previous) {
+        Ok(true) => return,
+        Ok(false) => {},
+        Err(error) => log::warn!("SYNC: failed removal could not restore the saved lock record: {error}"),
+    }
+    if let Err(error) = crate::sync::private_chat::changed_explicit(conv) {
+        log::warn!("SYNC: failed removal could not restore the shared lock: {error}");
+    }
+}
+
 #[uniffi::export]
 pub fn remove_conversation_lock(conversation_id: Vec<u8>) -> Result<(), CoreError> {
+    let _apply = crate::sync::private_chat::apply_lock();
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    crate::privacy::remove_lock(&conv)?;
+    crate::privacy::remove_lock_precheck(&conv)?;
+    let key = crate::sync::private_chat::key_of(&conv);
+    let previous = key.and_then(|key| crate::sync::private_chat::live_value(&key));
+    if let Some(key) = key {
+        // The removal is recorded first so a crash cannot leave the live record able to relock.
+        crate::sync::private_chat::tombstone(&key)?;
+    }
+    if let Err(err) = crate::privacy::remove_lock(&conv) {
+        undo_tombstone(&conv, key, previous);
+        return Err(err.into());
+    }
     settings_changed();
     Ok(())
 }
@@ -216,6 +294,7 @@ pub fn locked_conversation_reset_options() -> Result<Vec<PrivateResetOption>, Co
 }
 #[uniffi::export]
 pub fn reset_private_conversation(conversation_id: Vec<u8>) -> Result<(), CoreError> {
+    let _apply = crate::sync::private_chat::apply_lock();
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     let _configuration = core().private_configuration.lock();
     // Validate before touching transport state: this command cannot reset an ordinary chat.
@@ -225,11 +304,18 @@ pub fn reset_private_conversation(conversation_id: Vec<u8>) -> Result<(), CoreEr
     if lock_settings(conversation_id.clone()).is_some_and(|s| !s.policy.reset_allowed) {
         return Err(anyhow::anyhow!("This chat can't be reset").into());
     }
+    let sync_key = crate::sync::private_chat::key_of(&conv);
+    let origin = crate::sync::this_device();
+    let outcome: anyhow::Result<()> = (|| {
     let _operations = core().mls_operations.iter().map(|lock| lock.lock()).collect::<Vec<_>>();
-    {
+    let closed = {
         let mut sessions = core().private_sessions.write();
         core().private_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        sessions.remove(&conv);
+        core().private_lock_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        sessions.remove(&conv).is_some()
+    };
+    if closed {
+        crate::privacy::sessions_changed();
     }
     // A hidden person goes with the code: seal any restored rows so the reset discards them.
     let hidden = crate::hidden::is_hidden(&conv);
@@ -255,7 +341,7 @@ pub fn reset_private_conversation(conversation_id: Vec<u8>) -> Result<(), CoreEr
     let mut conn = core().db.messages().lock();
     let tx = conn.transaction().map_err(anyhow::Error::from)?;
     if !crate::privacy::is_private_tx(&tx, &conv)? {
-        return Err(anyhow::anyhow!("Chat is not locked").into());
+        return Err(anyhow::anyhow!("Chat is not locked"));
     }
     let orphaned = crate::data::conversation::Conversation::clear_history_tx(&tx, &conv)?;
     let private_files = crate::private_files::clear_conversation_tx(&tx, &conv)?;
@@ -275,15 +361,18 @@ pub fn reset_private_conversation(conversation_id: Vec<u8>) -> Result<(), CoreEr
         .map_err(anyhow::Error::from)?;
     tx.execute("DELETE FROM private_conversations WHERE conversation_id=?1", [conv])
         .map_err(anyhow::Error::from)?;
+    tx.execute("DELETE FROM app_prefs WHERE key=?1", [crate::hidden::extras_marker(&conv)])
+        .map_err(anyhow::Error::from)?;
+    let tombstone = match sync_key {
+        Some(key) => crate::sync::private_chat::tombstone_tx(&tx, &key, origin)?,
+        None => None,
+    };
     tx.commit().map_err(anyhow::Error::from)?;
+    crate::sync::private_chat::queue_tombstone(tombstone);
     crate::data::media::unlink_orphaned(core(), &conn, &orphaned);
     for path in private_files { let _ = std::fs::remove_file(path); }
     drop(conn);
     crate::data::peer_avatar::notify_changed();
-    let mut sessions = core().private_sessions.write();
-    core().private_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    sessions.remove(&conv);
-    drop(sessions);
     crate::staging::lock_private();
     // A reset has no decryption fallback. Recovery is available only through another current
     // member carrying our signed refresh onto the same anchored group's authenticated history.
@@ -297,6 +386,8 @@ pub fn reset_private_conversation(conversation_id: Vec<u8>) -> Result<(), CoreEr
     }
     settings_changed();
     Ok(())
+    })();
+    outcome.map_err(Into::into)
 }
 
 #[derive(uniffi::Record)]
@@ -342,7 +433,7 @@ fn require_open(conv: &[u8; 16]) -> Result<(), CoreError> {
     }
     Ok(())
 }
-fn settings_changed() {
+pub(crate) fn settings_changed() {
     if let Some(events) = core().events.get() {
         events.on_db_changed(vec!["private_conversations".into()]);
     }
@@ -360,9 +451,13 @@ pub fn set_lock_policy(conversation_id: Vec<u8>, policy: LockPolicy) -> Result<(
 }
 #[uniffi::export]
 pub fn change_private_code(conversation_id: Vec<u8>, code: String) -> Result<(), CoreError> {
+    let _apply = crate::sync::private_chat::apply_lock();
     let code = Zeroizing::new(code);
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     crate::privacy::change_code(&conv, &code)?;
+    if let Err(err) = crate::sync::private_chat::changed_explicit(&conv) {
+        log::warn!("SYNC: changed private code was not shared: {err}");
+    }
     settings_changed();
     Ok(())
 }

@@ -56,8 +56,11 @@ pub(crate) struct Messaging {
 pub(crate) async fn send_prepared(
     conversation: [u8; 16], msg: &Message, payload_bytes: Vec<u8>,
 ) -> Result<()> {
-    if send::kept_here(&conversation, msg)? {
-        return Ok(());
+    {
+        let _access = crate::privacy::require_access(&conversation)?;
+        if send::kept_here(&conversation, msg)? {
+            return Ok(());
+        }
     }
     let dht_client = core().session().map(|s| s.dht.clone());
     let provider = PromtuzMlsProvider::shared();
@@ -97,60 +100,71 @@ pub(crate) fn text_edit_body(
 
 /// `for_everyone` tombstones it on both sides; otherwise it is removed locally with no wire signal.
 pub async fn delete(conversation: [u8; 16], target: [u8; 16], for_everyone: bool) -> Result<()> {
-    {
-        let provider = PromtuzMlsProvider::shared();
-        if let Some(gid) = Conversation::group_of(&conversation) {
-            let _operation = crate::mls::recovery::operation_lock(&gid).lock();
-            crate::mls::recovery::discard_message_replay(&provider, &gid, &target)?;
-        }
-    }
-    // Never sent: nothing to tombstone, and a pending tombstone would spin forever since resends
-    // skip deleted rows. The Delete still ships in case the send raced us.
-    let never_sent = Message::get_by_dispatch(&conversation, &target)
-        .is_some_and(|m| matches!(m.inner.status, 0 | 2));
-    let row = if for_everyone && !never_sent {
-        // own=true: delete-for-everyone only tombstones our own sent messages.
-        Message::apply_delete(&conversation, &target, true, None)
-    } else {
-        // Delete-for-me hides it here and on our other devices; any message in our view is fair game.
-        let row = Message::hard_delete(&conversation, &target);
-        if let Some(row) = &row
-            && let Some(sender) = row.sender_ipk.as_deref().and_then(|s| <[u8; 32]>::try_from(s).ok()).or(Identity::local_ipk())
+    let queued = {
+        let _access = crate::privacy::require_access(&conversation)?;
         {
-            if let Err(e) = crate::sync::deleted::changed(&conversation, &target, sender) {
-                log::warn!("SYNC: delete-for-me not recorded: {e}");
+            let provider = PromtuzMlsProvider::shared();
+            if let Some(gid) = Conversation::group_of(&conversation) {
+                let _operation = crate::mls::recovery::operation_lock(&gid).lock();
+                crate::mls::recovery::discard_message_replay(&provider, &gid, &target)?;
             }
         }
-        row
+        // Never sent: nothing to tombstone, and a pending tombstone would spin forever since resends
+        // skip deleted rows. The Delete still ships in case the send raced us.
+        let never_sent = Message::get_by_dispatch(&conversation, &target)
+            .is_some_and(|m| matches!(m.inner.status, 0 | 2));
+        let row = if for_everyone && !never_sent {
+            // own=true: delete-for-everyone only tombstones our own sent messages.
+            Message::apply_delete(&conversation, &target, true, None)
+        } else {
+            // Delete-for-me hides it here and on our other devices; any message in our view is fair game.
+            let row = Message::hard_delete(&conversation, &target);
+            if let Some(row) = &row
+                && let Some(sender) = row.sender_ipk.as_deref().and_then(|s| <[u8; 32]>::try_from(s).ok()).or(Identity::local_ipk())
+            {
+                if let Err(e) = crate::sync::deleted::changed(&conversation, &target, sender) {
+                    log::warn!("SYNC: delete-for-me not recorded: {e}");
+                }
+            }
+            row
+        };
+        if let Some(row) = row {
+            MessageEv::Deleted { id: row.id, conversation }.emit();
+        }
+        if for_everyone {
+            Some(queue_control(conversation, AppPayload::Delete { target }, Wake::No, None)?)
+        } else {
+            None
+        }
     };
-    if let Some(row) = row {
-        MessageEv::Deleted { id: row.id, conversation }.emit();
+    if let Some(queued) = queued {
+        queued.dispatch().await?;
     }
-    if for_everyone {
-        send_control(conversation, AppPayload::Delete { target }).await
-    } else {
-        Ok(())
-    }
+    Ok(())
 }
 
 /// Applied locally first so the UI reflects it at once; best-effort on the wire.
 pub async fn react(
     conversation: [u8; 16], target: [u8; 16], emoji: String, add: bool,
 ) -> Result<()> {
-    ensure!(!crate::requests::is_request_chat(&conversation), "Accept the request first");
-    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
-    let ts = now_secs();
-    if Reaction::apply(&conversation, &target, &our_ipk, &emoji, add, ts) {
-        ReactionEv {
-            conversation,
-            dispatch_id: target,
-            reactor: our_ipk,
-            emoji: emoji.clone(),
-            add,
+    let queued = {
+        let _access = crate::privacy::require_access(&conversation)?;
+        ensure!(!crate::requests::is_request_chat(&conversation), "Accept the request first");
+        let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+        let ts = now_secs();
+        if Reaction::apply(&conversation, &target, &our_ipk, &emoji, add, ts) {
+            ReactionEv {
+                conversation,
+                dispatch_id: target,
+                reactor: our_ipk,
+                emoji: emoji.clone(),
+                add,
+            }
+            .emit();
         }
-        .emit();
-    }
-    send_control(conversation, AppPayload::React { target, emoji, add }).await
+        queue_control(conversation, AppPayload::React { target, emoji, add }, Wake::No, None)?
+    };
+    queued.dispatch().await
 }
 
 /// An MLS application message into the conversation's existing group. Durable controls are
@@ -197,9 +211,42 @@ impl Drop for ControlDispatchGuard {
     }
 }
 
+pub(crate) struct QueuedControl {
+    kind: Option<QueuedKind>,
+}
+
+enum QueuedKind {
+    Device { payload: Vec<u8>, wake: Wake, ttl_ms: u64 },
+    Outbox { copies: Vec<crate::groups::recovery::Copy>, durable: bool, _guard: ControlDispatchGuard },
+}
+
+impl QueuedControl {
+    pub(crate) async fn dispatch(self) -> Result<()> {
+        match self.kind {
+            None => Ok(()),
+            Some(QueuedKind::Device { payload, wake, ttl_ms }) => {
+                crate::device_channel::send(payload, wake, ttl_ms).await
+            },
+            Some(QueuedKind::Outbox { copies, durable, _guard }) => {
+                // Queued for every member: fine when durable, a failure when not.
+                if crate::groups::recovery::dispatch(copies).await == 0 && !durable {
+                    bail!("control deferred until a recipient relay accepts it");
+                }
+                Ok(())
+            },
+        }
+    }
+}
+
 async fn send_control_inner(
     conversation: [u8; 16], payload: AppPayload, wake: Wake, only: Option<[u8; 32]>,
 ) -> Result<()> {
+    queue_control(conversation, payload, wake, only)?.dispatch().await
+}
+
+pub(crate) fn queue_control(
+    conversation: [u8; 16], payload: AppPayload, wake: Wake, only: Option<[u8; 32]>,
+) -> Result<QueuedControl> {
     // Offers and call signaling expire instead of entering durable retries.
     let ttl_ms = match &payload {
         AppPayload::P2pOffer { .. } => crate::p2p::OFFER_TTL_MS,
@@ -221,8 +268,12 @@ async fn send_control_inner(
     let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
 
     if Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF) {
-        return crate::device_channel::send(payload.ser()?, wake, ttl_ms).await;
+        return Ok(QueuedControl {
+            kind: Some(QueuedKind::Device { payload: payload.ser()?, wake, ttl_ms }),
+        });
     }
+    let gate = crate::privacy::is_private(&conversation)
+        .then(crate::sync::private_chat::gate_read);
     let mut recipients = Conversation::recipients(&conversation);
     // Our other devices see what this one changes in a chat (3.5); the own group reaches only them.
     let ours = matches!(
@@ -234,7 +285,7 @@ async fn send_control_inner(
         Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF);
     // Saved Messages on one device: nobody else to tell.
     if own_group && Conversation::group_of(&conversation).is_none() {
-        return Ok(());
+        return Ok(QueuedControl { kind: None });
     }
     if own_group || (ours && only.is_none()) {
         recipients = crate::groups::devices::with_siblings(recipients, our_ipk);
@@ -267,18 +318,14 @@ async fn send_control_inner(
         durable,
     )?;
     // A signed group's copies carry a branch-derived wire id.
-    let _dispatch =
-        ControlDispatchGuard { id: copies.first().map_or(id, |c| c.1), ephemeral: !durable };
+    let guard = ControlDispatchGuard { id: copies.first().map_or(id, |c| c.1), ephemeral: !durable };
     log::debug!(
         "CONTROL: dispatch {}, {} recipient(s), ttl_ms={ttl_ms}",
-        hex::encode(&_dispatch.id[..8]),
+        hex::encode(&guard.id[..8]),
         copies.len(),
     );
-    // Queued for every member: fine when durable, a failure when not.
-    if crate::groups::recovery::dispatch(copies).await == 0 && !durable {
-        bail!("control deferred until a recipient relay accepts it");
-    }
-    Ok(())
+    drop(gate);
+    Ok(QueuedControl { kind: Some(QueuedKind::Outbox { copies, durable, _guard: guard }) })
 }
 
 #[cfg(test)]

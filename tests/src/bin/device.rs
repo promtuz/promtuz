@@ -188,6 +188,8 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
                         "request": c.request,
                         "pinned": c.pinned,
                         "muted": c.muted,
+                        "locked": c.locked,
+                        "hidden": c.hidden,
                         "am_member": c.am_member,
                         "members": c.members.iter().map(hex::encode).collect::<Vec<_>>(),
                         "leaves": group.and_then(|g| pz::mls::MlsGroupHandle::load(&pz::mls::PromtuzMlsProvider::shared(), &g).ok().flatten()).map(|g| g.members().count()),
@@ -300,6 +302,36 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
         },
         "mute" => {
             api::messaging::set_conversation_muted(bytes(cmd, "conversation")?, cmd["on"].as_bool().unwrap_or(true))?;
+            Value::Null
+        },
+        "lock" => {
+            api::privacy::lock_conversation(bytes(cmd, "conversation")?, arg(cmd, "code")?.to_owned())?;
+            Value::Null
+        },
+        "lock_all" => {
+            api::privacy::lock_private_conversations();
+            Value::Null
+        },
+        "unlock" => {
+            let opened = api::privacy::unlock_private_conversation(
+                arg(cmd, "code")?.to_owned(),
+                api::privacy::private_generation(),
+            )?;
+            json!(opened.map(hex::encode))
+        },
+        "hide" => {
+            let tag = api::privacy::hide_conversation(
+                bytes(cmd, "conversation")?,
+                cmd["code"].as_str().map(str::to_owned),
+            )?;
+            json!({ "code": tag.code, "color": tag.color })
+        },
+        "unhide" => {
+            api::privacy::unhide_conversation(bytes(cmd, "conversation")?)?;
+            Value::Null
+        },
+        "remove_lock" => {
+            api::privacy::remove_conversation_lock(bytes(cmd, "conversation")?)?;
             Value::Null
         },
         "set_pref" => {

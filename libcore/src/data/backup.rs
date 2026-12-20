@@ -336,9 +336,11 @@ pub(crate) fn take_key(generation: u32, key: [u8; 32], sig: [u8; 64]) -> Result<
 pub fn export() -> Result<Vec<u8>> {
     let key = account_backup_key()?;
     // A hidden person never leaves the device in the clear, even from an open session.
-    crate::hidden::sealed_during(|| export_from(&core().db, &key))
+    let (payload, suffixes) = crate::hidden::sealed_during(|| dump(&core().db))?;
+    encode(&key, &payload, &suffixes)
 }
 
+#[cfg(test)]
 fn export_from(db: &Stores, key: &BackupKey) -> Result<Vec<u8>> {
     let (payload, suffixes) = dump(db)?;
     encode(key, &payload, &suffixes)
