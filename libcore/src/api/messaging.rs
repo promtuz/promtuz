@@ -604,7 +604,7 @@ fn conversation_record(c: crate::db::messages::ConversationRow) -> ConversationR
 
     ConversationRecord {
         members: roster.iter().filter(|m| m.active).map(|m| m.member_ipk.to_vec()).collect(),
-        peer: Conversation::peer_of(&c.id).map(|p| p.to_vec()),
+        peer: (!is_group).then(|| Conversation::peer_of(&c.id)).flatten().map(|p| p.to_vec()),
         can_manage: role >= crate::data::conversation::ROLE_ADMIN,
         role,
         rules: state.as_ref().filter(|_| signed).map(|s| GroupRulesRecord {
