@@ -694,7 +694,8 @@ fn sweep(target: &mut SweepTarget, now_ms: u64) {
 /// call offers remain available to record missed calls until normal retention expires.
 fn queued_message_expired(key: &[u8], value: &[u8], now_ms: u64) -> bool {
     super::queue::reference_expired(value, now_ms)
-        || be_u64(key, 32)
+        || super::MessageKey::parse(key)
+            .map(|key| u64::from_be_bytes(key.ts_be))
             .is_none_or(|accepted_at| now_ms.saturating_sub(accepted_at) > QUEUED_MESSAGE_TTL_MS)
         || super::MessageKey::parse(key)
             .and_then(|key| super::queued_dispatch(&key.recipient, value))
@@ -831,6 +832,14 @@ mod tests {
         sweep(&mut target, now);
         assert!(target.cursor.is_none());
         assert_eq!(store.push_pseudonym.len().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_fresh_queue_row_is_not_swept_as_expired() {
+        let now = 1_800_000_000_000;
+        let key = crate::storage::MessageKey::new(&[1; 32], 2, now, &[3; 16]);
+        assert!(!queued_message_expired(key.as_bytes(), &[], now));
+        assert!(queued_message_expired(key.as_bytes(), &[], now + QUEUED_MESSAGE_TTL_MS + 1));
     }
 
     /// A replayed consent cannot undo a revocation, a version far ahead of its observation
