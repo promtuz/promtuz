@@ -99,13 +99,21 @@ impl KeyPackages {
             final_records.insert(key, record.clone());
         }
         let mut batch = self.db.batch();
+        let mut changed = false;
         for key in existing.keys().filter(|key| !final_records.contains_key(*key)) {
             batch.remove(&self.records, *key);
+            changed = true;
         }
         for (key, record) in final_records {
+            if existing.get(&key) == Some(&record) {
+                continue;
+            }
             batch.insert(&self.records, key, record.ser().map_err(|_| Error::Invalid)?);
+            changed = true;
         }
-        batch.commit()?;
+        if changed {
+            batch.commit()?;
+        }
         Ok(())
     }
     /// One package per device `listed` names (every device when it is `None`), with the fewest
@@ -226,6 +234,18 @@ mod tests {
         assert!(store.key_packages.take(&[7; 32], None, &[0; 32], 1).unwrap().0.is_empty());
         store.key_packages.publish(&[7; 32], 0, &[record(2)]).unwrap();
         assert_eq!(store.key_packages.take(&[7; 32], None, &[0; 32], 1).unwrap().0.remove(0), record(2));
+    }
+
+    #[test]
+    fn republishing_the_same_stash_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::builder(dir.path()).open().unwrap();
+        let kp = KeyPackages::open(&db).unwrap();
+        let records = [record(1), record(2)];
+        kp.publish(&[7; 32], 0, &records).unwrap();
+        let seqno = db.seqno();
+        kp.publish(&[7; 32], 0, &records).unwrap();
+        assert_eq!(db.seqno(), seqno);
     }
 
     /// A rejected snapshot leaves the whole previous stash, and an unreadable record is an
