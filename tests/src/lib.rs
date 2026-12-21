@@ -259,6 +259,14 @@ impl Network {
         }
     }
 
+    pub fn root_ca_path(&self) -> &Path {
+        &self.root_ca
+    }
+
+    pub fn seeds(&self) -> &str {
+        &self.seeds
+    }
+
     /// A fresh device process with its own data dir, connected to this network.
     pub fn device(&mut self, label: &str) -> Result<Device> {
         let dir = self.dir.path().join(format!("device-{}-{label}", self.next_dev));
