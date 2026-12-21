@@ -33,7 +33,10 @@ import kotlinx.coroutines.delay
 fun InviteBottomSheet(vm: AppVM) {
     val state by vm.invite.collectAsState()
     val s = state ?: return
-    val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
 
     AppBottomSheet(
         onDismissRequest = vm::dismissInvite,

@@ -264,6 +264,10 @@ fun DevicesScreen(vm: DevicesVM = viewModel()) {
         val linking by rememberUpdatedState(s is LinkSheet.Linking)
         val sheetState = androidx.compose.material3.rememberBottomSheetState(
             initialValue = androidx.compose.material3.SheetValue.Hidden,
+            enabledValues = setOf(
+                androidx.compose.material3.SheetValue.Hidden,
+                androidx.compose.material3.SheetValue.Expanded,
+            ),
             confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden || !linking },
         )
         AppBottomSheet(onDismissRequest = vm::dismiss, sheetState = sheetState, dismissEnabled = s !is LinkSheet.Linking) {
