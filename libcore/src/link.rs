@@ -838,11 +838,21 @@ async fn unlist(added: &DeviceList, before: &DeviceList) {
         log::error!("DEVICES: couldn't take an unfinished device off the list: {stored:?}");
         return;
     }
+    if let Err(e) = crate::data::app_prefs::set(crate::data::backup::ROTATION_DUE, "1") {
+        log::error!("DEVICES: couldn't mark backup rotation due: {e}");
+    }
     if let Some(session) = core().session() {
         if !matches!(crate::data::device::publish_own_list(&session).await, Ok(true)) {
             log::warn!("DEVICES: the shorter list goes out on the next connect");
         }
     }
+    core().spawn(async move {
+        crate::groups::devices::reconcile().await;
+        crate::data::backup::rotate_if_due().await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        crate::groups::devices::reconcile().await;
+        crate::data::backup::rotate_if_due().await;
+    });
 }
 
 #[cfg(test)]
