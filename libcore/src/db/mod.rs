@@ -47,10 +47,10 @@ impl Stores {
         }
         match std::env::var("PROMTUZ_DATA_DIR") {
             Ok(dir) => Self::open(dir.clone(), dir),
-            Err(_) => Self::open(
-                format!("/data/data/{PACKAGE_NAME}/databases"),
-                format!("/data/data/{PACKAGE_NAME}"),
-            ),
+            Err(_) => {
+                let dir = android_data_dir();
+                Self::open(format!("{dir}/databases"), dir)
+            }
         }
     }
 
@@ -144,6 +144,18 @@ fn db_path(dir: &str, file_name: &str) -> String {
         fatal("Failed to create database directory!");
     }
     format!("{dir}/{file_name}.db")
+}
+
+#[cfg(target_os = "android")]
+fn android_data_dir() -> String {
+    // Secondary and work-profile users put the app under /data/user/<id>.
+    let user = unsafe { libc::getuid() } / 100_000;
+    format!("/data/user/{user}/{PACKAGE_NAME}")
+}
+
+#[cfg(not(target_os = "android"))]
+fn android_data_dir() -> String {
+    format!("/data/data/{PACKAGE_NAME}")
 }
 
 /// The app cannot run without its data directory. A test panics instead, naming the cause.
