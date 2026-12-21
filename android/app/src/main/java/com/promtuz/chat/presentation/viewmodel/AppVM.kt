@@ -33,7 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -115,10 +115,15 @@ class AppVM(
         // and it resends every contact on each connect and contact change.
         viewModelScope.launch {
             combine(
-                bridge.connection.filter { it == CS.Connected },
-                observeQuery(setOf("contacts")) { bridge.contacts().map { it.ipk } },
-            ) { _, ipks -> ipks }
-                .collect { ipks -> try { bridge.subscribePresence(ipks) } catch (_: Exception) {} }
+                bridge.connection,
+                observeQuery(setOf("contacts")) { bridge.contacts().map { it.ipk.toHex() }.sorted() },
+            ) { state, ipks -> state to ipks }
+                .distinctUntilChanged()
+                .collect { (state, ipks) ->
+                    if (state == CS.Connected) try {
+                        bridge.subscribePresence(ipks.map { it.fromHex() })
+                    } catch (_: Exception) {}
+                }
         }
 
         // Each member times out, since an offline peer never sends a stop.
