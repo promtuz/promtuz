@@ -11,7 +11,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -22,20 +25,33 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.promtuz.chat.HeadlessQr
+import com.promtuz.chat.navigation.LocalNavCardExiting
+import com.promtuz.chat.navigation.LocalNavForeground
 import com.promtuz.chat.ui.views.QrView
 
 @Composable
 fun IdentityQrCode(
-    data: State<ByteArray?>, modifier: Modifier = Modifier
+    data: State<ByteArray?>, modifier: Modifier = Modifier, visible: Boolean = true,
 ) {
     val context = LocalContext.current
 
     val containerColor = Color.White
     val modulesColor = Color.Black
 
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val shown = visible && LocalNavForeground.current && !LocalNavCardExiting.current &&
+        lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val data by data
     val loading by remember { derivedStateOf { data == null } }
     val qrView = remember { QrView(context) }
+    val headlessToken = remember { Any() }
+    LaunchedEffect(headlessToken, shown, data) {
+        if (shown) HeadlessQr.display(headlessToken, data) else HeadlessQr.clearDisplay(headlessToken)
+    }
+    DisposableEffect(headlessToken) { onDispose { HeadlessQr.clearDisplay(headlessToken) } }
 
     Box(
         modifier

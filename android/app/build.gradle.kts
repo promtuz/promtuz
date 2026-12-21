@@ -89,6 +89,7 @@ val cargoAugmentedPath = "$cargoBin:${System.getenv("PATH") ?: ""}"
 
 val uniffiOutDir = layout.buildDirectory.dir("generated/source/uniffi/kotlin").get().asFile.apply { mkdirs() }
 val rustLicenseArtifacts = layout.buildDirectory.file("intermediates/licenses/rust-artifacts.jsonl")
+val headlessQr = providers.gradleProperty("promtuzHeadlessQr").orNull.toBoolean()
 
 android {
     namespace = "com.promtuz.chat"
@@ -146,7 +147,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("boolean", "HEADLESS_QR", headlessQr.toString())
+            manifestPlaceholders["headlessQrEnabled"] = headlessQr.toString()
+        }
         release {
+            buildConfigField("boolean", "HEADLESS_QR", "false")
+            manifestPlaceholders["headlessQrEnabled"] = "false"
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

@@ -57,6 +57,7 @@ import androidx.core.view.doOnLayout
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.promtuz.chat.ui.components.MorphGlyph
 import com.promtuz.chat.ui.components.TopBarMorphIcon
+import com.promtuz.chat.HeadlessQr
 import com.promtuz.chat.R
 import com.promtuz.chat.presentation.state.PermissionState
 import com.promtuz.chat.presentation.viewmodel.QrScannerVM
@@ -93,8 +94,14 @@ fun QrScannerSheet(
             ActivityResultContracts.RequestPermission()
         ) { viewModel.handleCameraPermissionRequest(it) }
 
-        // The VM outlives this modal, so reset it for a clean next session.
-        DisposableEffect(Unit) { onDispose { viewModel.reset() } }
+        DisposableEffect(viewModel) {
+            val headlessToken = Any()
+            HeadlessQr.installScanner(headlessToken) { text, bytes -> viewModel.handleScan(text, bytes) }
+            onDispose {
+                HeadlessQr.clearScanner(headlessToken)
+                viewModel.reset()
+            }
+        }
 
         Box(
             Modifier

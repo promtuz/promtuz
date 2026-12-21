@@ -83,7 +83,7 @@ fun ShareIdentityScreen(
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(16.dp))
                     Box(Modifier.widthIn(max = 246.dp).fillMaxWidth(0.8f), contentAlignment = Alignment.Center) {
-                        if (discoverable) IdentityQrCode(viewModel.qrData.collectAsState(), Modifier.fillMaxWidth())
+                        if (discoverable) IdentityQrCode(viewModel.qrData.collectAsState(), Modifier.fillMaxWidth(), visible = !showScanner)
                         else Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(Radii.modal))
                             .background(c.cardHigh), Alignment.Center) {
                             CircularProgressIndicator(Modifier.size(28.dp), color = c.muted, strokeWidth = 2.5.dp)
