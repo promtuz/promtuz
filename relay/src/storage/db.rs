@@ -56,8 +56,8 @@ const MAX_PRESENCE_CONSENT_ROWS: usize = 1_000_000;
 const MAX_DEVICE_LIST_ROWS: usize = 1_000_000;
 const MAX_LAST_SEEN_ROWS: usize = 1_000_000;
 
-const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
-const MAX_SWEEP_SCAN: usize = 65_536;
+const SWEEP_INTERVAL: Duration = Duration::from_secs(300);
+const MAX_SWEEP_SCAN: usize = 4_096;
 const MAX_SWEEP_REMOVALS: usize = 4_096;
 
 #[cfg(unix)]
