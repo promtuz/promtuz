@@ -13,6 +13,8 @@ WorkingDirectory=/var/lib/pzrelay
 Restart=on-failure
 RestartSec=2
 LimitNOFILE=65536
+MemoryHigh=512M
+MemoryMax=1G
 
 # Least-privilege hardening. /usr stays read-only; the writable paths are the
 # fjall state dir and /etc/promtuz (the relay generates its key, writes a
