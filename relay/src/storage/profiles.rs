@@ -10,10 +10,10 @@ const MAX_RECORDS: u64 = 300_000;
 
 pub struct Profiles {
     db: Database,
-    values: Keyspace,
+    pub(super) values: Keyspace,
     /// owner || field || reader, for readers who fetched the current key: they hear of changes.
-    readers: Keyspace,
-    usage: Keyspace,
+    pub(super) readers: Keyspace,
+    pub(super) usage: Keyspace,
     // ponytail: publication is infrequent; one lock makes global admission exact.
     // Shard with a reserved-byte counter if measured write contention warrants it.
     write: parking_lot::Mutex<()>,
@@ -32,9 +32,15 @@ impl Profiles {
         }
         Ok(Self {
             db: db.clone(),
-            values: db.keyspace("profile_values_v2", KeyspaceCreateOptions::default)?,
-            readers: db.keyspace("profile_readers", KeyspaceCreateOptions::default)?,
-            usage: db.keyspace("profile_usage_v2", KeyspaceCreateOptions::default)?,
+            values: db.keyspace("profile_values_v2", || {
+                KeyspaceCreateOptions::default().max_memtable_size(super::METADATA_MEMTABLE_BYTES)
+            })?,
+            readers: db.keyspace("profile_readers", || {
+                KeyspaceCreateOptions::default().max_memtable_size(super::METADATA_MEMTABLE_BYTES)
+            })?,
+            usage: db.keyspace("profile_usage_v2", || {
+                KeyspaceCreateOptions::default().max_memtable_size(super::METADATA_MEMTABLE_BYTES)
+            })?,
             write: parking_lot::Mutex::new(()),
         })
     }

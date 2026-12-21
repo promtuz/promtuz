@@ -57,6 +57,7 @@ const MAX_DEVICE_LIST_ROWS: usize = 1_000_000;
 const MAX_LAST_SEEN_ROWS: usize = 1_000_000;
 
 const SWEEP_INTERVAL: Duration = Duration::from_secs(300);
+const FLUSH_INTERVAL: Duration = Duration::from_secs(900);
 const MAX_SWEEP_SCAN: usize = 4_096;
 const MAX_SWEEP_REMOVALS: usize = 4_096;
 
@@ -110,6 +111,12 @@ impl Store {
             db.keyspace(name, KeyspaceCreateOptions::default)
                 .with_context(|| format!("open `{name}`"))
         };
+        let open_small = |name: &str| {
+            db.keyspace(name, || {
+                KeyspaceCreateOptions::default().max_memtable_size(super::METADATA_MEMTABLE_BYTES)
+            })
+            .with_context(|| format!("open `{name}`"))
+        };
         let messages = open(KS_MESSAGES)?;
         let queue = open(KS_DHT_QUEUE)?;
         let key_packages = super::key_packages::KeyPackages::open(&db)?;
@@ -118,13 +125,13 @@ impl Store {
         let welcome = open(KS_DHT_WELCOME)?;
         let [messages, queue, welcome, payloads] =
             Queue::open(&db, messages, queue, welcome).context("index queued messages")?;
-        let last_seen = open(KS_LAST_SEEN)?;
-        let presence_consent = open(KS_PRESENCE_CONSENT)?;
-        let presence_state = open(KS_PRESENCE_STATE)?;
-        let presence_lease = open(KS_PRESENCE_LEASE)?;
-        let push_pseudonym = open(KS_DHT_PUSH_PSEUDONYM)?;
-        let push_pending = open(KS_DHT_PUSH_PENDING)?;
-        let device_lists = open(KS_DEVICE_LISTS)?;
+        let last_seen = open_small(KS_LAST_SEEN)?;
+        let presence_consent = open_small(KS_PRESENCE_CONSENT)?;
+        let presence_state = open_small(KS_PRESENCE_STATE)?;
+        let presence_lease = open_small(KS_PRESENCE_LEASE)?;
+        let push_pseudonym = open_small(KS_DHT_PUSH_PSEUDONYM)?;
+        let push_pending = open_small(KS_DHT_PUSH_PENDING)?;
+        let device_lists = open_small(KS_DEVICE_LISTS)?;
 
         let maintenance = Arc::new(Maintenance::default());
         let targets = vec![
@@ -137,12 +144,35 @@ impl Store {
             SweepTarget::new(&presence_lease, presence_lease_expired),
             SweepTarget::new(&push_pseudonym, push_pseudonym_expired),
         ];
+        let flushable = vec![
+            messages.ks.clone(),
+            queue.ks.clone(),
+            welcome.ks.clone(),
+            payloads.ks.clone(),
+            messages.index.clone(),
+            messages.usage.clone(),
+            key_packages.records.clone(),
+            key_packages.spent.clone(),
+            profiles.values.clone(),
+            profiles.readers.clone(),
+            profiles.usage.clone(),
+            trees.chunks.clone(),
+            trees.meta.clone(),
+            trees.usage.clone(),
+            last_seen.clone(),
+            presence_consent.clone(),
+            presence_state.clone(),
+            presence_lease.clone(),
+            push_pseudonym.clone(),
+            push_pending.clone(),
+            device_lists.clone(),
+        ];
         let worker = std::thread::Builder::new()
             .name("pz-store-maint".into())
             .spawn({
                 let db = db.clone();
                 let maintenance = maintenance.clone();
-                move || run_maintenance(db, targets, maintenance)
+                move || run_maintenance(db, targets, flushable, maintenance)
             })
             .context("spawn store maintenance thread")?;
 
@@ -609,13 +639,21 @@ impl SweepTarget {
     }
 }
 
-/// Group-commit fsync and the expiry sweep, on a dedicated thread off the tokio workers.
-fn run_maintenance(db: Database, mut targets: Vec<SweepTarget>, maintenance: Arc<Maintenance>) {
+/// Group-commit fsync, bounded expiry sweep and memtable flushes on a dedicated thread.
+fn run_maintenance(
+    db: Database,
+    mut targets: Vec<SweepTarget>,
+    flushable: Vec<Keyspace>,
+    maintenance: Arc<Maintenance>,
+) {
+    trim_heap();
     let mut next_sweep = Instant::now() + SWEEP_INTERVAL;
+    let mut next_flush = Instant::now() + FLUSH_INTERVAL;
     loop {
         let mut state = maintenance.lock();
         while !state.persist_requested && !state.shutdown {
-            let wait = next_sweep.saturating_duration_since(Instant::now());
+            let next = next_sweep.min(next_flush);
+            let wait = next.saturating_duration_since(Instant::now());
             if wait.is_zero() {
                 break;
             }
@@ -647,15 +685,38 @@ fn run_maintenance(db: Database, mut targets: Vec<SweepTarget>, maintenance: Arc
             maintenance.done.notify_all();
             return;
         }
-        if Instant::now() >= next_sweep {
-            let now = now_ms();
+        let now = Instant::now();
+        if now >= next_sweep {
+            let now_ms = now_ms();
             for target in &mut targets {
-                sweep(target, now);
+                sweep(target, now_ms);
             }
-            next_sweep = Instant::now() + SWEEP_INTERVAL;
+            trim_heap();
+            next_sweep = now + SWEEP_INTERVAL;
+        }
+        if now >= next_flush {
+            for keyspace in &flushable {
+                if let Err(e) = keyspace.rotate_memtable() {
+                    common::warn!("relay store memtable flush failed: {e}");
+                }
+            }
+            next_flush = now + FLUSH_INTERVAL;
         }
     }
 }
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn trim_heap() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    unsafe {
+        malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn trim_heap() {}
 
 /// One bounded pass over `target`, resuming where the previous pass ran out of
 /// budget so a keyspace larger than [`MAX_SWEEP_SCAN`] still drains fully.

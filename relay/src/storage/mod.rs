@@ -12,6 +12,9 @@ use zerocopy::Immutable;
 use zerocopy::IntoBytes;
 use zerocopy::KnownLayout;
 
+/// Metadata keyspaces hold small rows; Fjall's 64 MiB default is excessive for them.
+pub(super) const METADATA_MEMTABLE_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Past this a recipient's new dispatches get `QueueFull`, bounding disk and drain time per user.
 pub const MAX_QUEUED_PER_RECIPIENT: usize = 16_384;
 

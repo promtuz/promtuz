@@ -38,8 +38,12 @@ impl KeyPackages {
     pub(super) fn open(db: &Database) -> Result<Self> {
         Ok(Self {
             db: db.clone(),
-            records: db.keyspace(RECORDS, KeyspaceCreateOptions::default)?,
-            spent: db.keyspace(SPENT, KeyspaceCreateOptions::default)?,
+            records: db.keyspace(RECORDS, || {
+                KeyspaceCreateOptions::default().max_memtable_size(super::METADATA_MEMTABLE_BYTES)
+            })?,
+            spent: db.keyspace(SPENT, || {
+                KeyspaceCreateOptions::default().max_memtable_size(super::METADATA_MEMTABLE_BYTES)
+            })?,
             locks: std::array::from_fn(|_| Mutex::new(())),
         })
     }

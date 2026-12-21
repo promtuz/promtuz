@@ -118,8 +118,8 @@ pub struct Queue {
     db: Database,
     kind: u8,
     peers: [Keyspace; 4],
-    index: Keyspace,
-    usage: Keyspace,
+    pub(super) index: Keyspace,
+    pub(super) usage: Keyspace,
     // ponytail: serialize quota changes; shard only if bounded batches still show contention.
     budget: Arc<Mutex<Budget>>,
 }

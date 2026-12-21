@@ -16,10 +16,10 @@ const DAY_MS: u64 = 86_400_000;
 
 pub struct Trees {
     db: Database,
-    chunks: Keyspace,
+    pub(super) chunks: Keyspace,
     /// hash -> first put (8) || last fetch (8) || length (8), all ms or bytes, big endian.
-    meta: Keyspace,
-    usage: Keyspace,
+    pub(super) meta: Keyspace,
+    pub(super) usage: Keyspace,
     write: parking_lot::Mutex<()>,
     swept: std::sync::atomic::AtomicU64,
     // ponytail: daily quotas are in memory and reset on restart. Persist them if restarts are
@@ -46,9 +46,15 @@ impl Trees {
     pub fn open(db: &Database) -> Result<Self> {
         Ok(Self {
             db: db.clone(),
-            chunks: db.keyspace("tree_chunks", KeyspaceCreateOptions::default)?,
-            meta: db.keyspace("tree_meta", KeyspaceCreateOptions::default)?,
-            usage: db.keyspace("tree_usage", KeyspaceCreateOptions::default)?,
+            chunks: db.keyspace("tree_chunks", || {
+                KeyspaceCreateOptions::default().max_memtable_size(super::METADATA_MEMTABLE_BYTES)
+            })?,
+            meta: db.keyspace("tree_meta", || {
+                KeyspaceCreateOptions::default().max_memtable_size(super::METADATA_MEMTABLE_BYTES)
+            })?,
+            usage: db.keyspace("tree_usage", || {
+                KeyspaceCreateOptions::default().max_memtable_size(super::METADATA_MEMTABLE_BYTES)
+            })?,
             write: parking_lot::Mutex::new(()),
             swept: std::sync::atomic::AtomicU64::new(0),
             spent: parking_lot::Mutex::new(HashMap::new()),
