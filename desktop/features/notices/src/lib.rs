@@ -1,0 +1,239 @@
+//! Keeps the system's notifications the same as what is unread. Every pass reads core again, so
+//! nothing depends on having seen an event.
+
+use std::collections::HashMap;
+use std::time::Duration;
+use std::time::Instant;
+
+use async_channel::Sender;
+use conversation::Id;
+use conversation::one_line;
+use conversation::preview;
+use gpui::App;
+use gpui::AppContext as _;
+use gpui::Context;
+use gpui::Entity;
+use gpui::Global;
+use gpui::SystemNotification;
+use gpui::SystemNotificationAction;
+use pz::api::messaging;
+use pz::api::messaging::ConversationRecord;
+use pz::data::app_prefs;
+use pz::data::conversation::KIND_GROUP;
+use pz::data::message::Message;
+use pz::events::connection::ConnectionState;
+use session::Change;
+use session::Session;
+
+const READ: &str = "read";
+/// More chats than this at once, as after days offline, are told in one notice.
+const MOST: usize = 5;
+/// The tag of that one. Every other tag is a chat's id in hex.
+const MANY: &str = "many";
+const REST: Duration = Duration::from_millis(150);
+
+/// By tag, the newest message a notice tells: its row and its dispatch. `None` for one from before
+/// this start, if it is there.
+type Shown = HashMap<String, Option<(String, Id)>>;
+
+pub struct Notices {
+    /// A window of the app is in front, and the chat open in it.
+    active: bool,
+    open:   Option<Id>,
+    /// The chat of a notice that was clicked, until a window goes there. Empty when it told of many.
+    pub clicked: Option<Id>,
+    /// Chats to mark as read, up to the message the notice told.
+    read:   Vec<(Id, Option<Id>)>,
+    shown:  Option<Shown>,
+    wake:   Sender<()>,
+}
+
+struct Shared(Entity<Notices>);
+
+impl Global for Shared {}
+
+impl Notices {
+    pub fn start(cx: &mut App) {
+        let (wake, wakes) = async_channel::bounded(1);
+        let notices = cx.new(|cx| {
+            let session = Session::get(cx).clone();
+            cx.observe(&session, |this: &mut Self, _, _| this.wake()).detach();
+            cx.subscribe(&session, |this, _, change, _| {
+                if matches!(change, Change::Data(tables) if tables.iter().any(|table| table != "partials")) {
+                    this.wake();
+                }
+            })
+            .detach();
+            cx.spawn(async move |this, cx| {
+                while wakes.recv().await.is_ok() {
+                    let Ok(pass) = this.update(cx, Self::pass) else { return };
+                    let start = Instant::now();
+                    if let Some(pass) = pass {
+                        pass.await;
+                    }
+                    cx.background_executor().timer(REST.max(start.elapsed() * 3)).await;
+                }
+            })
+            .detach();
+            Self { active: false, open: None, clicked: None, read: vec![], shown: None, wake }
+        });
+        cx.on_system_notification_response({
+            let notices = notices.clone();
+            move |response, cx| {
+                notices.update(cx, |this, cx| {
+                    let chat = hex::decode(response.tag.as_str()).ok();
+                    let told = this.shown.as_mut().and_then(|shown| shown.remove(response.tag.as_str())).flatten();
+                    if response.action_id.is_some() {
+                        this.read.extend(chat.map(|chat| (chat, told.map(|(_, dispatch)| dispatch))));
+                        return this.wake();
+                    }
+                    this.clicked = Some(chat.unwrap_or_default());
+                    cx.notify();
+                });
+            }
+        });
+        cx.set_global(Shared(notices));
+    }
+
+    pub fn get(cx: &App) -> &Entity<Self> {
+        &cx.global::<Shared>().0
+    }
+
+    /// What the person has in front of them.
+    pub fn look(&mut self, active: bool, open: Option<Id>) {
+        if (self.active, &self.open) != (active, &open) {
+            (self.active, self.open) = (active, open);
+            self.wake();
+        }
+    }
+
+    /// Full means a pass is coming anyway.
+    fn wake(&self) {
+        self.wake.try_send(()).ok();
+    }
+
+    fn pass(&mut self, cx: &mut Context<Self>) -> Option<gpui::Task<()>> {
+        // What is still arriving is told once, at its end.
+        let settled = matches!(Session::get(cx).read(cx), Session::Running(state) if *state != ConnectionState::Syncing);
+        if !settled {
+            return None;
+        }
+        if !Session::has_account() {
+            for tag in self.shown.take().unwrap_or_default().keys() {
+                cx.dismiss_system_notification(tag).detach();
+            }
+            return None;
+        }
+        let read = std::mem::take(&mut self.read);
+        let open = self.open.clone().filter(|_| self.active);
+        let (active, was) = (self.active, self.shown.clone());
+        Some(cx.spawn(async move |this, cx| {
+            let look = async move {
+                for (chat, told) in read {
+                    match told {
+                        Some(message) => messaging::mark_read(chat, message).ok(),
+                        None => messaging::mark_conversation_read(chat).ok(),
+                    };
+                }
+                compare(was, active, open)
+            };
+            let (new, gone, shown) = cx.background_spawn(look).await;
+            this.update(cx, |this, cx| {
+                for tag in &gone {
+                    cx.dismiss_system_notification(tag).detach();
+                }
+                for notice in new {
+                    cx.show_system_notification(notice);
+                }
+                this.shown = Some(shown);
+            })
+            .ok();
+        }))
+    }
+}
+
+/// What to show, which to take away, and what is there after that.
+fn compare(was: Option<Shown>, active: bool, open: Option<Id>) -> (Vec<SystemNotification>, Vec<String>, Shown) {
+    let mut pending: HashMap<Id, Vec<String>> = HashMap::new();
+    for (chat, message) in Message::all_pending_notifications() {
+        pending.entry(chat.to_vec()).or_default().push(message);
+    }
+    if pending.is_empty() && was.as_ref().is_some_and(HashMap::is_empty) {
+        return Default::default();
+    }
+    let on = |key: &str| app_prefs::get(key).is_none_or(|value| value != "false");
+    let (all, groups, chats) = (on("notif_enabled"), on("notif_groups"), on("notif_chats"));
+    let records = messaging::list_conversations();
+    let unread: HashMap<Id, u32> =
+        messaging::unread_counts().into_iter().map(|it| (it.conversation_id, it.count)).collect();
+    // Requests stay on the phone until the desktop has a place for them.
+    let silent = |chat: &ConversationRecord| {
+        !all || chat.muted || chat.request || open.as_ref() == Some(&chat.id) || !if chat.kind == KIND_GROUP { groups } else { chats }
+    };
+
+    let mut shown = was.unwrap_or_else(|| {
+        let tags = records.iter().map(|chat| hex::encode(&chat.id));
+        tags.chain([MANY.into()]).map(|tag| (tag, None)).collect()
+    });
+    let mut gone = vec![];
+    let waiting = records.iter().any(|chat| unread.contains_key(&chat.id) && !silent(chat));
+    shown.retain(|tag, message| {
+        let id = hex::decode(tag).ok();
+        let chat = records.iter().find(|chat| Some(&chat.id) == id.as_ref());
+        let stays = match (chat, message) {
+            _ if tag == MANY => !active && waiting,
+            (Some(chat), _) if silent(chat) || !unread.contains_key(&chat.id) => false,
+            (Some(chat), Some((message, _))) => find(&chat.id, message).is_some(),
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if !stays {
+            gone.push(tag.clone());
+        }
+        stays
+    });
+
+    let told: Vec<String> = pending.values().flatten().cloned().collect();
+    let (new, _): (Vec<_>, Vec<_>) =
+        records.iter().filter(|chat| pending.contains_key(&chat.id)).partition(|chat| !silent(chat));
+    let previews = on("notif_preview");
+    let mut notices = vec![];
+    if new.len() > MOST {
+        if !active {
+            notices.push(notice(MANY.into(), "New messages".into(), format!("In {} chats", new.len()), vec![]));
+            shown.insert(MANY.into(), None);
+        }
+    } else {
+        for chat in new {
+            let newest = pending[&chat.id].iter().max();
+            let Some(message) = newest.and_then(|id| find(&chat.id, id)) else { continue };
+            let count = unread.get(&chat.id).copied().unwrap_or(1);
+            let title = match (previews, count) {
+                (false, _) => "Promtuz".into(),
+                (true, 0 | 1) => one_line(&chat.display_name),
+                (true, count) => format!("{} ({count})", one_line(&chat.display_name)),
+            };
+            let body = if previews { one_line(&preview(&message, chat.kind)) } else { "New message".into() };
+            let read = SystemNotificationAction { id: READ.into(), label: "Mark as read".into() };
+            let tag = hex::encode(&chat.id);
+            notices.push(notice(tag.clone(), title, body, vec![read]));
+            shown.insert(tag, Some((message.id, message.dispatch_id)));
+        }
+    }
+    if !told.is_empty() {
+        Message::mark_notified(&told).ok();
+    }
+    (notices, gone, shown)
+}
+
+/// `None` once it was deleted.
+fn find(chat: &Id, message: &str) -> Option<messaging::MessageRecord> {
+    let recent = messaging::recent_incoming(chat.clone(), 50).ok()?;
+    recent.into_iter().find(|it| it.id == message)
+}
+
+// ponytail: some Linux desktops read markup in the body. See whether gpui escapes it when that
+// build is first run.
+fn notice(tag: String, title: String, body: String, actions: Vec<SystemNotificationAction>) -> SystemNotification {
+    SystemNotification { tag: tag.into(), title: title.into(), body: body.into(), actions }
+}

@@ -737,6 +737,23 @@ impl Message {
         pending_notification_ids(&core().db.messages().lock(), conversation_id)
     }
 
+    /// By conversation, what `pending_notification_ids` gives for each.
+    pub fn all_pending_notifications() -> Vec<([u8; 16], String)> {
+        let mut rows: Vec<([u8; 16], String)> = all(
+            &core().db.messages().lock(),
+            // CROSS keeps SQLite on the small index of what is pending.
+            "SELECT m.conversation_id, m.id FROM messages m
+             CROSS JOIN incoming_receipts r ON r.message_id = m.id
+             WHERE m.outgoing = 0 AND m.deleted = 0 AND m.system = 0
+               AND m.notification_seen = 0 AND r.is_read = 0",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or_default();
+        rows.retain(|(conv, _)| !crate::privacy::is_private(conv));
+        rows
+    }
+
     pub fn mark_notified(ids: &[String]) -> Result<()> {
         let mut conn = core().db.messages().lock();
         let tx = conn.transaction()?;

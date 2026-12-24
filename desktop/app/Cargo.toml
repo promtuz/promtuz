@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 chats = { path = "../features/chats" }
 link = { path = "../features/link" }
+notices = { path = "../features/notices" }
 platform = { path = "../platform" }
 session = { path = "../session" }
 ui = { path = "../ui" }

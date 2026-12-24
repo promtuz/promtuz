@@ -103,6 +103,8 @@ pub struct ChatsScreen {
     /// The one before it, fading out below it.
     last:     Option<Entity<Conversation>>,
     kept:     HashMap<Id, Kept>,
+    /// Where to go once the chats are there.
+    wanted:   Option<Id>,
     /// What the pane says fading in.
     opened:   Motion,
     /// 1 while a chat is open.
@@ -211,6 +213,7 @@ impl ChatsScreen {
             chat: None,
             last: None,
             kept: HashMap::new(),
+            wanted: None,
             opened: Motion::new(1., 320., 34.),
             open: Motion::new(0., 420., 38.),
             arrival: arrival.map(|(account, chats)| Arrival { account, chats, clock: 0. }),
@@ -314,7 +317,7 @@ impl ChatsScreen {
     }
 
     fn select(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
-        if self.list.selected.as_ref() != Some(&id) && self.list.place(&id).is_some() {
+        if self.list.selected.as_ref() != Some(&id) && self.list.chats.iter().any(|chat| chat.id == id) {
             self.leave(cx);
             self.list.select(id.clone());
             let kept = self.kept.remove(&id);
@@ -331,6 +334,15 @@ impl ChatsScreen {
             self.opened.jump(0.);
             cx.notify();
         }
+    }
+
+    pub fn open_chat(&self) -> Option<&Id> {
+        self.list.selected.as_ref()
+    }
+
+    pub fn go_to(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.wanted = Some(id);
+        cx.notify();
     }
 
     /// Remembers what was written and read in the open chat.
@@ -448,6 +460,14 @@ impl ChatsScreen {
         }
         if self.opened.get() >= 1. && open || self.open.get() <= 0. {
             self.last = None;
+        }
+        if self.account.is_some() && let Some(id) = self.wanted.take() {
+            cx.defer_in(window, |this, window, cx| {
+                this.close_popup(window, cx);
+                this.select(id, window, cx);
+                this.end_search(window, cx);
+                this.write(window, cx);
+            });
         }
         let mut clock = f32::INFINITY;
         if let Some(arrival) = &mut self.arrival {

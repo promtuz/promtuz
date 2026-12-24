@@ -1,0 +1,17 @@
+[package]
+name = "notices"
+version.workspace = true
+edition = "2024"
+description = "Tells what arrived while nobody was looking"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+conversation = { path = "../conversation" }
+pz = { package = "core", path = "../../../libcore" }
+session = { path = "../../session" }
+
+async-channel = "2.5.0"
+gpui.workspace = true
+hex.workspace = true

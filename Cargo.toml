@@ -9,6 +9,7 @@ members = [
     "desktop/features/chats",
     "desktop/features/conversation",
     "desktop/features/link",
+    "desktop/features/notices",
     "desktop/platform",
     "desktop/session",
     "desktop/ui",

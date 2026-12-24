@@ -12,6 +12,7 @@ use gpui::px;
 use link::HandOver;
 use link::LinkScreen;
 use link::Linked;
+use notices::Notices;
 use session::Session;
 use ui::LOGO;
 use ui::Theme;
@@ -25,12 +26,15 @@ impl Root {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         cx.observe_in(&Session::get(cx).clone(), window, Self::follow).detach();
-        cx.observe_window_activation(window, |_, window, cx| {
+        cx.observe_window_activation(window, |root, window, cx| {
             if window.is_window_active() {
                 Session::foreground(cx);
             }
+            root.look(window, cx);
         })
         .detach();
+        cx.observe_in(&Notices::get(cx).clone(), window, |root, _, window, cx| root.go(window, cx)).detach();
+        cx.on_release(|_, cx| Notices::get(cx).clone().update(cx, |notices, _| notices.look(false, None))).detach();
         let mut root = Self { link: None, chats: None };
         root.follow(Session::get(cx).clone(), window, cx);
         root
@@ -41,7 +45,10 @@ impl Root {
             return cx.notify();
         }
         if Session::has_account() {
-            self.chats.get_or_insert_with(|| cx.new(|cx| ChatsScreen::new(None, window, cx)));
+            if self.chats.is_none() {
+                self.chats = Some(cx.new(|cx| ChatsScreen::new(None, window, cx)));
+                self.watch(window, cx);
+            }
         } else {
             self.chats = None;
             let link = cx.new(|cx| LinkScreen::new(window, cx));
@@ -49,6 +56,7 @@ impl Root {
                 let HandOver(account, chats) = event;
                 let arrival = Some((account.clone(), chats.clone()));
                 root.chats = Some(cx.new(|cx| ChatsScreen::new(arrival, window, cx)));
+                root.watch(window, cx);
                 if cx.reduce_motion() {
                     root.link = None;
                 }
@@ -63,6 +71,27 @@ impl Root {
             self.link = Some(link);
         }
         cx.notify();
+    }
+
+    fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chats) = &self.chats {
+            cx.observe_in(chats, window, |root, _, window, cx| root.look(window, cx)).detach();
+        }
+        self.go(window, cx);
+    }
+
+    fn look(&self, window: &Window, cx: &mut Context<Self>) {
+        let open = self.chats.as_ref().and_then(|chats| chats.read(cx).open_chat().cloned());
+        Notices::get(cx).clone().update(cx, |notices, _| notices.look(window.is_window_active(), open));
+    }
+
+    /// To the chat of the notice that was clicked.
+    fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chats) = &self.chats else { return };
+        if let Some(id) = Notices::get(cx).clone().update(cx, |notices, _| notices.clicked.take()) {
+            window.activate_window();
+            chats.update(cx, |chats, cx| chats.go_to(id, cx));
+        }
     }
 }
 

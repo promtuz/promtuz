@@ -6,6 +6,7 @@ use gpui::Action;
 use gpui::App;
 use gpui::AppContext as _;
 use gpui::Bounds;
+use gpui::Global;
 use gpui::KeyBinding;
 use gpui::Menu;
 use gpui::MenuItem;
@@ -18,6 +19,7 @@ use gpui::point;
 use gpui::px;
 use gpui::size;
 
+use notices::Notices;
 use session::Session;
 use ui::Assets;
 use ui::FocusNext;
@@ -32,15 +34,20 @@ actions!(promtuz, [Quit, Hide, CloseWindow, Minimize]);
 pub fn run(dir: PathBuf) {
     let app = gpui_platform::application().with_assets(Assets);
     // macOS keeps the app running without a window; its Dock icon brings one back.
-    app.on_reopen(|cx| {
-        if cx.windows().is_empty() {
-            open_window(cx);
-        }
-    });
+    app.on_reopen(open_window);
     app.run(|cx| {
         ui::init(cx);
         cx.set_reduce_motion(platform::reduce_motion());
+        cx.set_app_identity(session::ID, NAME);
         Session::start(dir, cx);
+        Notices::start(cx);
+        cx.observe(&Notices::get(cx).clone(), |notices, cx| {
+            if notices.read(cx).clicked.is_some() {
+                open_window(cx);
+                cx.activate(true);
+            }
+        })
+        .detach();
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.on_action(|_: &CloseWindow, cx| with_active_window(cx, |window, _| window.remove_window()));
@@ -84,7 +91,17 @@ fn with_active_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'sta
     });
 }
 
+/// There until the window is.
+struct Opening;
+
+impl Global for Opening {}
+
+/// The only one. Clicking a notification asks for it twice at once.
 fn open_window(cx: &mut App) {
+    if cx.has_global::<Opening>() || !cx.windows().is_empty() {
+        return;
+    }
+    cx.set_global(Opening);
     let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
     let window = cx.open_window(
         WindowOptions {
@@ -102,10 +119,14 @@ fn open_window(cx: &mut App) {
         |window, cx| cx.new(|cx| Root::new(window, cx)),
     );
     cx.spawn(async move |cx| {
-        if let Err(error) = window.await {
-            eprintln!("could not open a window: {error:#}");
-            cx.update(|cx| cx.quit());
-        }
+        let window = window.await;
+        cx.update(|cx| {
+            cx.remove_global::<Opening>();
+            if let Err(error) = window {
+                eprintln!("could not open a window: {error:#}");
+                cx.quit();
+            }
+        });
     })
     .detach();
 }
