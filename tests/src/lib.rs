@@ -24,10 +24,11 @@ use anyhow::ensure;
 use serde_json::Value;
 use serde_json::json;
 
-/// `target/debug`, next to the test binary's `deps/`.
+/// `target/debug`, which holds the test binary somewhere under `deps/` or, since cargo 1.98, `build/`.
 fn bin_dir() -> PathBuf {
     let exe = std::env::current_exe().expect("test exe");
-    exe.parent().and_then(Path::parent).expect("target dir").to_path_buf()
+    let inside = exe.ancestors().find(|p| p.ends_with("deps") || p.ends_with("build"));
+    inside.and_then(Path::parent).expect("target dir").to_path_buf()
 }
 
 fn bin(name: &str) -> PathBuf {
