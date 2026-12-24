@@ -7,6 +7,7 @@ members = [
     "libcore",
     "desktop/app",
     "desktop/features/chats",
+    "desktop/features/conversation",
     "desktop/features/link",
     "desktop/platform",
     "desktop/session",

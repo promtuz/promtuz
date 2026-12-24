@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+conversation = { path = "../conversation" }
 common = { path = "../../../common" }
 platform = { path = "../../platform" }
 pz = { package = "core", path = "../../../libcore" }
@@ -16,4 +17,3 @@ ui = { path = "../../ui" }
 
 async-channel = "2.5.0"
 gpui.workspace = true
-hex.workspace = true

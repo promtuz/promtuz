@@ -4,9 +4,13 @@ use std::collections::HashMap;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+pub use conversation::Id;
+pub use conversation::Sent;
+use conversation::event_line;
+use conversation::one_line;
+use conversation::words;
 use gpui::SharedString;
 use platform::DateStyle;
-use pz::api::media;
 use pz::api::messaging;
 use pz::api::messaging::MessageRecord;
 use pz::api::portable::TimeBucket;
@@ -17,38 +21,15 @@ use pz::data::contact::PAIR_STATUS_REJECTED;
 use pz::data::conversation::KIND_DIRECT;
 use pz::data::conversation::KIND_GROUP;
 use pz::data::conversation::KIND_SELF;
-use pz::data::message::STATUS_DELIVERED;
-use pz::data::message::STATUS_FAILED;
-use pz::data::message::STATUS_READ;
-use pz::data::message::STATUS_SENT;
 use pz::data::peer_name;
-use pz::db::messages::SYSTEM_ADDED;
 use pz::db::messages::SYSTEM_CALL;
-use pz::db::messages::SYSTEM_DECLINED;
-use pz::db::messages::SYSTEM_LEFT;
 use pz::db::messages::SYSTEM_NONE;
-use pz::db::messages::SYSTEM_REMOVED;
-use pz::db::messages::SYSTEM_ROLE;
-use pz::db::messages::SYSTEM_RULES;
-use pz::db::messages::SYSTEM_TITLED;
-
-pub type Id = Vec<u8>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tone {
     Quiet,
     Accent,
     Danger,
-}
-
-/// How far our own newest message got.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Sent {
-    Waiting,
-    Sent,
-    Failed,
-    Delivered,
-    Read,
 }
 
 #[derive(Clone, PartialEq)]
@@ -109,16 +90,10 @@ pub fn load() -> (Account, Vec<Chat>) {
             key: chat.peer.unwrap_or_else(|| chat.id.clone()),
             saved: chat.kind == KIND_SELF,
             // One line, whatever the message looked like.
-            line: line.split_whitespace().take(40).collect::<Vec<_>>().join(" ").into(),
+            line: one_line(&line).into(),
             tone,
             at: newest.as_ref().map_or(chat.created_at, |m| m.timestamp),
-            sent: ours.map(|m| match m.status {
-                STATUS_SENT => Sent::Sent,
-                STATUS_FAILED => Sent::Failed,
-                STATUS_DELIVERED => Sent::Delivered,
-                STATUS_READ => Sent::Read,
-                _ => Sent::Waiting,
-            }),
+            sent: ours.map(|m| Sent::of(m.status)),
             unread: unread.get(&chat.id).copied().unwrap_or(0),
             pinned: chat.pinned,
             muted: chat.muted,
@@ -136,10 +111,8 @@ fn is_from_someone(message: &MessageRecord) -> bool {
 
 fn preview(message: &MessageRecord, kind: u8) -> String {
     let text = match message.system {
-        SYSTEM_NONE if message.content.is_empty() => attachment(message),
-        SYSTEM_NONE => message.content.clone(),
-        SYSTEM_CALL => "Call".into(),
-        _ => return event(message),
+        SYSTEM_NONE | SYSTEM_CALL => words(message),
+        _ => return event_line(message, &profile::profile_identity()),
     };
     if message.outgoing && kind != KIND_SELF {
         return format!("You: {text}");
@@ -150,69 +123,6 @@ fn preview(message: &MessageRecord, kind: u8) -> String {
             format!("{}: {text}", name.split_whitespace().next().unwrap_or(&name))
         },
         _ => text,
-    }
-}
-
-fn attachment(message: &MessageRecord) -> String {
-    let file = || media::get_message_media(message.conversation_id.clone(), message.dispatch_id.clone()).ok()?;
-    match message.media_kind {
-        1 => "Photo".into(),
-        2 => match file() {
-            Some(file) if file.mime.starts_with("image/") => "Photo".into(),
-            Some(file) if file.mime.starts_with("video/") => "Video".into(),
-            Some(file) if !file.name.is_empty() => file.name,
-            _ => "File".into(),
-        },
-        3 => "Voice message".into(),
-        4 => "Sticker".into(),
-        _ => "Message".into(),
-    }
-}
-
-/// The same sentences as Android's `systemLine`.
-fn event(message: &MessageRecord) -> String {
-    let me = profile::profile_identity();
-    let named = |key: &[u8], ours: &str| match key.try_into() {
-        _ if key == me => ours.to_string(),
-        Ok(key) => peer_name::resolve(key),
-        Err(_) => "someone".into(),
-    };
-    let who = match &message.sender_ipk {
-        Some(key) => named(key, "You"),
-        None if message.outgoing => "You".into(),
-        None => "Someone".into(),
-    };
-    let (target, detail) = match message.system {
-        SYSTEM_ROLE | SYSTEM_RULES => message.content.split_once(':').unwrap_or((&message.content, "")),
-        _ => (message.content.as_str(), ""),
-    };
-    let whom = |ours: &str| named(&hex::decode(target).unwrap_or_default(), ours);
-    let to_all = detail == "1";
-    match message.system {
-        SYSTEM_ADDED => format!("{who} added {}", whom("you")),
-        SYSTEM_LEFT => format!("{} left", whom("You")),
-        SYSTEM_REMOVED => format!("{who} removed {}", whom("you")),
-        SYSTEM_ROLE => match detail {
-            "2" => format!("{who} made {} an owner", whom("you")),
-            "1" => format!("{who} made {} an admin", whom("you")),
-            _ => format!("{who} dismissed {} as admin", whom("you")),
-        },
-        SYSTEM_RULES => {
-            let allowed = match (target, to_all) {
-                ("send", true) => "everyone send messages",
-                ("send", false) => "only admins send messages",
-                ("edit", true) => "everyone edit group info",
-                ("edit", false) => "only admins edit group info",
-                ("add", true) => "everyone add members",
-                ("add", false) => "only admins add members",
-                ("appoint", true) => "admins make admins",
-                _ => "only owners make admins",
-            };
-            format!("{who} let {allowed}")
-        },
-        SYSTEM_DECLINED => format!("{who} declined your message request"),
-        SYSTEM_TITLED => format!("{who} named the group \"{target}\""),
-        _ => String::new(),
     }
 }
 

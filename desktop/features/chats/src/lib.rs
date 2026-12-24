@@ -11,8 +11,12 @@ use std::time::Instant;
 
 use async_channel::Receiver;
 use common::proto::client_rel::ACTIVITY_TYPING;
+use conversation::Conversation;
+use conversation::Kept;
+use conversation::Leave;
 use gpui::Context;
 use gpui::Div;
+use gpui::ElementInputHandler;
 use gpui::Entity;
 use gpui::FocusHandle;
 use gpui::Focusable as _;
@@ -25,6 +29,7 @@ use gpui::Role;
 use gpui::SharedString;
 use gpui::Task;
 use gpui::Window;
+use gpui::canvas;
 use gpui::div;
 use gpui::prelude::*;
 use gpui::px;
@@ -94,6 +99,10 @@ pub struct ChatsScreen {
     want:     f32,
     side:     Option<Motion>,
     dragging: bool,
+    chat:     Option<Entity<Conversation>>,
+    /// The one before it, fading out below it.
+    last:     Option<Entity<Conversation>>,
+    kept:     HashMap<Id, Kept>,
     /// What the pane says fading in.
     opened:   Motion,
     /// 1 while a chat is open.
@@ -175,7 +184,7 @@ impl ChatsScreen {
                 if let Some(&first) = this.list.rows.first() {
                     let id = this.list.current().filter(|chat| this.list.place(&chat.id).is_some());
                     let id = id.unwrap_or(&this.list.chats[first]).id.clone();
-                    this.select(id, cx);
+                    this.select(id, window, cx);
                     this.end_search(window, cx);
                 }
             },
@@ -199,6 +208,9 @@ impl ChatsScreen {
             want: SIDE,
             side: None,
             dragging: false,
+            chat: None,
+            last: None,
+            kept: HashMap::new(),
             opened: Motion::new(1., 320., 34.),
             open: Motion::new(0., 420., 38.),
             arrival: arrival.map(|(account, chats)| Arrival { account, chats, clock: 0. }),
@@ -244,6 +256,10 @@ impl ChatsScreen {
         let at = |chats: &[Chat], id: &Id| chats.iter().find(|chat| chat.id == *id).map(|chat| chat.at);
         self.typing.retain(|(id, _), _| at(&chats, id) <= at(&self.list.chats, id));
         self.list.set(chats, &self.query, false);
+        // It may be the open one that is gone.
+        if self.list.selected.is_none() {
+            self.leave(cx);
+        }
         cx.notify();
     }
 
@@ -297,16 +313,42 @@ impl ChatsScreen {
         }
     }
 
-    fn select(&mut self, id: Id, cx: &mut Context<Self>) {
+    fn select(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         if self.list.selected.as_ref() != Some(&id) && self.list.place(&id).is_some() {
-            self.list.select(id);
+            self.leave(cx);
+            self.list.select(id.clone());
+            let kept = self.kept.remove(&id);
+            let chat = cx.new(|cx| Conversation::new(id, kept, window, cx));
+            cx.subscribe_in(&chat, window, |this, _, _: &Leave, window, cx| {
+                this.focus.focus(window, cx);
+                this.close_chat(cx);
+            })
+            .detach();
+            self.chat = Some(chat);
             self.opened.jump(0.);
             cx.notify();
         }
     }
 
+    /// Remembers what was written and read in the open chat.
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat.take() {
+            let (id, kept) = chat.update(cx, |chat, cx| (chat.chat.clone(), chat.keep(cx)));
+            self.kept.insert(id, kept);
+            self.last = Some(chat);
+        }
+    }
+
+    /// The keyboard goes to the open chat.
+    fn write(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = &self.chat {
+            chat.update(cx, |chat, cx| chat.focus(window, cx));
+        }
+    }
+
     fn close_chat(&mut self, cx: &mut Context<Self>) {
         if self.list.selected.is_some() {
+            self.leave(cx);
             self.list.deselect();
             cx.notify();
         }
@@ -317,18 +359,23 @@ impl ChatsScreen {
         self.focus.focus(window, cx);
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = event.keystroke.modifiers;
+        if keys.modified() {
             return;
         }
         let by = match event.keystroke.key.as_str() {
             "down" => 1,
             "up" => -1,
             "escape" => return self.close_chat(cx),
+            "enter" => {
+                self.write(window, cx);
+                return cx.stop_propagation();
+            },
             _ => return,
         };
         if let Some(id) = self.list.go(by) {
-            self.select(id, cx);
+            self.select(id, window, cx);
         }
         cx.stop_propagation();
     }
@@ -392,6 +439,13 @@ impl ChatsScreen {
         moving |= self.turn.step(1., dt);
         moving |= self.opened.step(1., dt);
         moving |= self.open.step(open as u8 as f32, dt);
+        // Nothing can be typed in a chat that was left.
+        if self.last.as_ref().is_some_and(|last| last.update(cx, |last, cx| last.is_focused(window, cx))) {
+            cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));
+        }
+        if self.opened.get() >= 1. && open || self.open.get() <= 0. {
+            self.last = None;
+        }
         let mut clock = f32::INFINITY;
         if let Some(arrival) = &mut self.arrival {
             arrival.clock += dt;
@@ -453,17 +507,25 @@ impl Render for ChatsScreen {
                 this.dragging = true;
                 cx.stop_propagation();
             }));
+        // Whatever is typed over the list goes to the open chat.
+        let (focus, field) = (self.focus.clone(), self.chat.as_ref().and_then(|chat| chat.read(cx).field().cloned()));
+        let typed = canvas(|_, _, _| (), move |bounds, _, window, cx| {
+            if let Some(field) = field {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, field), cx);
+            }
+        });
         let resizable = width >= NARROW || self.list.selected.is_some();
         page.when(self.dragging, |page| page.cursor_col_resize())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_edge(cx)))
-            .child(self.pane(&frame))
+            .child(self.pane(&frame, (width, height), cx))
             .child(sidebar)
             .when(resizable, |page| page.child(edge))
             .children(self.arrival(&frame))
             .children(self.popups.clone())
+            .child(typed.absolute())
     }
 }
 
@@ -636,8 +698,7 @@ impl ChatsScreen {
     }
 
     /// The open chat, or what to do without one.
-    // ponytail: only its name until 4.2 brings the messages.
-    fn pane(&self, frame: &Frame) -> impl IntoElement {
+    fn pane(&self, frame: &Frame, (width, height): (f32, f32), cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = frame.theme;
         let shown = self.opened.get().clamp(0., 1.);
         let pane = div().absolute().top_0().bottom_0().right_0().left(px(frame.side)).overflow_hidden().opacity(frame.part(0.4, 0.3));
@@ -677,6 +738,14 @@ impl ChatsScreen {
         let hint = !self.list.chats.is_empty() && open < 1.;
         let hint = hint.then(|| div().opacity(1. - open).child("Choose a chat"));
         let middle = div().size_full().flex().items_center().justify_center().text_color(theme.muted).children(hint);
-        pane.child(middle).child(header)
+        let wall = div().absolute().top_0().left_0().size_full().bg(theme.wallpaper).opacity(open);
+        let mut chat = |chat: &Entity<Conversation>, shown: f32| {
+            chat.update(cx, |chat, _| chat.size = (width - frame.side, height - HEADER));
+            div().absolute().top(px(HEADER)).left_0().right_0().bottom_0().opacity(shown).child(chat.clone())
+        };
+        let gone = if self.chat.is_some() { 1. - shown } else { open };
+        let last = self.last.iter().map(|it| (it, gone));
+        let chats: Vec<_> = last.chain(self.chat.iter().map(|it| (it, open))).map(|(it, shown)| chat(it, shown)).collect();
+        pane.child(middle).child(wall).children(chats).child(header)
     }
 }

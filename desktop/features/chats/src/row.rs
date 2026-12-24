@@ -173,8 +173,9 @@ impl ChatsScreen {
                 if this.list.place(&open).is_some() {
                     // The row it passes over would take it too.
                     cx.stop_propagation();
-                    this.select(open.clone(), cx);
+                    this.select(open.clone(), window, cx);
                     this.end_search(window, cx);
+                    this.write(window, cx);
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {

@@ -1,0 +1,20 @@
+[package]
+name = "conversation"
+version.workspace = true
+edition = "2024"
+description = "An open chat: its messages and where new ones are written"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+session = { path = "../../session" }
+common = { path = "../../../common" }
+platform = { path = "../../platform" }
+pz = { package = "core", path = "../../../libcore" }
+ui = { path = "../../ui" }
+
+async-channel = "2.5.0"
+gpui.workspace = true
+hex.workspace = true
+unicode-segmentation = "1.13.3"

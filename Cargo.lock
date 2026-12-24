@@ -1284,9 +1284,9 @@ version = "0.7.1"
 dependencies = [
  "async-channel",
  "common",
+ "conversation",
  "core",
  "gpui",
- "hex",
  "platform",
  "session",
  "ui",
@@ -1563,6 +1563,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "conversation"
+version = "0.7.1"
+dependencies = [
+ "async-channel",
+ "common",
+ "core",
+ "gpui",
+ "hex",
+ "platform",
+ "session",
+ "ui",
+ "unicode-segmentation",
 ]
 
 [[package]]
