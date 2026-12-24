@@ -111,10 +111,17 @@ pub(super) async fn serve(
     SHandshakePacket::LinkJoined.send(&mut tx).await?;
     let mut new_rx = rx.take(MAX_BYTES);
     let mut main_rx = main_rx.take(MAX_BYTES);
+    // Each side hears at once when the other leaves.
     let pipe = async {
         tokio::join!(
-            tokio::io::copy(&mut new_rx, &mut main_tx),
-            tokio::io::copy(&mut main_rx, &mut tx),
+            async {
+                tokio::io::copy(&mut new_rx, &mut main_tx).await.ok();
+                main_tx.finish().ok();
+            },
+            async {
+                tokio::io::copy(&mut main_rx, &mut tx).await.ok();
+                tx.finish().ok();
+            },
         )
     };
     let _ = tokio::time::timeout(JOINED, pipe).await;

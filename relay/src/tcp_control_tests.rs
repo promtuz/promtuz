@@ -457,6 +457,9 @@ async fn a_link_code_joins_the_waiting_device_and_main_and_nothing_else() {
         let mut buf = [0u8; 8];
         main_rx.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"from new");
+        main.connection.close(0u32.into(), b"");
+        let left = tokio::time::timeout(Duration::from_secs(3), new_rx.read_exact(&mut [0u8; 1])).await;
+        assert!(left.expect("the other side leaving is passed on").is_err());
 
         let stranger = Client::connect(&node).await;
         let (reply, ..) = open(&stranger, [6; 32], true).await;
