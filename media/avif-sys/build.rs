@@ -54,7 +54,8 @@ fn main() {
         Command::new("ninja").arg("-C").arg(&dav1d_build).arg("install"),
         "Ninja could not install dav1d",
     );
-    create_empty_archive(&rav1e_stub, &target);
+    // An archive with no members; Apple's `ar` refuses to make one.
+    std::fs::write(&rav1e_stub, "!<arch>\n").expect("write the rav1e ABI placeholder");
 
     let mut cmake = Command::new("cmake");
     cmake
@@ -105,25 +106,6 @@ fn main() {
 
 fn dav1d_asm_enabled(target: &str) -> bool {
     !target.starts_with("x86_64-") || Command::new("nasm").arg("-v").output().is_ok()
-}
-
-fn create_empty_archive(path: &Path, target: &str) {
-    let archive = if target.contains("android") {
-        let ndk = env::var("ANDROID_NDK_HOME")
-            .or_else(|_| env::var("ANDROID_NDK_ROOT"))
-            .expect("ANDROID_NDK_HOME is required for Android builds");
-        std::fs::read_dir(Path::new(&ndk).join("toolchains/llvm/prebuilt"))
-            .expect("Android NDK LLVM toolchain is missing")
-            .find_map(Result::ok)
-            .map(|entry| entry.path().join("bin/llvm-ar"))
-            .expect("Android NDK has no LLVM archiver")
-    } else {
-        PathBuf::from("ar")
-    };
-    run(
-        Command::new(archive).arg("rcs").arg(path),
-        "An archiver is required to create the rav1e ABI placeholder",
-    );
 }
 
 fn run(command: &mut Command, missing_tool: &str) {
