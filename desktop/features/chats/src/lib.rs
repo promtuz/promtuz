@@ -1,0 +1,682 @@
+//! The main screen: the list of chats beside the one that is open.
+
+mod actions;
+mod chat;
+mod list;
+mod row;
+
+use std::collections::HashMap;
+use std::time::Duration;
+use std::time::Instant;
+
+use async_channel::Receiver;
+use common::proto::client_rel::ACTIVITY_TYPING;
+use gpui::Context;
+use gpui::Div;
+use gpui::Entity;
+use gpui::FocusHandle;
+use gpui::Focusable as _;
+use gpui::FontWeight;
+use gpui::KeyDownEvent;
+use gpui::MouseButton;
+use gpui::MouseMoveEvent;
+use gpui::Render;
+use gpui::Role;
+use gpui::SharedString;
+use gpui::Task;
+use gpui::Window;
+use gpui::div;
+use gpui::prelude::*;
+use gpui::px;
+use gpui::svg;
+use pz::data::app_prefs;
+use pz::events::connection::ConnectionState;
+use session::Change;
+use session::Session;
+use ui::FieldEvent;
+use ui::Motion;
+use ui::Popup;
+use ui::Portrait;
+use ui::TextField;
+use ui::Theme;
+use ui::avatar;
+use ui::clear;
+use ui::frame_time;
+use ui::icon;
+use ui::mix;
+use ui::surface;
+
+use crate::chat::Account;
+use crate::chat::Chat;
+use crate::chat::Id;
+use crate::list::List;
+use crate::list::ROW;
+
+const HEADER: f32 = 52.;
+const LIST_TOP: f32 = 98.;
+const PICTURE: f32 = 44.;
+const OWN_PICTURE: f32 = 30.;
+
+const SIDE: f32 = 300.;
+/// The sidebar with only the pictures.
+const STRIP: f32 = 88.;
+/// The least that both the sidebar and the open chat get.
+const LEAST: f32 = 240.;
+/// Dragged below this it snaps to the strip.
+const SNAP: f32 = 170.;
+/// Narrower windows show either the list or a chat beside the strip.
+const NARROW: f32 = 560.;
+const SIDE_PREF: &str = "desktop_sidebar";
+
+/// Core says so again while it goes on.
+const TYPING: Duration = Duration::from_secs(6);
+/// A connection that comes back sooner isn't worth a word.
+const BLIP: Duration = Duration::from_secs(1);
+const MINUTE: Duration = Duration::from_secs(60);
+const CONNECTED: &str = "Chats";
+
+pub struct ChatsScreen {
+    account:  Option<Account>,
+    list:     List,
+    /// By chat and person.
+    typing:   HashMap<(Id, Vec<u8>), Task<()>>,
+    /// The title, and the one it is replacing.
+    title:    (&'static str, &'static str),
+    turn:     Motion,
+    field:    Entity<TextField>,
+    query:    SharedString,
+    focus:    FocusHandle,
+    /// The last one is open, the others are fading out.
+    popups:   Vec<Entity<Popup>>,
+    /// The chat whose menu is open.
+    menu_of:  Option<Id>,
+    /// The sidebar's width in a wide window.
+    want:     f32,
+    side:     Option<Motion>,
+    dragging: bool,
+    /// What the pane says fading in.
+    opened:   Motion,
+    /// 1 while a chat is open.
+    open:     Motion,
+    arrival:  Option<Arrival>,
+    drawn:    Option<Instant>,
+}
+
+/// The pictures the linking screen leaves behind, flying to their places here.
+struct Arrival {
+    account: Portrait,
+    chats:   Vec<Portrait>,
+    clock:   f32,
+}
+
+/// Where everything is in this frame.
+struct Frame {
+    theme: &'static Theme,
+    side:  f32,
+    /// 1 when the sidebar is only the strip.
+    shut:  f32,
+    /// Seconds since the chats came in, endless when nothing arrives.
+    clock: f32,
+}
+
+impl Frame {
+    /// 0 to 1, starting at `from` and taking `long` seconds.
+    fn part(&self, from: f32, long: f32) -> f32 {
+        ease((self.clock - from) / long)
+    }
+
+    /// Of a row's picture, from the left of the sidebar.
+    fn picture_left(&self) -> f32 {
+        16. + ((self.side - 1. - PICTURE) / 2. - 16.) * self.shut
+    }
+}
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+impl ChatsScreen {
+    /// `arrival` is the account's picture and the chats' that the linking screen shows.
+    pub fn new(arrival: Option<(Portrait, Vec<Portrait>)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let session = Session::get(cx).clone();
+        let (wake, changes) = async_channel::bounded(1);
+        wake.try_send(()).ok();
+        cx.subscribe(&session, move |this, _, change, cx| match change {
+            Change::Data(tables) if tables.iter().any(|table| table != "partials") => {
+                // Full means it reads again anyway.
+                wake.try_send(()).ok();
+            },
+            Change::Data(_) => {},
+            Change::Activity { chat, person, bits } => this.activity(chat, person, *bits, cx),
+        })
+        .detach();
+        cx.observe(&session, |this, _, cx| this.follow_connection(cx)).detach();
+        // "Today" becomes "Yesterday".
+        cx.spawn(async move |this, cx| {
+            while this.update(cx, |_, cx| cx.notify()).is_ok() {
+                cx.background_executor().timer(MINUTE).await;
+            }
+        })
+        .detach();
+        let field = cx.new(|cx| TextField::new("Search", 64, window, cx));
+        cx.observe(&field, |this, field, cx| {
+            let text = field.read(cx).text().clone();
+            if this.query != text {
+                this.query = text;
+                let chats = this.list.chats.clone();
+                this.list.set(chats, &this.query, true);
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe_in(&field, window, |this, field, event, window, cx| match event {
+            FieldEvent::Submit if field.focus_handle(cx).is_focused(window) => {
+                if let Some(&first) = this.list.rows.first() {
+                    let id = this.list.current().filter(|chat| this.list.place(&chat.id).is_some());
+                    let id = id.unwrap_or(&this.list.chats[first]).id.clone();
+                    this.select(id, cx);
+                    this.end_search(window, cx);
+                }
+            },
+            FieldEvent::Submit => {},
+            FieldEvent::Cancel => this.end_search(window, cx),
+        })
+        .detach();
+        let focus = cx.focus_handle().tab_stop(true);
+        focus.focus(window, cx);
+        let mut this = Self {
+            account: None,
+            list: List::new(),
+            typing: HashMap::new(),
+            title: (CONNECTED, CONNECTED),
+            turn: Motion::new(1., 240., 30.),
+            field,
+            query: SharedString::default(),
+            focus,
+            popups: vec![],
+            menu_of: None,
+            want: SIDE,
+            side: None,
+            dragging: false,
+            opened: Motion::new(1., 320., 34.),
+            open: Motion::new(0., 420., 38.),
+            arrival: arrival.map(|(account, chats)| Arrival { account, chats, clock: 0. }),
+            drawn: None,
+        };
+        this.follow_connection(cx);
+        this.keep_reading(changes, cx);
+        this
+    }
+
+    /// Reads the chats after every change. While core keeps changing them this mostly rests.
+    fn keep_reading(&self, changes: Receiver<()>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let side = cx.background_spawn(async { app_prefs::get(SIDE_PREF)?.parse::<f32>().ok() }).await;
+            if let Some(side) = side.filter(|side| side.is_finite()) {
+                this.update(cx, |this, _| this.want = side).ok();
+            }
+            while changes.recv().await.is_ok() {
+                let start = Instant::now();
+                let (account, chats) = cx.background_spawn(async { chat::load() }).await;
+                let rest = (start.elapsed() * 3).max(Duration::from_millis(60));
+                let shown = this.update(cx, |this, cx| {
+                    if this.account.as_ref() != Some(&account) {
+                        this.account = Some(account);
+                        cx.notify();
+                    }
+                    this.show(chats, cx);
+                });
+                if shown.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(rest).await;
+            }
+        })
+        .detach();
+    }
+
+    fn show(&mut self, chats: Vec<Chat>, cx: &mut Context<Self>) {
+        if chats == self.list.chats {
+            return;
+        }
+        // A message ends the typing that announced it.
+        let at = |chats: &[Chat], id: &Id| chats.iter().find(|chat| chat.id == *id).map(|chat| chat.at);
+        self.typing.retain(|(id, _), _| at(&chats, id) <= at(&self.list.chats, id));
+        self.list.set(chats, &self.query, false);
+        cx.notify();
+    }
+
+    fn activity(&mut self, chat: &Id, person: &[u8], bits: u16, cx: &mut Context<Self>) {
+        let was = self.is_typing(chat);
+        let key = (chat.clone(), person.to_vec());
+        if bits & ACTIVITY_TYPING == 0 {
+            self.typing.remove(&key);
+        } else {
+            let over = key.clone();
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(TYPING).await;
+                this.update(cx, |this, cx| this.activity(&over.0, &over.1, 0, cx)).ok();
+            });
+            self.typing.insert(key, task);
+        }
+        if was != self.is_typing(chat) {
+            self.list.renew_line(chat);
+            cx.notify();
+        }
+    }
+
+    fn is_typing(&self, chat: &Id) -> bool {
+        self.typing.keys().any(|(id, _)| id == chat)
+    }
+
+    fn follow_connection(&mut self, cx: &mut Context<Self>) {
+        let title = |cx: &Context<Self>| match Session::get(cx).read(cx) {
+            Session::Running(ConnectionState::Connected) => CONNECTED,
+            Session::Running(ConnectionState::Syncing) => "Updating",
+            Session::Running(ConnectionState::Resolving | ConnectionState::Connecting | ConnectionState::Handshaking) => {
+                "Connecting"
+            },
+            _ => "Offline",
+        };
+        if title(cx) == CONNECTED {
+            return self.set_title(CONNECTED, cx);
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BLIP).await;
+            this.update(cx, |this, cx| this.set_title(title(cx), cx)).ok();
+        })
+        .detach();
+    }
+
+    fn set_title(&mut self, title: &'static str, cx: &mut Context<Self>) {
+        if self.title.0 != title {
+            self.title = (title, self.title.0);
+            self.turn.jump(0.);
+            cx.notify();
+        }
+    }
+
+    fn select(&mut self, id: Id, cx: &mut Context<Self>) {
+        if self.list.selected.as_ref() != Some(&id) && self.list.place(&id).is_some() {
+            self.list.select(id);
+            self.opened.jump(0.);
+            cx.notify();
+        }
+    }
+
+    fn close_chat(&mut self, cx: &mut Context<Self>) {
+        if self.list.selected.is_some() {
+            self.list.deselect();
+            cx.notify();
+        }
+    }
+
+    fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| field.set_text(SharedString::default(), cx));
+        self.focus.focus(window, cx);
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let by = match event.keystroke.key.as_str() {
+            "down" => 1,
+            "up" => -1,
+            "escape" => return self.close_chat(cx),
+            _ => return,
+        };
+        if let Some(id) = self.list.go(by) {
+            self.select(id, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    fn drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dragging {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            return self.drop_edge(cx);
+        }
+        let (x, width) = (f32::from(event.position.x), f32::from(window.viewport_size().width));
+        if width < NARROW {
+            // There the strip is what a chat leaves of the list. Pulled open, it is the list again.
+            if x > SNAP {
+                self.dragging = false;
+                self.close_chat(cx);
+            }
+            return;
+        }
+        self.want = if x < SNAP { STRIP } else { x.clamp(LEAST, width - LEAST) };
+        // The strip has no room for the search.
+        if x < SNAP {
+            self.end_search(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn drop_edge(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.dragging) {
+            self.keep_side(cx);
+            cx.notify();
+        }
+    }
+
+    fn keep_side(&self, cx: &mut Context<Self>) {
+        let side = self.want.to_string();
+        cx.background_spawn(async move { app_prefs::set(SIDE_PREF, &side) }).detach();
+    }
+
+    /// Moves everything on to this frame.
+    fn step(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Frame {
+        let dt = frame_time(self.drawn, cx);
+        let open = self.list.selected.is_some();
+        let want = match width < NARROW {
+            true if open => STRIP,
+            true => width,
+            false if self.want < SNAP => STRIP,
+            false => self.want.clamp(LEAST, width - LEAST),
+        };
+        let mut moving = false;
+        match &mut self.side {
+            // It sticks to the pointer, and a full list to its window.
+            Some(side) if !((self.dragging || !open && width < NARROW) && (side.get() - want).abs() < 40.) => {
+                moving |= side.step(want, dt);
+            },
+            Some(side) => side.jump(want),
+            None => self.side = Some(Motion::new(want, 260., 27.)),
+        }
+        moving |= self.list.step(dt);
+        moving |= self.turn.step(1., dt);
+        moving |= self.opened.step(1., dt);
+        moving |= self.open.step(open as u8 as f32, dt);
+        let mut clock = f32::INFINITY;
+        if let Some(arrival) = &mut self.arrival {
+            arrival.clock += dt;
+            clock = arrival.clock;
+            moving = true;
+            if clock > 1.6 {
+                self.arrival = None;
+            }
+        }
+        self.drawn = moving.then(|| cx.background_executor().now());
+        if moving {
+            window.request_animation_frame();
+        }
+        let side = self.side.as_ref().map_or(want, Motion::get);
+        let shut = 1. - ease((side - 100.) / 120.);
+        // The strip hides the field. Left alone, losing it would count as pressing Enter.
+        if want == STRIP && shut >= 1. && (!self.query.is_empty() || self.field.focus_handle(cx).is_focused(window)) {
+            cx.defer_in(window, Self::end_search);
+        }
+        Frame { theme: Theme::of(window), side, shut, clock }
+    }
+}
+
+impl Render for ChatsScreen {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
+        let page = div().absolute().top_0().left_0().size_full().overflow_hidden().text_size(px(14.)).line_height(px(20.));
+        if self.account.is_none() {
+            let left = self.arrival.iter().flat_map(|arrival| arrival.chats.iter().chain([&arrival.account]));
+            return page.children(left.map(|it| portrait(it, 0., (0., 0.), 0.)));
+        }
+        self.list.height = (height - LIST_TOP).max(ROW);
+        let frame = self.step(width, window, cx);
+        let theme = frame.theme;
+        let slid = frame.side * (frame.part(0., 0.6) - 1.);
+        let sidebar = div()
+            .absolute()
+            .top_0()
+            .left(px(slid))
+            .w(px(frame.side))
+            .h_full()
+            .overflow_hidden()
+            .bg(theme.card)
+            .border_r_1()
+            .border_color(theme.divider)
+            .child(self.header(&frame, window))
+            .child(self.search(&frame, window, cx))
+            .child(self.rows(&frame, cx));
+        let edge = div()
+            .id("edge")
+            .absolute()
+            .top_0()
+            .left(px(frame.side - 5.))
+            .w(px(9.))
+            .h_full()
+            .cursor_col_resize()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.dragging = true;
+                cx.stop_propagation();
+            }));
+        let resizable = width >= NARROW || self.list.selected.is_some();
+        page.when(self.dragging, |page| page.cursor_col_resize())
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(Self::drag))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_edge(cx)))
+            .child(self.pane(&frame))
+            .child(sidebar)
+            .when(resizable, |page| page.child(edge))
+            .children(self.arrival(&frame))
+            .children(self.popups.clone())
+    }
+}
+
+/// One of the arriving pictures, `t` of the way to its place.
+fn portrait(it: &Portrait, t: f32, to: (f32, f32), side: f32) -> Div {
+    let at = |from: gpui::Pixels, to: f32| from + (px(to) - from) * t;
+    let from = it.bounds;
+    div()
+        .absolute()
+        .left(at(from.left(), to.0))
+        .top(at(from.top(), to.1))
+        .child(avatar(&it.name, &it.key, at(from.size.width, side)))
+}
+
+impl ChatsScreen {
+    fn arrival(&self, frame: &Frame) -> Vec<Div> {
+        let Some(arrival) = &self.arrival else { return vec![] };
+        let own = frame.part(0., 0.6);
+        let mut flying = vec![];
+        if own < 1. {
+            let to = (frame.side - 12. - OWN_PICTURE, (HEADER - OWN_PICTURE) / 2.);
+            flying.push(portrait(&arrival.account, own, to, OWN_PICTURE).opacity(1. - frame.shut * own));
+        }
+        for it in &arrival.chats {
+            let place = self.list.rows.iter().position(|&i| self.list.chats[i].key == it.key);
+            match place.filter(|&place| (place as f32) * ROW < self.list.height) {
+                Some(place) => {
+                    let t = frame.part(row::delay(place), 0.6);
+                    let to = (frame.picture_left(), LIST_TOP + place as f32 * ROW + 10.);
+                    flying.extend((t < 1.).then(|| portrait(it, t, to, PICTURE)));
+                },
+                None => flying.push(portrait(it, 0., (0., 0.), 0.).opacity(1. - frame.part(0., 0.3))),
+            }
+        }
+        flying
+    }
+
+    fn is_flying(&self, key: &[u8]) -> bool {
+        self.arrival.as_ref().is_some_and(|arrival| arrival.chats.iter().any(|it| it.key == key))
+    }
+
+    /// The title turns into the next one.
+    fn title(&self, theme: &Theme) -> impl IntoElement + use<> {
+        let turn = self.turn.get().clamp(0., 1.);
+        let line = |text: &'static str, shown: f32, up: f32| {
+            div()
+                .absolute()
+                .w_full()
+                .truncate()
+                .top(px(up))
+                .opacity(shown)
+                .text_color(if text == CONNECTED { theme.text } else { theme.muted })
+                .child(text)
+        };
+        div()
+            .id("title")
+            .role(Role::Heading)
+            .aria_label(self.title.0)
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(px(22.))
+            .text_size(px(16.))
+            .line_height(px(22.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(line(self.title.0, turn, (1. - turn) * 8.))
+            .when(turn < 1., |title| title.child(line(self.title.1, 1. - turn, turn * -8.)))
+    }
+
+    fn header(&self, frame: &Frame, window: &Window) -> impl IntoElement {
+        let buttons = cfg!(target_os = "macos") && !window.is_fullscreen();
+        let shown = 1. - (frame.shut * 1.6).min(1.);
+        let own = self.account.as_ref().filter(|_| frame.part(0., 0.6) >= 1.);
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(HEADER))
+            .pl(px(if buttons { STRIP } else { 16. }))
+            .pr(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .opacity(shown)
+            // Left out once invisible: a screen reader would still read it.
+            .when(shown > 0., |header| header.child(div().flex_1().min_w_0().opacity(frame.part(0.45, 0.25)).child(self.title(frame.theme))))
+            .children(own.map(|account| avatar(&account.name, &account.key, px(OWN_PICTURE))))
+    }
+
+    fn search(&self, frame: &Frame, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = frame.theme;
+        let handle = self.field.focus_handle(cx);
+        let (page, accent, shut) = (theme.page, theme.accent, frame.shut);
+        let page = if theme.card == page { theme.grouped_page } else { page };
+        let focus = handle.is_focused(window) as u8 as f32;
+        let field = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .opacity(1. - shut)
+            .text_color(theme.text)
+            .when(self.query.is_empty(), |field| {
+                field.child(div().absolute().text_color(theme.muted).child("Search"))
+            })
+            .child(self.field.clone());
+        let inset = 11. + ((frame.side - 25. - 18.) / 2. - 11.) * shut;
+        div()
+            .id("search")
+            .role(Role::Search)
+            .absolute()
+            .top(px(54.))
+            .left(px(12.))
+            .right(px(12.))
+            .h(px(36.))
+            .pl(px(inset))
+            .pr(px(11. * (1. - shut)))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .overflow_hidden()
+            .cursor_text()
+            .opacity(frame.part(0.45, 0.25))
+            .child(surface(14., move |_, _| (page, mix(clear(accent), accent, focus * (1. - shut)))))
+            .child(svg().path(icon::SEARCH).size(px(18.)).flex_none().text_color(theme.muted))
+            .when(shut < 1., |search| search.child(field))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if shut > 0.5 {
+                    if f32::from(window.viewport_size().width) < NARROW {
+                        this.close_chat(cx);
+                    }
+                    this.want = this.want.max(SIDE);
+                    this.keep_side(cx);
+                }
+                handle.focus(window, cx);
+                cx.notify();
+            }))
+    }
+
+    fn rows(&self, frame: &Frame, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = frame.theme;
+        let fill = theme.card_high;
+        let highlight = self.list.highlight().map(|y| {
+            let back = surface(18., move |_, _| (fill, clear(fill)));
+            div().absolute().top(px(y)).left(px(8.)).right(px(8.)).h(px(ROW)).opacity(self.open.get().clamp(0., 1.)).child(back)
+        });
+        let rows: Vec<_> = self.list.visible().into_iter().map(|row| self.row(row, frame, cx)).collect();
+        let empty = match (self.list.chats.is_empty(), self.list.rows.is_empty()) {
+            (true, _) => Some(("No chats yet", "Chats from your phone show up here.")),
+            (_, true) => Some(("No chats found", "")),
+            _ => None,
+        };
+        div()
+            .id("chats")
+            .role(Role::ListBox)
+            .aria_label("Chats")
+            .absolute()
+            .top(px(LIST_TOP))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.list.scroll)
+            .child(div().relative().w_full().h(px(self.list.rows.len() as f32 * ROW)).children(highlight).children(rows))
+            .children(empty.filter(|_| frame.shut < 0.5).map(|(title, text)| {
+                let title = div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).text_color(theme.text).child(title);
+                let page = div().absolute().top(px(110.)).left_0().right_0().px(px(24.)).text_center();
+                page.text_color(theme.muted).opacity(frame.part(0.45, 0.25)).child(title).child(text)
+            }))
+    }
+
+    /// The open chat, or what to do without one.
+    // ponytail: only its name until 4.2 brings the messages.
+    fn pane(&self, frame: &Frame) -> impl IntoElement {
+        let theme = frame.theme;
+        let shown = self.opened.get().clamp(0., 1.);
+        let pane = div().absolute().top_0().bottom_0().right_0().left(px(frame.side)).overflow_hidden().opacity(frame.part(0.4, 0.3));
+        let state = (frame.shut > 0. && self.title.0 != CONNECTED).then(|| {
+            div().relative().flex_none().text_color(theme.muted).opacity(frame.shut).child(self.title.0)
+        });
+        let open = self.open.get().clamp(0., 1.);
+        let bar = div().absolute().size_full().bg(theme.card).border_b_1().border_color(theme.divider).opacity(open);
+        // Another chat's name comes in anew. Closing takes the name along with the bar.
+        let shown = if self.list.selected.is_some() { shown } else { open };
+        let name = self.list.marked().filter(|_| open > 0.).map(|chat| {
+            div()
+                .id("name")
+                .role(Role::Heading)
+                .aria_label(chat.name.clone())
+                .relative()
+                .top(px((1. - shown) * 6.))
+                .opacity(shown)
+                .truncate()
+                .text_size(px(15.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(chat.name.clone())
+        });
+        let header = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(HEADER))
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(bar.left_0().top_0())
+            .child(div().flex_1().min_w_0().children(name))
+            .children(state);
+        let hint = !self.list.chats.is_empty() && open < 1.;
+        let hint = hint.then(|| div().opacity(1. - open).child("Choose a chat"));
+        let middle = div().size_full().flex().items_center().justify_center().text_color(theme.muted).children(hint);
+        pane.child(middle).child(header)
+    }
+}

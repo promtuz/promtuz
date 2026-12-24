@@ -3,12 +3,16 @@ use anyhow::bail;
 use gpui::App;
 use gpui::Task;
 
+use crate::DateStyle;
+
 unsafe extern "C" {
     fn enclave_seal(input: *const u8, len: usize, out: *mut u8, capacity: usize) -> isize;
     fn enclave_open(input: *const u8, len: usize, out: *mut u8, capacity: usize) -> isize;
     fn computer_name(out: *mut u8, capacity: usize) -> isize;
     fn system_version(out: *mut u8, capacity: usize) -> isize;
     fn reduces_motion() -> bool;
+    fn format_date(seconds: i64, template: *const u8, len: usize, out: *mut u8, capacity: usize) -> isize;
+    fn utc_offset(seconds: i64) -> i32;
 }
 
 /// Seals to this Mac's Secure Enclave. `None` on a Mac without one.
@@ -22,19 +26,21 @@ pub fn hardware_open(sealed: &[u8]) -> Result<Option<Vec<u8>>> {
 
 /// What this computer is called.
 pub fn device_name() -> Option<String> {
-    text(computer_name)
+    // SAFETY: writes only inside the buffer.
+    text(|out, capacity| unsafe { computer_name(out, capacity) })
 }
 
 /// The system and its version.
 pub fn system() -> String {
-    text(system_version).unwrap_or_else(|| "macOS".into())
+    // SAFETY: writes only inside the buffer.
+    text(|out, capacity| unsafe { system_version(out, capacity) }).unwrap_or_else(|| "macOS".into())
 }
 
-fn text(read: unsafe extern "C" fn(*mut u8, usize) -> isize) -> Option<String> {
+/// `read` writes at most the capacity it is given and returns how many bytes, less than 0 when it
+/// failed.
+fn text(read: impl FnOnce(*mut u8, usize) -> isize) -> Option<String> {
     let mut out = vec![0; 1024];
-    // SAFETY: the Swift side writes at most `capacity` bytes and returns how many, less than 0
-    // when it failed.
-    let len = unsafe { read(out.as_mut_ptr(), out.len()) };
+    let len = read(out.as_mut_ptr(), out.len());
     out.truncate(usize::try_from(len).ok()?);
     String::from_utf8(out).ok()
 }
@@ -42,6 +48,25 @@ fn text(read: unsafe extern "C" fn(*mut u8, usize) -> isize) -> Option<String> {
 pub fn reduce_motion() -> bool {
     // SAFETY: only reads a system setting.
     unsafe { reduces_motion() }
+}
+
+/// A time the way this person's settings write it.
+pub fn format_time(seconds: i64, style: DateStyle) -> String {
+    let template = match style {
+        DateStyle::Clock => "jmm",
+        DateStyle::Weekday => "EEE",
+        DateStyle::Day => "MMMd",
+        DateStyle::Full => "yMMMd",
+    };
+    // SAFETY: the Swift side only reads the template during the call.
+    text(|out, capacity| unsafe { format_date(seconds, template.as_ptr(), template.len(), out, capacity) })
+        .unwrap_or_default()
+}
+
+/// Seconds east of UTC at that time.
+pub fn offset_at(seconds: i64) -> i32 {
+    // SAFETY: only reads the time zone.
+    unsafe { utc_offset(seconds) }
 }
 
 /// `false` when a key is already saved under this name, which stays as it was.

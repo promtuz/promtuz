@@ -1,3 +1,6 @@
+use std::time::Instant;
+
+use gpui::App;
 use gpui::Rgba;
 use gpui::SpringConfig;
 use gpui::SpringState;
@@ -22,6 +25,11 @@ impl Motion {
         self.state = SpringState { position: value, velocity: 0. };
     }
 
+    /// Moves it at once, keeping its speed.
+    pub fn shift(&mut self, by: f32) {
+        self.state.position += by;
+    }
+
     /// `true` while it still moves. An endless `dt` lands on the target.
     pub fn step(&mut self, target: f32, dt: f32) -> bool {
         let next = self.spring.step(self.state, target, dt.min(10.));
@@ -29,6 +37,14 @@ impl Motion {
         self.state = if moving { next } else { SpringState { position: target, velocity: 0. } };
         moving
     }
+}
+
+/// Seconds since the last frame, for `Motion::step`. `None` for one that starts moving now.
+pub fn frame_time(drawn: Option<Instant>, cx: &App) -> f32 {
+    if cx.reduce_motion() {
+        return f32::INFINITY;
+    }
+    drawn.map_or(0., |drawn| (cx.background_executor().now() - drawn).as_secs_f32().min(0.05))
 }
 
 pub fn mix(from: Rgba, to: Rgba, t: f32) -> Rgba {

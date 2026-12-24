@@ -12,6 +12,7 @@ name = "promtuz"
 path = "src/main.rs"
 
 [dependencies]
+chats = { path = "../features/chats" }
 link = { path = "../features/link" }
 platform = { path = "../platform" }
 session = { path = "../session" }

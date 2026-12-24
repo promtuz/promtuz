@@ -1,5 +1,6 @@
 //! The main window's root view.
 
+use chats::ChatsScreen;
 use gpui::Context;
 use gpui::Entity;
 use gpui::Render;
@@ -8,6 +9,7 @@ use gpui::div;
 use gpui::img;
 use gpui::prelude::*;
 use gpui::px;
+use link::HandOver;
 use link::LinkScreen;
 use link::Linked;
 use session::Session;
@@ -15,7 +17,8 @@ use ui::LOGO;
 use ui::Theme;
 
 pub struct Root {
-    link: Option<Entity<LinkScreen>>,
+    link:  Option<Entity<LinkScreen>>,
+    chats: Option<Entity<ChatsScreen>>,
 }
 
 impl Root {
@@ -28,17 +31,33 @@ impl Root {
             }
         })
         .detach();
-        let mut root = Self { link: None };
+        let mut root = Self { link: None, chats: None };
         root.follow(Session::get(cx).clone(), window, cx);
         root
     }
 
     fn follow(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.link.is_none() && matches!(session.read(cx), Session::Running(_)) && !Session::has_account() {
+        if self.link.is_some() || !matches!(session.read(cx), Session::Running(_)) {
+            return cx.notify();
+        }
+        if Session::has_account() {
+            self.chats.get_or_insert_with(|| cx.new(|cx| ChatsScreen::new(None, window, cx)));
+        } else {
+            self.chats = None;
             let link = cx.new(|cx| LinkScreen::new(window, cx));
-            cx.subscribe(&link, |root, _, _: &Linked, cx| {
-                root.link = None;
+            cx.subscribe_in(&link, window, |root, _, event: &HandOver, window, cx| {
+                let HandOver(account, chats) = event;
+                let arrival = Some((account.clone(), chats.clone()));
+                root.chats = Some(cx.new(|cx| ChatsScreen::new(arrival, window, cx)));
+                if cx.reduce_motion() {
+                    root.link = None;
+                }
                 cx.notify();
+            })
+            .detach();
+            cx.subscribe_in(&link, window, |root, _, _: &Linked, window, cx| {
+                root.link = None;
+                root.follow(Session::get(cx).clone(), window, cx);
             })
             .detach();
             self.link = Some(link);
@@ -51,22 +70,17 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window);
         let page = div().size_full().bg(theme.grouped_page).text_color(theme.text);
-        if let Some(link) = &self.link {
-            return page.child(link.clone());
+        if self.link.is_some() || self.chats.is_some() {
+            return page.relative().children(self.link.clone()).children(self.chats.clone());
         }
-        let (title, detail) = match Session::get(cx).read(cx) {
-            Session::Starting => return page,
-            // ponytail: stands in for the chat list until 2.1.
-            Session::Running(state) => ("This computer is linked", format!("{state:?}").into()),
-            Session::Failed(reason) => ("Promtuz couldn't start", reason.clone()),
-        };
+        let Session::Failed(reason) = Session::get(cx).read(cx) else { return page };
         page.flex()
             .flex_col()
             .items_center()
             .justify_center()
             .gap_6()
             .child(img(LOGO).w(px(80.)).h(px(84.)))
-            .child(div().text_2xl().child(title))
-            .child(div().text_color(theme.muted).child(detail))
+            .child(div().text_2xl().child("Promtuz couldn't start"))
+            .child(div().text_color(theme.muted).child(reason.clone()))
     }
 }

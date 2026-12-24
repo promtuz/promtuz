@@ -15,6 +15,7 @@ use gpui::App;
 use gpui::AppContext as _;
 use gpui::AsyncApp;
 use gpui::Entity;
+use gpui::EventEmitter;
 use gpui::Global;
 use gpui::SharedString;
 use pz::api::init;
@@ -35,6 +36,21 @@ pub enum Session {
     Starting,
     Running(ConnectionState),
     Failed(SharedString),
+}
+
+/// Something in core changed. Views read again what they show.
+pub enum Change {
+    /// Rows in these tables, or in others core watches with them.
+    Data(Vec<String>),
+    /// What a person is doing in a chat right now, as `ACTIVITY_*` bits.
+    Activity { chat: Vec<u8>, person: Vec<u8>, bits: u16 },
+}
+
+impl EventEmitter<Change> for Session {}
+
+enum Event {
+    Connection(ConnectionState),
+    Change(Change),
 }
 
 struct Shared(Entity<Session>);
@@ -59,8 +75,11 @@ impl Session {
                     return set(Self::Failed(error.to_string().into()), cx);
                 }
                 set(Self::Running(ConnectionState::Disconnected), cx);
-                while let Ok(state) = rx.recv().await {
-                    set(Self::Running(state), cx);
+                while let Ok(event) = rx.recv().await {
+                    match event {
+                        Event::Connection(state) => set(Self::Running(state), cx),
+                        Event::Change(change) => session.update(cx, |_, cx| cx.emit(change)),
+                    }
                 }
             }
         })
@@ -108,7 +127,7 @@ impl Session {
     }
 }
 
-async fn start_core(dir: PathBuf, tx: Sender<ConnectionState>, cx: &mut AsyncApp) -> Result<()> {
+async fn start_core(dir: PathBuf, tx: Sender<Event>, cx: &mut AsyncApp) -> Result<()> {
     let secrets = Secrets::load(&dir, cx).await?;
     cx.background_spawn(async move {
         // Core panics when a database can't be opened, and a panic here would end the app wordlessly.
@@ -141,17 +160,21 @@ async fn start_core(dir: PathBuf, tx: Sender<ConnectionState>, cx: &mut AsyncApp
 }
 
 /// Each event is a no-op until the branch that needs it is built. None may block.
-struct Events(Sender<ConnectionState>);
+struct Events(Sender<Event>);
 
 impl CoreEvents for Events {
     fn on_connection(&self, state: ConnectionState) {
-        self.0.try_send(state).ok();
+        self.0.try_send(Event::Connection(state)).ok();
     }
     fn on_message(&self, _: MessageEvent) {}
-    fn on_activity(&self, _: Vec<u8>, _: Vec<u8>, _: u16) {}
+    fn on_activity(&self, chat: Vec<u8>, person: Vec<u8>, bits: u16) {
+        self.0.try_send(Event::Change(Change::Activity { chat, person, bits })).ok();
+    }
     fn on_presence(&self, _: Vec<u8>, _: Presence) {}
     fn on_reaction(&self, _: Vec<u8>, _: Vec<u8>, _: Vec<u8>, _: String, _: bool) {}
-    fn on_db_changed(&self, _: Vec<String>) {}
+    fn on_db_changed(&self, tables: Vec<String>) {
+        self.0.try_send(Event::Change(Change::Data(tables))).ok();
+    }
     fn on_call(&self, _: CallEvent) {}
     fn on_call_video(&self, _: Vec<u8>, _: bool) {}
     fn on_call_video_keyframe(&self) {}

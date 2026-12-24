@@ -9,3 +9,14 @@ pub use macos::*;
 mod fallback;
 #[cfg(not(target_os = "macos"))]
 pub use fallback::*;
+
+pub enum DateStyle {
+    /// 14:02
+    Clock,
+    /// Tue
+    Weekday,
+    /// 3 Mar
+    Day,
+    /// 3 Mar 2025
+    Full,
+}

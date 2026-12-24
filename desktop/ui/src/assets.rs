@@ -9,18 +9,36 @@ pub struct Assets;
 
 pub const LOGO: &str = "logo.svg";
 
-pub mod icon {
-    pub const CHECK: &str = "oi_check.svg";
-    pub const EDIT: &str = "oi_edit.svg";
-    pub const LAPTOP: &str = "oi_laptop.svg";
+macro_rules! icons {
+    ($($name:ident = $file:literal,)*) => {
+        pub mod icon {
+            $(pub const $name: &str = $file;)*
+        }
+
+        const FILES: &[(&str, &[u8])] = &[
+            (LOGO, include_bytes!("../../../design/logo.svg")),
+            $((icon::$name, include_bytes!(concat!("../../../design/icons/", $file))),)*
+        ];
+    };
 }
 
-const FILES: &[(&str, &[u8])] = &[
-    (LOGO, include_bytes!("../../../design/logo.svg")),
-    (icon::CHECK, include_bytes!("../../../design/icons/outlined/oi_check.svg")),
-    (icon::EDIT, include_bytes!("../../../design/icons/outlined/oi_edit.svg")),
-    (icon::LAPTOP, include_bytes!("../../../design/icons/outlined/oi_laptop.svg")),
-];
+icons! {
+    BOOKMARK_FILLED = "filled/i_bookmark.svg",
+    BROOM = "outlined/oi_broom.svg",
+    CHECK = "outlined/oi_check.svg",
+    CLOCK = "outlined/oi_clock.svg",
+    EDIT = "outlined/oi_edit.svg",
+    LAPTOP = "outlined/oi_laptop.svg",
+    MESSAGE_CHECK = "outlined/oi_message_check.svg",
+    PIN = "outlined/oi_pin.svg",
+    PIN_FILLED = "filled/i_pin.svg",
+    SEARCH = "outlined/oi_search.svg",
+    TRASH = "outlined/oi_trash.svg",
+    UNPIN = "outlined/oi_unpin.svg",
+    VOLUME = "outlined/oi_volume.svg",
+    VOLUME_OFF = "outlined/oi_volume_off.svg",
+    VOLUME_OFF_FILLED = "filled/i_volume_off.svg",
+}
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {

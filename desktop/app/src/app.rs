@@ -20,12 +20,14 @@ use gpui::size;
 
 use session::Session;
 use ui::Assets;
+use ui::FocusNext;
+use ui::FocusPrevious;
 
 use crate::root::Root;
 
 const NAME: &str = "Promtuz";
 
-actions!(promtuz, [Quit, Hide, CloseWindow, Minimize, FocusNext, FocusPrevious]);
+actions!(promtuz, [Quit, Hide, CloseWindow, Minimize]);
 
 pub fn run(dir: PathBuf) {
     let app = gpui_platform::application().with_assets(Assets);

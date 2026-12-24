@@ -1279,6 +1279,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "chats"
+version = "0.7.1"
+dependencies = [
+ "async-channel",
+ "common",
+ "core",
+ "gpui",
+ "hex",
+ "platform",
+ "session",
+ "ui",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2146,6 +2160,7 @@ name = "desktop"
 version = "0.7.1"
 dependencies = [
  "anyhow",
+ "chats",
  "gpui",
  "gpui_platform",
  "link",
@@ -7019,6 +7034,7 @@ version = "0.7.1"
 dependencies = [
  "anyhow",
  "gpui",
+ "jiff 1.1.1",
 ]
 
 [[package]]

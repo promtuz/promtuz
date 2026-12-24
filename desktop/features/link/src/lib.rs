@@ -26,8 +26,6 @@ use gpui::Window;
 use gpui::canvas;
 use gpui::div;
 use gpui::img;
-use gpui::linear_color_stop;
-use gpui::linear_gradient;
 use gpui::point;
 use gpui::prelude::*;
 use gpui::px;
@@ -37,10 +35,18 @@ use gpui::svg;
 use ui::Face;
 use ui::FieldEvent;
 use ui::Motion;
+use ui::Portrait;
 use ui::Qr;
 use ui::Squircle;
 use ui::TextField;
 use ui::Theme;
+use ui::avatar;
+use ui::avatar_color;
+use ui::avatar_letters;
+use ui::avatar_radius;
+use ui::clear;
+use ui::fill_avatar;
+use ui::focused;
 use ui::icon;
 use ui::mix;
 use ui::surface;
@@ -101,6 +107,11 @@ struct Line {
 
 impl EventEmitter<Linked> for LinkScreen {}
 
+/// The screen fades out from here on. The account's picture and the chats' are the next one's.
+pub struct HandOver(pub Portrait, pub Vec<Portrait>);
+
+impl EventEmitter<HandOver> for LinkScreen {}
+
 impl LinkScreen {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = platform::device_name().unwrap_or_default();
@@ -110,6 +121,9 @@ impl LinkScreen {
         cx.observe_in(&linking, window, |this, linking, window, cx| {
             if matches!(linking.read(cx).stage, Stage::Approve(_)) {
                 this.finish_editing(true, window, cx);
+            }
+            if linking.read(cx).leaving {
+                this.hand_over(window.viewport_size(), cx);
             }
             cx.notify();
         })
@@ -166,6 +180,20 @@ impl LinkScreen {
             self.linking.update(cx, |linking, cx| linking.rename(name.into(), cx));
         }
         cx.notify();
+    }
+
+    fn hand_over(&self, window: Size<Pixels>, cx: &mut Context<Self>) {
+        let Some((account, _)) = &self.account else { return };
+        let middle = account_place(window, 1.);
+        let portrait = |name: &SharedString, key: &[u8], at: Point<f32>, side: f32| Portrait {
+            name: name.clone(),
+            key: key.to_vec(),
+            bounds: Bounds::centered_at(at.map(px), size(px(side), px(side))),
+        };
+        let chats = &self.linking.read(cx).chats;
+        let places = (0..chats.len()).map(|i| middle + chat_place(i, chats.len(), window.width.into()));
+        let chats = chats.iter().zip(places).map(|(chat, at)| portrait(&chat.name, &chat.key, at, loose::CHAT));
+        cx.emit(HandOver(portrait(&account.name, &account.ipk, middle, AVATAR), chats.collect()));
     }
 
     /// Moves everything on to this frame. `true` while something still moves.
@@ -260,6 +288,11 @@ fn chat_place(index: usize, count: usize, width: f32) -> Point<f32> {
     point(x * ((width / 2. - 40.) / 172.).min(1.), y)
 }
 
+/// The middle of the account's picture. The chats go above it, where the button below leaves them room.
+fn account_place(window: Size<Pixels>, chats: f32) -> Point<f32> {
+    point(f32::from(window.width) / 2., f32::from(window.height) / 2. - 93. + 40. * chats)
+}
+
 /// Where the plate is and how big, on the code's page.
 fn code_place(window: Size<Pixels>) -> (Point<f32>, f32) {
     let (w, h) = (f32::from(window.width), f32::from(window.height));
@@ -283,9 +316,9 @@ impl Render for LinkScreen {
         }
         let wide = w >= WIDE;
         let (from, side) = code_place(viewport);
-        // The chats go above the picture, where the button below leaves room for them.
-        let to = point(w / 2., h / 2. - 93. + 40. * self.chats.get());
+        let to = account_place(viewport, self.chats.get());
         let page = self.page.get();
+        let handed = self.linking.read(cx).leaving;
         let at = |a: f32, b: f32| a + (b - a) * page;
         let center = point(at(from.x, to.x), at(from.y, to.y));
         let plate = Plate {
@@ -293,7 +326,7 @@ impl Render for LinkScreen {
                 point(px(center.x), px(center.y)),
                 size(px(at(side, AVATAR)), px(at(side, AVATAR))),
             ),
-            radius: px(at(side * 0.12, AVATAR / 2.875)),
+            radius: px(at(side * 0.12, avatar_radius(px(AVATAR)).into())),
             side,
         };
 
@@ -307,7 +340,7 @@ impl Render for LinkScreen {
             .line_height(px(22.))
             .opacity(1. - self.gone.get().clamp(0., 1.))
             .child(self.loose(center, cx))
-            .child(self.plate(plate, cx))
+            .when(!handed, |root| root.child(self.plate(plate, cx)))
             .when(page < 0.98, |root| {
                 let page = Leaving(page);
                 if wide {
@@ -317,7 +350,7 @@ impl Render for LinkScreen {
                         .child(self.name_below(from.y + side / 2., h, &name, page, theme, cx))
                 }
             })
-            .children(self.recent_chats(center, w, cx))
+            .when(!handed, |root| root.children(self.recent_chats(center, w, cx)))
             .when(page > 0.5, |root| root.children(self.approve(to.y + loose::NEAR.1 + 14., page, theme, cx)))
     }
 }
@@ -352,7 +385,7 @@ impl LinkScreen {
             Stage::Approve(_) | Stage::GettingChats(_) => "Picture of the account that scanned the code",
         };
         let picture = self.account.as_ref().filter(|_| self.picture.get() > 0.002).map(|(account, _)| {
-            letters(&account.name, bounds.size.width).opacity(self.picture.get().clamp(0., 1.))
+            avatar_letters(&account.name, bounds.size.width).opacity(self.picture.get().clamp(0., 1.))
         });
         div()
             .id("code")
@@ -388,7 +421,7 @@ impl LinkScreen {
             self.qr.paint(&shape, px(module), window);
         }
         if let Some((account, _)) = self.account.as_ref().filter(|_| self.picture.get() > 0.002) {
-            fill_picture(&shape, &account.ipk, self.picture.get().clamp(0., 1.), window);
+            fill_avatar(&shape, &account.ipk, self.picture.get().clamp(0., 1.), window);
         }
     }
 
@@ -409,7 +442,6 @@ impl LinkScreen {
             let age = self.chat_age(i, still);
             let side = px(loose::CHAT * (1. - (-7. * age).exp() * (9. * age).cos()));
             let at = (center + chat_place(i, chats.len(), width)).map(px);
-            let key = chat.key.clone();
             (age > 0.).then(|| {
                 div()
                     .id(("chat", i))
@@ -418,15 +450,7 @@ impl LinkScreen {
                     .absolute()
                     .left(at.x - side / 2.)
                     .top(at.y - side / 2.)
-                    .size(side)
-                    .child(
-                        canvas(|_, _, _| (), move |bounds, _, window, _| {
-                            fill_picture(&Squircle::new(bounds, side / 2.875), &key, 1., window);
-                        })
-                        .absolute()
-                        .size_full(),
-                    )
-                    .child(letters(&chat.name, side))
+                    .child(avatar(&chat.name, &chat.key, side))
             })
         });
         shown.collect()
@@ -653,27 +677,6 @@ impl LinkScreen {
     }
 }
 
-fn letters(name: &str, side: Pixels) -> Div {
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(rgb(0xFFFFFF))
-        .font_weight(FontWeight::BOLD)
-        .text_size(side / 2.6)
-        .line_height(side)
-        .child(initials(name))
-}
-
-fn fill_picture(shape: &Squircle, key: &[u8], opacity: f32, window: &mut Window) {
-    let shown = |color| Rgba { a: opacity, ..color };
-    let color = avatar_color(key);
-    let light = mix(color, rgb(0xFFFFFF), 0.12);
-    let (light, color) = (linear_color_stop(shown(light), 0.), linear_color_stop(shown(color), 1.));
-    shape.fill(linear_gradient(135., light, color), window);
-}
-
 fn title(text: &'static str, height: f32) -> impl IntoElement {
     div()
         .id(text)
@@ -702,29 +705,4 @@ fn chip_width(name: &SharedString, window: &Window) -> f32 {
     };
     let name = window.text_system().shape_line(name.clone(), px(14.), &[run], None).width();
     (f32::from(name) + 28. + 3. + 20. + 18. + 20.).ceil() + 1.
-}
-
-fn clear(color: Rgba) -> Rgba {
-    Rgba { a: 0., ..color }
-}
-
-/// 1 while the keyboard is on `handle`.
-fn focused(handle: &FocusHandle, window: &Window) -> f32 {
-    (handle.is_focused(window) && window.last_input_was_keyboard()) as u8 as f32
-}
-
-fn initials(name: &str) -> String {
-    name.split_whitespace().take(2).filter_map(|word| word.chars().next()).flat_map(char::to_uppercase).collect()
-}
-
-/// The colour Android gives the same account.
-// ponytail: letters only. The account's own picture is AVIF and shows once 3.1 can decode it.
-fn avatar_color(ipk: &[u8]) -> Rgba {
-    const PALETTE: [u32; 8] =
-        [0xB74459, 0x9A5527, 0x387A51, 0x237A80, 0x376FB0, 0x7355AC, 0xA24882, 0x546A83];
-    let hash = ipk
-        .iter()
-        .flat_map(|byte| [byte >> 4, byte & 15])
-        .fold(0i32, |hash, digit| hash.wrapping_mul(31).wrapping_add(b"0123456789abcdef"[digit as usize] as i32));
-    rgb(PALETTE[hash.rem_euclid(8) as usize])
 }

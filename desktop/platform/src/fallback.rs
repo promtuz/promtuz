@@ -1,6 +1,11 @@
 use anyhow::Result;
 use gpui::App;
 use gpui::Task;
+use jiff::Timestamp;
+use jiff::Zoned;
+use jiff::tz::TimeZone;
+
+use crate::DateStyle;
 
 // ponytail: the key store alone guards the key here. Windows gets its TPM through CNG and Linux its
 // TPM2 before either is released.
@@ -25,6 +30,26 @@ pub fn system() -> String {
 // ponytail: Windows and GNOME both have this setting; read it when their builds are first run.
 pub fn reduce_motion() -> bool {
     false
+}
+
+// ponytail: English and 24 hours. Windows and the Linux desktops each know the person's own formats.
+pub fn format_time(seconds: i64, style: DateStyle) -> String {
+    let format = match style {
+        DateStyle::Clock => "%H:%M",
+        DateStyle::Weekday => "%a",
+        DateStyle::Day => "%-d %b",
+        DateStyle::Full => "%-d %b %Y",
+    };
+    local(seconds).strftime(format).to_string()
+}
+
+/// Seconds east of UTC at that time.
+pub fn offset_at(seconds: i64) -> i32 {
+    local(seconds).offset().seconds()
+}
+
+fn local(seconds: i64) -> Zoned {
+    Timestamp::from_second(seconds).unwrap_or_default().to_zoned(TimeZone::system())
 }
 
 // ponytail: replaces a key saved since the caller looked. Two first runs on different data folders

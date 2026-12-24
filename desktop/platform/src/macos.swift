@@ -66,3 +66,37 @@ public func systemVersion(_ out: UnsafeMutablePointer<UInt8>, _ capacity: Int) -
 public func reducesMotion() -> Bool {
     NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 }
+
+nonisolated(unsafe) private var formatters: [String: DateFormatter] = [:]
+private let formattersLock = NSLock()
+/// Someone switching to 24 hours sees it at once.
+private let localeChanges: Void = {
+    _ = NotificationCenter.default.addObserver(
+        forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil
+    ) { _ in formattersLock.withLock { formatters = [:] } }
+}()
+
+@_cdecl("format_date")
+public func formatDate(
+    _ seconds: Int64, _ template: UnsafePointer<UInt8>, _ len: Int, _ out: UnsafeMutablePointer<UInt8>, _ capacity: Int
+) -> Int {
+    let template = String(decoding: UnsafeBufferPointer(start: template, count: len), as: UTF8.self)
+    _ = localeChanges
+    return reply(out, capacity) {
+        formattersLock.withLock {
+            let formatter = formatters[template] ?? {
+                let new = DateFormatter()
+                new.timeZone = .autoupdatingCurrent
+                new.setLocalizedDateFormatFromTemplate(template)
+                formatters[template] = new
+                return new
+            }()
+            return Data(formatter.string(from: Date(timeIntervalSince1970: Double(seconds))).utf8)
+        }
+    }
+}
+
+@_cdecl("utc_offset")
+public func utcOffset(_ seconds: Int64) -> Int32 {
+    Int32(TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: Double(seconds))))
+}

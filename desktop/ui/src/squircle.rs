@@ -3,6 +3,7 @@
 use gpui::Background;
 use gpui::Bounds;
 use gpui::Canvas;
+use gpui::FocusHandle;
 use gpui::Hitbox;
 use gpui::HitboxBehavior;
 use gpui::PathBuilder;
@@ -92,7 +93,9 @@ pub fn surface(radius: f32, colors: impl Fn(bool, &Window) -> (Rgba, Rgba) + 'st
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |bounds, hitbox, window, _| {
             let (fill, border) = colors(hitbox.is_hovered(window), window);
-            Squircle::new(bounds, px(radius)).fill(fill, window);
+            if fill.a > 0. {
+                Squircle::new(bounds, px(radius)).fill(fill, window);
+            }
             if border.a > 0. {
                 let inner = Squircle::new(bounds.inset(px(0.75)), px(radius - 0.75));
                 inner.stroke(px(1.5), border, window);
@@ -103,4 +106,13 @@ pub fn surface(radius: f32, colors: impl Fn(bool, &Window) -> (Rgba, Rgba) + 'st
     .top_0()
     .left_0()
     .size_full()
+}
+
+pub fn clear(color: Rgba) -> Rgba {
+    Rgba { a: 0., ..color }
+}
+
+/// 1 while the keyboard is on `handle`.
+pub fn focused(handle: &FocusHandle, window: &Window) -> f32 {
+    (handle.is_focused(window) && window.last_input_was_keyboard()) as u8 as f32
 }

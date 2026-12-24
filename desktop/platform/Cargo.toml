@@ -10,3 +10,6 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 gpui.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+jiff = "1.1.1"
