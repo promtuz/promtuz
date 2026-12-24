@@ -1,12 +1,12 @@
 //! History for a device main just linked, or one back after its relay queue lapsed (spec 8.1,
-//! 8.3). Main builds the snapshot once, keeps its blobs on disk and sends them through the own
-//! group one at a time, each after the device merged the last, so an interruption resumes at the
-//! blob that wasn't acked. Messages merge by dispatch id, so a resend or a live copy is harmless.
+//! 8.3). The device asks, and main packs and sends one piece at a time, each after the device
+//! merged the last. Only the place reached is saved, so an interruption resumes there. Messages
+//! merge by dispatch id, so a resend or a live copy is harmless.
 //!
-//! The cut (8.2): chats the device isn't seated in when the snapshot is built get a cut at their
+//! The cut (8.2): chats the device isn't seated in when the sending starts get a cut at their
 //! newest message. Once the device shows up in such a chat, main sends it what came after.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -17,6 +17,7 @@ use log::{info, warn};
 use parking_lot::Mutex;
 
 use crate::data::app_prefs;
+use crate::data::backup::{ALL, Main, Place, merge_snapshot, piece};
 use crate::state::core;
 
 // ponytail: every own device downloads each blob and drops the ones not for it; per-device
@@ -27,8 +28,6 @@ const RESEND_AFTER: Duration = Duration::from_secs(30);
 const TRIES: u32 = 10;
 /// A blob the device failed to merge this often is skipped, so it can't hold the rest back.
 const SKIP_AFTER: u32 = 5;
-/// A pending marker this old was left by a restart; younger ones are the link's own to build.
-const PENDING_STALE_MS: u64 = 5 * 60 * 1000;
 /// A device that acks nothing for this long is presumed gone until it asks again (8.3).
 const GIVE_UP_MS: u64 = 7 * super::DAY_MS;
 /// A relay queue lapses after this, so a device away longer missed messages (spec 8.3).
@@ -40,62 +39,59 @@ const PREFIX: &str = "sync_snapshot:";
 
 static ACKED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static RUNNING: Mutex<Vec<DeviceId>> = Mutex::new(Vec::new());
-static BUILDING: Mutex<Vec<DeviceId>> = Mutex::new(Vec::new());
+/// Just linked, and not yet through the first pass that seats them in our chats.
+static UNSEATED: Mutex<Vec<DeviceId>> = Mutex::new(Vec::new());
 static FLUSHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// By the id each blob was sent under: whose it is, and main's place and count once merged. A resend
+/// is packed again, so it may end elsewhere.
+static SENT: Mutex<Option<HashMap<u64, (DeviceId, Option<(Place, u32)>)>>> = Mutex::new(None);
 
-/// Main's progress sending one snapshot.
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// Main's progress sending one device its history.
+#[derive(Clone)]
 struct Cursor {
-    generation: u64,
-    next:       u32,
-    total:      u32,
-    tries:      u32,
-    acked_at:   u64,
+    at:       Place,
+    done:     u32,
+    total:    u32,
+    tries:    u32,
+    acked_at: u64,
 }
 
 fn key(device: DeviceId) -> String {
     format!("{PREFIX}{device}")
 }
 
-fn dir(device: DeviceId, generation: u64) -> String {
-    format!("{}/{device}-{generation}", core().db.files_dir("snapshots"))
-}
-
 fn cursor(device: DeviceId) -> Option<Cursor> {
     let v = app_prefs::get(&key(device))?;
-    let mut n = v.split(' ').map(|x| x.parse::<u64>().ok());
-    let mut next = || n.next().flatten();
+    let [stage, chat, id, inline, done, total, tries, acked_at] = v.split(' ').collect::<Vec<_>>().try_into().ok()?;
     Some(Cursor {
-        generation: next()?,
-        next:       u32::try_from(next()?).ok()?,
-        total:      u32::try_from(next()?).ok()?,
-        tries:      u32::try_from(next()?).ok()?,
-        acked_at:   next()?,
+        at:       Place {
+            stage:  stage.parse().ok()?,
+            chat:   hex::decode(chat).ok()?.try_into().ok()?,
+            id:     id.into(),
+            inline: inline.parse().ok()?,
+        },
+        done:     done.parse().ok()?,
+        total:    total.parse().ok()?,
+        tries:    tries.parse().ok()?,
+        acked_at: acked_at.parse().ok()?,
     })
 }
 
-fn save(device: DeviceId, c: Cursor) {
-    let v = format!("{} {} {} {} {}", c.generation, c.next, c.total, c.tries, c.acked_at);
+fn save(device: DeviceId, c: &Cursor) {
+    let Place { stage, chat, id, inline } = &c.at;
+    let v = format!("{stage} {} {id} {inline} {} {} {} {}", hex::encode(chat), c.done, c.total, c.tries, c.acked_at);
     if let Err(e) = app_prefs::set(&key(device), &v) {
         warn!("SNAPSHOT: progress not saved: {e}");
     }
 }
 
-/// Drops every build for `device` but `keep`.
-fn clear(device: DeviceId, keep: Option<u64>) {
-    let root = core().db.files_dir("snapshots");
-    let Ok(dirs) = std::fs::read_dir(&root) else { return };
-    let ours = format!("{device}-");
-    for d in dirs.flatten() {
-        let name = d.file_name().to_string_lossy().into_owned();
-        if name.strip_prefix(&ours).is_some_and(|g| keep.is_none_or(|k| g != k.to_string())) {
-            let _ = std::fs::remove_dir_all(d.path());
-        }
+fn forget(device: DeviceId) {
+    if let Some(sent) = &mut *SENT.lock() {
+        sent.retain(|_, (to, _)| *to != device);
     }
 }
 
 fn finish(device: DeviceId) {
-    clear(device, None);
     let _ = app_prefs::remove(&key(device));
 }
 
@@ -108,18 +104,17 @@ fn main_id() -> Option<DeviceId> {
     crate::data::device::own_list()?.devices.first().map(|d| d.device_id)
 }
 
-/// Main: a device was just linked. Recorded first, so a restart before the build still builds.
+/// Main: a device was just linked and will ask for its history. Until then it shows as waiting.
 pub(crate) fn linked(device: DeviceId) {
-    let _ = app_prefs::set(&key(device), &format!("pending {}", now_ms()));
+    UNSEATED.lock().push(device);
+    if app_prefs::get(&key(device)).is_none() {
+        let _ = app_prefs::set(&key(device), "pending");
+    }
 }
 
-/// Main: a chat was locked, so snapshots still being sent are built again without it.
-pub(crate) fn rebuild_pending() {
-    for (k, _) in app_prefs::with_prefix(PREFIX) {
-        if let Some(device) = k.strip_prefix(PREFIX).and_then(|d| d.parse().ok()) {
-            start(device);
-        }
-    }
+/// Main: the first pass over our chats after the link is done.
+pub(crate) fn seated(device: DeviceId) {
+    UNSEATED.lock().retain(|d| *d != device);
 }
 
 /// A linked device: ask main for history until all of it arrived.
@@ -128,7 +123,7 @@ pub(crate) fn expect_history() {
     let _ = app_prefs::set(ASKING, "1");
 }
 
-/// Blobs merged of `total`; `total` 0 while the snapshot isn't built or hasn't started arriving.
+/// Messages copied of `total`, or 0 of 0 before the first blob.
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct HistoryProgress {
     pub done:  u32,
@@ -153,65 +148,38 @@ pub fn incoming() -> Option<HistoryProgress> {
 
 /// Main: history still being sent to `device`.
 pub fn outgoing(device: DeviceId) -> Option<HistoryProgress> {
-    if app_prefs::get(&key(device))?.starts_with("pending") {
+    if app_prefs::get(&key(device))? == "pending" {
         return Some(HistoryProgress { done: 0, total: 0 });
     }
-    cursor(device).map(|c| HistoryProgress { done: c.next.min(c.total), total: c.total })
+    cursor(device).map(|c| HistoryProgress { done: c.done, total: c.total })
 }
 
-/// Main: build a fresh snapshot for `device` and send it.
-pub(crate) fn start(device: DeviceId) {
-    {
-        let mut building = BUILDING.lock();
-        if building.contains(&device) {
-            return;
-        }
-        building.push(device);
-    }
-    core().spawn(async move {
-        let built = tokio::task::spawn_blocking(move || build(device)).await;
-        BUILDING.lock().retain(|d| *d != device);
-        match built {
-            Ok(Ok(c)) => {
-                info!("SNAPSHOT: {} blobs for device {device}", c.total);
-                run(device).await;
-            },
-            Ok(Err(e)) => warn!("SNAPSHOT: not built: {e}"),
-            Err(e) => warn!("SNAPSHOT: not built: {e}"),
-        }
-    });
-}
-
-/// The pending marker or the old cursor stays until the new cursor replaces it, so a failed build
-/// is retried on the next announce.
-fn build(device: DeviceId) -> Result<Cursor> {
-    let generation = rand::random::<u64>() >> 12;
-    let dir = dir(device, generation);
-    std::fs::create_dir_all(&dir)?;
+/// Main: where a device's copy starts. The cuts come first, so a message landing in between is sent
+/// twice rather than missed.
+fn begin(device: DeviceId) -> Result<()> {
     let cut = cuts(device)?;
-    let mut total = 0u32;
-    crate::data::backup::snapshot(BUDGET, &mut |blob| {
-        std::fs::write(format!("{dir}/{total}"), blob)?;
-        total += 1;
-        Ok(())
-    })?;
-    {
-        let conn = core().db.messages().lock();
-        for (conversation, after) in cut {
-            conn.execute(
-                "INSERT OR REPLACE INTO snapshot_cuts (device_id, conversation_id, after_id, at_ms) VALUES (?1, ?2, ?3, ?4)",
-                (device, conversation.as_slice(), after, now_ms()),
-            )?;
-        }
-    }
-    let c = Cursor { generation, next: 0, total, tries: 0, acked_at: now_ms() };
-    save(device, c);
-    clear(device, Some(generation));
-    Ok(c)
+    let (at, messages) = Place::start()?;
+    cut_off(device, "REPLACE", cut)?;
+    // ponytail: earlier versions kept packed blobs here; drop once none are left.
+    let _ = std::fs::remove_dir_all(core().db.files_dir("snapshots"));
+    info!("SNAPSHOT: {messages} messages for device {device}");
+    // One more, so the blobs before the messages don't read as the end.
+    save(device, &Cursor { at, done: 0, total: messages + 2, tries: 0, acked_at: now_ms() });
+    Ok(())
 }
 
-/// The chats `device` isn't seated in yet, each with its newest message id. Read before the dump,
-/// so a message landing in between is sent twice rather than missed.
+fn cut_off(device: DeviceId, or: &str, cuts: Vec<([u8; 16], String)>) -> Result<()> {
+    let conn = core().db.messages().lock();
+    for (conversation, after) in cuts {
+        conn.execute(
+            &format!("INSERT OR {or} INTO snapshot_cuts (device_id, conversation_id, after_id, at_ms) VALUES (?1, ?2, ?3, ?4)"),
+            (device, conversation.as_slice(), after, now_ms()),
+        )?;
+    }
+    Ok(())
+}
+
+/// The chats `device` isn't seated in yet, each with its newest message id.
 fn cuts(device: DeviceId) -> Result<Vec<([u8; 16], String)>> {
     let Some(ipk) = crate::data::identity::Identity::local_ipk() else { return Ok(vec![]) };
     let provider = crate::mls::PromtuzMlsProvider::shared();
@@ -244,13 +212,8 @@ pub(crate) fn resume() {
             [now_ms().saturating_sub(QUEUE_TTL_MS)],
         );
     }
-    for (k, v) in app_prefs::with_prefix(PREFIX) {
-        let Some(device) = k.strip_prefix(PREFIX).and_then(|d| d.parse().ok()) else { continue };
-        if let Some(at) = v.strip_prefix("pending ") {
-            if at.parse::<u64>().is_ok_and(|at| now_ms().saturating_sub(at) > PENDING_STALE_MS) {
-                start(device);
-            }
-        } else {
+    for (k, _) in app_prefs::with_prefix(PREFIX) {
+        if let Some(device) = k.strip_prefix(PREFIX).and_then(|d| d.parse().ok()).filter(|d| cursor(*d).is_some()) {
             core().spawn(run(device));
         }
     }
@@ -270,48 +233,66 @@ async fn run(device: DeviceId) {
         }
         running.push(device);
     }
-    if let Some(me) = super::this_device() {
-        send_all(me, device).await;
+    if let Some(me) = super::this_device()
+        && let Err(e) = send_all(me, device).await
+    {
+        warn!("SNAPSHOT: history for device {device} stopped until it asks again: {e}");
     }
+    forget(device);
     RUNNING.lock().retain(|d| *d != device);
 }
 
-async fn send_all(me: DeviceId, device: DeviceId) {
+async fn send_all(me: DeviceId, device: DeviceId) -> Result<()> {
+    if cursor(device).is_none() {
+        tokio::task::spawn_blocking(move || begin(device)).await??;
+    }
     let mut tries = 0;
-    while let Some(mut c) = cursor(device) {
-        if c.next >= c.total || !listed(device) {
-            info!("SNAPSHOT: device {device} {}", if c.next >= c.total { "has its history" } else { "is gone" });
-            return finish(device);
+    while let Some(c) = cursor(device) {
+        if !listed(device) {
+            info!("SNAPSHOT: device {device} is gone");
+            finish(device);
+            return Ok(());
         }
         if now_ms().saturating_sub(c.acked_at) > GIVE_UP_MS {
             warn!("SNAPSHOT: device {device} acked nothing for a week, stopping");
-            return finish(device);
+            finish(device);
+            return Ok(());
         }
-        if c.tries >= SKIP_AFTER {
-            warn!("SNAPSHOT: device {device} couldn't merge blob {}, skipping it", c.next);
-            c = Cursor { next: c.next + 1, tries: 0, ..c };
-            save(device, c);
-            continue;
+        // A chat started before the device is seated only reaches it through the last stage.
+        if c.at.stage == ALL && c.done == 0 {
+            while UNSEATED.lock().contains(&device) {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
         }
-        let Ok(blob) = std::fs::read(format!("{}/{}", dir(device, c.generation), c.next)) else {
-            warn!("SNAPSHOT: blob {} for device {device} is missing, building a new one", c.next);
-            return start(device);
-        };
+        let at = c.at.clone();
+        let packed = tokio::task::spawn_blocking(move || piece(&at, BUDGET)).await??;
+        if packed.next.is_none() {
+            // A chat that appeared meanwhile has no cut, so all of it follows once the device is seated.
+            tokio::task::spawn_blocking(move || {
+                let new = cuts(device)?.into_iter().map(|(chat, _)| (chat, String::new())).collect();
+                cut_off(device, "IGNORE", new)
+            })
+            .await??;
+        }
+        let done = (c.done + packed.count).min(c.total - 2);
+        let seq = if packed.next.is_some() { done } else { c.total - 1 };
+        let id = rand::random();
+        SENT.lock().get_or_insert_default().insert(id, (device, packed.next.map(|at| (at, done))));
         let acked = ACKED.notified();
         tokio::pin!(acked);
         acked.as_mut().enable();
-        let (generation, seq, total) = (c.generation, c.next, c.total);
-        super::send(SyncMsg::Snapshot { from: me, to: device, generation, seq, total, blob }).await;
+        super::send(SyncMsg::Snapshot { from: me, to: device, generation: id, seq, total: c.total, blob: packed.blob }).await;
         let _ = tokio::time::timeout(RESEND_AFTER, acked).await;
-        if cursor(device).is_some_and(|now| now.generation != generation || now.next > seq) {
+        if cursor(device).is_none_or(|now| now.at != c.at) {
             tries = 0;
         } else {
             tries += 1;
             if tries >= TRIES {
-                return;
+                return Ok(());
             }
         }
     }
+    Ok(())
 }
 
 /// Main: for each cut whose device is now seated in its chat, send what came after the cut.
@@ -319,19 +300,18 @@ async fn flush_cuts() {
     let (Some(me), Some(ipk)) = (super::this_device(), crate::data::identity::Identity::local_ipk()) else {
         return;
     };
-    let cuts: Vec<(DeviceId, [u8; 16], String)> = {
+    let cuts: Vec<(DeviceId, [u8; 16], String, u64)> = {
         let conn = core().db.messages().lock();
-        crate::db::all(&conn, "SELECT device_id, conversation_id, after_id FROM snapshot_cuts", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        crate::db::all(&conn, "SELECT device_id, conversation_id, after_id, at_ms FROM snapshot_cuts", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })
         .unwrap_or_default()
     };
     if cuts.is_empty() {
         return;
     }
-    let Ok(key) = crate::data::backup::account_backup_key() else { return };
     let provider = crate::mls::PromtuzMlsProvider::shared();
-    for (device, conversation, after) in cuts {
+    for (device, conversation, after, since) in cuts {
         let Some(gid) = crate::data::conversation::Conversation::get(&conversation)
             .and_then(|r| r.mls_group_id)
             .and_then(|g| <[u8; 32]>::try_from(g).ok())
@@ -343,14 +323,13 @@ async fn flush_cuts() {
         if !seated {
             continue;
         }
-        let mut blobs = vec![];
-        if let Err(e) = crate::data::backup::chat_since(&key, &conversation, &after, BUDGET, &mut |b| {
-            blobs.push(b);
-            Ok(())
-        }) {
-            warn!("SNAPSHOT: messages after the cut not packed: {e}");
-            continue;
-        }
+        let blobs = match crate::data::backup::chat_since(&conversation, &after, (since / 1000).saturating_sub(3600), BUDGET) {
+            Ok(blobs) => blobs,
+            Err(e) => {
+                warn!("SNAPSHOT: messages after the cut not packed: {e}");
+                continue;
+            },
+        };
         info!("SNAPSHOT: device {device} joined a chat, passing {} blobs from before", blobs.len());
         // ponytail: sent once under the exchange TTL; the device was just seated, so it's online.
         for blob in blobs {
@@ -363,35 +342,17 @@ async fn flush_cuts() {
     }
 }
 
-/// Seq numbers merged per snapshot generation, so a resend isn't merged twice.
-static MERGED: Mutex<Option<(u64, HashSet<u32>)>> = Mutex::new(None);
-
 /// Our devices' snapshot messages. History is taken from main only.
 pub(super) async fn receive(me: DeviceId, msg: SyncMsg) {
     let from_main = |from: DeviceId| from != me && main_id() == Some(from);
     match msg {
         SyncMsg::Snapshot { from, to, generation, seq, total, blob } if to == me && from_main(from) => {
-            let fresh = {
-                let mut merged = MERGED.lock();
-                let set = match &mut *merged {
-                    Some((g, set)) if *g == generation => set,
-                    other => &mut other.insert((generation, HashSet::new())).1,
-                };
-                !set.contains(&seq)
-            };
-            let merged = if fresh {
-                tokio::task::spawn_blocking(move || crate::data::backup::merge_snapshot(&blob))
-                    .await
-                    .unwrap_or_else(|e| Err(e.into()))
-            } else {
-                Ok(())
-            };
+            let merged = tokio::task::spawn_blocking(move || merge_snapshot(&blob, Main::History))
+                .await
+                .unwrap_or_else(|e| Err(e.into()));
             if let Err(e) = &merged {
                 warn!("SNAPSHOT: blob {seq} not merged: {e}");
             } else {
-                if let Some((_, set)) = &mut *MERGED.lock() {
-                    set.insert(seq);
-                }
                 let _ = app_prefs::set(PROGRESS, &format!("{}/{total}", seq + 1));
             }
             // Main skips a last blob that keeps failing and finishes, so the ask can't wait on it.
@@ -400,27 +361,39 @@ pub(super) async fn receive(me: DeviceId, msg: SyncMsg) {
             }
             super::send(SyncMsg::SnapshotAck { from: me, to: from, generation, seq, merged: merged.is_ok() }).await;
         },
-        SyncMsg::SnapshotAck { from, to, generation, seq, merged } if to == me => {
-            if let Some(c) = cursor(from).filter(|c| c.generation == generation && c.next == seq) {
-                if merged {
-                    save(from, Cursor { next: seq + 1, tries: 0, acked_at: now_ms(), ..c });
-                } else {
-                    save(from, Cursor { tries: c.tries + 1, acked_at: now_ms(), ..c });
+        SyncMsg::SnapshotAck { from, to, generation, merged, .. } if to == me => {
+            let sent = SENT.lock().as_ref().and_then(|s| s.get(&generation).cloned());
+            let (Some((_, after)), Some(c)) = (sent.filter(|s| s.0 == from), cursor(from)) else { return };
+            let tries = c.tries + 1;
+            if !merged && tries < SKIP_AFTER {
+                save(from, &Cursor { tries, acked_at: now_ms(), ..c });
+            } else {
+                if !merged {
+                    warn!("SNAPSHOT: device {from} couldn't merge a blob at {:?}, skipping it", c.at);
                 }
-                ACKED.notify_waiters();
+                // The other copies of this blob would move main on again.
+                forget(from);
+                match after {
+                    Some((at, done)) => save(from, &Cursor { at, done, total: c.total, tries: 0, acked_at: now_ms() }),
+                    None => {
+                        info!("SNAPSHOT: device {from} has its history");
+                        finish(from);
+                    },
+                }
             }
+            ACKED.notify_waiters();
         },
         SyncMsg::LateHistory { from, to, blob } if to == me && from_main(from) => {
-            if let Ok(Err(e)) = tokio::task::spawn_blocking(move || crate::data::backup::merge_snapshot(&blob)).await {
+            if let Ok(Err(e)) = tokio::task::spawn_blocking(move || merge_snapshot(&blob, Main::Late)).await {
                 warn!("SNAPSHOT: late messages not merged: {e}");
             }
         },
         SyncMsg::SnapshotAsk { from } if from != me && crate::data::device::is_main() && listed(from) => {
-            // A device mid-snapshot or just linked gets one already.
-            if app_prefs::get(&key(from)).is_none() && !BUILDING.lock().contains(&from) {
-                info!("SNAPSHOT: device {from} is back after its queue lapsed");
-                start(from);
+            // A week with main off isn't a week of silence.
+            if let Some(c) = cursor(from) {
+                save(from, &Cursor { acked_at: now_ms(), ..c });
             }
+            core().spawn(run(from));
         },
         _ => {},
     }

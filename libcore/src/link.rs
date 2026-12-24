@@ -609,16 +609,12 @@ pub async fn decide(approve: bool) -> Result<()> {
     crate::sync::snapshot::linked(id);
     // Seat it once it has published KeyPackages; it signs in right after the grant.
     core().spawn(async move {
-        for (i, wait) in [20, 60, 180].into_iter().enumerate() {
+        for wait in [20, 60, 180] {
             tokio::time::sleep(Duration::from_secs(wait)).await;
             crate::groups::devices::reconcile().await;
-            // History is a snapshot from here; what a chat gets before the device is seated in it
-            // follows once it is (8.2).
-            if i == 0 {
-                crate::sync::snapshot::start(id);
-            } else {
-                crate::sync::snapshot::resume();
-            }
+            crate::sync::snapshot::seated(id);
+            // What a chat got before the device was seated in it follows once it is (8.2).
+            crate::sync::snapshot::resume();
         }
     });
     Ok(())

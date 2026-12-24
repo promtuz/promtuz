@@ -27,8 +27,6 @@ pub fn lock_conversation(conversation_id: Vec<u8>, code: String) -> Result<(), C
     if let Err(err) = crate::sync::private_chat::changed_explicit(&conv) {
         log::warn!("SYNC: new private lock was not shared: {err}");
     }
-    // A snapshot built for a linked device still carries the chat.
-    crate::sync::snapshot::rebuild_pending();
     settings_changed();
     Ok(())
 }
@@ -80,10 +78,6 @@ pub fn hide_conversation(conversation_id: Vec<u8>, code: Option<String>) -> Resu
     };
     if let Err(err) = crate::sync::private_chat::changed_explicit(&conv) {
         log::warn!("SYNC: hidden chat state was not shared: {err}");
-    }
-    if locked {
-        // A snapshot built for a linked device still carries the chat.
-        crate::sync::snapshot::rebuild_pending();
     }
     settings_changed();
     Ok(tag.into())

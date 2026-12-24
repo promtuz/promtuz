@@ -247,20 +247,16 @@ pub struct PreparationBackup {
 }
 
 impl PreparationBackup {
-    pub(crate) fn conversation(&self) -> [u8; 16] {
-        self.conversation_id
-    }
-
     pub(crate) fn remap(&mut self, to: &dyn Fn(&mut [u8; 16])) {
         to(&mut self.conversation_id);
     }
 }
 
-pub fn dump_preparations_tx(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<PreparationBackup>> {
-    all(conn, "SELECT p.conversation_id, m.sender_ipk, p.details
+pub fn dump_preparations_tx(conn: &rusqlite::Connection, only: &str) -> rusqlite::Result<Vec<PreparationBackup>> {
+    all(conn, &format!("SELECT p.conversation_id, m.sender_ipk, p.details
         FROM message_media_preparations p JOIN messages m
           ON m.conversation_id = p.conversation_id AND m.dispatch_id = p.dispatch_id
-        WHERE m.outgoing = 0 AND m.deleted = 0 AND NOT EXISTS(SELECT 1 FROM private_conversations pc WHERE pc.conversation_id=p.conversation_id)", [], |row| Ok(PreparationBackup {
+        WHERE m.outgoing = 0 AND m.deleted = 0 AND NOT EXISTS(SELECT 1 FROM private_conversations pc WHERE pc.conversation_id=p.conversation_id) AND {only}"), [], |row| Ok(PreparationBackup {
             conversation_id: row.get(0)?, author: row.get(1)?, details: row.get(2)?,
         }))
 }
@@ -556,21 +552,28 @@ pub struct MediaBackupRow {
 const INLINE_MEDIA_BUDGET: usize = 16 << 20;
 
 pub fn dump_all_tx(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<MediaBackupRow>> {
-    dump_where(conn, None)
+    dump_where(conn, "1", 0)
 }
 
-/// Media of `conversation`'s messages after the local id `after`.
-pub(crate) fn dump_since_tx(
-    conn: &rusqlite::Connection, conversation: &[u8; 16], after: &str,
-) -> rusqlite::Result<Vec<MediaBackupRow>> {
-    dump_where(conn, Some((conversation, after)))
+/// Media of the messages in `temp.packed`, with the bytes of rows from `inline` on.
+pub(crate) fn dump_packed_tx(conn: &rusqlite::Connection, inline: i64) -> rusqlite::Result<Vec<MediaBackupRow>> {
+    dump_where(conn, "(mm.conversation_id, mm.dispatch_id) IN (SELECT conversation_id, dispatch_id FROM temp.packed)", inline)
 }
 
-fn dump_where(
-    conn: &rusqlite::Connection, only: Option<(&[u8; 16], &str)>,
-) -> rusqlite::Result<Vec<MediaBackupRow>> {
+/// The oldest media row whose bytes fit the budget, counted from the newest.
+pub(crate) fn inline_from_tx(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(MIN(at), 0) FROM (SELECT rowid AS at, SUM(length(blob)) OVER (ORDER BY rowid DESC) AS spent
+            FROM message_media WHERE blob IS NOT NULL
+             AND conversation_id NOT IN (SELECT conversation_id FROM private_conversations)) WHERE spent <= ?1",
+        [INLINE_MEDIA_BUDGET],
+        |r| r.get(0),
+    )
+}
+
+fn dump_where(conn: &rusqlite::Connection, only: &str, inline: i64) -> rusqlite::Result<Vec<MediaBackupRow>> {
     let (mut spent, mut dropped) = (0usize, 0usize);
-    let rows = all(conn, &format!("SELECT mm.*, hd.mime AS hd_mime, hd.width AS hd_width,
+    let rows = all(conn, &format!("SELECT mm.*, mm.rowid AS at, hd.mime AS hd_mime, hd.width AS hd_width,
                           hd.height AS hd_height, hd.size AS hd_size, hd.file_id AS hd_file_id
                        FROM message_media mm
                        LEFT JOIN message_media_renditions hd
@@ -578,11 +581,10 @@ fn dump_where(
                         AND hd.dispatch_id = mm.dispatch_id
                         AND hd.rendition = 1
                       WHERE NOT EXISTS(SELECT 1 FROM private_conversations pc WHERE pc.conversation_id=mm.conversation_id)
-                        AND (?1 IS NULL OR (mm.conversation_id = ?1 AND mm.dispatch_id IN
-                             (SELECT dispatch_id FROM messages WHERE conversation_id = ?1 AND {})))
-                      ORDER BY mm.rowid DESC", crate::data::backup::ARRIVED_AFTER), (only.map(|o| o.0.as_slice()), only.map(|o| o.1)), |r| {
+                        AND {only}
+                      ORDER BY mm.rowid DESC"), [], |r| {
         let blob = match r.get::<_, Option<Vec<u8>>>("blob")? {
-            Some(b) if spent + b.len() <= INLINE_MEDIA_BUDGET => {
+            Some(b) if r.get::<_, i64>("at")? >= inline && spent + b.len() <= INLINE_MEDIA_BUDGET => {
                 spent += b.len();
                 Some(b)
             },

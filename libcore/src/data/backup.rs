@@ -39,7 +39,7 @@ const VERSION: u8 = 5;
 /// The last version without a key generation in its header; its blobs are generation 0.
 const UNNUMBERED: u8 = 4;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct BackupPayload {
     name:          String,
     contacts:      Vec<ContactRow>,
@@ -386,7 +386,7 @@ fn dump(db: &Stores) -> Result<(BackupPayload, Suffixes)> {
         avatar:   identity.avatar,
         groups:   crate::data::group_picture::dump_tx(&conn)?,
         receipts: crate::data::receipts::dump_tx(&conn)?,
-        preparations: crate::data::media::dump_preparations_tx(&conn)?,
+        preparations: crate::data::media::dump_preparations_tx(&conn, "1")?,
         private_history: crate::data::private_backup::dump(&conn)?,
         forwards: crate::db::all(&conn,
             "SELECT conversation_id, dispatch_id, forwarded_from FROM messages WHERE forwarded_from IS NOT NULL
@@ -397,161 +397,204 @@ fn dump(db: &Stores) -> Result<(BackupPayload, Suffixes)> {
     Ok((payload, suffixes))
 }
 
-/// The account as backup blobs a linked device merges in order (spec 8.1), each handed to `sink`
-/// as it is made: the chats, then each chat's newest message, then up to 50 more of each, then
-/// everything older, newest first. Every blob carries the rows of the chats it touches, so the
-/// receiver files it under its own chat ids. A blob stays under `budget` unless one message
-/// alone is larger. Sticker packs and settings travel as sync collections; locked chats don't.
-pub(crate) fn snapshot(budget: usize, sink: &mut dyn FnMut(Vec<u8>) -> Result<()>) -> Result<()> {
-    let key = account_backup_key()?;
-    let parts = crate::hidden::sealed_during(|| dump(&core().db))?;
-    snapshot_parts(parts, &key, budget, sink)
+/// Where main is in sending its history (spec 8.1): the contacts, each chat, the group pictures,
+/// each chat's newest message, up to 50 more of each, then everything newest first. Within a stage,
+/// what comes after `chat` and `id`.
+// ponytail: the last stage sends those first messages again, at most 51 a chat; merging skips them.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Place {
+    pub stage:  u8,
+    pub chat:   [u8; 16],
+    pub id:     String,
+    /// Media rows from here on carry their bytes.
+    pub inline: i64,
 }
 
-fn snapshot_parts(
-    (mut payload, mut suffixes): (BackupPayload, Suffixes), key: &BackupKey, budget: usize,
-    sink: &mut dyn FnMut(Vec<u8>) -> Result<()>,
-) -> Result<()> {
-    use std::collections::{HashMap, HashSet};
-    payload.contacts.retain(|c| !crate::sync::contacts::private(&c.ipk));
-    // Prefs that matter across devices are sync collections, ordered by their stamps there. A
-    // group's anchor isn't: it pins its chat's group identity, so it rides with that chat's rows.
-    payload.prefs.retain(|(k, _)| k.starts_with("group_anchor:"));
-    let anchors = std::mem::take(&mut payload.prefs);
-    let known: HashSet<[u8; 16]> = payload.conversations.iter().map(|c| c.id).collect();
-    let messages: Vec<MessageRow> =
-        std::mem::take(&mut payload.messages).into_iter().filter(|m| known.contains(&m.conversation_id)).collect();
-    let reactions = std::mem::take(&mut payload.reactions);
-    let media = slim(std::mem::take(&mut payload.media));
-    let refs = std::mem::take(&mut suffixes.stickers.0);
-    let forwards = std::mem::take(&mut suffixes.forwards);
-    let receipts = std::mem::take(&mut suffixes.receipts);
-    let pictures = std::mem::take(&mut suffixes.groups);
-    let preparations = std::mem::take(&mut suffixes.preparations);
-    suffixes.stickers.1.clear();
-    suffixes.private_history.clear();
-    suffixes.receipts = receipts.part(None);
-    suffixes.receipts.retain_chats(&known);
-    let conversations = std::mem::take(&mut payload.conversations);
-    let members = std::mem::take(&mut payload.members);
-    let read_state = std::mem::take(&mut payload.read_state);
-    let member_read = std::mem::take(&mut payload.member_read);
-    let name = payload.name.clone();
+const CONTACTS: u8 = 0;
+const CHATS: u8 = 1;
+const PICTURES: u8 = 2;
+const NEWEST: u8 = 3;
+// 4 is the recent ones of each chat.
+pub(crate) const ALL: u8 = 5;
 
-    // Chat rows for `chats`, on an otherwise empty payload.
-    let chat_rows = |chats: &HashSet<[u8; 16]>| BackupPayload {
-        prefs: {
-            let groups: HashSet<String> = conversations.iter()
-                .filter(|c| chats.contains(&c.id))
-                .filter_map(|c| c.mls_group_id.as_ref().map(|g| format!("group_anchor:{}", hex::encode(g))))
-                .collect();
-            anchors.iter().filter(|(k, _)| groups.contains(k)).cloned().collect()
-        },
-        name: name.clone(),
-        contacts: vec![],
-        conversations: conversations.iter().filter(|c| chats.contains(&c.id)).cloned().collect(),
-        members: members.iter().filter(|m| chats.contains(&m.conversation_id)).cloned().collect(),
-        messages: vec![],
-        reactions: vec![],
-        media: vec![],
-        read_state: vec![],
-        member_read: vec![],
-    };
-    let with = |ids: &[usize]| {
-        let keys: HashSet<([u8; 16], &[u8])> =
-            ids.iter().map(|i| (messages[*i].conversation_id, messages[*i].dispatch_id.as_slice())).collect();
-        let has = |c: &[u8; 16], d: &[u8]| keys.contains(&(*c, d));
-        let chats: HashSet<[u8; 16]> = keys.iter().map(|k| k.0).collect();
-        let named: HashSet<String> = ids.iter().map(|i| messages[*i].id.to_string()).collect();
-        let mut p = chat_rows(&chats);
-        p.messages = ids.iter().map(|i| messages[*i].clone()).collect();
-        p.reactions = reactions.iter().filter(|r| has(&r.conversation_id, &r.dispatch_id)).cloned().collect();
-        p.media = media.iter().filter(|m| has(&m.conversation_id, &m.dispatch_id)).cloned().collect();
-        let s = Suffixes {
-            stickers: (refs.iter().filter(|r| has(&r.conversation_id, &r.dispatch_id)).cloned().collect(), vec![]),
-            forwards: forwards
-                .iter()
-                .filter(|(c, d, _)| <[u8; 16]>::try_from(c.as_slice()).is_ok_and(|c| has(&c, d)))
-                .cloned()
-                .collect(),
-            receipts: receipts.part(Some(&named)),
-            ..Suffixes::default()
+impl Place {
+    /// The start, and how many messages there are to send.
+    pub(crate) fn start() -> Result<(Self, u32)> {
+        let conn = core().db.messages().lock();
+        let inline = crate::data::media::inline_from_tx(&conn)?;
+        let count = conn.query_row(&format!("SELECT COUNT(*) FROM messages WHERE {OPEN}"), [], |r| r.get(0))?;
+        Ok((Self::at(CONTACTS, inline), count))
+    }
+
+    fn at(stage: u8, inline: i64) -> Self {
+        // Sorts after every message id.
+        Self { stage, chat: [0; 16], id: "~".into(), inline }
+    }
+}
+
+/// Leaves out the locked and hidden chats, which travel as a sync collection.
+const OPEN: &str =
+    "conversation_id IN (SELECT id FROM conversations WHERE id NOT IN (SELECT conversation_id FROM private_conversations))";
+
+pub(crate) struct Piece {
+    pub blob:  Vec<u8>,
+    /// `None` after the last one.
+    pub next:  Option<Place>,
+    /// Messages in it that count towards the total.
+    pub count: u32,
+}
+
+/// The backup blob at `at`, for a linked device to merge. It carries the rows of the chats it
+/// touches, so the receiver files it under its own chat ids, and stays under `budget` unless one
+/// row alone is larger.
+pub(crate) fn piece(at: &Place, budget: usize) -> Result<Piece> {
+    let key = account_backup_key()?;
+    let mut at = at.clone();
+    loop {
+        let after = Place::at(at.stage + 1, at.inline);
+        if at.stage == CONTACTS {
+            let mut contacts = Contact::dump_all_tx(&core().db.contacts().lock())?;
+            contacts.retain(|c| !crate::sync::contacts::private(&c.ipk));
+            let p = BackupPayload { contacts, ..Default::default() };
+            return Ok(Piece { blob: encode(&key, &p, &Suffixes::default())?, next: Some(after), count: 0 });
+        }
+        let conn = core().db.messages().lock();
+        let (blob, sent, more) = match at.stage {
+            CHATS | PICTURES => {
+                let (table, id, size) = match at.stage {
+                    CHATS => ("conversations", "id", "(SELECT COUNT(*) FROM conversation_members WHERE conversation_id = t.id) * 48"),
+                    _ => ("group_pictures", "conversation_id", "COALESCE(length(avif), 0)"),
+                };
+                let sql = format!("SELECT {id}, {size} FROM {table} t WHERE {id} > ?1 \
+                    AND {id} NOT IN (SELECT conversation_id FROM private_conversations) ORDER BY {id}");
+                let (chats, more) = take(&conn, &sql, [at.chat.as_slice()], budget, |r| Ok((r.get::<_, [u8; 16]>(0)?, r.get(1)?)))?;
+                let (blob, n) = fit(&chats, budget, |chats| {
+                    let (mut p, mut s) = (chat_rows(&conn, chats.iter().copied())?, Suffixes::default());
+                    for c in chats {
+                        let c = [c.as_slice()];
+                        if at.stage == PICTURES {
+                            s.groups.extend(crate::data::group_picture::of_tx(&conn, c)?);
+                            continue;
+                        }
+                        p.read_state.extend(crate::db::all(&conn, "SELECT * FROM read_state WHERE conversation_id = ?1", c, ReadRow::from_row)?);
+                        p.member_read.extend(crate::db::all(&conn, "SELECT * FROM member_read_state WHERE conversation_id = ?1", c, MemberReadRow::from_row)?);
+                    }
+                    if at.stage == CHATS {
+                        s.receipts = crate::data::receipts::peers_tx(&conn, chats)?;
+                    }
+                    encode(&key, &p, &s)
+                })?;
+                if let Some(last) = n.checked_sub(1) {
+                    at.chat = chats[last];
+                }
+                (blob, n, more || n < chats.len())
+            },
+            stage => {
+                let which = match stage {
+                    // The + keeps the walk on the id index; by chat it would sort everything left each time.
+                    ALL => format!("FROM messages m WHERE m.id < ?2 AND ?1 = ?1 AND +m.{OPEN} ORDER BY m.id DESC"),
+                    _ => format!(
+                        "FROM conversations c CROSS JOIN messages m ON m.id IN \
+                            (SELECT id FROM messages WHERE conversation_id = c.id ORDER BY id DESC LIMIT {}) \
+                         WHERE c.id >= ?1 AND (c.id > ?1 OR m.id < ?2) \
+                           AND c.id NOT IN (SELECT conversation_id FROM private_conversations) ORDER BY c.id, m.id DESC",
+                        if stage == NEWEST { 1 } else { 51 },
+                    ),
+                };
+                let sql = format!("SELECT m.*, {} AS weight {which}", weight(at.inline));
+                let (rows, more) = take(&conn, &sql, (at.chat.as_slice(), &at.id), budget, |r| Ok((MessageRow::from_row(r)?, r.get("weight")?)))?;
+                let (blob, n) = fit(&rows, budget, |rows| pack(&conn, &key, rows, at.inline))?;
+                if let Some(last) = n.checked_sub(1) {
+                    (at.chat, at.id) = (rows[last].conversation_id, rows[last].id.to_string());
+                }
+                (blob, n, more || n < rows.len())
+            },
         };
-        (p, s)
-    };
-    fn fit(
-        key: &BackupKey, budget: usize, ids: &[usize], sink: &mut dyn FnMut(Vec<u8>) -> Result<()>,
-        build: &dyn Fn(&[usize]) -> (BackupPayload, Suffixes),
-    ) -> Result<()> {
-        let (p, s) = build(ids);
-        let blob = encode(key, &p, &s)?;
-        if blob.len() <= budget || ids.len() <= 1 {
-            return sink(blob);
+        let next = if more { Some(at.clone()) } else { Some(after).filter(|p| p.stage <= ALL) };
+        // Main may have to wait before the last stage, so it is never run into.
+        if sent > 0 || next.as_ref().is_none_or(|p| p.stage == ALL) {
+            return Ok(Piece { blob, next, count: if at.stage == ALL { sent as u32 } else { 0 } });
         }
-        drop(blob);
-        let (a, b) = ids.split_at(ids.len() / 2);
-        fit(key, budget, a, sink, build)?;
-        fit(key, budget, b, sink, build)
+        at = next.expect("only the last stage has none");
     }
+}
 
-    sink(encode(key, &payload, &suffixes)?)?;
-    drop((payload, suffixes));
-    let all: HashSet<[u8; 16]> = known.clone();
-    let chat = |ids: &[usize]| {
-        let chats: HashSet<[u8; 16]> = ids.iter().map(|i| conversations[*i].id).collect();
-        let mut p = chat_rows(&chats);
-        p.read_state = read_state.iter().filter(|r| chats.contains(&r.conversation_id)).map(|r| ReadRow {
-            conversation_id: r.conversation_id, upto_dispatch_id: r.upto_dispatch_id.clone(),
-        }).collect();
-        p.member_read = member_read.iter().filter(|r| chats.contains(&r.conversation_id)).map(|r| MemberReadRow {
-            conversation_id: r.conversation_id, member_ipk: r.member_ipk, upto_dispatch_id: r.upto_dispatch_id.clone(),
-        }).collect();
-        (p, Suffixes::default())
-    };
-    let chats: Vec<usize> = (0..conversations.len()).collect();
-    if !chats.is_empty() {
-        fit(key, budget, &chats, sink, &chat)?;
-    }
-    let picture = |ids: &[usize]| {
-        let chats: HashSet<[u8; 16]> = ids.iter().map(|i| pictures[*i].conversation).collect();
-        let groups = ids
-            .iter()
-            .map(|i| {
-                let p = &pictures[*i];
-                crate::data::group_picture::Backup { conversation: p.conversation, revision: p.revision, avif: p.avif.clone() }
-            })
-            .collect();
-        (chat_rows(&chats), Suffixes { groups, ..Suffixes::default() })
-    };
-    let pics: Vec<usize> = (0..pictures.len()).filter(|i| all.contains(&pictures[*i].conversation)).collect();
-    if !pics.is_empty() {
-        fit(key, budget, &pics, sink, &picture)?;
-    }
+/// About what a message `m` adds to a blob.
+fn weight(inline: i64) -> String {
+    format!(
+        "128 + length(m.content) + COALESCE((SELECT COALESCE(length(thumb), 0) + CASE WHEN length(blob) <= {INLINE_MAX} \
+         AND rowid >= {inline} THEN length(blob) ELSE 0 END FROM message_media WHERE conversation_id = m.conversation_id AND dispatch_id = m.dispatch_id), 0)"
+    )
+}
 
-    let mut newest: Vec<usize> = (0..messages.len()).collect();
-    newest.sort_by(|a, b| messages[*b].id.cmp(&messages[*a].id));
-    let mut seen: HashMap<[u8; 16], usize> = HashMap::new();
-    let mut stages: [Vec<usize>; 3] = Default::default();
-    for i in newest {
-        let rank = seen.entry(messages[i].conversation_id).or_default();
-        stages[match *rank { 0 => 0, 1..=50 => 1, _ => 2 }].push(i);
-        *rank += 1;
-    }
-    for ids in &stages {
-        if !ids.is_empty() {
-            fit(key, budget, ids, sink, &with)?;
+/// Rows until their sizes pass `budget`, at least one, and whether there are more.
+fn take<T>(
+    conn: &rusqlite::Connection, sql: &str, params: impl rusqlite::Params, budget: usize,
+    f: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<(T, usize)>,
+) -> Result<(Vec<T>, bool)> {
+    let mut st = conn.prepare_cached(sql)?;
+    let mut rows = st.query(params)?;
+    let (mut out, mut size) = (vec![], 0);
+    while let Some(row) = rows.next()? {
+        let (item, weight) = f(row)?;
+        size += weight;
+        if size > budget && !out.is_empty() {
+            return Ok((out, true));
         }
+        out.push(item);
     }
-    let prepared = |ids: &[usize]| {
-        let chats: HashSet<[u8; 16]> = ids.iter().map(|i| preparations[*i].conversation()).collect();
-        let preparations = ids.iter().map(|i| preparations[*i].clone()).collect();
-        (chat_rows(&chats), Suffixes { preparations, ..Suffixes::default() })
-    };
-    let pending: Vec<usize> = (0..preparations.len()).collect();
-    if !pending.is_empty() {
-        fit(key, budget, &pending, sink, &prepared)?;
+    Ok((out, false))
+}
+
+/// The blob of as many of the first `items` as stay under `budget`, at least one, and how many.
+fn fit<T>(items: &[T], budget: usize, build: impl Fn(&[T]) -> Result<Vec<u8>>) -> Result<(Vec<u8>, usize)> {
+    let mut n = items.len();
+    loop {
+        let blob = build(&items[..n])?;
+        if blob.len() <= budget || n <= 1 {
+            return Ok((blob, n));
+        }
+        n /= 2;
     }
-    Ok(())
+}
+
+fn chat_rows(conn: &rusqlite::Connection, chats: impl Iterator<Item = [u8; 16]>) -> Result<BackupPayload> {
+    let mut p = BackupPayload::default();
+    for id in chats {
+        let id = [id.as_slice()];
+        for mut c in crate::db::all(conn, "SELECT * FROM conversations WHERE id = ?1", id, ConversationRow::from_row)? {
+            if c.kind == crate::data::conversation::KIND_SELF {
+                c.mls_group_id = None;
+            }
+            // A group's anchor pins its chat's identity, so it travels with the chat.
+            let anchor = c.mls_group_id.as_ref().map(|g| format!("group_anchor:{}", hex::encode(g)));
+            p.prefs.extend(anchor.and_then(|k| Some((k.clone(), crate::data::app_prefs::get_tx(conn, &k)?))));
+            p.conversations.push(c);
+        }
+        p.members.extend(crate::db::all(conn, "SELECT * FROM conversation_members WHERE conversation_id = ?1", id, MemberRow::from_row)?);
+    }
+    Ok(p)
+}
+
+/// `messages` with everything that hangs off them.
+fn pack(conn: &rusqlite::Connection, key: &BackupKey, messages: &[MessageRow], inline: i64) -> Result<Vec<u8>> {
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS packed (id TEXT PRIMARY KEY, conversation_id BLOB, dispatch_id BLOB); DELETE FROM temp.packed;",
+    )?;
+    for m in messages {
+        conn.prepare_cached("INSERT INTO temp.packed VALUES (?1, ?2, ?3)")?
+            .execute((&m.id, m.conversation_id.as_slice(), m.dispatch_id.as_slice()))?;
+    }
+    let chats: std::collections::BTreeSet<[u8; 16]> = messages.iter().map(|m| m.conversation_id).collect();
+    let (mut p, mut s) = (chat_rows(conn, chats.into_iter())?, Suffixes::default());
+    p.messages = messages.to_vec();
+    p.reactions = crate::db::all(conn, "SELECT r.* FROM temp.packed JOIN reactions r USING (conversation_id, dispatch_id)", [], ReactionRow::from_row)?;
+    p.media = slim(crate::data::media::dump_packed_tx(conn, inline)?);
+    s.stickers.0 = crate::db::all(conn, "SELECT conversation_id, dispatch_id, sticker FROM temp.packed JOIN message_media USING (conversation_id, dispatch_id) WHERE sticker IS NOT NULL", [], StickerRefBackup::from_row)?;
+    s.forwards = crate::db::all(conn, "SELECT m.conversation_id, m.dispatch_id, m.forwarded_from FROM temp.packed JOIN messages m USING (id) WHERE m.forwarded_from IS NOT NULL", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    s.receipts = crate::data::receipts::packed_tx(conn)?;
+    s.preparations = crate::data::media::dump_preparations_tx(conn, "(p.conversation_id, p.dispatch_id) IN (SELECT conversation_id, dispatch_id FROM temp.packed)")?;
+    encode(key, &p, &s)
 }
 
 /// Media bytes too big for one own-group message stay behind; the file is fetched like any other.
@@ -566,77 +609,64 @@ fn slim(mut media: Vec<MediaBackupRow>) -> Vec<MediaBackupRow> {
     media
 }
 
-/// Ids sort by send time, so a late message can sort before the cut; rowid keeps arrival order.
-/// A cut whose message is gone sends the whole chat again, which the device dedupes.
-pub(crate) const ARRIVED_AFTER: &str =
-    "rowid > COALESCE((SELECT rowid FROM messages WHERE conversation_id = ?1 AND id = ?2), 0)";
+/// What a device that joined `conversation` after its history was sent missed (spec 8.2): messages
+/// that arrived after the local id `after`, and older ones changed since. Ids sort by send time, so
+/// a late message can sort before the cut; rowid keeps arrival order. A cut whose message is gone
+/// sends the whole chat again, which the device dedupes.
+// ponytail: edits carry no time, so every edited or deleted message of the chat goes again.
+pub(crate) fn chat_since(conversation: &[u8; 16], after: &str, since: u64, budget: usize) -> Result<Vec<Vec<u8>>> {
+    let key = account_backup_key()?;
+    let (mut blobs, mut from) = (vec![], String::new());
+    loop {
+        let conn = core().db.messages().lock();
+        if crate::privacy::is_private_tx(&conn, conversation)? {
+            return Ok(vec![]);
+        }
+        let inline = crate::data::media::inline_from_tx(&conn)?;
+        let sql = format!(
+            "SELECT m.*, {} AS weight FROM messages m WHERE m.conversation_id = ?1 AND m.id > ?2
+                AND (m.rowid > COALESCE((SELECT rowid FROM messages WHERE conversation_id = ?1 AND id = ?3), 0)
+                    OR m.edited OR m.deleted OR EXISTS (SELECT 1 FROM reactions r
+                        WHERE r.conversation_id = ?1 AND r.dispatch_id = m.dispatch_id AND r.timestamp >= ?4))
+             ORDER BY m.id",
+            weight(inline),
+        );
+        let (rows, _) = take(&conn, &sql, (conversation.as_slice(), &from, after, since), budget, |r| {
+            Ok((MessageRow::from_row(r)?, r.get("weight")?))
+        })?;
+        if rows.is_empty() {
+            return Ok(blobs);
+        }
+        let (blob, n) = fit(&rows, budget, |rows| pack(&conn, &key, rows, inline))?;
+        blobs.push(blob);
+        from = rows[n - 1].id.to_string();
+    }
+}
 
-/// Messages of `conversation` after the local id `after`, as blobs for a device that joined the
-/// chat after the snapshot was built (spec 8.2).
-pub(crate) fn chat_since(
-    key: &BackupKey, conversation: &[u8; 16], after: &str, budget: usize,
-    sink: &mut dyn FnMut(Vec<u8>) -> Result<()>,
-) -> Result<()> {
-    let conn = core().db.messages().lock();
-    if crate::privacy::is_private_tx(&conn, conversation)? {
-        return Ok(());
-    }
-    let at = (conversation.as_slice(), after);
-    let since = format!("SELECT dispatch_id FROM messages WHERE conversation_id = ?1 AND {ARRIVED_AFTER}");
-    let messages = crate::db::all(&conn, &format!("SELECT * FROM messages WHERE conversation_id = ?1 AND {ARRIVED_AFTER}"), at, MessageRow::from_row)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    let conversations = crate::db::all(&conn, "SELECT * FROM conversations WHERE id = ?1", [conversation.as_slice()], ConversationRow::from_row)?;
-    let members = crate::db::all(&conn, "SELECT * FROM conversation_members WHERE conversation_id = ?1", [conversation.as_slice()], MemberRow::from_row)?;
-    let reactions = crate::db::all(&conn, &format!("SELECT * FROM reactions WHERE conversation_id = ?1 AND dispatch_id IN ({since})"), at, ReactionRow::from_row)?;
-    let media = slim(crate::data::media::dump_since_tx(&conn, conversation, after)?);
-    let refs = crate::db::all(&conn, &format!("SELECT conversation_id, dispatch_id, sticker FROM message_media WHERE sticker IS NOT NULL AND conversation_id = ?1 AND dispatch_id IN ({since})"), at, StickerRefBackup::from_row)?;
-    let forwards: Vec<(Vec<u8>, Vec<u8>, String)> = crate::db::all(&conn, &format!("SELECT conversation_id, dispatch_id, forwarded_from FROM messages WHERE conversation_id = ?1 AND {ARRIVED_AFTER} AND forwarded_from IS NOT NULL"), at, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    drop(conn);
-    let mut chunk: Vec<MessageRow> = vec![];
-    let mut size = 0;
-    let mut flush = |chunk: &mut Vec<MessageRow>| -> Result<()> {
-        if chunk.is_empty() {
-            return Ok(());
-        }
-        let ids: std::collections::HashSet<Vec<u8>> = chunk.iter().map(|m| m.dispatch_id.clone()).collect();
-        let payload = BackupPayload {
-            name: String::new(),
-            contacts: vec![],
-            conversations: conversations.clone(),
-            members: members.clone(),
-            messages: std::mem::take(chunk),
-            reactions: reactions.iter().filter(|r| ids.contains(&r.dispatch_id)).cloned().collect(),
-            media: media.iter().filter(|m| ids.contains(m.dispatch_id.as_slice())).cloned().collect(),
-            read_state: vec![],
-            member_read: vec![],
-            prefs: vec![],
-        };
-        let suffixes = Suffixes {
-            stickers: (refs.iter().filter(|r| ids.contains(r.dispatch_id.as_slice())).cloned().collect(), vec![]),
-            forwards: forwards.iter().filter(|f| ids.contains(&f.1)).cloned().collect(),
-            ..Suffixes::default()
-        };
-        sink(encode(key, &payload, &suffixes)?)
-    };
-    for m in messages {
-        let inline = media.iter().find(|x| x.dispatch_id.as_slice() == m.dispatch_id.as_slice())
-            .map_or(0, |x| x.blob.as_ref().map_or(0, Vec::len) + x.thumb.as_ref().map_or(0, Vec::len));
-        let next = m.content.len() + inline + 128;
-        if size + next > budget {
-            flush(&mut chunk)?;
-            size = 0;
-        }
-        size += next;
-        chunk.push(m);
-    }
-    flush(&mut chunk)
+/// Which of main's blobs is merging, for a message we already have.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Main {
+    /// Takes an edit or delete we haven't seen.
+    History,
+    /// Sent once we were seated, so another edit wins too.
+    Late,
 }
 
 /// Merges one snapshot blob from our main device.
-pub(crate) fn merge_snapshot(blob: &[u8]) -> Result<()> {
-    import_into(&core().db, &key_for(blob)?, blob, false)?;
+pub(crate) fn merge_snapshot(blob: &[u8], from: Main) -> Result<()> {
+    import_as(&core().db, &key_for(blob)?, blob, false, Some(from))?;
+    // Main can send a message again just before it hears that we deleted it.
+    let me = crate::data::identity::Identity::local_ipk().unwrap_or_default();
+    let deleted: Vec<([u8; 16], [u8; 16])> = crate::db::all(
+        &core().db.messages().lock(),
+        "SELECT d.conversation_id, d.dispatch_id FROM message_deletions d CROSS JOIN messages m USING (conversation_id, dispatch_id)
+            WHERE m.deleted = 0 AND d.sender_ipk = COALESCE(m.sender_ipk, ?1)",
+        [me.as_slice()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    for (conversation, target) in deleted {
+        Message::hard_delete(&conversation, &target);
+    }
     crate::data::peer_avatar::notify_changed();
     Ok(())
 }
@@ -730,8 +760,12 @@ fn remap(
 
 /// messages.db takes the blob in one transaction. contacts.db and the identity are separate
 /// databases and commit on their own.
-fn import_into(
-    db: &Stores, key: &BackupKey, blob: &[u8], replace: bool,
+fn import_into(db: &Stores, key: &BackupKey, blob: &[u8], replace: bool) -> Result<BackupMergeReport> {
+    import_as(db, key, blob, replace, None)
+}
+
+fn import_as(
+    db: &Stores, key: &BackupKey, blob: &[u8], replace: bool, main: Option<Main>,
 ) -> Result<BackupMergeReport> {
     let (mut payload, mut suffixes) = decode(key, blob)?;
     let me = crate::data::identity::Identity::local_ipk_tx(&db.identity().lock());
@@ -745,12 +779,33 @@ fn import_into(
     };
     let mut conn = db.messages().lock();
     let tx = conn.transaction()?;
+    let newest: i64 = tx.query_row("SELECT COALESCE(MAX(rowid), 0) FROM messages", [], |r| r.get(0))?;
     remap(&tx, me, &mut payload, &mut suffixes)?;
     crate::data::private_backup::restore(&tx,&suffixes.private_history)?;
     // Conversations first: everything below hangs off them.
     let conversations =
         Conversation::import_rows_tx(&tx, &payload.conversations, &payload.members)?;
     let messages = Message::import_rows_tx(&tx, &payload.messages)?;
+    let mut orphans = vec![];
+    for m in payload.messages.iter().filter(|m| main.is_some() && (m.edited || m.deleted)) {
+        let changed = tx.execute(
+            "UPDATE messages SET content = ?3, edited = ?4, deleted = ?5 WHERE conversation_id = ?1 AND dispatch_id = ?2
+                AND deleted = 0 AND (?5 OR NOT edited OR ?6)",
+            (&m.conversation_id, &m.dispatch_id, crate::privacy::seal_tx(&tx, &m.conversation_id, &m.content)?,
+                m.edited, m.deleted, main == Some(Main::Late)),
+        )?;
+        // An edit can replace or remove the photo or file too. Without its bytes the old one stays.
+        let media = payload.media.iter().find(|x| x.conversation_id == m.conversation_id && x.dispatch_id[..] == m.dispatch_id[..]);
+        let (file, blob) = media.map_or((None, None), |x| (x.file_id.as_ref(), x.blob.as_ref()));
+        if changed > 0
+            && (media.is_none() || file.is_some() || blob.is_some())
+            && !crate::privacy::is_private_tx(&tx, &m.conversation_id)?
+            && one(&tx, "SELECT 1 FROM message_media WHERE conversation_id = ?1 AND dispatch_id = ?2 AND (?5 OR file_id IS NOT ?3 OR blob IS NOT COALESCE(?4, blob))",
+                (&m.conversation_id, &m.dispatch_id, file, blob, media.is_none()), |_| Ok(()))?.is_some()
+        {
+            orphans.extend(crate::data::media::drop_row_tx(&tx, &m.conversation_id, &m.dispatch_id)?.as_slice());
+        }
+    }
     for (conv, did, from) in &suffixes.forwards {
         tx.execute("UPDATE messages SET forwarded_from=?3 WHERE conversation_id=?1 AND dispatch_id=?2 AND forwarded_from IS NULL",
             (conv, did, from))?;
@@ -761,11 +816,21 @@ fn import_into(
     crate::data::media::restore_preparations_tx(&tx, &suffixes.preparations)?;
     crate::data::stickers::import_rows_tx(&tx, &suffixes.stickers.1)?;
     crate::data::message::import_read_state_tx(&tx, &payload.read_state, &payload.member_read)?;
-    crate::data::receipts::backfill_tx(&tx)?;
+    crate::data::receipts::backfill_tx(&tx, newest)?;
     crate::data::receipts::restore_tx(&tx, &suffixes.receipts)?;
     crate::data::app_prefs::import_rows_tx(&tx, &payload.prefs)?;
     crate::data::group_picture::restore_tx(&tx, &suffixes.groups)?;
+    for m in payload.messages.iter().filter(|_| main.is_some()) {
+        let gone = "SELECT 1 FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2 AND deleted = 1";
+        if one(&tx, gone, (&m.conversation_id, &m.dispatch_id), |_| Ok(()))?.is_none() {
+            continue;
+        }
+        orphans.extend(crate::data::media::drop_row_tx(&tx, &m.conversation_id, &m.dispatch_id)?.as_slice());
+    }
     tx.commit()?;
+    if !orphans.is_empty() {
+        crate::data::media::unlink_orphaned(core(), &conn, orphans);
+    }
     drop(conn);
 
     let identity = db.identity().lock();
@@ -887,9 +952,16 @@ mod tests {
         Message::save_incoming(cb, b, &[200; 16], "bo old", 1, None).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(2));
         Message::save_incoming(cb, b, &[201; 16], "bo new", 2, None).unwrap();
-        let key = BackupKey { key: [80u8; 32], generation: 0 };
-        let mut blobs = vec![];
-        snapshot_parts(dump(&source.core.db).unwrap(), &key, 4096, &mut |b| Ok(blobs.push(b))).unwrap();
+        let key = account_backup_key().unwrap();
+        let (start, total) = Place::start().unwrap();
+        let (mut blobs, mut at, mut count) = (vec![], Some(start), 0);
+        while let Some(place) = at {
+            let p = piece(&place, 4096).unwrap();
+            blobs.push(p.blob);
+            count += p.count;
+            at = p.next;
+        }
+        assert_eq!((count, total), (82, 82));
         assert!(blobs.len() > 3);
         assert!(blobs[1..].iter().all(|b| b.len() <= 4096 + 1024));
         let (home, _) = decode(&key, &blobs[0]).unwrap();
@@ -917,6 +989,25 @@ mod tests {
         let filed: u32 = dest.core.db.messages().lock()
             .query_row("SELECT COUNT(*) FROM messages WHERE conversation_id = ?1", [live.as_slice()], |r| r.get(0)).unwrap();
         assert_eq!(filed, 2, "Bo's history joins the chat this device already had");
+
+        // Bo's old message was edited and the new one deleted, then the pieces from before come late.
+        let changed = blobs.iter().map(|b| {
+            let (mut p, s) = decode(&key, b).unwrap();
+            for m in p.messages.iter_mut().filter(|m| m.conversation_id == cb) {
+                (m.edited, m.deleted) = (m.dispatch_id[0] == 200, m.dispatch_id[0] == 201);
+                m.content = if m.edited { "bo edited".into() } else { String::new() };
+            }
+            encode(&key, &p, &s).unwrap()
+        });
+        // The edit also took the photo off.
+        dest.core.db.messages().lock().execute("INSERT INTO message_media (conversation_id, dispatch_id, kind, mime, name, size, width, height, blob)
+            VALUES (?1, ?2, 0, 'image/avif', '', 1, 1, 1, x'01')", (live.as_slice(), [200u8; 16].as_slice())).unwrap();
+        for blob in changed.chain(blobs.clone()) {
+            import_as(&dest.core.db, &key, &blob, false, Some(Main::History)).unwrap();
+        }
+        assert_eq!(count("SELECT COUNT(*) FROM messages WHERE content = 'bo edited' AND edited = 1"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM messages WHERE content = '' AND deleted = 1"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM message_media"), 0);
     }
 
     #[tokio::test]

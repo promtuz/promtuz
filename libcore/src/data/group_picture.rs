@@ -91,6 +91,10 @@ pub fn dump_tx(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Backup>> {
     )
 }
 
+pub(crate) fn of_tx(conn: &rusqlite::Connection, conversation: [&[u8]; 1]) -> rusqlite::Result<Option<Backup>> {
+    crate::db::one(conn, "SELECT conversation_id AS conversation, revision, avif FROM group_pictures WHERE conversation_id = ?1", conversation, Backup::from_row)
+}
+
 /// A picture whose chat is missing, or that fails the gate, is skipped: it must not fail the
 /// restore it rides in.
 pub fn restore_tx(conn: &rusqlite::Connection, rows: &[Backup]) -> anyhow::Result<()> {

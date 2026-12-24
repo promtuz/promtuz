@@ -325,12 +325,14 @@ fn detailed_tx(conn: &Connection, conv: &[u8; 16], member: &[u8; 32]) -> Result<
 
 /// Every incoming message gets its receipt row, read according to the legacy
 /// watermark where it still has to stand in for one. Idempotent.
-pub(crate) fn backfill_tx(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
+/// For the messages imported after rowid `newest`.
+pub(crate) fn backfill_tx(conn: &Connection, newest: i64) -> Result<()> {
+    conn.execute(
         "INSERT OR IGNORE INTO incoming_receipts(message_id,is_read)
         SELECT m.id, CASE WHEN r.upto_dispatch_id IS NOT NULL AND m.dispatch_id<=r.upto_dispatch_id THEN 1 ELSE 0 END
         FROM messages m LEFT JOIN read_state r ON r.conversation_id=m.conversation_id
-        WHERE m.outgoing=0 AND m.system=0",
+        WHERE m.rowid>?1 AND m.outgoing=0 AND m.system=0",
+        [newest],
     )?;
     Ok(())
 }
@@ -544,34 +546,38 @@ pub(crate) struct Backup {
 }
 
 impl Backup {
-    pub(crate) fn retain_chats(&mut self, chats: &std::collections::HashSet<[u8; 16]>) {
-        self.peers.retain(|(c, _)| chats.contains(c));
-    }
-
     pub(crate) fn remap(&mut self, to: &dyn Fn(&mut [u8; 16])) {
         self.peers.iter_mut().for_each(|(c, _)| to(c));
     }
+}
 
-    /// The rows of the messages in `ids`, or with `None` only the per-chat rows.
-    pub(crate) fn part(&self, ids: Option<&std::collections::HashSet<String>>) -> Backup {
-        let Some(ids) = ids else { return Backup { peers: self.peers.clone(), ..Backup::default() } };
-        Backup {
-            audiences: self.audiences.iter().filter(|r| ids.contains(&r.0)).cloned().collect(),
-            recipients: self.recipients.iter().filter(|r| ids.contains(&r.0)).cloned().collect(),
-            incoming: self.incoming.iter().filter(|r| ids.contains(&r.0)).cloned().collect(),
-            peers: vec![],
-        }
+/// The receipts of the messages in `temp.packed`.
+pub(crate) fn packed_tx(conn: &Connection) -> Result<Backup> {
+    receipts_tx(conn, "message_id IN (SELECT id FROM temp.packed)")
+}
+
+pub(crate) fn peers_tx(conn: &Connection, chats: &[[u8; 16]]) -> Result<Backup> {
+    let mut backup = Backup::default();
+    for c in chats {
+        backup.peers.extend(all(conn, "SELECT conversation_id,member FROM receipt_peers WHERE conversation_id=?1", [c.as_slice()],
+            |r| Ok((r.get(0)?, r.get(1)?)))?);
     }
+    Ok(backup)
 }
 
 pub(crate) fn dump_tx(conn: &Connection) -> Result<Backup> {
+    let peers = all(conn,"SELECT conversation_id,member FROM receipt_peers",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    Ok(Backup { peers, ..receipts_tx(conn, "1")? })
+}
+
+fn receipts_tx(conn: &Connection, only: &str) -> Result<Backup> {
     Ok(Backup {
-        audiences:all(conn,"SELECT message_id,complete FROM message_audiences",[],|r|Ok((r.get(0)?,r.get(1)?)))?,
-        recipients:all(conn,"SELECT message_id,member,send_status,sent_at,delivered_at,read_at,legacy_status FROM message_recipients",
+        audiences:all(conn,&format!("SELECT message_id,complete FROM message_audiences WHERE {only}"),[],|r|Ok((r.get(0)?,r.get(1)?)))?,
+        recipients:all(conn,&format!("SELECT message_id,member,send_status,sent_at,delivered_at,read_at,legacy_status FROM message_recipients WHERE {only}"),
             [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?,
-        incoming:all(conn,"SELECT message_id,delivered_at,read_at,is_read,pending FROM incoming_receipts",
+        incoming:all(conn,&format!("SELECT message_id,delivered_at,read_at,is_read,pending FROM incoming_receipts WHERE {only}"),
             [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?,
-        peers:all(conn,"SELECT conversation_id,member FROM receipt_peers",[],|r|Ok((r.get(0)?,r.get(1)?)))?,
+        peers:vec![],
     })
 }
 
