@@ -14,7 +14,6 @@ use gpui::EventEmitter;
 use gpui::Focusable as _;
 use gpui::FocusHandle;
 use gpui::FontWeight;
-use gpui::PathBuilder;
 use gpui::Pixels;
 use gpui::Point;
 use gpui::Render;
@@ -25,7 +24,6 @@ use gpui::Size;
 use gpui::Window;
 use gpui::canvas;
 use gpui::div;
-use gpui::fill;
 use gpui::img;
 use gpui::linear_color_stop;
 use gpui::linear_gradient;
@@ -39,10 +37,12 @@ use ui::Face;
 use ui::FieldEvent;
 use ui::Motion;
 use ui::Qr;
+use ui::Squircle;
 use ui::TextField;
 use ui::Theme;
 use ui::icon;
 use ui::mix;
+use ui::surface;
 
 pub use crate::linking::Linked;
 use crate::linking::Account;
@@ -68,6 +68,7 @@ pub struct LinkScreen {
     field:   Entity<TextField>,
     /// The name when it isn't being edited.
     rename:  FocusHandle,
+    cancel:  FocusHandle,
     editing: bool,
 
     qr:      Qr,
@@ -119,6 +120,7 @@ impl LinkScreen {
             linking,
             field,
             rename: cx.focus_handle().tab_stop(true),
+            cancel: cx.focus_handle().tab_stop(true),
             editing: false,
             qr: Qr::default(),
             clock: 0.,
@@ -174,6 +176,8 @@ impl LinkScreen {
             && self.account.as_ref().is_none_or(|(shown, _)| shown != account)
         {
             self.account = Some((account.clone(), self.clock));
+            // Not still focused from an earlier cancel, where Enter would cancel this one.
+            self.cancel = cx.focus_handle().tab_stop(true);
         }
         let age = match (&self.account, scanned) {
             (Some(_), Some(_)) if still => LEAVE,
@@ -309,15 +313,11 @@ impl LinkScreen {
             Stage::Approve(_) | Stage::GettingChats(_) => "Picture of the account that scanned the code",
         };
         let picture = self.account.as_ref().filter(|_| self.picture.get() > 0.002).map(|(account, _)| {
-            let color = avatar_color(&account.ipk);
-            let light = mix(color, rgb(0xFFFFFF), 0.12);
             div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(plate.radius)
-                .bg(linear_gradient(135., linear_color_stop(light, 0.), linear_color_stop(color, 1.)))
                 .opacity(self.picture.get().clamp(0., 1.))
                 .text_color(rgb(0xFFFFFF))
                 .font_weight(FontWeight::BOLD)
@@ -344,9 +344,10 @@ impl LinkScreen {
     }
 
     fn paint_code(&self, bounds: Bounds<Pixels>, plate: &Plate, window: &mut Window) {
+        let shape = Squircle::new(bounds, plate.radius);
         let white = 1. - ((self.page.get() - 0.6) / 0.3).clamp(0., 1.);
         if white > 0. {
-            window.paint_quad(fill(bounds, Rgba { a: white, ..rgb(0xFFFFFF) }).corner_radii(plate.radius));
+            shape.fill(Rgba { a: white, ..rgb(0xFFFFFF) }, window);
         }
         if self.picture.get() < 0.999 {
             // Whole screen pixels per block keep a resting code sharp.
@@ -355,7 +356,14 @@ impl LinkScreen {
             let cover = (plate.side + 4.) / (module * Qr::SIZE as f32);
             let grown = 1. + (cover - 1.) * self.cover.get();
             let module = module * grown * (f32::from(bounds.size.width) / plate.side);
-            self.qr.paint(bounds, plate.radius, px(module), window);
+            self.qr.paint(&shape, px(module), window);
+        }
+        if let Some((account, _)) = self.account.as_ref().filter(|_| self.picture.get() > 0.002) {
+            let shown = |color| Rgba { a: self.picture.get().clamp(0., 1.), ..color };
+            let color = avatar_color(&account.ipk);
+            let light = mix(color, rgb(0xFFFFFF), 0.12);
+            let (light, color) = (linear_color_stop(shown(light), 0.), linear_color_stop(shown(color), 1.));
+            shape.fill(linear_gradient(135., light, color), window);
         }
     }
 
@@ -368,16 +376,9 @@ impl LinkScreen {
         (shown > 0.).then(|| {
             canvas(|_, _, _| (), move |bounds, _, window, _| {
                 let fade = |color: Rgba| Rgba { a: color.a * shown, ..color };
-                for (from, length, color) in [(0., 1., theme.divider), (turn, 0.24 * shown, theme.accent)] {
-                    let mut path = PathBuilder::stroke(px(3.));
-                    for i in 0..=96 {
-                        let at = bounds.origin + around(side, side * 0.355, from + length * i as f32 / 96.);
-                        if i == 0 { path.move_to(at) } else { path.line_to(at) }
-                    }
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, fade(color));
-                    }
-                }
+                let ring = Squircle::new(bounds, px(side * 0.355));
+                ring.stroke(px(3.), fade(theme.divider), window);
+                ring.stroke_part(turn, 0.24 * shown, px(3.), fade(theme.accent), window);
             })
             .absolute()
             .left(px(center.x - side / 2.))
@@ -411,16 +412,17 @@ impl LinkScreen {
     fn steps(
         &self, left: f32, name: &SharedString, page: Leaving, theme: &Theme, cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let tile = theme.card_high;
         let step = |number: &'static str| {
             let badge = div()
                 .size(px(28.))
-                .rounded(px(10.))
-                .bg(theme.card_high)
+                .relative()
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
+                .child(surface(10., move |_, _| (tile, clear(tile))))
                 .child(number);
             div().flex().items_center().gap(px(14.)).child(badge)
         };
@@ -486,22 +488,25 @@ impl LinkScreen {
     fn chip(&self, name: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let edit = self.edit.get().clamp(0., 1.);
         let glyph = |path, color| svg().path(path).size(px(18.)).flex_none().text_color(color);
-        let clear = Rgba { a: 0., ..theme.accent };
+        let (card, over, accent) = (theme.card, theme.card_high, theme.accent);
+        let (editing, focus) = (self.editing, self.rename.clone());
+        let back = surface(16., move |hovered, window| {
+            let fill = if hovered && !editing { over } else { card };
+            (fill, mix(clear(accent), accent, edit.max(focused(&focus, window))))
+        });
         let row = div()
             .id("name")
             .w(px(self.chip.as_ref().map_or(COLUMN, Motion::get)))
             .h(px(40.))
-            .px(px(14.))
+            .relative()
+            .px(px(15.5))
             .flex()
             .items_center()
             .gap(px(10.))
-            .rounded(px(16.))
-            .border(px(1.5))
-            .border_color(mix(clear, theme.accent, edit))
-            .bg(theme.card)
             .text_size(px(14.))
             .line_height(px(20.))
             .overflow_hidden()
+            .child(back)
             .child(glyph(icon::LAPTOP, theme.muted).size(px(20.)));
         let name_style = div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM);
         let end = div()
@@ -527,8 +532,7 @@ impl LinkScreen {
             .aria_label(format!("Shows up as {name}. Rename"))
             .track_focus(&self.rename)
             .cursor_pointer()
-            .hover(|style| style.bg(theme.card_high))
-            .focus_visible(|style| style.border_color(theme.accent))
+            .hover(|style| style)
             .on_click(cx.listener(|this, _, window, cx| this.start_editing(window, cx)))
             .child(name_style.truncate().child(name.clone()))
             .child(end)
@@ -554,6 +558,8 @@ impl LinkScreen {
             .h(px(34.))
             .children(heading("Approve on your phone", 1. - chats * 2.))
             .children(heading("Getting your chats", chats * 2. - 1.));
+        let approving = matches!(self.linking.read(cx).stage, Stage::Approve(_));
+        let (button, over, accent, focus) = (theme.card_high, theme.divider, theme.accent, self.cancel.clone());
         let cancel = div()
             .id("cancel")
             .role(Role::Button)
@@ -563,20 +569,22 @@ impl LinkScreen {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(20.))
-            .border(px(1.5))
-            .border_color(Rgba { a: 0., ..theme.accent })
-            .bg(theme.card_high)
+            .relative()
+            .child(surface(20., move |hovered, window| {
+                if !approving {
+                    return (button, clear(accent));
+                }
+                (if hovered { over } else { button }, mix(clear(accent), accent, focused(&focus, window)))
+            }))
             .text_size(px(16.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.accent)
             .child("Cancel")
-            .when(matches!(self.linking.read(cx).stage, Stage::Approve(_)), |button| {
+            .when(approving, |button| {
                 button
-                    .tab_index(0)
+                    .track_focus(&self.cancel)
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.divider))
-                    .focus_visible(|style| style.border_color(theme.accent))
+                    .hover(|style| style)
                     .on_click(cx.listener(|this, _, _, cx| this.linking.update(cx, Linking::cancel)))
             });
         Some(
@@ -629,23 +637,13 @@ fn chip_width(name: &SharedString, window: &Window) -> f32 {
     (f32::from(name) + 28. + 3. + 20. + 18. + 20.).ceil() + 1.
 }
 
-/// The point a share `t` of the way round a rounded square, from the middle of its top edge.
-fn around(side: f32, radius: f32, t: f32) -> Point<Pixels> {
-    let straight = side - 2. * radius;
-    let bend = radius * std::f32::consts::FRAC_PI_2;
-    let quarter = straight + bend;
-    let along = t.rem_euclid(1.) * 4. * quarter + straight / 2.;
-    let (edge, along) = ((along / quarter) as usize % 4, along % quarter);
-    // Along the top edge, then round its right corner; the other edges are this one turned.
-    let half = side / 2.;
-    let (x, y) = if along <= straight {
-        (along - straight / 2., -half)
-    } else {
-        let (sin, cos) = ((along - straight) / radius).sin_cos();
-        (straight / 2. + radius * sin, -half + radius * (1. - cos))
-    };
-    let (x, y) = [(x, y), (-y, x), (-x, -y), (y, -x)][edge];
-    point(px(half + x), px(half + y))
+fn clear(color: Rgba) -> Rgba {
+    Rgba { a: 0., ..color }
+}
+
+/// 1 while the keyboard is on `handle`.
+fn focused(handle: &FocusHandle, window: &Window) -> f32 {
+    (handle.is_focused(window) && window.last_input_was_keyboard()) as u8 as f32
 }
 
 fn initials(name: &str) -> String {

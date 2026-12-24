@@ -15,6 +15,7 @@ use gpui::px;
 use gpui::rgb;
 use gpui::size;
 
+use crate::Squircle;
 use crate::mix;
 
 const N: usize = Qr::SIZE;
@@ -139,20 +140,12 @@ impl Qr {
         moving
     }
 
-    /// Draws the blocks, `module` wide each, centred on a plate the caller painted. `radius` is
-    /// the plate's; blocks stay inside it.
-    pub fn paint(&self, plate: Bounds<Pixels>, radius: Pixels, module: Pixels, window: &mut Window) {
-        let start = plate.center() - point(module, module) * (N as f32 / 2.);
+    /// Draws the blocks, `module` wide each, centred on a plate the caller painted. They stay
+    /// inside it.
+    pub fn paint(&self, plate: &Squircle, module: Pixels, window: &mut Window) {
+        let start = plate.bounds().center() - point(module, module) * (N as f32 / 2.);
         let place = |x: f32, y: f32, side: f32| {
             Bounds::new(start + point(module * x, module * y), size(module * side, module * side))
-        };
-        let half = f32::from(plate.size.width) / 2.;
-        let inner = half - f32::from(radius);
-        // How deep inside the plate's rounded edge a point is.
-        let depth = |b: &Bounds<Pixels>| {
-            let c = b.center() - plate.center();
-            let (dx, dy) = (f32::from(c.x).abs() - inner, f32::from(c.y).abs() - inner);
-            f32::from(radius) - dx.max(0.).hypot(dy.max(0.)) - dx.max(dy).min(0.)
         };
         window.paint_layer(|window| {
             for (x, y) in [(0, 0), (N - 7, 0), (0, N - 7)] {
@@ -174,7 +167,7 @@ impl Qr {
             for b in self.blocks.iter().filter(|b| b.size > 0.02) {
                 let cell = place(b.x as f32, b.y as f32, 1.);
                 let grown = if b.size > 0.96 { overlap } else { 0. };
-                let side = (f32::from(module) * b.size.min(1.12) + grown).min(2. * depth(&cell));
+                let side = (f32::from(module) * b.size.min(1.12) + grown).min(2. * plate.depth(cell.center()));
                 if side <= 0. {
                     continue;
                 }

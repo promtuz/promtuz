@@ -4,6 +4,7 @@
 mod assets;
 mod motion;
 mod qr;
+mod squircle;
 mod text_field;
 mod theme;
 
@@ -16,6 +17,8 @@ pub use motion::Motion;
 pub use motion::mix;
 pub use qr::Face;
 pub use qr::Qr;
+pub use squircle::Squircle;
+pub use squircle::surface;
 pub use text_field::FieldEvent;
 pub use text_field::TextField;
 pub use theme::Theme;
