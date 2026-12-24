@@ -87,6 +87,12 @@ impl Stores {
         assert!(self.key.set(Some(key)).is_ok(), "database key set twice or too late");
     }
 
+    /// The key ordinary attachments are sealed with, when the databases have one.
+    pub(crate) fn file_key(&self) -> Option<Zeroizing<[u8; 32]>> {
+        let key = self.key.get()?.as_ref()?;
+        Some(blake3::derive_key("promtuz attachments 2026-12", &**key).into())
+    }
+
     pub fn identity(&self) -> &Mutex<Connection> {
         self.identity.get_or_init(|| self.connect("identity", identity::migrate, &[]))
     }

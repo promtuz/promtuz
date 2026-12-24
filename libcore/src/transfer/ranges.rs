@@ -194,7 +194,7 @@ impl Receiver {
             file.seek(SeekFrom::Start(offset))?;
             let valid = match file.read_exact(&mut buf[..len]) {
                 Ok(()) => *blake3::hash(&buf[..len]).as_bytes() == manifest.chunks[idx],
-                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => false,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::InvalidData) => false,
                 Err(e) => return Err(e.into()),
             };
             if !valid {
@@ -445,15 +445,17 @@ mod tests {
         let scope = crate::test_support::ScopedCore::new();
         let conv = [73;16]; let did = [74;16]; let peer = [75;32];
         scope.core.db.messages().lock().execute("INSERT INTO conversations(id) VALUES(?1)",[conv]).unwrap();
-        let bytes = (0..35).collect::<Vec<u8>>();
-        let manifest = manifest(&bytes, 8); let file = manifest.file_id();
+        // One sealed block per chunk, so the missing ones are real gaps.
+        const C: usize = 64 * 1024; const SIZE: usize = 4 * C + 3;
+        let bytes = (0..SIZE).map(|i| (i % 251) as u8).collect::<Vec<u8>>();
+        let manifest = manifest(&bytes, C); let file = manifest.file_id();
         let first = store::receiver_lease(scope.core, file);
-        let open = |lease: &store::ReceiverLease| Receiver::open_inner(&scope.core.db,file,peer,manifest.clone(),35,lease,None).unwrap();
+        let open = |lease: &store::ReceiverLease| Receiver::open_inner(&scope.core.db,file,peer,manifest.clone(),SIZE as u64,lease,None).unwrap();
         let mut ordinary = open(&first);
-        ordinary.commit(0,&bytes[..8],&first).unwrap(); ordinary.commit(3,&bytes[24..32],&first).unwrap();
+        ordinary.commit(0,&bytes[..C],&first).unwrap(); ordinary.commit(3,&bytes[3*C..4*C],&first).unwrap();
         let old = store::partial_get(&file).unwrap().path;
         let row = crate::data::media::MediaRow { kind: crate::data::media::KIND_ATTACHMENT, group_id: None,
-            mime: "application/octet-stream".into(), name: "private.bin".into(), size:35,
+            mime: "application/octet-stream".into(), name: "private.bin".into(), size:SIZE as u64,
             width:0,height:0,duration_ms:0,blob:None,thumb:None,file_id:Some(file.to_vec()),sticker:None,hd:None };
         crate::data::media::save(&conv,&did,&row).unwrap();
         crate::privacy::lock(&conv,"resume-code").unwrap();
@@ -461,17 +463,17 @@ mod tests {
         crate::privacy::unlock("resume-code").unwrap();
         let second = store::receiver_lease(scope.core,file); let mut private = open(&second);
         assert!(private.contains(0) && private.contains(3)); assert!(!private.contains(1));
-        private.commit(2,&bytes[16..24],&second).unwrap();
+        private.commit(2,&bytes[2*C..3*C],&second).unwrap();
         crate::api::privacy::lock_private_conversations();
-        assert!(private.commit(1,&bytes[8..16],&second).is_err());
+        assert!(private.commit(1,&bytes[C..2*C],&second).is_err());
         crate::privacy::unlock("resume-code").unwrap();
         let third = store::receiver_lease(scope.core,file); let mut resumed = open(&third);
         assert!(resumed.contains(0) && resumed.contains(2) && resumed.contains(3));
-        resumed.commit(1,&bytes[8..16],&third).unwrap(); resumed.commit(4,&bytes[32..],&third).unwrap(); resumed.finish(&third).unwrap();
+        resumed.commit(1,&bytes[C..2*C],&third).unwrap(); resumed.commit(4,&bytes[4*C..],&third).unwrap(); resumed.finish(&third).unwrap();
         let host = crate::api::media::open_private_media(conv.to_vec(),file.to_vec()).unwrap();
-        assert_eq!(host.read(0,1024).unwrap(),bytes);
+        assert_eq!(host.read(0,1 << 20).unwrap(),bytes);
         let ciphertext = std::fs::read(store::partial_get(&file).unwrap().path).unwrap();
-        assert!(!ciphertext.windows(bytes.len()).any(|chunk| chunk == bytes));
+        assert!(!ciphertext.windows(64).any(|part| part == &bytes[..64]));
     }
 
     #[tokio::test]

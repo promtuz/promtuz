@@ -11,6 +11,9 @@ use crate::state::core;
 const BLOCK: usize = 64 * 1024;
 const SLOT: u64 = (24 + BLOCK + 16) as u64;
 const MAGIC: &[u8; 8] = b"PZFILE01";
+/// An ordinary chat's file on a host with a database key. A salt and the size follow the magic.
+const DEVICE_MAGIC: &[u8; 8] = b"PZFILE02";
+const DEVICE_HEAD: usize = 8 + 32 + 8;
 
 fn random<const N: usize>() -> [u8; N] {
     rand::random()
@@ -45,6 +48,7 @@ fn open_document(path: &str) -> Result<File> {
 enum Access {
     Plain,
     Temporary(Zeroizing<[u8; 32]>),
+    Device(Zeroizing<[u8; 32]>),
     Private { conversation: [u8; 16], generation: u64 },
 }
 /// The transfer engine reads the logical bytes; ciphertext never changes its wire manifest.
@@ -54,6 +58,37 @@ impl StorageFile {
         let size = file.metadata()?.len();
         Ok(Self { file, path: String::new(), access: Access::Plain, position: 0, size })
     }
+    /// A file no locked chat owns. Writing never continues a file without a whole header: it starts
+    /// over, and the transfer fetches those bytes again.
+    fn ordinary(mut file: File, write: bool, key: Option<Zeroizing<[u8; 32]>>) -> Result<Self> {
+        // Two openers of a new file must end up with the same salt.
+        static HEADER: Mutex<()> = Mutex::new(());
+        let Some(key) = key else { return Ok(Self::plain(file)?) };
+        let _one = HEADER.lock();
+        let mut head = Vec::new();
+        file.seek(SeekFrom::Start(0))?;
+        (&mut file).take(DEVICE_HEAD as u64).read_to_end(&mut head)?;
+        if write && (head.len() < DEVICE_HEAD || !head.starts_with(DEVICE_MAGIC)) {
+            file.set_len(0)?;
+            head = [&DEVICE_MAGIC[..], &random::<32>(), &[0; 8]].concat();
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(&head)?;
+        }
+        if !head.starts_with(DEVICE_MAGIC) { return Ok(Self::plain(file)?) }
+        ensure!(head.len() == DEVICE_HEAD, "Encrypted file is damaged");
+        let access = Access::Device(Zeroizing::new(*blake3::keyed_hash(&key, &head[8..40]).as_bytes()));
+        let size = u64::from_le_bytes(head[40..].try_into()?);
+        Ok(Self { file, path: String::new(), access, position: 0, size })
+    }
+    fn resize(&mut self, size: u64) -> io::Result<()> {
+        self.size = size;
+        self.file.seek(SeekFrom::Start(40))?;
+        self.file.write_all(&size.to_le_bytes())
+    }
+    fn slot(&self, index: u64) -> io::Result<SeekFrom> {
+        let head = if let Access::Device(_) = self.access { DEVICE_HEAD } else { MAGIC.len() };
+        index.checked_mul(SLOT).and_then(|at| at.checked_add(head as u64)).map(SeekFrom::Start).ok_or_else(|| io_error("file offset overflow"))
+    }
     pub(crate) fn open(path: &str, write: bool) -> Result<Self> {
         if is_document(path) { ensure!(!write, "Originals are read only"); return Ok(Self::plain(open_document(path)?)?) }
         if let Some(temp) = temporary().lock().get(path) {
@@ -62,7 +97,7 @@ impl StorageFile {
         }
         let mut opened = File::options().read(true).write(write).create(write).truncate(false).open(path)?;
         let mut header=[0;8];let n=opened.read(&mut header)?;opened.seek(SeekFrom::Start(0))?;
-        if n!=8 || &header!=MAGIC {return Ok(Self::plain(opened)?)}
+        if n!=8 || &header!=MAGIC {return Self::ordinary(opened, write, core().db.file_key())}
         let row: Option<([u8; 16], Vec<u8>)> = core().db.messages().lock().query_row(
             "SELECT conversation_id,details FROM private_files WHERE path=?1", [path],
             |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
@@ -79,7 +114,7 @@ impl StorageFile {
     fn key(&self) -> Result<Option<Zeroizing<[u8; 32]>>> {
         match &self.access {
             Access::Plain => Ok(None),
-            Access::Temporary(key) => Ok(Some(Zeroizing::new(**key))),
+            Access::Temporary(key) | Access::Device(key) => Ok(Some(Zeroizing::new(**key))),
             Access::Private { conversation, generation } => {
                 ensure!(*generation == core().private_generation.load(Ordering::SeqCst), "Chat is locked");
                 let bytes: Vec<u8> = core().db.messages().lock().query_row(
@@ -99,7 +134,7 @@ impl StorageFile {
         Ok(())
     }
     fn block(&mut self, index: u64, key: &[u8; 32]) -> io::Result<Zeroizing<Vec<u8>>> {
-        self.file.seek(SeekFrom::Start(8 + index.checked_mul(SLOT).ok_or_else(|| io_error("file offset overflow"))?))?;
+        self.file.seek(self.slot(index)?)?;
         let mut nonce = [0; 24]; self.file.read_exact(&mut nonce)?;
         let mut cipher = vec![0; BLOCK + 16]; self.file.read_exact(&mut cipher)?;
         // A sparse unwritten slot contains only zeros. It is missing data, not an authenticated block.
@@ -107,20 +142,25 @@ impl StorageFile {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "encrypted block is not written"));
         }
         let plain = XChaCha20Poly1305::new(key.into()).decrypt(&XNonce::from(nonce),
-            Payload { msg: &cipher, aad: &index.to_le_bytes() }).map_err(|_| io_error("file authentication failed"))?;
+            Payload { msg: &cipher, aad: &index.to_le_bytes() }).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file authentication failed"))?;
         Ok(Zeroizing::new(plain))
     }
     fn write_block(&mut self, index: u64, key: &[u8; 32], bytes: &[u8]) -> io::Result<()> {
         let nonce = random::<24>();
         let cipher = XChaCha20Poly1305::new(key.into()).encrypt(&XNonce::from(nonce),
             Payload { msg: bytes, aad: &index.to_le_bytes() }).map_err(io_error)?;
-        self.file.seek(SeekFrom::Start(8 + index.checked_mul(SLOT).ok_or_else(|| io_error("file offset overflow"))?))?;
+        self.file.seek(self.slot(index)?)?;
         self.file.write_all(&nonce)?; self.file.write_all(&cipher)
     }
     pub(crate) fn sync_data(&self) -> io::Result<()> { self.check().map_err(io_error)?; self.file.sync_data() }
     pub(crate) fn set_len(&mut self, size: u64) -> io::Result<()> {
         self.check().map_err(io_error)?;
-        match self.access { Access::Plain => self.file.set_len(size)?, _ => {
+        match self.access { Access::Plain => self.file.set_len(size)?,
+            Access::Device(_) => {
+                self.file.set_len(DEVICE_HEAD as u64 + size.div_ceil(BLOCK as u64) * SLOT)?;
+                self.resize(size)?;
+            },
+            _ => {
             ensure_io(size == self.size, "Encrypted file size changed")?;
             self.file.set_len(8 + size.div_ceil(BLOCK as u64) * SLOT)?;
         }}
@@ -150,17 +190,19 @@ impl Write for StorageFile {
     fn write(&mut self, input: &[u8]) -> io::Result<usize> {
         let key = self.key().map_err(io_error)?;
         let Some(key) = key else { self.file.seek(SeekFrom::Start(self.position))?; let n=self.file.write(input)?; self.position+=n as u64; self.size=self.size.max(self.position); return Ok(n) };
-        ensure_io(self.position.checked_add(input.len() as u64).is_some_and(|end| end <= self.size), "Write exceeds encrypted file size")?;
+        let grows = matches!(self.access, Access::Device(_));
+        ensure_io(self.position.checked_add(input.len() as u64).is_some_and(|end| grows || end <= self.size), "Write exceeds encrypted file size")?;
         let mut count = 0;
         while count < input.len() {
             let index = self.position / BLOCK as u64; let offset = self.position as usize % BLOCK;
             let n = (BLOCK - offset).min(input.len() - count);
-            let mut bytes = if offset == 0 && n == BLOCK { Zeroizing::new(vec![0; BLOCK]) }
+            let mut bytes = if offset == 0 && (n == BLOCK || self.position + n as u64 >= self.size) { Zeroizing::new(vec![0; BLOCK]) }
                 else { match self.block(index, &key) { Ok(bytes) => bytes, Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Zeroizing::new(vec![0; BLOCK]), Err(error) => return Err(error) }};
             bytes[offset..offset+n].copy_from_slice(&input[count..count+n]);
             self.check().map_err(io_error)?; self.write_block(index, &key, &bytes)?;
             count += n; self.position += n as u64;
         }
+        if self.position > self.size { self.resize(self.position)?; }
         self.check().map_err(io_error)?; Ok(count)
     }
     fn flush(&mut self) -> io::Result<()> { self.check().map_err(io_error)?; self.file.flush() }
@@ -243,7 +285,7 @@ pub(crate) fn protect_tx(conn: &Connection, conversation: &[u8;16], file: &[u8;3
             StorageFile { file:File::open(source)?,path:source.into(),access:Access::Temporary(Zeroizing::new(*temp.key)),position:0,size:temp.size }
         } else {
             // Existing private copies are never opened here: they are selected explicitly by chat.
-            StorageFile::plain(File::open(source)?)?
+            StorageFile::ordinary(File::open(source)?, false, core().db.file_key())?
         };
         let mut output=create(&path,&key,size)?;
         let expected=postcard::from_bytes::<crate::transfer::wire::Manifest>(&manifest).ok();
@@ -257,7 +299,10 @@ pub(crate) fn protect_tx(conn: &Connection, conversation: &[u8;16], file: &[u8;3
             let n=(size-offset).min(bytes.len() as u64) as usize;
             let read=source.read_exact(&mut bytes[..n]);
             // Incomplete incoming files have holes; only verified ranges are reused after reopening.
-            if let Err(error)=read { if error.kind()==io::ErrorKind::UnexpectedEof && partial.as_ref().is_some_and(|p|!p.is_complete()) { break } else { return Err(error.into()) } }
+            if let Err(error)=read {
+                if !incomplete || !matches!(error.kind(),io::ErrorKind::UnexpectedEof|io::ErrorKind::InvalidData) {return Err(error.into())}
+                offset+=n as u64;source.seek(SeekFrom::Start(offset))?;output.seek(SeekFrom::Start(offset))?;continue
+            }
             if !incomplete && let Some(expected)=&expected {
                 ensure!(expected.chunks.get((offset/chunk_size as u64) as usize)==Some(blake3::hash(&bytes[..n]).as_bytes()),"Media changed during private conversion");
             }
@@ -337,11 +382,8 @@ pub(crate) fn publish_conversation(conversation:&[u8;16])->Result<Vec<String>> {
         let chunk_size=postcard::from_bytes::<crate::transfer::wire::Manifest>(&details.manifest).map(|m|m.chunk_size).unwrap_or(crate::transfer::wire::CHUNK_SIZE as u32);
         let mut source=StorageFile::open(&path,false)?;
         let target=format!("{}/{}.src",core().db.files_dir("transfers"),hex::encode(file));
-        let candidate=format!("{target}.{}",hex::encode(random::<8>()));
-        let result:Result<()>=(|| {let mut out=File::options().write(true).create_new(true).open(&candidate)?;io::copy(&mut source,&mut out)?;out.sync_data()?;std::fs::rename(&candidate,&target)?;
-            crate::transfer::store::retention_put_tx(&transfers.lock(),&file,&target,details.size,chunk_size,&details.manifest,details.expires_at)?;Ok(())})();
-        if result.is_err(){let _=std::fs::remove_file(&candidate);}
-        result?;
+        publish(&mut source,&target)?;
+        crate::transfer::store::retention_put_tx(&transfers.lock(),&file,&target,details.size,chunk_size,&details.manifest,details.expires_at)?;
     }
     Ok(paths)
 }
@@ -352,10 +394,26 @@ pub(crate) fn publish_ordinary(file:&[u8;32])->Result<()> {
     if !temporary().lock().contains_key(&ret.path) {return Ok(())}
     let mut source=StorageFile::open(&ret.path,false)?;
     let path=format!("{}/{}.src",core().db.files_dir("transfers"),hex::encode(file));
-    let candidate=format!("{path}.{}",hex::encode(random::<8>()));
-    let result=(|| {let mut out=File::options().write(true).create_new(true).open(&candidate)?;io::copy(&mut source,&mut out)?;out.sync_data()?;std::fs::rename(&candidate,&path)?;
-        crate::transfer::store::retention_put_tx(&core().db.transfers().lock(),file,&path,ret.size,ret.chunk_size,&ret.manifest,ret.expires_at)?;Ok(())})();
-    if result.is_err(){let _=std::fs::remove_file(&candidate);}else{temporary().lock().remove(&ret.path);let _=std::fs::remove_file(ret.path);}result
+    publish(&mut source,&path)?;
+    crate::transfer::store::retention_put_tx(&core().db.transfers().lock(),file,&path,ret.size,ret.chunk_size,&ret.manifest,ret.expires_at)?;
+    remove_temporary(&ret.path);
+    Ok(())
+}
+
+fn publish(source: &mut StorageFile, target: &str) -> Result<()> {
+    let candidate = format!("{target}.{}", hex::encode(random::<8>()));
+    let result = (|| {
+        let mut out = StorageFile::open(&candidate, true)?;
+        // Whole blocks, or each one would be sealed again for every small write into it.
+        let mut blocks = io::BufWriter::with_capacity(BLOCK, &mut out);
+        io::copy(source, &mut blocks)?;
+        blocks.flush()?;
+        drop(blocks);
+        out.sync_data()?;
+        Ok(std::fs::rename(&candidate, target)?)
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&candidate); }
+    result
 }
 
 /// Selects a code-bound target before the first incoming chunk can be written.
@@ -464,6 +522,41 @@ mod tests {
         file.seek(SeekFrom::Start(BLOCK as u64 + 5)).unwrap();
         assert!(file.read(&mut [0;6]).is_err());
         assert!(file.write(b"replace").is_err(), "partial overwrites must not silently replace an unauthenticated block");
+    }
+
+    #[test]
+    fn a_device_file_grows_shrinks_and_reopens_without_plain_bytes_on_disk() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("part");
+        let open = |write, key: u8| StorageFile::ordinary(File::options().read(true).write(true).create(true).truncate(false)
+            .open(&path).unwrap(), write, Some(Zeroizing::new([key; 32])));
+        let bytes: Vec<u8> = (0..BLOCK * 3 + 9).map(|i| (i % 251) as u8).collect();
+        // Out of order, as chunks arrive.
+        let mut file = open(true, 1).unwrap();
+        file.seek(SeekFrom::Start(2 * BLOCK as u64)).unwrap(); file.write_all(&bytes[2 * BLOCK..]).unwrap();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        assert_eq!(file.read(&mut [0; 1]).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        file.write_all(&bytes[..2 * BLOCK]).unwrap();
+        let read = |key| { let mut out = Vec::new(); open(false, key).unwrap().read_to_end(&mut out).map(|_| out) };
+        assert_eq!(read(1).unwrap(), bytes);
+        assert!(read(2).is_err());
+        let disk = std::fs::read(&path).unwrap();
+        assert!(!disk.windows(32).any(|w| w == &bytes[..32]));
+        open(true, 1).unwrap().set_len(BLOCK as u64 + 5).unwrap();
+        assert_eq!(read(1).unwrap(), bytes[..BLOCK + 5]);
+        // Power loss tears the short last block; fetching it again must be enough.
+        let mut torn = File::options().write(true).open(&path).unwrap();
+        torn.seek(SeekFrom::Start(DEVICE_HEAD as u64 + SLOT + 40)).unwrap(); torn.write_all(&[0; 64]).unwrap();
+        assert_eq!(read(1).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let mut file = open(true, 1).unwrap();
+        file.seek(SeekFrom::Start(BLOCK as u64)).unwrap(); file.write_all(&bytes[BLOCK..BLOCK + 5]).unwrap();
+        assert_eq!(read(1).unwrap(), bytes[..BLOCK + 5]);
+        for lost_header in [&[0; 100][..], b"PZFILE02 cut short"] {
+            std::fs::write(&path, lost_header).unwrap();
+            open(true, 1).unwrap().write_all(b"never readable").unwrap();
+            assert_eq!(read(1).unwrap(), b"never readable");
+            assert!(!std::fs::read(&path).unwrap().windows(14).any(|w| w == b"never readable"));
+        }
     }
 
     #[test]

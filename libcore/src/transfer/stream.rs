@@ -374,7 +374,7 @@ async fn pull_more(
     let ranges = vec![ChunkRange { start: start as u32, end: end as u32 }];
     bounded(CONTROL_TIMEOUT, v2::write_frame(&mut s, &v2::Frame::Pull { file_id: key, ranges })).await?;
     s.finish().map_err(|e| Failure::wire(e.into()))?;
-    let mut file = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&row.path)
+    let mut file = crate::private_files::StorageFile::open(&row.path, true)
         .map_err(Failure::storage)?;
     for index in start..end {
         let (got, bytes) = match bounded(CHUNK_DEADLINE, v2::read_frame_for(&mut r, v2::ReadPhase::Chunk)).await? {
@@ -416,8 +416,8 @@ pub(crate) fn seed(author: &[u8; 32], target: &[u8; 16], file_id: [u8; 32], size
     drop(stopped);
     let chunks = size.div_ceil(CHUNK) as u32;
     let fresh = store::partial_get_tx(&c.db.transfers().lock(), &file_id).is_none();
-    let usable = fresh && std::fs::OpenOptions::new().write(true).open(&row.path)
-        .and_then(|f| if f.metadata()?.len() > size { f.set_len(size) } else { Ok(()) }).is_ok();
+    let usable = fresh && std::path::Path::new(&row.path).exists() && crate::private_files::StorageFile::open(&row.path, true)
+        .and_then(|mut f| if f.len() > size { Ok(f.set_len(size)?) } else { Ok(()) }).is_ok();
     if usable {
         let partial = store::Partial {
             file_id, source_ipk: row.peer, total: size, chunk_size: CHUNK as u32, manifest: None,
