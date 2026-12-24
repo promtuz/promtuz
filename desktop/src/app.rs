@@ -57,8 +57,10 @@ pub fn run(dir: PathBuf) {
                 MenuItem::action("Close", CloseWindow),
             ]),
         ]);
-        open_window(cx);
-        cx.activate(true);
+        if !std::env::args().any(|arg| arg == "--background") {
+            open_window(cx);
+            cx.activate(true);
+        }
     });
 }
 
