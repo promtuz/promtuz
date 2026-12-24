@@ -139,8 +139,6 @@ impl Popup {
                     self.choose(at, window, cx);
                 }
             },
-            // The buttons take these themselves.
-            "enter" | "space" => return,
             _ => {},
         }
         // The screen behind has keys of its own.

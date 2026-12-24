@@ -719,6 +719,7 @@ impl ChatsScreen {
                 .opacity(shown)
                 .truncate()
                 .text_size(px(15.))
+                .text_color(theme.text)
                 .font_weight(FontWeight::MEDIUM)
                 .child(chat.name.clone())
         });
