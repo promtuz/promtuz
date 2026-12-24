@@ -4,7 +4,7 @@ use rusqlite_migration::Migrations;
 
 use super::macros::from_row;
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ContactRow {
     pub ipk:           [u8; 32],
     pub name:          String,

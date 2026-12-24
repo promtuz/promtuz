@@ -1,6 +1,8 @@
 //! Blob: `b"PZBK" ‖ version:u8 ‖ nonce:24 ‖ XChaCha20-Poly1305(lz4(postcard))`. Decryption
 //! authenticates before decompressing, so the lz4 size prefix is trusted input.
 
+use std::collections::HashSet;
+
 use anyhow::Result;
 use anyhow::anyhow;
 use chacha20poly1305::XChaCha20Poly1305;
@@ -16,6 +18,7 @@ use sha2::Sha256;
 
 use crate::data::contact::Contact;
 use crate::data::conversation::Conversation;
+use crate::data::conversation::KIND_GROUP;
 use crate::data::identity::Identity;
 use crate::data::media::MediaBackupRow;
 use crate::data::media::StickerRefBackup;
@@ -449,12 +452,11 @@ pub(crate) struct Piece {
 /// row alone is larger.
 pub(crate) fn piece(at: &Place, budget: usize) -> Result<Piece> {
     let key = account_backup_key()?;
+    let contacts = contacts()?;
     let mut at = at.clone();
     loop {
         let after = Place::at(at.stage + 1, at.inline);
         if at.stage == CONTACTS {
-            let mut contacts = Contact::dump_all_tx(&core().db.contacts().lock())?;
-            contacts.retain(|c| !crate::sync::contacts::private(&c.ipk));
             let p = BackupPayload { contacts, ..Default::default() };
             return Ok(Piece { blob: encode(&key, &p, &Suffixes::default())?, next: Some(after), count: 0 });
         }
@@ -503,7 +505,7 @@ pub(crate) fn piece(at: &Place, budget: usize) -> Result<Piece> {
                 };
                 let sql = format!("SELECT m.*, {} AS weight {which}", weight(at.inline));
                 let (rows, more) = take(&conn, &sql, (at.chat.as_slice(), &at.id), budget, |r| Ok((MessageRow::from_row(r)?, r.get("weight")?)))?;
-                let (blob, n) = fit(&rows, budget, |rows| pack(&conn, &key, rows, at.inline))?;
+                let (blob, n) = fit(&rows, budget, |rows| pack(&conn, &key, &contacts, rows, at.inline))?;
                 if let Some(last) = n.checked_sub(1) {
                     (at.chat, at.id) = (rows[last].conversation_id, rows[last].id.to_string());
                 }
@@ -576,8 +578,17 @@ fn chat_rows(conn: &rusqlite::Connection, chats: impl Iterator<Item = [u8; 16]>)
     Ok(p)
 }
 
-/// `messages` with everything that hangs off them.
-fn pack(conn: &rusqlite::Connection, key: &BackupKey, messages: &[MessageRow], inline: i64) -> Result<Vec<u8>> {
+/// Everyone but those only in locked and hidden chats. Needs the messages lock free.
+fn contacts() -> Result<Vec<ContactRow>> {
+    let mut contacts = Contact::dump_all_tx(&core().db.contacts().lock())?;
+    contacts.retain(|c| !crate::sync::contacts::private(&c.ipk));
+    Ok(contacts)
+}
+
+/// `messages` with everything that hangs off them, and whoever wrote first since the contacts went.
+fn pack(
+    conn: &rusqlite::Connection, key: &BackupKey, contacts: &[ContactRow], messages: &[MessageRow], inline: i64,
+) -> Result<Vec<u8>> {
     conn.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS packed (id TEXT PRIMARY KEY, conversation_id BLOB, dispatch_id BLOB); DELETE FROM temp.packed;",
     )?;
@@ -587,6 +598,9 @@ fn pack(conn: &rusqlite::Connection, key: &BackupKey, messages: &[MessageRow], i
     }
     let chats: std::collections::BTreeSet<[u8; 16]> = messages.iter().map(|m| m.conversation_id).collect();
     let (mut p, mut s) = (chat_rows(conn, chats.into_iter())?, Suffixes::default());
+    let groups: HashSet<_> = p.conversations.iter().filter(|c| c.kind == KIND_GROUP).map(|c| c.id).collect();
+    let peers: HashSet<_> = p.members.iter().filter(|m| !groups.contains(&m.conversation_id)).map(|m| m.member_ipk).collect();
+    p.contacts = contacts.iter().filter(|c| peers.contains(&c.ipk)).cloned().collect();
     p.messages = messages.to_vec();
     p.reactions = crate::db::all(conn, "SELECT r.* FROM temp.packed JOIN reactions r USING (conversation_id, dispatch_id)", [], ReactionRow::from_row)?;
     p.media = slim(crate::data::media::dump_packed_tx(conn, inline)?);
@@ -617,6 +631,7 @@ fn slim(mut media: Vec<MediaBackupRow>) -> Vec<MediaBackupRow> {
 pub(crate) fn chat_since(conversation: &[u8; 16], after: &str, since: u64, budget: usize) -> Result<Vec<Vec<u8>>> {
     let key = account_backup_key()?;
     let (mut blobs, mut from) = (vec![], String::new());
+    let contacts = contacts()?;
     loop {
         let conn = core().db.messages().lock();
         if crate::privacy::is_private_tx(&conn, conversation)? {
@@ -637,7 +652,7 @@ pub(crate) fn chat_since(conversation: &[u8; 16], after: &str, since: u64, budge
         if rows.is_empty() {
             return Ok(blobs);
         }
-        let (blob, n) = fit(&rows, budget, |rows| pack(&conn, &key, rows, inline))?;
+        let (blob, n) = fit(&rows, budget, |rows| pack(&conn, &key, &contacts, rows, inline))?;
         blobs.push(blob);
         from = rows[n - 1].id.to_string();
     }
