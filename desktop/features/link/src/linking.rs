@@ -1,0 +1,157 @@
+//! The conversation with core: a code, whoever scans it, their approval.
+
+use std::time::Duration;
+
+use anyhow::Result;
+use gpui::AsyncApp;
+use gpui::Context;
+use gpui::EventEmitter;
+use gpui::SharedString;
+use gpui::Task;
+use gpui::WeakEntity;
+use pz::api;
+use qrcodegen::QrCode;
+use qrcodegen::QrCodeEcc;
+use qrcodegen::QrSegment;
+use qrcodegen::Version;
+use ui::Qr;
+
+const DESKTOP: u8 = 2;
+const RETRY: Duration = Duration::from_secs(3);
+
+#[derive(Clone, PartialEq)]
+pub enum Stage {
+    GettingCode,
+    Offline,
+    Code(Vec<bool>),
+    /// Somebody scanned the code and their phone asks them to approve.
+    Approve(Account),
+    GettingChats(Account),
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Account {
+    pub name: SharedString,
+    pub ipk:  Vec<u8>,
+}
+
+/// This computer now holds the account.
+pub struct Linked;
+
+pub struct Linking {
+    pub stage:  Stage,
+    /// The last try was scanned but never finished.
+    pub failed: bool,
+    pub name:   SharedString,
+    task:       Task<()>,
+}
+
+impl EventEmitter<Linked> for Linking {}
+
+impl Linking {
+    pub fn new(name: SharedString, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this, _| {
+            if !matches!(this.stage, Stage::GettingChats(_)) {
+                api::link::link_cancel();
+            }
+        })
+        .detach();
+        let mut this = Self { stage: Stage::GettingCode, failed: false, name, task: Task::ready(()) };
+        this.restart(cx);
+        this
+    }
+
+    pub fn rename(&mut self, name: SharedString, cx: &mut Context<Self>) {
+        if self.name != name {
+            self.name = name;
+            // The phone is already approving the old one. The new one goes into the next code.
+            if !matches!(self.stage, Stage::Approve(_) | Stage::GettingChats(_)) {
+                self.restart(cx);
+            }
+        }
+    }
+
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.stage, Stage::Approve(_)) {
+            self.restart(cx);
+        }
+    }
+
+    /// Asks for a new code. Any earlier one stops working.
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        api::link::link_cancel();
+        self.stage = Stage::GettingCode;
+        self.failed = false;
+        let name = self.name.to_string();
+        self.task = cx.spawn(async move |this, cx| {
+            // Fails only once the screen is gone.
+            run(name, &this, cx).await.ok();
+        });
+        cx.notify();
+    }
+
+    fn set(&mut self, stage: Stage, cx: &mut Context<Self>) {
+        self.stage = stage;
+        cx.notify();
+    }
+}
+
+async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Result<()> {
+    loop {
+        // An approval can land just as the person cancels.
+        if api::should_launch_app() {
+            return this.update(cx, |_, cx| cx.emit(Linked));
+        }
+        let code = match api::link::link_offer(name.clone(), DESKTOP).await {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("no link code: {error}");
+                this.update(cx, |this, cx| this.set(Stage::Offline, cx))?;
+                cx.background_executor().timer(RETRY).await;
+                continue;
+            },
+        };
+        let blocks = blocks(&code)?;
+        this.update(cx, |this, cx| this.set(Stage::Code(blocks), cx))?;
+
+        let shown = cx.background_executor().now();
+        let account = match api::link::link_await_main().await {
+            Ok(main) => Account { name: main.name.into(), ipk: main.ipk },
+            Err(error) => {
+                eprintln!("the link code ended: {error}");
+                // Codes last minutes. One that ends at once was turned down.
+                let refused = cx.background_executor().now() - shown < RETRY;
+                let stage = if refused { Stage::Offline } else { Stage::GettingCode };
+                this.update(cx, |this, cx| this.set(stage, cx))?;
+                if refused {
+                    cx.background_executor().timer(RETRY).await;
+                }
+                continue;
+            },
+        };
+        this.update(cx, |this, cx| {
+            this.failed = false;
+            this.set(Stage::Approve(account.clone()), cx)
+        })?;
+        if let Err(error) = api::link::link_await_grant().await {
+            eprintln!("linking didn't finish: {error}");
+            this.update(cx, |this, cx| {
+                this.failed = true;
+                this.set(Stage::GettingCode, cx)
+            })?;
+            continue;
+        }
+        this.update(cx, |this, cx| this.set(Stage::GettingChats(account), cx))?;
+        // ponytail: a fixed wait. 2.1 has a chat list to wait for instead.
+        cx.background_executor().timer(Duration::from_secs(2)).await;
+        return this.update(cx, |_, cx| cx.emit(Linked));
+    }
+}
+
+/// Always the same number of blocks, so one code can turn into the next.
+fn blocks(code: &str) -> Result<Vec<bool>> {
+    let version = Version::new((Qr::SIZE as u8 - 17) / 4);
+    let segments = [QrSegment::make_bytes(code.as_bytes())];
+    let qr = QrCode::encode_segments_advanced(&segments, QrCodeEcc::Low, version, version, None, true)?;
+    Ok((0..Qr::SIZE as i32).flat_map(|y| (0..Qr::SIZE as i32).map(move |x| (x, y))).map(|(x, y)| qr.get_module(x, y)).collect())
+}

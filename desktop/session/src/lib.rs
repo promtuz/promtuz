@@ -91,6 +91,11 @@ impl Session {
         &cx.global::<Shared>().0
     }
 
+    /// Only once core runs.
+    pub fn has_account() -> bool {
+        pz::api::should_launch_app()
+    }
+
     /// The app came to the front, so core reconnects now instead of at its next try.
     pub fn foreground(cx: &App) {
         if Self::running(cx) {
@@ -112,6 +117,8 @@ async fn start_core(dir: PathBuf, tx: Sender<ConnectionState>, cx: &mut AsyncApp
             db.set_key(secrets.database_key.clone());
             // Core opens it only later, on threads that would fail and retry forever.
             db.identity();
+            let version = env!("CARGO_PKG_VERSION");
+            pz::api::link::set_app_info(format!("Promtuz Desktop {version}"), platform::system());
             init::init(
                 Arc::new(secrets),
                 Arc::new(Events(tx)),

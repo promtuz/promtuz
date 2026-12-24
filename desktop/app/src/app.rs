@@ -14,17 +14,18 @@ use gpui::Window;
 use gpui::WindowBounds;
 use gpui::WindowOptions;
 use gpui::actions;
+use gpui::point;
 use gpui::px;
 use gpui::size;
 
 use session::Session;
+use ui::Assets;
 
-use crate::assets::Assets;
 use crate::root::Root;
 
 const NAME: &str = "Promtuz";
 
-actions!(promtuz, [Quit, Hide, CloseWindow, Minimize]);
+actions!(promtuz, [Quit, Hide, CloseWindow, Minimize, FocusNext, FocusPrevious]);
 
 pub fn run(dir: PathBuf) {
     let app = gpui_platform::application().with_assets(Assets);
@@ -35,11 +36,16 @@ pub fn run(dir: PathBuf) {
         }
     });
     app.run(|cx| {
+        ui::init(cx);
+        cx.set_reduce_motion(platform::reduce_motion());
         Session::start(dir, cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &Hide, cx| cx.hide());
-        cx.on_action(|_: &CloseWindow, cx| with_active_window(cx, Window::remove_window));
-        cx.on_action(|_: &Minimize, cx| with_active_window(cx, |window| window.minimize_window()));
+        cx.on_action(|_: &CloseWindow, cx| with_active_window(cx, |window, _| window.remove_window()));
+        cx.on_action(|_: &Minimize, cx| with_active_window(cx, |window, _| window.minimize_window()));
+        cx.on_action(|_: &FocusNext, cx| with_active_window(cx, Window::focus_next));
+        cx.on_action(|_: &FocusPrevious, cx| with_active_window(cx, Window::focus_prev));
+        cx.bind_keys([shortcut("tab", FocusNext, cx), shortcut("shift-tab", FocusPrevious, cx)]);
         cx.bind_keys([shortcut("secondary-q", Quit, cx), shortcut("secondary-w", CloseWindow, cx)]);
         if cfg!(target_os = "macos") {
             cx.bind_keys([shortcut("cmd-h", Hide, cx), shortcut("cmd-m", Minimize, cx)]);
@@ -68,10 +74,10 @@ fn shortcut(keys: &str, action: impl Action, cx: &App) -> KeyBinding {
 }
 
 /// Deferred because the window is borrowed while it dispatches the action.
-fn with_active_window(cx: &mut App, f: impl FnOnce(&mut Window) + 'static) {
+fn with_active_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
     cx.defer(|cx| {
         if let Some(window) = cx.active_window() {
-            window.update(cx, |_, window, _| f(window)).ok();
+            window.update(cx, |_, window, cx| f(window, cx)).ok();
         }
     });
 }
@@ -82,7 +88,12 @@ fn open_window(cx: &mut App) {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(380.), px(480.))),
-            titlebar: Some(TitlebarOptions { title: Some(NAME.into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions {
+                title: Some(NAME.into()),
+                // Only macOS still draws the window's buttons over our own page.
+                appears_transparent: cfg!(target_os = "macos"),
+                traffic_light_position: Some(point(px(20.), px(20.))),
+            }),
             app_id: Some(session::ID.into()),
             ..Default::default()
         },

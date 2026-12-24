@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 
@@ -48,4 +49,20 @@ public func enclaveOpen(
         let key = wrappingKey(try enclave.sharedSecretFromKeyAgreement(with: from))
         return try ChaChaPoly.open(ChaChaPoly.SealedBox(combined: sealed[(sender + 64)...]), using: key)
     }
+}
+
+@_cdecl("computer_name")
+public func computerName(_ out: UnsafeMutablePointer<UInt8>, _ capacity: Int) -> Int {
+    reply(out, capacity) { Data((Host.current().localizedName ?? "").utf8) }
+}
+
+@_cdecl("system_version")
+public func systemVersion(_ out: UnsafeMutablePointer<UInt8>, _ capacity: Int) -> Int {
+    let version = ProcessInfo.processInfo.operatingSystemVersion
+    return reply(out, capacity) { Data("macOS \(version.majorVersion).\(version.minorVersion)".utf8) }
+}
+
+@_cdecl("reduces_motion")
+public func reducesMotion() -> Bool {
+    NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 }

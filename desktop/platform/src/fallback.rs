@@ -12,6 +12,21 @@ pub fn hardware_open(_: &[u8]) -> Result<Option<Vec<u8>>> {
     Ok(None)
 }
 
+/// What this computer is called.
+pub fn device_name() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok().or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+}
+
+/// The system this runs on.
+pub fn system() -> String {
+    if cfg!(windows) { "Windows" } else { "Linux" }.into()
+}
+
+// ponytail: Windows and GNOME both have this setting; read it when their builds are first run.
+pub fn reduce_motion() -> bool {
+    false
+}
+
 // ponytail: replaces a key saved since the caller looked. Two first runs on different data folders
 // at once would need that; their own adapters should refuse, as macOS does.
 pub fn save_key(name: &str, key: &[u8], cx: &App) -> Task<Result<bool>> {

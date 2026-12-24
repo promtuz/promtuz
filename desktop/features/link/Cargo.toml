@@ -1,0 +1,17 @@
+[package]
+name = "link"
+version.workspace = true
+edition = "2024"
+description = "Linking this computer to an account on a phone"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+platform = { path = "../../platform" }
+pz = { package = "core", path = "../../../libcore" }
+ui = { path = "../../ui" }
+
+anyhow.workspace = true
+gpui.workspace = true
+qrcodegen = "1.8.0"

@@ -6,6 +6,7 @@ members = [
     "common",
     "libcore",
     "desktop/app",
+    "desktop/features/link",
     "desktop/platform",
     "desktop/session",
     "desktop/ui",
