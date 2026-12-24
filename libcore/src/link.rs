@@ -212,6 +212,12 @@ impl Channel {
         self.opened += 1;
         Ok(postcard::from_bytes(&Zeroizing::new(plain))?)
     }
+
+    /// Dropping the connection right away would discard what was just sent.
+    async fn close(mut self) {
+        self.tx.finish().ok();
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.tx.stopped()).await;
+    }
 }
 
 /// Main can scan a code before the new device's own connection has reached the relay.
@@ -429,8 +435,7 @@ pub async fn await_grant() -> Result<()> {
         core().channel_state.lock().take();
         bail!("lost the connection to your other device: {err}");
     }
-    channel.tx.finish().ok();
-    let _ = tokio::time::timeout(Duration::from_secs(5), channel.tx.stopped()).await;
+    channel.close().await;
     log::info!("DEVICES: linked as device {}", auth.device_id);
     core().spawn(crate::device_channel::tick());
     Ok(())
@@ -509,7 +514,7 @@ pub async fn scan(code: &str) -> Result<LinkCandidate> {
     if let Some(mut replaced) = MAIN_SIDE.lock().replace(pending) {
         core().spawn(async move {
             replaced.channel.send(&LinkMsg::Declined).await.ok();
-            replaced.channel.tx.finish().ok();
+            replaced.channel.close().await;
         });
     }
     Ok(candidate)
@@ -547,7 +552,7 @@ pub async fn decide(approve: bool) -> Result<()> {
     };
     if !approve {
         channel.send(&LinkMsg::Declined).await.ok();
-        channel.tx.finish().ok();
+        channel.close().await;
         return Ok(());
     }
     ensure!(tokio::time::Instant::now() < deadline, "the link code expired, scan a new one");
