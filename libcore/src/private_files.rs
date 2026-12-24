@@ -430,7 +430,15 @@ pub(crate) fn download_path(db:&crate::db::Stores,file:&[u8;32],manifest:&crate:
     if let Some(ret)=retention_tx(&conn,conv,file)? {
         // The manifest is authenticated by the message offer and validated by the receiver.
         ensure!(ret.size==manifest.total_size,"Private media size changed");
-        return Ok(Some(ret.path))
+        let mut head=[0;8];
+        match File::open(&ret.path).and_then(|mut f|f.read_exact(&mut head)) {
+            Ok(()) if &head==MAGIC => return Ok(Some(ret.path)),
+            Err(e) if !matches!(e.kind(),io::ErrorKind::NotFound|io::ErrorKind::UnexpectedEof) => return Err(e.into()),
+            _ => {},
+        }
+        // Lost or damaged: writing on at that path would make an ordinary file of it.
+        conn.execute("DELETE FROM private_files WHERE conversation_id=?1 AND file_id=?2",(conv.as_slice(),file.as_slice()))?;
+        let _=std::fs::remove_file(&ret.path);
     }
     let path=format!("{}/{}.private",core().db.files_dir("private-files"),hex::encode(random::<24>()));
     let key=Zeroizing::new(random::<32>());let output=create(&path,&key,manifest.total_size)?;output.sync_data()?;

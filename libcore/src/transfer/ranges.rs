@@ -474,6 +474,14 @@ mod tests {
         assert_eq!(host.read(0,1 << 20).unwrap(),bytes);
         let ciphertext = std::fs::read(store::partial_get(&file).unwrap().path).unwrap();
         assert!(!ciphertext.windows(64).any(|part| part == &bytes[..64]));
+
+        // Its file vanished from the disk: fetching it again must stay behind the lock.
+        std::fs::remove_file(store::partial_get(&file).unwrap().path).unwrap();
+        let fourth = store::receiver_lease(scope.core,file); let mut again = open(&fourth);
+        assert_eq!(again.prefix(), 0);
+        again.commit(0,&bytes[..C],&fourth).unwrap();
+        let disk = std::fs::read(store::partial_get(&file).unwrap().path).unwrap();
+        assert!(!disk.windows(64).any(|part| part == &bytes[..64]));
     }
 
     #[tokio::test]
