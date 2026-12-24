@@ -17,6 +17,7 @@ pub use motion::Motion;
 pub use motion::mix;
 pub use qr::Face;
 pub use qr::Qr;
+pub use qr::noise;
 pub use squircle::Squircle;
 pub use squircle::surface;
 pub use text_field::FieldEvent;

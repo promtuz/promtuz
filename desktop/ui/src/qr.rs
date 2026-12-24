@@ -256,7 +256,7 @@ fn blue(x: usize, y: usize) -> Rgba {
 }
 
 /// A fixed random number from 0 to 1.
-fn noise(i: usize, salt: usize) -> f32 {
+pub fn noise(i: usize, salt: usize) -> f32 {
     let mut h = (i as u32).wrapping_mul(0x9E37_79B1) ^ (salt as u32).wrapping_mul(0x85EB_CA77);
     h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
     h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);

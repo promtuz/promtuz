@@ -10,6 +10,7 @@ use gpui::SharedString;
 use gpui::Task;
 use gpui::WeakEntity;
 use pz::api;
+use pz::data::conversation::KIND_GROUP;
 use qrcodegen::QrCode;
 use qrcodegen::QrCodeEcc;
 use qrcodegen::QrSegment;
@@ -18,6 +19,10 @@ use ui::Qr;
 
 const DESKTOP: u8 = 2;
 const RETRY: Duration = Duration::from_secs(3);
+/// The app opens without the chats after this. They keep coming in behind it.
+const PATIENCE: Duration = Duration::from_secs(20);
+/// For the screen to fade out.
+const LEAVE: Duration = Duration::from_millis(350);
 
 #[derive(Clone, PartialEq)]
 pub enum Stage {
@@ -35,6 +40,13 @@ pub struct Account {
     pub ipk:  Vec<u8>,
 }
 
+#[derive(Clone, PartialEq)]
+pub struct Chat {
+    pub name: SharedString,
+    /// What its colour comes from: the other person's key, or the group's id.
+    pub key:  Vec<u8>,
+}
+
 /// This computer now holds the account.
 pub struct Linked;
 
@@ -43,6 +55,9 @@ pub struct Linking {
     /// The last try was scanned but never finished.
     pub failed: bool,
     pub name:   SharedString,
+    /// The most recent ones, once all have arrived.
+    pub chats:  Vec<Chat>,
+    pub leaving: bool,
     task:       Task<()>,
 }
 
@@ -56,7 +71,7 @@ impl Linking {
             }
         })
         .detach();
-        let mut this = Self { stage: Stage::GettingCode, failed: false, name, task: Task::ready(()) };
+        let mut this = Self { stage: Stage::GettingCode, failed: false, name, chats: vec![], leaving: false, task: Task::ready(()) };
         this.restart(cx);
         this
     }
@@ -142,10 +157,45 @@ async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Res
             continue;
         }
         this.update(cx, |this, cx| this.set(Stage::GettingChats(account), cx))?;
-        // ponytail: a fixed wait. 2.1 has a chat list to wait for instead.
-        cx.background_executor().timer(Duration::from_secs(2)).await;
+        let work = cx.background_executor().clone();
+        let start = work.now();
+        let chats = loop {
+            // Before all have landed, these could be any chats.
+            if let Some(chats) = work.spawn(async { api::link::chats_landed().then(recent_chats) }).await {
+                break chats;
+            }
+            if work.now() - start > PATIENCE {
+                break vec![];
+            }
+            work.timer(Duration::from_millis(100)).await;
+        };
+        let show = crate::show_time(chats.len());
+        this.update(cx, |this, cx| {
+            this.chats = chats;
+            cx.notify();
+        })?;
+        work.timer(show).await;
+        this.update(cx, |this, cx| {
+            this.leaving = true;
+            cx.notify();
+        })?;
+        work.timer(LEAVE).await;
         return this.update(cx, |_, cx| cx.emit(Linked));
     }
+}
+
+fn recent_chats() -> Vec<Chat> {
+    api::messaging::get_conversations()
+        .into_iter()
+        .filter_map(|newest| api::messaging::get_conversation(newest.conversation_id).ok()?)
+        .filter(|chat| !chat.request && !chat.display_name.is_empty())
+        // Leaves out Saved Messages.
+        .filter_map(|chat| {
+            let key = chat.peer.or((chat.kind == KIND_GROUP).then_some(chat.id))?;
+            Some(Chat { name: chat.display_name.into(), key })
+        })
+        .take(crate::loose::CHATS)
+        .collect()
 }
 
 /// Always the same number of blocks, so one code can turn into the next.

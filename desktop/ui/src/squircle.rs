@@ -70,39 +70,15 @@ impl Squircle {
     }
 
     pub fn fill(&self, color: impl Into<Background>, window: &mut Window) {
-        self.paint(PathBuilder::fill(), &self.outline(), true, color, window);
+        self.paint(PathBuilder::fill(), color, window);
     }
 
     pub fn stroke(&self, width: Pixels, color: Rgba, window: &mut Window) {
-        self.paint(PathBuilder::stroke(width), &self.outline(), true, color, window);
+        self.paint(PathBuilder::stroke(width), color, window);
     }
 
-    /// Strokes a share `length` of the way round, starting a share `from` in.
-    pub fn stroke_part(&self, from: f32, length: f32, width: Pixels, color: Rgba, window: &mut Window) {
-        let mut outline = self.outline();
-        outline.push(outline[0]);
-        let sides: Vec<_> = outline.windows(2).map(|ends| (ends[0], ends[1] - ends[0])).collect();
-        let around: f32 = sides.iter().map(|(_, side)| side.magnitude() as f32).sum();
-        let at = |share: f32| {
-            let mut left = share.rem_euclid(1.) * around;
-            for (start, side) in &sides {
-                let long = side.magnitude() as f32;
-                if left <= long && long > 0. {
-                    return *start + *side * (left / long);
-                }
-                left -= long;
-            }
-            outline[0]
-        };
-        let part: Vec<_> = (0..=96).map(|i| at(from + length * i as f32 / 96.)).collect();
-        self.paint(PathBuilder::stroke(width), &part, false, color, window);
-    }
-
-    fn paint(
-        &self, mut path: PathBuilder, points: &[Point<Pixels>], closed: bool, color: impl Into<Background>,
-        window: &mut Window,
-    ) {
-        path.add_polygon(points, closed);
+    fn paint(&self, mut path: PathBuilder, color: impl Into<Background>, window: &mut Window) {
+        path.add_polygon(&self.outline(), true);
         if let Ok(path) = path.build() {
             window.paint_path(path, color);
         }

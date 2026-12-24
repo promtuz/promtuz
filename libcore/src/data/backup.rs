@@ -400,9 +400,9 @@ fn dump(db: &Stores) -> Result<(BackupPayload, Suffixes)> {
     Ok((payload, suffixes))
 }
 
-/// Where main is in sending its history (spec 8.1): the contacts, each chat, the group pictures,
-/// each chat's newest message, up to 50 more of each, then everything newest first. Within a stage,
-/// what comes after `chat` and `id`.
+/// Where main is in sending its history (spec 8.1): the contacts, each chat, each chat's
+/// newest message, the group pictures, up to 50 more of each, then everything newest first. Within
+/// a stage, what comes after `chat` and `id`.
 // ponytail: the last stage sends those first messages again, at most 51 a chat; merging skips them.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Place {
@@ -415,8 +415,8 @@ pub(crate) struct Place {
 
 const CONTACTS: u8 = 0;
 const CHATS: u8 = 1;
-const PICTURES: u8 = 2;
-const NEWEST: u8 = 3;
+pub(crate) const NEWEST: u8 = 2;
+const PICTURES: u8 = 3;
 // 4 is the recent ones of each chat.
 pub(crate) const ALL: u8 = 5;
 
@@ -497,9 +497,11 @@ pub(crate) fn piece(at: &Place, budget: usize) -> Result<Piece> {
                     ALL => format!("FROM messages m WHERE m.id < ?2 AND ?1 = ?1 AND +m.{OPEN} ORDER BY m.id DESC"),
                     _ => format!(
                         "FROM conversations c CROSS JOIN messages m ON m.id IN \
-                            (SELECT id FROM messages WHERE conversation_id = c.id ORDER BY id DESC LIMIT {}) \
+                            (SELECT id FROM messages WHERE conversation_id = c.id {} ORDER BY id DESC LIMIT {}) \
                          WHERE c.id >= ?1 AND (c.id > ?1 OR m.id < ?2) \
                            AND c.id NOT IN (SELECT conversation_id FROM private_conversations) ORDER BY c.id, m.id DESC",
+                        // The one the chat list shows.
+                        if stage == NEWEST { "AND deleted = 0" } else { "" },
                         if stage == NEWEST { 1 } else { 51 },
                     ),
                 };

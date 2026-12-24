@@ -2,6 +2,7 @@
 //! scanned it.
 
 mod linking;
+mod loose;
 
 use std::time::Duration;
 use std::time::Instant;
@@ -48,9 +49,9 @@ pub use crate::linking::Linked;
 use crate::linking::Account;
 use crate::linking::Linking;
 use crate::linking::Stage;
+use crate::loose::Loose;
 
 const AVATAR: f32 = 104.;
-const RING: f32 = 124.;
 const COLUMN: f32 = 320.;
 const GAP: f32 = 72.;
 /// From here up the steps fit beside the code.
@@ -83,6 +84,10 @@ pub struct LinkScreen {
     cover:   Motion,
     picture: Motion,
     chats:   Motion,
+    loose:   Loose,
+    /// When the chats arrived.
+    landed:  Option<f32>,
+    gone:    Motion,
     edit:    Motion,
     chip:    Option<Motion>,
 }
@@ -130,7 +135,10 @@ impl LinkScreen {
             page: Motion::new(0., 130., 20.),
             cover: Motion::new(0., 120., 22.),
             picture: Motion::new(0., 420., 41.),
-            chats: Motion::new(0., 160., 25.),
+            chats: Motion::new(0., 60., 15.),
+            loose: Loose::default(),
+            landed: None,
+            gone: Motion::new(0., 300., 34.),
             edit: Motion::new(0., 300., 30.),
             chip: None,
         }
@@ -161,7 +169,7 @@ impl LinkScreen {
     }
 
     /// Moves everything on to this frame. `true` while something still moves.
-    fn step(&mut self, chip_width: f32, still: bool, cx: &mut Context<Self>) -> bool {
+    fn step(&mut self, width: f32, chip_width: f32, still: bool, cx: &mut Context<Self>) -> bool {
         let now = cx.background_executor().now();
         let dt = self.drawn.map_or(0., |drawn| (now - drawn).min(Duration::from_millis(50)).as_secs_f32());
         self.clock += dt;
@@ -187,6 +195,11 @@ impl LinkScreen {
         let filled = age >= TICK;
         let leaving = age >= LEAVE;
         let chats = matches!(linking.stage, Stage::GettingChats(_));
+        let gone = linking.leaving && !still;
+        if !linking.chats.is_empty() && self.page.get() > 0.9 {
+            self.landed.get_or_insert(self.clock);
+        }
+        let count = linking.chats.len();
         self.qr.show(match (&linking.stage, &self.account) {
             (Stage::GettingCode, _) => Face::Shuffle,
             (Stage::Offline, _) => Face::Offline,
@@ -213,7 +226,11 @@ impl LinkScreen {
         moving |= self.edit.step(on(self.editing), dt);
         moving |= self.line.turn.step(1., dt);
         moving |= self.chip.get_or_insert_with(|| Motion::new(chip_width, 300., 30.)).step(chip_width, dt);
-        // The ring turns for as long as someone is expected to act.
+        moving |= self.gone.step(on(gone), dt);
+        let shown = if gone { 0. } else { ((self.page.get() - 0.6) / 0.35).clamp(0., 1.) };
+        let around: Vec<_> = (0..count).map(|i| (chat_place(i, count, width), self.chat_age(i, still))).collect();
+        self.loose.step(if still { 0. } else { dt }, still, shown, self.chats.get().clamp(0., 1.), &around);
+        // The blocks move for as long as something is awaited.
         moving |= !still && scanned.is_some();
         if scanned.is_none() && !moving {
             self.account = None;
@@ -221,6 +238,26 @@ impl LinkScreen {
         self.drawn = moving.then_some(now);
         moving
     }
+
+    /// Seconds since a chat showed, negative before.
+    fn chat_age(&self, index: usize, still: bool) -> f32 {
+        match self.landed {
+            Some(_) if still => 9.,
+            Some(at) => self.clock - at - loose::delay(index),
+            None => -9.,
+        }
+    }
+}
+
+/// How long the chats stay up.
+fn show_time(count: usize) -> Duration {
+    Duration::from_secs_f32(count.checked_sub(1).map_or(0.8, |last| loose::delay(last) + 1.3))
+}
+
+/// Where a chat goes, from the middle of the account's picture. A narrow window pulls them in.
+fn chat_place(index: usize, count: usize, width: f32) -> Point<f32> {
+    let (x, y) = loose::places(count)[index];
+    point(x * ((width / 2. - 40.) / 172.).min(1.), y)
 }
 
 /// Where the plate is and how big, on the code's page.
@@ -239,15 +276,15 @@ impl Render for LinkScreen {
         let theme = Theme::of(window);
         let name = self.linking.read(cx).name.clone();
         let chip_width = if self.editing { COLUMN } else { chip_width(&name, window) };
-        if self.step(chip_width.min(COLUMN), cx.reduce_motion(), cx) {
-            window.request_animation_frame();
-        }
-
         let viewport = window.viewport_size();
         let (w, h) = (f32::from(viewport.width), f32::from(viewport.height));
+        if self.step(w, chip_width.min(COLUMN), cx.reduce_motion(), cx) {
+            window.request_animation_frame();
+        }
         let wide = w >= WIDE;
         let (from, side) = code_place(viewport);
-        let to = point(w / 2., h / 2. - 93.);
+        // The chats go above the picture, where the button below leaves room for them.
+        let to = point(w / 2., h / 2. - 93. + 40. * self.chats.get());
         let page = self.page.get();
         let at = |a: f32, b: f32| a + (b - a) * page;
         let center = point(at(from.x, to.x), at(from.y, to.y));
@@ -268,7 +305,8 @@ impl Render for LinkScreen {
             .text_color(theme.text)
             .text_size(px(15.))
             .line_height(px(22.))
-            .children(self.ring(center, page, theme, cx))
+            .opacity(1. - self.gone.get().clamp(0., 1.))
+            .child(self.loose(center, cx))
             .child(self.plate(plate, cx))
             .when(page < 0.98, |root| {
                 let page = Leaving(page);
@@ -279,7 +317,8 @@ impl Render for LinkScreen {
                         .child(self.name_below(from.y + side / 2., h, &name, page, theme, cx))
                 }
             })
-            .when(page > 0.5, |root| root.children(self.approve(to.y + RING / 2. + 14., page, theme, cx)))
+            .children(self.recent_chats(center, w, cx))
+            .when(page > 0.5, |root| root.children(self.approve(to.y + loose::NEAR.1 + 14., page, theme, cx)))
     }
 }
 
@@ -313,17 +352,7 @@ impl LinkScreen {
             Stage::Approve(_) | Stage::GettingChats(_) => "Picture of the account that scanned the code",
         };
         let picture = self.account.as_ref().filter(|_| self.picture.get() > 0.002).map(|(account, _)| {
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .opacity(self.picture.get().clamp(0., 1.))
-                .text_color(rgb(0xFFFFFF))
-                .font_weight(FontWeight::BOLD)
-                .text_size(bounds.size.width / 2.6)
-                .line_height(bounds.size.width)
-                .child(initials(&account.name))
+            letters(&account.name, bounds.size.width).opacity(self.picture.get().clamp(0., 1.))
         });
         div()
             .id("code")
@@ -359,32 +388,48 @@ impl LinkScreen {
             self.qr.paint(&shape, px(module), window);
         }
         if let Some((account, _)) = self.account.as_ref().filter(|_| self.picture.get() > 0.002) {
-            let shown = |color| Rgba { a: self.picture.get().clamp(0., 1.), ..color };
-            let color = avatar_color(&account.ipk);
-            let light = mix(color, rgb(0xFFFFFF), 0.12);
-            let (light, color) = (linear_color_stop(shown(light), 0.), linear_color_stop(shown(color), 1.));
-            shape.fill(linear_gradient(135., light, color), window);
+            fill_picture(&shape, &account.ipk, self.picture.get().clamp(0., 1.), window);
         }
     }
 
-    fn ring(
-        &self, center: Point<f32>, page: f32, theme: &'static Theme, cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let shown = ((page - 0.55) / 0.45).clamp(0., 1.);
-        let turn = if cx.reduce_motion() { 0.75 } else { (self.clock / 1.6).fract() };
-        let side = RING - (1. - shown) * 24.;
-        (shown > 0.).then(|| {
-            canvas(|_, _, _| (), move |bounds, _, window, _| {
-                let fade = |color: Rgba| Rgba { a: color.a * shown, ..color };
-                let ring = Squircle::new(bounds, px(side * 0.355));
-                ring.stroke(px(3.), fade(theme.divider), window);
-                ring.stroke_part(turn, 0.24 * shown, px(3.), fade(theme.accent), window);
-            })
-            .absolute()
-            .left(px(center.x - side / 2.))
-            .top(px(center.y - side / 2.))
-            .size(px(side))
+    fn loose(&self, center: Point<f32>, cx: &mut Context<Self>) -> impl IntoElement {
+        let screen = cx.entity();
+        canvas(|_, _, _| (), move |bounds, _, window, cx| {
+            let color = mix(rgb(0x3370B0), Theme::of(window).text, 0.12);
+            screen.read(cx).loose.paint(bounds.origin + center.map(px), color, window);
         })
+        .absolute()
+        .size_full()
+    }
+
+    fn recent_chats(&self, center: Point<f32>, width: f32, cx: &mut Context<Self>) -> Vec<impl IntoElement + use<>> {
+        let chats = &self.linking.read(cx).chats;
+        let still = cx.reduce_motion();
+        let shown = chats.iter().enumerate().filter_map(|(i, chat)| {
+            let age = self.chat_age(i, still);
+            let side = px(loose::CHAT * (1. - (-7. * age).exp() * (9. * age).cos()));
+            let at = (center + chat_place(i, chats.len(), width)).map(px);
+            let key = chat.key.clone();
+            (age > 0.).then(|| {
+                div()
+                    .id(("chat", i))
+                    .role(Role::Image)
+                    .aria_label(chat.name.clone())
+                    .absolute()
+                    .left(at.x - side / 2.)
+                    .top(at.y - side / 2.)
+                    .size(side)
+                    .child(
+                        canvas(|_, _, _| (), move |bounds, _, window, _| {
+                            fill_picture(&Squircle::new(bounds, side / 2.875), &key, 1., window);
+                        })
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(letters(&chat.name, side))
+            })
+        });
+        shown.collect()
     }
 
     fn line(&self, theme: &Theme, narrow: bool) -> impl IntoElement {
@@ -598,13 +643,35 @@ impl LinkScreen {
                 .items_center()
                 .child(part(0, div().px(px(24.)).max_w_full().truncate().text_size(px(16.)).text_color(theme.muted).child(account.name.clone())))
                 .child(part(1, div().mt(px(18.)).w_full().child(titles)))
-                .when(chats < 1., |page| {
+                .when(chats < 0.5, |page| {
+                    let left = 1. - chats * 2.;
                     let hint = div().text_color(theme.muted).child("Tap Link there to finish.");
-                    page.child(part(2, div().mt(px(6.)).child(hint.opacity(1. - chats))))
-                        .child(part(3, div().mt(px(28.)).child(div().opacity(1. - chats).child(cancel))))
+                    page.child(part(2, div().mt(px(6.)).child(hint.opacity(left))))
+                        .child(part(3, div().mt(px(28.)).child(div().opacity(left).child(cancel))))
                 }),
         )
     }
+}
+
+fn letters(name: &str, side: Pixels) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(rgb(0xFFFFFF))
+        .font_weight(FontWeight::BOLD)
+        .text_size(side / 2.6)
+        .line_height(side)
+        .child(initials(name))
+}
+
+fn fill_picture(shape: &Squircle, key: &[u8], opacity: f32, window: &mut Window) {
+    let shown = |color| Rgba { a: opacity, ..color };
+    let color = avatar_color(key);
+    let light = mix(color, rgb(0xFFFFFF), 0.12);
+    let (light, color) = (linear_color_stop(shown(light), 0.), linear_color_stop(shown(color), 1.));
+    shape.fill(linear_gradient(135., light, color), window);
 }
 
 fn title(text: &'static str, height: f32) -> impl IntoElement {

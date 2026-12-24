@@ -17,7 +17,7 @@ use log::{info, warn};
 use parking_lot::Mutex;
 
 use crate::data::app_prefs;
-use crate::data::backup::{ALL, Main, Place, merge_snapshot, piece};
+use crate::data::backup::{ALL, Main, NEWEST, Place, merge_snapshot, piece};
 use crate::state::core;
 
 // ponytail: every own device downloads each blob and drops the ones not for it; per-device
@@ -163,8 +163,8 @@ fn begin(device: DeviceId) -> Result<()> {
     // ponytail: earlier versions kept packed blobs here; drop once none are left.
     let _ = std::fs::remove_dir_all(core().db.files_dir("snapshots"));
     info!("SNAPSHOT: {messages} messages for device {device}");
-    // One more, so the blobs before the messages don't read as the end.
-    save(device, &Cursor { at, done: 0, total: messages + 2, tries: 0, acked_at: now_ms() });
+    // Two more: one once every chat has its newest message, one so no earlier blob reads as the end.
+    save(device, &Cursor { at, done: 0, total: messages + 3, tries: 0, acked_at: now_ms() });
     Ok(())
 }
 
@@ -259,10 +259,8 @@ async fn send_all(me: DeviceId, device: DeviceId) -> Result<()> {
             return Ok(());
         }
         // A chat started before the device is seated only reaches it through the last stage.
-        if c.at.stage == ALL && c.done == 0 {
-            while UNSEATED.lock().contains(&device) {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
+        while c.at.stage == ALL && UNSEATED.lock().contains(&device) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
         let at = c.at.clone();
         let packed = tokio::task::spawn_blocking(move || piece(&at, BUDGET)).await??;
@@ -274,7 +272,8 @@ async fn send_all(me: DeviceId, device: DeviceId) -> Result<()> {
             })
             .await??;
         }
-        let done = (c.done + packed.count).min(c.total - 2);
+        let landed = packed.next.as_ref().is_some_and(|at| at.stage > NEWEST);
+        let done = (c.done.max(landed as u32) + packed.count).min(c.total - 2);
         let seq = if packed.next.is_some() { done } else { c.total - 1 };
         let id = rand::random();
         SENT.lock().get_or_insert_default().insert(id, (device, packed.next.map(|at| (at, done))));

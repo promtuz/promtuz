@@ -57,6 +57,11 @@ pub fn history_sync() -> Option<crate::sync::snapshot::HistoryProgress> {
     crate::sync::snapshot::incoming()
 }
 
+/// Whether every chat arrived with its newest message. Older ones may still be on their way.
+pub fn chats_landed() -> bool {
+    history_sync().is_none_or(|copy| copy.done > 1)
+}
+
 /// Set once this device is off the account; the app shows why and offers to wipe.
 #[uniffi::export]
 pub fn device_removal() -> Option<crate::data::device::Removal> {
