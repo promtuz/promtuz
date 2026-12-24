@@ -26,6 +26,7 @@ pub use avatar::fill_avatar;
 pub use avatar::saved_avatar;
 pub use motion::Motion;
 pub use motion::frame_time;
+pub use motion::half;
 pub use motion::mix;
 pub use paragraph::Paragraph;
 pub use popup::Choice;

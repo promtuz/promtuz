@@ -55,6 +55,21 @@ impl Reaction {
         .unwrap_or_default()
     }
 
+    /// Those on messages from `from` up to `to`, by message id.
+    pub fn between(conversation_id: &[u8; 16], from: &str, to: &str) -> Vec<ReactionRow> {
+        if crate::privacy::is_private_tx(&core().db.messages().lock(), conversation_id).unwrap_or(true) {
+            return Self::for_conversation(conversation_id);
+        }
+        all(
+            &core().db.messages().lock(),
+            "SELECT * FROM reactions WHERE conversation_id = ?1 AND dispatch_id IN
+             (SELECT dispatch_id FROM messages WHERE conversation_id = ?1 AND id BETWEEN ?2 AND ?3) ORDER BY timestamp",
+            (conversation_id.as_slice(), from, to),
+            ReactionRow::from_row,
+        )
+        .unwrap_or_default()
+    }
+
     pub fn dump_all_tx(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<ReactionRow>> {
         all(
             conn,

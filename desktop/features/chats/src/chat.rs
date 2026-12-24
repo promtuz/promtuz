@@ -6,24 +6,19 @@ use std::time::UNIX_EPOCH;
 
 pub use conversation::Id;
 pub use conversation::Sent;
-use conversation::event_line;
+use conversation::is_from_someone;
 use conversation::one_line;
-use conversation::words;
+use conversation::preview;
 use gpui::SharedString;
 use platform::DateStyle;
 use pz::api::messaging;
-use pz::api::messaging::MessageRecord;
 use pz::api::portable::TimeBucket;
 use pz::api::portable::time_bucket;
 use pz::api::profile;
 use pz::data::contact::PAIR_STATUS_PENDING;
 use pz::data::contact::PAIR_STATUS_REJECTED;
 use pz::data::conversation::KIND_DIRECT;
-use pz::data::conversation::KIND_GROUP;
 use pz::data::conversation::KIND_SELF;
-use pz::data::peer_name;
-use pz::db::messages::SYSTEM_CALL;
-use pz::db::messages::SYSTEM_NONE;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tone {
@@ -102,28 +97,6 @@ pub fn load() -> (Account, Vec<Chat>) {
         })
     });
     (account, chats.collect())
-}
-
-/// Not a line about the group, which names who did it by itself.
-fn is_from_someone(message: &MessageRecord) -> bool {
-    matches!(message.system, SYSTEM_NONE | SYSTEM_CALL)
-}
-
-fn preview(message: &MessageRecord, kind: u8) -> String {
-    let text = match message.system {
-        SYSTEM_NONE | SYSTEM_CALL => words(message),
-        _ => return event_line(message, &profile::profile_identity()),
-    };
-    if message.outgoing && kind != KIND_SELF {
-        return format!("You: {text}");
-    }
-    match message.sender_ipk.as_deref().and_then(|who| who.try_into().ok()) {
-        Some(who) if kind == KIND_GROUP => {
-            let name = peer_name::resolve(who);
-            format!("{}: {text}", name.split_whitespace().next().unwrap_or(&name))
-        },
-        _ => text,
-    }
 }
 
 fn declined(reason: Option<u8>) -> &'static str {

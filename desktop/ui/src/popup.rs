@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use gpui::AnyElement;
 use gpui::App;
 use gpui::Context;
 use gpui::DismissEvent;
@@ -42,16 +43,25 @@ pub struct Choice {
     icon:   Option<&'static str>,
     label:  &'static str,
     danger: bool,
+    /// An emoji, in the row above a menu's items. `Some(true)` for one that is already given.
+    emoji:  Option<bool>,
+    /// How big an emoji is under the pointer.
+    grown:  Motion,
     run:    Option<Run>,
 }
 
 impl Choice {
     pub fn new(label: &'static str, run: impl FnOnce(&mut Window, &mut App) + 'static) -> Self {
-        Self { icon: None, label, danger: false, run: Some(Box::new(run)) }
+        Self { icon: None, label, danger: false, emoji: None, grown: Motion::new(0., 600., 22.), run: Some(Box::new(run)) }
     }
 
     pub fn icon(self, path: &'static str) -> Self {
         Self { icon: Some(path), ..self }
+    }
+
+    /// Before all that aren't.
+    pub fn emoji(self, given: bool) -> Self {
+        Self { emoji: Some(given), ..self }
     }
 
     pub fn danger(self) -> Self {
@@ -128,17 +138,29 @@ impl Popup {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.choices.len();
         let menu = matches!(self.kind, Kind::Menu(_));
+        let emoji = self.choices.iter().filter(|it| it.emoji.is_some()).count();
         match event.keystroke.key.as_str() {
             "escape" => self.close(window, cx),
-            "left" => self.next_button(count - 1, window, cx),
-            "right" => self.next_button(1, window, cx),
-            "down" if menu => self.picked = Some(self.picked.map_or(0, |at| (at + 1) % count)),
-            "up" if menu => self.picked = Some(self.picked.map_or(count - 1, |at| (at + count - 1) % count)),
+            "right" | "left" if menu => {
+                if self.picked.map_or(emoji > 0, |at| at < emoji) {
+                    let by = if event.keystroke.key == "right" { 1 } else { emoji - 1 };
+                    self.picked = Some(self.picked.map_or(0, |at| (at + by) % emoji));
+                }
+            },
+            // The row of emoji counts as one item.
+            "down" if menu => self.picked = Some(self.picked.map_or(0, |at| if at < emoji { emoji } else { (at + 1) % count })),
+            "up" if menu => self.picked = Some(self.picked.map_or(count - 1, |at| match at {
+                at if at < emoji || at == 0 => count - 1,
+                at if at == emoji => 0,
+                at => at - 1,
+            })),
             "enter" | "space" if menu => {
                 if let Some(at) = self.picked {
                     self.choose(at, window, cx);
                 }
             },
+            "left" => self.next_button(count - 1, window, cx),
+            "right" => self.next_button(1, window, cx),
             _ => {},
         }
         // The screen behind has keys of its own.
@@ -153,25 +175,33 @@ impl Popup {
         }
     }
 
-    fn items(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+    /// A row of emoji, if there are any, above the items.
+    fn items(&self, shown: f32, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let item = |(i, choice): (usize, &Choice)| {
             let (over, picked) = (theme.card_high, self.picked == Some(i));
             let color = if choice.danger { theme.danger } else { theme.text };
-            div()
-                .id(choice.label)
-                .role(Role::MenuItem)
-                .aria_label(choice.label)
-                .aria_selected(picked)
-                .relative()
-                .h(px(34.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .text_color(color)
-                .child(surface(10., move |_, _| (if picked { over } else { clear(over) }, clear(over))))
-                .children(choice.icon.map(|path| svg().path(path).size(px(18.)).flex_none().text_color(color)))
-                .child(div().relative().child(choice.label))
+            let item = div().id(choice.label).role(Role::MenuItem).aria_label(choice.label).aria_selected(picked).relative();
+            let item = match choice.emoji {
+                Some(given) => {
+                    let (grown, side) = (choice.grown.get(), px(38.));
+                    // One after another they jump up into their places.
+                    let late = (1. - shown) * (i as f32 + 1.) * 5.;
+                    let back = surface(12., move |_, _| (if given { over } else { clear(over) }, clear(over)));
+                    let face = div().relative().top(px(late - grown * 3.)).text_size(crate::half(22. + grown * 7.)).line_height(side);
+                    item.size(side).flex().justify_center().child(back).child(face.child(choice.label))
+                },
+                None => item
+                    .h(px(34.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_color(color)
+                    .child(surface(10., move |_, _| (if picked { over } else { clear(over) }, clear(over))))
+                    .children(choice.icon.map(|path| svg().path(path).size(px(18.)).flex_none().text_color(color)))
+                    .child(div().relative().child(choice.label)),
+            };
+            item
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                     if *over {
                         this.picked = Some(i);
@@ -182,7 +212,9 @@ impl Popup {
                 }))
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(i, window, cx)))
         };
-        self.choices.iter().enumerate().map(item).collect()
+        let (emoji, rest): (Vec<_>, Vec<_>) = self.choices.iter().enumerate().partition(|(_, choice)| choice.emoji.is_some());
+        let row = (!emoji.is_empty()).then(|| div().relative().flex().gap(px(2.)).mb(px(4.)).children(emoji.into_iter().map(item)));
+        row.map(IntoElement::into_any_element).into_iter().chain(rest.into_iter().map(|it| item(it).into_any_element())).collect()
     }
 
     fn buttons(&self, focus: &[FocusHandle], theme: &Theme, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
@@ -215,7 +247,11 @@ impl Popup {
 
 impl Render for Popup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let moving = self.shown.step(!self.closing as u8 as f32, frame_time(self.drawn, cx));
+        let dt = frame_time(self.drawn, cx);
+        let mut moving = self.shown.step(!self.closing as u8 as f32, dt);
+        for (i, choice) in self.choices.iter_mut().enumerate() {
+            moving |= choice.grown.step((self.picked == Some(i)) as u8 as f32, dt);
+        }
         self.drawn = moving.then(|| cx.background_executor().now());
         if moving {
             window.request_animation_frame();
@@ -258,8 +294,8 @@ impl Render for Popup {
                     .p(px(6.))
                     .occlude()
                     .child(surface(18., move |_, _| (card, edge)))
-                    .children(self.items(theme, cx));
-                page.child(anchored().position(*at).snap_to_window_with_margin(px(8.)).child(card))
+                    .children(self.items(shown, theme, cx));
+                page.child(anchored().position(*at).child(card))
             },
             Kind::Dialog { title, text, focus } => {
                 let card = div()

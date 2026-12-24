@@ -69,7 +69,7 @@ impl ChatsScreen {
         self.open(menu, cx);
     }
 
-    fn open(&mut self, popup: Entity<Popup>, cx: &mut Context<Self>) {
+    pub(crate) fn open(&mut self, popup: Entity<Popup>, cx: &mut Context<Self>) {
         cx.subscribe(&popup, |this, popup, _: &DismissEvent, cx| {
             this.popups.retain(|open| *open != popup);
             if this.popups.is_empty() {
@@ -83,7 +83,7 @@ impl ChatsScreen {
     }
 
     /// Before the next one is made, which remembers who has the keyboard.
-    fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(popup) = self.popups.last() {
             popup.update(cx, |popup, cx| popup.close(window, cx));
         }

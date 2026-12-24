@@ -54,6 +54,8 @@ pub struct Row {
     pub near:    [Motion; 2],
     /// How far its ticks are drawn, and how blue they are.
     pub ticks:   [Motion; 3],
+    /// How much of each reaction is there.
+    pub chips:   Vec<(SharedString, Motion)>,
 }
 
 #[derive(Clone, Copy)]
@@ -81,6 +83,7 @@ impl Row {
             leaving: false,
             near: [0, 1].map(|_| Motion::new(0., 420., 38.)),
             ticks: ticks.map(|at| Motion::new(at, 170., 24.)),
+            chips: vec![],
         }
     }
 
@@ -150,9 +153,16 @@ impl Stage {
         let had = old.peek().is_some();
         let oldest = old.peek().map(|row| row.message.id.clone()).unwrap_or_default();
         let leave = |row: Row, place: usize, rows: &mut Vec<Row>| {
+            if row.leaving {
+                if moved {
+                    rows.push(row);
+                }
+                return;
+            }
             // One that was in view goes visibly, unless its page was let go of.
             if moved && seen.contains(&place) && row.message.id >= from {
-                rows.push(Row { leaving: true, ..row });
+                // Slower than its place closes, so that one sees it fall apart.
+                rows.push(Row { leaving: true, come: Motion::new(row.come.get(), 70., 16.7), ..row });
             }
         };
         for message in messages {
@@ -361,7 +371,7 @@ impl Stage {
         }
         self.placed = placed;
         // Those that finished leaving are gone for good.
-        let done = |row: &Row| row.leaving && row.tall.as_ref().is_none_or(|tall| tall.get() < 0.5);
+        let done = |row: &Row| row.leaving && row.come.get() < 0.02 && row.tall.as_ref().is_none_or(|tall| tall.get() < 0.5);
         if self.rows.iter().any(done) {
             let above = self.rows[..=self.at].iter().filter(|row| done(row)).count();
             self.at = (self.at + 1).saturating_sub(above).max(1) - 1;
@@ -436,6 +446,15 @@ fn step(row: &mut Row, width: f32, dt: f32, window: &Window) -> bool {
             motion.jump(to);
         }
         moving |= motion.step(to, dt);
+    }
+    // Each keeps its bounce while the others around it change.
+    let mut had = std::mem::take(&mut row.chips);
+    row.chips = row.message.given.iter().map(|it| {
+        let at = had.iter().position(|(emoji, _)| *emoji == it.emoji);
+        at.map_or_else(|| (it.emoji.clone(), Motion::new(first as u8 as f32, 520., 20.)), |at| had.swap_remove(at))
+    }).collect();
+    for (_, chip) in &mut row.chips {
+        moving |= chip.step(1., dt);
     }
     moving
 }

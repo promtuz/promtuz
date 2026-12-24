@@ -30,6 +30,7 @@ icons! {
     COPY = "outlined/oi_copy.svg",
     EDIT = "outlined/oi_edit.svg",
     LAPTOP = "outlined/oi_laptop.svg",
+    LINK = "outlined/oi_link.svg",
     MESSAGE_CHECK = "outlined/oi_message_check.svg",
     PIN = "outlined/oi_pin.svg",
     PIN_FILLED = "filled/i_pin.svg",

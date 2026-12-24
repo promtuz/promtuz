@@ -287,7 +287,7 @@ impl TextField {
 
     /// A row up or down, and to the very start or end past the last one.
     fn climb(&mut self, by: f32, select: bool, cx: &mut Context<Self>) {
-        if self.is_single() {
+        if self.is_single() || by < 0. && self.text.is_empty() {
             return cx.propagate();
         }
         let Some(laid) = self.laid() else { return };

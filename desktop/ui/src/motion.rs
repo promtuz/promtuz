@@ -1,9 +1,11 @@
 use std::time::Instant;
 
 use gpui::App;
+use gpui::Pixels;
 use gpui::Rgba;
 use gpui::SpringConfig;
 use gpui::SpringState;
+use gpui::px;
 
 /// A value that springs to its target. Changing the target midway keeps the speed it had.
 pub struct Motion {
@@ -37,6 +39,11 @@ impl Motion {
         self.state = if moving { next } else { SpringState { position: target, velocity: 0. } };
         moving
     }
+}
+
+/// Letters that grow do so in half points. The renderer keeps every size it ever drew.
+pub fn half(size: f32) -> Pixels {
+    px((size * 2.).round() / 2.)
 }
 
 /// Seconds since the last frame, for `Motion::step`. `None` for one that starts moving now.

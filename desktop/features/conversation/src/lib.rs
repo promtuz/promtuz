@@ -1,5 +1,6 @@
 //! An open chat.
 
+mod actions;
 mod bubble;
 mod composer;
 mod message;
@@ -16,6 +17,7 @@ use async_channel::Receiver;
 use async_channel::Sender;
 use common::proto::client_rel::ACTIVITY_TYPING;
 use gpui::AnyElement;
+use gpui::Bounds;
 use gpui::ClipboardItem;
 use gpui::Context;
 use gpui::CursorStyle;
@@ -37,6 +39,7 @@ use gpui::ScrollDelta;
 use gpui::ScrollEvent;
 use gpui::SharedString;
 use gpui::Task;
+use gpui::WeakEntity;
 use gpui::Window as Frame;
 use gpui::canvas;
 use gpui::div;
@@ -48,6 +51,7 @@ use session::Change;
 use session::Session;
 use ui::FieldEvent;
 use ui::Motion;
+use ui::Popup;
 use ui::TextField;
 use ui::Theme;
 use ui::avatar;
@@ -55,6 +59,7 @@ use ui::frame_time;
 use ui::surface;
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::actions::About;
 use crate::bubble::Look;
 use crate::bubble::PICTURE;
 use crate::message::Ask;
@@ -65,12 +70,13 @@ use crate::message::Message;
 pub use crate::message::Sent;
 use crate::message::Window;
 use crate::message::day;
-pub use crate::message::event_line;
+pub use crate::message::is_from_someone;
 use crate::message::load;
 pub use crate::message::one_line;
-pub use crate::message::words;
+pub use crate::message::preview;
 use crate::stage::From;
 use crate::stage::LINE;
+use crate::stage::Row;
 use crate::stage::Stage;
 
 /// Wider windows leave the sides empty, so that an answer stays near its question.
@@ -82,24 +88,31 @@ const TYPING: Duration = Duration::from_secs(6);
 /// How long a message stays lit.
 const LIT: Duration = Duration::from_millis(1600);
 
-/// Escape, with nothing left to cancel.
-pub struct Leave;
+pub enum Event {
+    /// Escape, with nothing left to cancel.
+    Leave,
+    /// Shows this above everything.
+    Open(Entity<Popup>),
+}
 
 /// What a chat left behind gets back when it is opened again.
 #[derive(Default)]
 pub struct Kept {
     draft:  SharedString,
+    about:  Option<About>,
+    before: (SharedString, Option<About>),
     window: Window,
     place:  Option<(String, f32)>,
     /// What couldn't be sent after it was left.
     unsent: Unsent,
 }
 
-type Unsent = Rc<RefCell<Vec<SharedString>>>;
+type Unsent = Rc<RefCell<Vec<(SharedString, Option<About>)>>>;
 
 enum Job {
     Show(Ask),
-    Send(SharedString, From),
+    /// From where it flies. An edit doesn't.
+    Send(SharedString, Option<About>, Option<From>),
 }
 
 pub struct Conversation {
@@ -114,6 +127,7 @@ pub struct Conversation {
     loaded:    bool,
     unread:    u32,
     closed:    Option<&'static str>,
+    name:      SharedString,
     /// The newest one that core was told was seen.
     seen:      String,
     typing:    HashMap<Id, Task<()>>,
@@ -126,6 +140,11 @@ pub struct Conversation {
     pressed:   Option<String>,
     /// Lights up after it was jumped to, and when that was.
     lit:       Option<(String, Instant)>,
+    /// The message whose menu is open, and how lit it is.
+    menu:      Option<(String, WeakEntity<Popup>)>,
+    held:      Motion,
+    /// The reaction that was just given to a message, and when.
+    burst:     Option<(String, SharedString, Instant)>,
     /// The button that goes to the newest message.
     down:      Motion,
     /// The day that floats above while scrolling, and when that was.
@@ -142,7 +161,7 @@ pub struct Conversation {
     unsent:    Unsent,
 }
 
-impl EventEmitter<Leave> for Conversation {}
+impl EventEmitter<Event> for Conversation {}
 
 /// What is under the pointer.
 enum Hit {
@@ -156,8 +175,6 @@ impl Conversation {
         let (jobs, todo) = async_channel::unbounded();
         let kept = kept.unwrap_or_default();
         let again = kept.place.is_some();
-        let unsent = kept.unsent.take();
-        let draft = unsent.iter().chain([&kept.draft]).map(|it| &**it).collect::<Vec<_>>().join("\n");
         jobs.try_send(Job::Show(if again { Ask::Again } else { Ask::Open(0) })).ok();
         cx.subscribe(&Session::get(cx).clone(), |this, _, change, cx| match change {
             Change::Data(tables) if tables.iter().any(|table| table != "partials") => this.ask(Ask::Again),
@@ -185,14 +202,18 @@ impl Conversation {
             loaded: false,
             unread: 0,
             closed: None,
+            name: SharedString::default(),
             seen: String::new(),
             typing: HashMap::new(),
-            composer: composer::Composer::new(draft.trim_end().to_string().into(), window, cx),
+            composer: composer::Composer::new(kept.draft, kept.about, kept.before, window, cx),
             focus: cx.focus_handle(),
             selected: None,
             selecting: false,
             pressed: None,
             lit: None,
+            menu: None,
+            held: Motion::new(0., 420., 38.),
+            burst: None,
             down: Motion::new(0., 420., 34.),
             day: Motion::new(0., 260., 32.),
             scrolled: None,
@@ -214,7 +235,8 @@ impl Conversation {
         self.left = true;
         self.window.fresh = None;
         let place = self.place.take().or_else(|| self.stage.place_now());
-        Kept { draft: self.composer.field.read(cx).text().clone(), window: self.window.clone(), place, unsent: self.unsent.clone() }
+        let (about, before) = (self.composer.about.clone(), self.composer.before.clone());
+        Kept { draft: self.composer.field.read(cx).text().clone(), about, before, window: self.window.clone(), place, unsent: self.unsent.clone() }
     }
 
     /// The keyboard goes to the text field.
@@ -257,21 +279,27 @@ impl Conversation {
                 let start = Instant::now();
                 let (mut ask, sent) = match job {
                     Job::Show(ask) => (ask, None),
-                    Job::Send(text, from) => {
+                    Job::Send(text, about, from) => {
                         let (chat, words) = (chat.clone(), text.trim().to_string());
-                        let sent = cx.background_spawn(async move { messaging::send_message(chat, words, None) }).await;
-                        if sent.is_err() {
-                            let here = this.update(cx, |this, cx| {
-                                if !this.left {
-                                    this.give_back(&text, cx);
-                                }
-                                !this.left
-                            });
-                            if !here.unwrap_or(false) {
-                                unsent.borrow_mut().push(text);
+                        let to = about.as_ref().map(|about| about.dispatch.clone());
+                        let sent = cx.background_spawn(async move {
+                            match (from.is_some(), to) {
+                                (false, Some(id)) => messaging::edit_message(chat, id, words),
+                                (_, to) => messaging::send_message(chat, words, to),
                             }
+                        });
+                        let sent = sent.await;
+                        if sent.is_err() {
+                            let mut back = Some((text, about));
+                            this.update(cx, |this, cx| {
+                                if let Some((text, about)) = back.take_if(|_| !this.left) {
+                                    this.give_back(text, about, cx);
+                                }
+                            })
+                            .ok();
+                            unsent.borrow_mut().extend(back);
                         }
-                        (Ask::Again, sent.ok().map(|_| from))
+                        (Ask::Again, sent.ok().and(from))
                     },
                 };
                 let state = this.read_with(cx, |this, _| {
@@ -296,7 +324,7 @@ impl Conversation {
     }
 
     fn show(&mut self, ask: Ask, loaded: Loaded, from: Option<From>, cx: &mut Context<Self>) {
-        let Loaded { messages, mut window, unread, closed } = loaded;
+        let Loaded { messages, mut window, unread, name, closed } = loaded;
         let first = !std::mem::replace(&mut self.loaded, true);
         if !first {
             // It may be gone since this was asked for.
@@ -310,6 +338,19 @@ impl Conversation {
         }
         if from.is_some() {
             window.fresh = None;
+        }
+        if let Some(about) = &self.composer.about
+            && (window.start || messages.first().is_some_and(|first| first.id <= about.id))
+            && (window.at_end() || messages.last().is_some_and(|last| last.id >= about.id))
+            && !messages.iter().any(|message| message.id == about.id)
+        {
+            self.drop_about(cx);
+        }
+        // From before this chat was left, or from right after it was opened again.
+        if !self.left {
+            for (text, about) in self.unsent.take().into_iter().rev() {
+                self.give_back(text, about, cx);
+            }
         }
         let height = self.height();
         let moved = ask == Ask::Again && !first;
@@ -337,6 +378,7 @@ impl Conversation {
         self.window = window;
         self.unread = unread;
         self.closed = closed;
+        self.name = name;
         self.paging &= !matches!(ask, Ask::Older | Ask::Newer);
         cx.notify();
     }
@@ -396,13 +438,18 @@ impl Conversation {
         cx.notify();
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Frame, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Frame, cx: &mut Context<Self>) {
         let page = self.height() * 0.85;
         match event.keystroke.key.as_str() {
             "pageup" => self.stage.glide(page),
             "pagedown" => self.stage.glide(-page),
             "end" => self.go_down(cx),
-            "escape" => cx.emit(Leave),
+            "escape" => self.cancel(cx),
+            "up" if !event.keystroke.modifiers.modified() && self.composer.field.focus_handle(cx).is_focused(window) => {
+                if self.composer.field.read(cx).text().is_empty() {
+                    self.edit_last(window, cx);
+                }
+            },
             _ => return,
         }
         self.scrolled = Some(cx.background_executor().now());
@@ -416,16 +463,25 @@ impl Conversation {
         at - point(view.width - px(self.size.0 - self.left()), view.height - px(self.size.1))
     }
 
-    /// `None` over the text field too, which covers the messages below it.
-    fn hit(&self, at: Point<Pixels>, window: &Frame) -> Option<Hit> {
+    /// The message at this height, and its bubble. `None` over the text field too, which covers the
+    /// messages below it.
+    fn row_at(&self, at: Point<Pixels>, window: &Frame) -> Option<(&Row, Bounds<Pixels>)> {
         let at = self.local(at, window);
         if self.left || at.y > px(self.height() + composer::ABOVE) {
             return None;
         }
-        let (row, bounds) = self.stage.placed.iter().find_map(|(i, y)| {
+        self.stage.placed.iter().find_map(|(i, y)| {
             let row = self.stage.rows.get(*i).filter(|row| !row.leaving)?;
-            Some((row, row.bounds(*y))).filter(|(_, bounds)| bounds.contains(&at))
-        })?;
+            Some((row, row.bounds(*y))).filter(|(_, bounds)| at.y >= bounds.top() && at.y <= bounds.bottom())
+        })
+    }
+
+    fn hit(&self, at: Point<Pixels>, window: &Frame) -> Option<Hit> {
+        let (row, bounds) = self.row_at(at, window)?;
+        let at = self.local(at, window);
+        if !bounds.contains(&at) {
+            return None;
+        }
         let (laid, at) = (row.laid.as_ref()?, at - bounds.origin);
         if let Some(id) = row.message.quote.as_ref().filter(|_| laid.quote().is_some_and(|it| it.contains(&at))) {
             return Some(id.id.clone().map_or(Hit::Bubble, Hit::Quote));
@@ -460,6 +516,12 @@ impl Conversation {
                 });
                 self.selecting = event.click_count == 1;
                 self.pressed = link.filter(|_| self.selecting);
+            },
+            // Beside its text a message is answered.
+            _ if event.click_count == 2 && self.closed.is_none() => {
+                if let Some(about) = self.message_at(event.position, window).filter(|it| it.kind != Kind::Call).map(|it| self.about(false, it)) {
+                    self.begin(about, window, cx);
+                }
             },
             _ => {},
         }
@@ -550,7 +612,10 @@ impl Conversation {
         moving |= self.down.step(far as u8 as f32, dt);
         let now = cx.background_executor().now();
         self.lit.take_if(|(_, at)| now - *at > LIT);
-        moving |= self.lit.is_some();
+        self.burst.take_if(|(_, _, at)| now - *at > actions::BURST);
+        moving |= self.lit.is_some() | self.burst.is_some();
+        let held = self.menu.as_ref().is_some_and(|(_, menu)| menu.upgrade().is_some());
+        moving |= self.held.step(held as u8 as f32, dt);
         let scrolling = self.scrolled.is_some_and(|at| now - at < Duration::from_millis(1200));
         moving |= scrolling | self.day.step(scrolling as u8 as f32, dt);
         // The dots hop while they are in view.
@@ -566,21 +631,27 @@ impl Conversation {
         self.follow(window, cx);
     }
 
-    fn row(&self, i: usize, y: f32) -> Vec<AnyElement> {
+    fn row(&self, i: usize, y: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let row = &self.stage.rows[i];
         let (Some(laid), message) = (&row.laid, &row.message) else { return vec![] };
         let come = row.come.get().clamp(0., 1.);
-        let bounds = row.bounds(y);
+        let mut bounds = row.bounds(y);
         // The light goes out at the end.
         let lit = self.lit.as_ref().filter(|(id, _)| *id == message.id).zip(self.drawn);
         let lit = lit.map_or(0., |((_, at), now)| 1. - ((now - *at).as_secs_f32() / LIT.as_secs_f32() * 2. - 1.).clamp(0., 1.));
+        let held = self.menu.as_ref().filter(|(id, _)| *id == message.id).map_or(0., |_| self.held.get());
+        let gone = if row.leaving && matches!(message.kind, Kind::Text | Kind::File | Kind::Call) { 1. - come } else { 0. };
+        if gone > 0. {
+            bounds.size = gpui::size(px(laid.size.0), px(laid.size.1));
+        }
         let look = Look {
             laid: laid.clone(),
             near: [0, 1].map(|i: usize| row.near[i].get()),
             ticks: [0, 1, 2].map(|i: usize| row.ticks[i].get()),
             sent: message.sent,
             selected: self.part(&message.id),
-            lit,
+            lit: lit.max(held * 0.6),
+            gone,
             field: if row.from.is_some_and(|from| from.field) { 1. - come } else { 0. },
             clock: self.clock,
         };
@@ -588,6 +659,7 @@ impl Conversation {
         // One that flies takes over what is already there, so only its words may come in.
         let (all, inside) = match row.from {
             Some(from) if !row.leaving => (1., if from.field { 1. } else { come }),
+            _ if gone > 0. => (1., come * 3. - 2.),
             _ => (come, 1.),
         };
         // The time would lie over the words until the bubble has its size.
@@ -595,6 +667,7 @@ impl Conversation {
         let settled = (1. - f32::from(off) / 24.).clamp(0., 1.);
         let mut said = vec![];
         said.extend(message.from.as_ref().map(|from| from.name.to_string()));
+        said.extend(message.origin.as_ref().map(|origin| origin.to_string()));
         said.extend([message.text.to_string(), message.time.to_string()]);
         let bubble = div()
             .id(SharedString::from(message.id.clone()))
@@ -608,15 +681,16 @@ impl Conversation {
             .opacity(all)
             .child(canvas(|_, _, _| (), move |bounds, _, window, _| back.paint_box(bounds, window)).absolute().size_full())
             .child(
-                div().absolute().size_full().opacity(inside).child(
+                div().absolute().size_full().opacity(inside.max(0.)).child(
                     canvas(|_, _, _| (), move |bounds, _, window, cx| look.paint(bounds, window, cx)).size_full(),
                 ),
             )
             .child(
-                div().absolute().size_full().opacity(inside * settled).child(
+                div().absolute().size_full().opacity(inside.max(0.) * settled).child(
                     canvas(|_, _, _| (), move |bounds, _, window, cx| time.paint_time(bounds, window, cx)).size_full(),
                 ),
             );
+        let bubble = bubble.children(self.chips(row, cx));
         let mut parts = vec![bubble.into_any_element()];
         if let Some(from) = message.from.as_ref().filter(|_| !row.joined.1) {
             let top = bounds.bottom() - px(PICTURE);
@@ -708,7 +782,7 @@ impl Render for Conversation {
         let (flying, resting): (Vec<_>, Vec<_>) =
             self.stage.placed.iter().partition(|(i, _)| self.stage.rows[*i].from.is_some_and(|from| from.field));
         let [rows, flying] = [resting, flying].map(|rows| {
-            let rows = rows.into_iter().flat_map(|(i, y)| self.row(i, y));
+            let rows = rows.into_iter().flat_map(|(i, y)| self.row(i, y, cx));
             div().absolute().top_0().left(px(self.left())).w(px(self.column)).h_full().children(rows)
         });
         let this = cx.entity();
@@ -732,6 +806,7 @@ impl Render for Conversation {
             .on_scroll(cx.listener(Self::wheel))
             .on_mouse_move(cx.listener(|_, _, _, cx| cx.notify()))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::open_menu))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .child(rows.opacity(self.came.get().clamp(0., 1.)).children(self.floating_day()))
             .children(dragging);

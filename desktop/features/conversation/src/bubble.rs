@@ -6,6 +6,7 @@ use std::rc::Rc;
 use gpui::App;
 use gpui::Bounds;
 use gpui::ContentMask;
+use gpui::Corners;
 use gpui::FontWeight;
 use gpui::PathBuilder;
 use gpui::Pixels;
@@ -42,6 +43,8 @@ const RADIUS: f32 = 16.;
 const NEAR: f32 = 5.;
 const QUOTE: f32 = 42.;
 const TICKS: f32 = 20.;
+/// A reaction's height.
+pub const CHIP: f32 = 25.;
 
 /// A message laid out for a width.
 pub struct Laid {
@@ -54,8 +57,11 @@ pub struct Laid {
     /// From the bubble's corner, like the others.
     pub at:     Point<Pixels>,
     name:       Option<Paragraph>,
+    origin:     Option<(Paragraph, f32)>,
     quote:      Option<(Paragraph, Paragraph, f32)>,
     time:       Option<(Paragraph, Point<Pixels>)>,
+    /// The reactions, from the bubble's corner.
+    pub chips:  Vec<Bounds<Pixels>>,
     kind:       Kind,
     ours:       bool,
 }
@@ -92,7 +98,7 @@ impl Laid {
             Kind::Event => (12., 16.),
             _ => (TEXT, LINE),
         };
-        let weight = if kind == Kind::File { FontWeight::MEDIUM } else { FontWeight::NORMAL };
+        let weight = if matches!(kind, Kind::File | Kind::Call) { FontWeight::MEDIUM } else { FontWeight::NORMAL };
         let plain = |len| run(len, ink, weight, window);
         let (mut runs, mut from) = (vec![], 0);
         for (link, _) in &message.links {
@@ -107,8 +113,8 @@ impl Laid {
         let (wide, tall) = (f32::from(text.size().width), f32::from(text.size().height));
 
         let mut this = Self {
-            within, named, theme, left: 0., size: (0., 0.), text, at: point(px(PAD.0), px(PAD.1)), name: None, quote: None,
-            time: None, kind, ours: message.ours,
+            within, named, theme, left: 0., size: (0., 0.), text, at: point(px(PAD.0), px(PAD.1)), name: None, origin: None, quote: None,
+            time: None, chips: vec![], kind, ours: message.ours,
         };
         if kind == Kind::Event {
             this.size = (wide + 2. * PAD.0, tall + 8.);
@@ -131,6 +137,12 @@ impl Laid {
             this.name = Some(name);
             top += 18.;
         }
+        if let Some(origin) = &message.origin {
+            let origin = words(origin.clone(), 12.5, faint, FontWeight::MEDIUM, window);
+            inner = inner.max(f32::from(origin.size().width).min(most));
+            this.origin = Some((origin, top));
+            top += 18.;
+        }
         if let Some(quote) = &message.quote {
             let color = if message.ours { ink } else { theme.accent };
             let name = words(quote.name.clone(), 12.5, color, FontWeight::SEMIBOLD, window);
@@ -142,8 +154,24 @@ impl Laid {
         }
         let time = words(message.time.clone(), 11., faint, FontWeight::NORMAL, window);
         let meta = f32::from(time.size().width) + if message.sent.is_some() { TICKS } else { 0. };
-        let end = f32::from(this.text.end()) + 10. + meta;
+        let mut end = f32::from(this.text.end()) + 10. + meta;
         let mut bottom = top + tall;
+        if !message.given.is_empty() {
+            let mut x = 0.;
+            bottom += 6.;
+            for it in &message.given {
+                let count = if it.names.len() > 1 { 5. + 7.5 * it.names.len().to_string().len() as f32 } else { 0. };
+                let wide = 33. + count;
+                if x > 0. && x + wide > most {
+                    (x, bottom) = (0., bottom + CHIP + 4.);
+                }
+                this.chips.push(Bounds::new(point(px(PAD.0 + x), px(bottom)), size(px(wide), px(CHIP))));
+                x += wide + 4.;
+                inner = inner.max(x - 4.);
+            }
+            bottom += CHIP + 1.;
+            end = x + 6. + meta;
+        }
         if end <= most {
             inner = inner.max(end);
         } else {
@@ -180,6 +208,8 @@ pub struct Look {
     pub field:    f32,
     /// Seconds, for the dots.
     pub clock:    f32,
+    /// 1 when it has fallen apart after it was deleted.
+    pub gone:     f32,
 }
 
 impl Look {
@@ -195,7 +225,40 @@ impl Look {
             },
         };
         let color = mix(mix(color, theme.card, self.field), theme.accent, self.lit * 0.25);
+        if self.gone > 0. {
+            return self.paint_pieces(bounds.origin, color, window);
+        }
         Squircle::uneven(bounds, radii).fill(color, window);
+    }
+
+    /// It breaks into small squares from its author's side, which drift up and shrink.
+    fn paint_pieces(&self, at: Point<Pixels>, color: Rgba, window: &mut Window) {
+        let (wide, tall) = self.laid.size;
+        let side = (wide * tall / 400.).sqrt().max(9.);
+        let (columns, rows) = ((wide / side).round().max(1.) as u32, (tall / side).round().max(1.) as u32);
+        let (w, h) = (wide / columns as f32, tall / rows as f32);
+        for (x, y) in (0..rows).flat_map(|y| (0..columns).map(move |x| (x, y))) {
+            let chance = ui::noise(x as usize, y as usize);
+            let along = (x as f32 + 0.5) / columns as f32;
+            let late = 0.35 * if self.laid.ours { 1. - along } else { along } + 0.25 * chance;
+            let gone = ((self.gone - late) / (1. - late)).clamp(0., 1.);
+            if gone < 1. {
+                let middle = point(px((x as f32 + 0.5) * w + (chance - 0.5) * 34. * gone), px((y as f32 + 0.5) * h - (14. + 30. * chance) * gone * gone));
+                // Together they leave no gaps.
+                let side = size(px((w + 0.5) * (1. - gone)), px((h + 0.5) * (1. - gone)));
+                let radius = side.width.min(side.height) * 0.36 * (gone * 5.).min(1.);
+                // The bubble's corners stay round.
+                let (left, right, top, bottom) = (x == 0, x + 1 == columns, y == 0, y + 1 == rows);
+                let round = |corner: bool| if corner { side.width.min(side.height) * (1. - 0.64 * gone) } else { radius };
+                let radii = Corners {
+                    top_left: round(left && top),
+                    top_right: round(right && top),
+                    bottom_left: round(left && bottom),
+                    bottom_right: round(right && bottom),
+                };
+                window.paint_quad(fill(Bounds::centered_at(at + middle, side), Rgba { a: color.a * (1. - gone), ..color }).corner_radii(radii));
+            }
+        }
     }
 
     pub fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -210,6 +273,9 @@ impl Look {
             window.with_content_mask(Some(ContentMask { bounds: inside.dilate(px(4.)) }), |window| {
                 if let Some(name) = &laid.name {
                     name.paint(origin + point(px(PAD.0), px(PAD.1)), window, cx);
+                }
+                if let Some((from, top)) = &laid.origin {
+                    from.paint(origin + point(px(PAD.0), px(*top)), window, cx);
                 }
                 if let (Some((name, line, _)), Some(mut back)) = (&laid.quote, laid.quote()) {
                     back.origin += origin;

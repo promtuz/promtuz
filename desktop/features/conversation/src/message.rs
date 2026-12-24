@@ -21,6 +21,7 @@ use pz::data::message::STATUS_FAILED;
 use pz::data::message::STATUS_READ;
 use pz::data::message::STATUS_SENT;
 use pz::data::peer_name;
+use pz::data::reaction::Reaction as Reactions;
 use pz::db::messages::SYSTEM_ADDED;
 use pz::db::messages::SYSTEM_CALL;
 use pz::db::messages::SYSTEM_DECLINED;
@@ -31,6 +32,8 @@ use pz::db::messages::SYSTEM_ROLE;
 use pz::db::messages::SYSTEM_RULES;
 use pz::db::messages::SYSTEM_TITLED;
 use unicode_segmentation::UnicodeSegmentation as _;
+
+use crate::composer;
 
 pub type Id = Vec<u8>;
 
@@ -63,6 +66,7 @@ pub enum Kind {
     Emoji,
     /// Something without its own look yet, said in words.
     File,
+    Call,
     /// A line about the chat.
     Event,
     /// Someone is writing. Always the last one.
@@ -84,6 +88,14 @@ pub struct Quote {
 }
 
 #[derive(Clone, PartialEq, Debug)]
+pub struct Reaction {
+    pub emoji: SharedString,
+    /// Who gave it, the first one first.
+    pub names: Vec<SharedString>,
+    pub mine:  bool,
+}
+
+#[derive(Clone, PartialEq, Debug)]
 pub struct Message {
     /// Sorts by time.
     pub id:       String,
@@ -98,6 +110,11 @@ pub struct Message {
     pub time:     SharedString,
     pub sent:     Option<Sent>,
     pub quote:    Option<Quote>,
+    /// "Forwarded from" whom.
+    pub origin:   Option<SharedString>,
+    /// All pictures of an album, or only itself.
+    pub items:    Vec<Id>,
+    pub given:    Vec<Reaction>,
 }
 
 /// Sorts after every message.
@@ -117,7 +134,16 @@ impl Message {
             time: SharedString::default(),
             sent: None,
             quote: None,
+            origin: None,
+            items: vec![],
+            given: vec![],
         }
+    }
+
+    /// Longer ones aren't loaded whole.
+    pub fn editable(&self) -> bool {
+        let words = matches!(self.kind, Kind::Text | Kind::Emoji) && self.items.len() < 2;
+        self.ours && self.origin.is_none() && words && self.text.chars().count() <= composer::MOST
     }
 
     /// Whether `next` continues what this one's author was saying.
@@ -158,6 +184,8 @@ pub enum Ask {
 
 /// The most that is shown of a message. Nothing limits what others send.
 const LONGEST: usize = 20_000;
+/// The most different reactions a message shows.
+const KINDS: usize = 12;
 const PAGE: usize = 80;
 /// Pages this many messages long are loaded at once, however long the chat is.
 const MOST: usize = 4 * PAGE;
@@ -246,6 +274,7 @@ pub struct Loaded {
     pub messages: Vec<Message>,
     pub window:   Window,
     pub unread:   u32,
+    pub name:     SharedString,
     /// Why nothing can be written here.
     pub closed:   Option<&'static str>,
 }
@@ -276,6 +305,24 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
             name
         },
     };
+    let mut given: HashMap<Id, Vec<Reaction>> = HashMap::new();
+    if let (Some(first), Some(last), Ok(id)) = (rows.first(), rows.last(), chat.as_slice().try_into()) {
+        for it in Reactions::between(id, &first.id, &last.id) {
+            let (list, mine) = (given.entry(it.dispatch_id).or_default(), it.reactor[..] == me[..]);
+            // Others can send anything as a reaction.
+            let one = it.emoji.len() <= 64 && it.emoji.graphemes(true).count() == 1 && is_emoji(&it.emoji);
+            let at = list.iter().position(|had| *had.emoji == it.emoji);
+            if !one || at.is_none() && !mine && list.len() >= KINDS {
+                continue;
+            }
+            let at = at.unwrap_or_else(|| {
+                list.push(Reaction { emoji: it.emoji.into(), names: vec![], mine: false });
+                list.len() - 1
+            });
+            list[at].names.push(if mine { "You".into() } else { name(&it.reactor) });
+            list[at].mine |= mine;
+        }
+    }
     let quoted = |id: &Id| {
         let (chat, id) = (chat.as_slice().try_into().ok()?, id.as_slice().try_into().ok()?);
         Stored::get_live(&chat, &id).map(|it| MessageRecord::from(it.inner))
@@ -288,8 +335,12 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
             },
             None => Quote { id: None, name: SharedString::default(), text: "Message unavailable".into() },
         });
+        let origin = match (row.conversation_id.as_slice().try_into(), row.system) {
+            (Ok(chat), SYSTEM_NONE) => Stored::forwarded_from(&chat, &row.dispatch_id).ok().flatten(),
+            _ => None,
+        };
+        let origin = origin.map(|from| if from.trim().is_empty() { "Forwarded".into() } else { format!("Forwarded from {}", one_line(&from)).into() });
         let event = !matches!(row.system, SYSTEM_NONE | SYSTEM_CALL);
-        let file = row.system == SYSTEM_CALL || row.content.is_empty();
         let mut text = if event { event_line(&row, &me) } else { words(&row) };
         if let Some((end, _)) = text.char_indices().nth(LONGEST) {
             text.truncate(end);
@@ -297,8 +348,9 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
         }
         let kind = match () {
             _ if event => Kind::Event,
-            _ if file => Kind::File,
-            _ if quote.is_none() && is_emoji(&text) => Kind::Emoji,
+            _ if row.system == SYSTEM_CALL => Kind::Call,
+            _ if row.content.is_empty() => Kind::File,
+            _ if quote.is_none() && origin.is_none() && is_emoji(&text) => Kind::Emoji,
             _ => Kind::Text,
         };
         Message {
@@ -308,9 +360,12 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
             ours: row.outgoing,
             from: row.sender_ipk.as_ref().filter(|_| group && !row.outgoing && !event).map(|key| Person { key: key.clone(), name: name(key) }),
             at: row.timestamp,
-            time: platform::format_time(row.timestamp as i64, DateStyle::Clock).into(),
+            time: [if row.edited { "edited " } else { "" }, &platform::format_time(row.timestamp as i64, DateStyle::Clock)].concat().into(),
             sent: (row.outgoing && !saved).then(|| Sent::of(row.status)),
             quote,
+            origin,
+            items: if row.album_items.is_empty() { vec![row.dispatch_id.clone()] } else { row.album_items },
+            given: given.remove(&row.dispatch_id).unwrap_or_default(),
             id: row.id,
             dispatch: row.dispatch_id,
         }
@@ -319,7 +374,7 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
     if let Some(key) = typing.filter(|_| window.at_end()) {
         messages.push(Message::typing(group.then(|| Person { name: name(&key), key })));
     }
-    Loaded { messages, window, unread, closed }
+    Loaded { messages, window, unread, name: record.map(|it| it.display_name.into()).unwrap_or_default(), closed }
 }
 
 /// What a message says, or what it holds.
@@ -341,6 +396,29 @@ pub fn words(row: &MessageRecord) -> String {
         3 => "Voice message".into(),
         4 => "Sticker".into(),
         _ => "Message".into(),
+    }
+}
+
+/// Not a line about the chat, which names who did it by itself.
+pub fn is_from_someone(message: &MessageRecord) -> bool {
+    matches!(message.system, SYSTEM_NONE | SYSTEM_CALL)
+}
+
+/// One message as the chat list and a notification say it.
+pub fn preview(message: &MessageRecord, kind: u8) -> String {
+    let text = match message.system {
+        SYSTEM_NONE | SYSTEM_CALL => words(message),
+        _ => return event_line(message, &profile::profile_identity()),
+    };
+    if message.outgoing && kind != KIND_SELF {
+        return format!("You: {text}");
+    }
+    match message.sender_ipk.as_deref().and_then(|who| who.try_into().ok()) {
+        Some(who) if kind == KIND_GROUP => {
+            let name = peer_name::resolve(who);
+            format!("{}: {text}", name.split_whitespace().next().unwrap_or(&name))
+        },
+        _ => text,
     }
 }
 

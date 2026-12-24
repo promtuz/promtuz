@@ -12,8 +12,8 @@ use std::time::Instant;
 use async_channel::Receiver;
 use common::proto::client_rel::ACTIVITY_TYPING;
 use conversation::Conversation;
+use conversation::Event;
 use conversation::Kept;
-use conversation::Leave;
 use gpui::Context;
 use gpui::Div;
 use gpui::ElementInputHandler;
@@ -319,9 +319,12 @@ impl ChatsScreen {
             self.list.select(id.clone());
             let kept = self.kept.remove(&id);
             let chat = cx.new(|cx| Conversation::new(id, kept, window, cx));
-            cx.subscribe_in(&chat, window, |this, _, _: &Leave, window, cx| {
-                this.focus.focus(window, cx);
-                this.close_chat(cx);
+            cx.subscribe_in(&chat, window, |this, _, event, window, cx| match event {
+                Event::Leave => {
+                    this.focus.focus(window, cx);
+                    this.close_chat(cx);
+                },
+                Event::Open(popup) => this.open(popup.clone(), cx),
             })
             .detach();
             self.chat = Some(chat);
