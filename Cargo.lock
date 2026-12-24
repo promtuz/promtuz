@@ -2146,18 +2146,10 @@ name = "desktop"
 version = "0.7.1"
 dependencies = [
  "anyhow",
- "async-channel",
- "blake3",
- "chacha20poly1305 0.11.0",
- "core",
- "dirs 7.0.0",
  "gpui",
  "gpui_platform",
- "netwatcher",
- "rand 0.10.5",
- "rusqlite",
+ "session",
  "ui",
- "zeroize",
 ]
 
 [[package]]
@@ -7008,6 +7000,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
+name = "platform"
+version = "0.7.1"
+dependencies = [
+ "anyhow",
+ "gpui",
+]
+
+[[package]]
 name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8457,6 +8457,24 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "session"
+version = "0.7.1"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "blake3",
+ "chacha20poly1305 0.11.0",
+ "core",
+ "dirs 7.0.0",
+ "gpui",
+ "netwatcher",
+ "platform",
+ "rand 0.10.5",
+ "rusqlite",
+ "zeroize",
 ]
 
 [[package]]

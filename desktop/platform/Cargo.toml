@@ -1,0 +1,12 @@
+[package]
+name = "platform"
+version.workspace = true
+edition = "2024"
+description = "What each system does its own way"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true

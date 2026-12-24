@@ -6,7 +6,7 @@ use gpui::SharedString;
 
 pub const LOGO: &str = "logo.svg";
 
-const FILES: &[(&str, &[u8])] = &[(LOGO, include_bytes!("../../design/logo.svg"))];
+const FILES: &[(&str, &[u8])] = &[(LOGO, include_bytes!("../../../design/logo.svg"))];
 
 pub struct Assets;
 

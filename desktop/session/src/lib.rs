@@ -1,5 +1,8 @@
 //! Starts libcore and carries its events, which arrive on core's threads, to the UI thread.
 
+mod folder;
+mod secrets;
+
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,28 +25,32 @@ use pz::platform::MediaAlert;
 use pz::platform::MessageEvent;
 use pz::platform::Presence;
 
+pub use crate::folder::claim;
 use crate::secrets::Secrets;
 
-pub enum Bridge {
+/// Matches the bundle identifier and the Linux desktop entry's file name.
+pub const ID: &str = "com.promtuz.Desktop";
+
+pub enum Session {
     Starting,
     Running(ConnectionState),
     Failed(SharedString),
 }
 
-struct Shared(Entity<Bridge>);
+struct Shared(Entity<Session>);
 
 impl Global for Shared {}
 
-impl Bridge {
+impl Session {
     pub fn start(dir: PathBuf, cx: &mut App) {
-        let bridge = cx.new(|_| Self::Starting);
+        let session = cx.new(|_| Self::Starting);
         let (tx, rx) = async_channel::unbounded();
         cx.spawn({
-            let bridge = bridge.clone();
+            let session = session.clone();
             async move |cx| {
                 let set = |state, cx: &mut AsyncApp| {
-                    bridge.update(cx, |bridge, cx| {
-                        *bridge = state;
+                    session.update(cx, |session, cx| {
+                        *session = state;
                         cx.notify();
                     });
                 };
@@ -77,14 +84,21 @@ impl Bridge {
             cx.background_executor().timer(Duration::from_millis(50))
         })
         .detach();
-        cx.set_global(Shared(bridge));
+        cx.set_global(Shared(session));
     }
 
     pub fn get(cx: &App) -> &Entity<Self> {
         &cx.global::<Shared>().0
     }
 
-    pub fn running(cx: &App) -> bool {
+    /// The app came to the front, so core reconnects now instead of at its next try.
+    pub fn foreground(cx: &App) {
+        if Self::running(cx) {
+            init::on_foreground();
+        }
+    }
+
+    fn running(cx: &App) -> bool {
         matches!(Self::get(cx).read(cx), Self::Running(_))
     }
 }

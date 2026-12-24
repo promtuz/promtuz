@@ -17,14 +17,12 @@ use gpui::actions;
 use gpui::px;
 use gpui::size;
 
+use session::Session;
+
 use crate::assets::Assets;
-use crate::bridge::Bridge;
 use crate::root::Root;
 
 const NAME: &str = "Promtuz";
-
-/// Matches the bundle identifier and the Linux desktop entry's file name.
-pub const ID: &str = "com.promtuz.Desktop";
 
 actions!(promtuz, [Quit, Hide, CloseWindow, Minimize]);
 
@@ -37,7 +35,7 @@ pub fn run(dir: PathBuf) {
         }
     });
     app.run(|cx| {
-        Bridge::start(dir, cx);
+        Session::start(dir, cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.on_action(|_: &CloseWindow, cx| with_active_window(cx, Window::remove_window));
@@ -85,7 +83,7 @@ fn open_window(cx: &mut App) {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(380.), px(480.))),
             titlebar: Some(TitlebarOptions { title: Some(NAME.into()), ..Default::default() }),
-            app_id: Some(ID.into()),
+            app_id: Some(session::ID.into()),
             ..Default::default()
         },
         |window, cx| cx.new(|cx| Root::new(window, cx)),

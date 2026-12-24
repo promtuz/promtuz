@@ -16,8 +16,7 @@ use pz::platform::CoreError;
 use pz::platform::SecureStore;
 use zeroize::Zeroizing;
 
-use crate::app::ID;
-use crate::platform;
+use crate::ID;
 
 const NONCE: usize = 24;
 

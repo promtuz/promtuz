@@ -12,10 +12,10 @@ esac
 
 export CARGO_TARGET_DIR=../target
 # SQLCipher would otherwise use the OpenSSL they name, which other Macs lack.
-env -u OPENSSL_DIR -u OPENSSL_LIB_DIR -u OPENSSL_INCLUDE_DIR cargo build $1
+env -u OPENSSL_DIR -u OPENSSL_LIB_DIR -u OPENSSL_INCLUDE_DIR cargo build -p desktop $1
 
 app=../target/Promtuz.app
-version=$(cargo pkgid | sed 's/.*[#@]//')
+version=$(cargo pkgid -p desktop | sed 's/.*[#@]//')
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
