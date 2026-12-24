@@ -306,7 +306,8 @@ tasks.register<Exec>("buildRustCore") {
             "--platform", minSdkVersion.toString(),
             "build",
         ))
-        if (isRelease) add("--release")
+        // Unoptimized, core takes over a second to decode a chat's thumbnails.
+        if (isRelease) add("--release") else addAll(listOf("--config", "profile.dev.package.core.opt-level=3"))
     }
     commandLine(listOf(cargoNdk) + cargoNdkArgs)
 }

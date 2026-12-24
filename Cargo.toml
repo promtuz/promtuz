@@ -57,8 +57,10 @@ incremental = false
 [profile.release.package."*"]
 opt-level = 3
 
-[profile.dev.package."*"]
-opt-level = 3
+# Debugger info took most of every build's time and disk. Panics still say where.
+# For a debugger: CARGO_PROFILE_DEV_DEBUG=true.
+[profile.dev]
+debug = false
 
-[profile.dev.package.core]
+[profile.dev.package."*"]
 opt-level = 3
