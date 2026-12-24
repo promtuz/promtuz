@@ -1,5 +1,7 @@
 //! Process-wide setup: menus, shortcuts and the main window.
 
+use std::path::PathBuf;
+
 use gpui::Action;
 use gpui::App;
 use gpui::AppContext as _;
@@ -16,16 +18,17 @@ use gpui::px;
 use gpui::size;
 
 use crate::assets::Assets;
+use crate::bridge::Bridge;
 use crate::root::Root;
 
 const NAME: &str = "Promtuz";
 
 /// Matches the bundle identifier and the Linux desktop entry's file name.
-const ID: &str = "com.promtuz.Desktop";
+pub const ID: &str = "com.promtuz.Desktop";
 
 actions!(promtuz, [Quit, Hide, CloseWindow, Minimize]);
 
-pub fn run() {
+pub fn run(dir: PathBuf) {
     let app = gpui_platform::application().with_assets(Assets);
     // macOS keeps the app running without a window; its Dock icon brings one back.
     app.on_reopen(|cx| {
@@ -34,6 +37,7 @@ pub fn run() {
         }
     });
     app.run(|cx| {
+        Bridge::start(dir, cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.on_action(|_: &CloseWindow, cx| with_active_window(cx, Window::remove_window));

@@ -1,13 +1,11 @@
 #!/bin/sh
-# Builds target/Promtuz.app, signed ad hoc for this Mac only. Pass --release for an optimized one.
+# Builds target/Promtuz.app. Pass --release for an optimized one. Signs ad hoc unless SIGN_IDENTITY names
+# a certificate; only a certificate lets Keychain recognize the app after a rebuild.
 set -e
 cd "$(dirname "$0")/.."
 
 case "${1:-}" in
-    --release)
-        profile=release
-        export MACOSX_DEPLOYMENT_TARGET=12.0
-        ;;
+    --release) profile=release ;;
     "") profile=debug ;;
     *) echo "usage: bundle-mac.sh [--release]" >&2; exit 1 ;;
 esac
@@ -35,5 +33,5 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 iconutil -c icns "$work/Promtuz.iconset" -o "$app/Contents/Resources/Promtuz.icns"
 sed "s/@VERSION@/$version/" pkg/macos/Info.plist > "$app/Contents/Info.plist"
 cp "../target/$profile/promtuz" "$app/Contents/MacOS/"
-codesign --force --sign - "$app"
+codesign --force --options runtime --sign "${SIGN_IDENTITY:--}" "$app"
 echo "target/Promtuz.app"

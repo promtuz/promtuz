@@ -1,0 +1,51 @@
+import CryptoKit
+import Foundation
+
+// Sealed layout: enclave key size (2 bytes), enclave key, sender public key (64), ChaChaPoly box.
+// The enclave key is itself encrypted by the enclave and works on this Mac only.
+
+private func wrappingKey(_ secret: SharedSecret) -> SymmetricKey {
+    secret.hkdfDerivedSymmetricKey(
+        using: SHA256.self, salt: Data(), sharedInfo: Data("promtuz master key".utf8), outputByteCount: 32)
+}
+
+private let failed = -1
+
+private func reply(_ out: UnsafeMutablePointer<UInt8>, _ capacity: Int, _ body: () throws -> Data) -> Int {
+    guard let data = try? body(), data.count <= capacity else { return failed }
+    data.copyBytes(to: out, count: data.count)
+    return data.count
+}
+
+@_cdecl("enclave_seal")
+public func enclaveSeal(
+    _ input: UnsafePointer<UInt8>, _ len: Int, _ out: UnsafeMutablePointer<UInt8>, _ capacity: Int
+) -> Int {
+    guard SecureEnclave.isAvailable else { return 0 }
+    return reply(out, capacity) {
+        let enclave = try SecureEnclave.P256.KeyAgreement.PrivateKey()
+        let sender = P256.KeyAgreement.PrivateKey()
+        let key = wrappingKey(try sender.sharedSecretFromKeyAgreement(with: enclave.publicKey))
+        let box = try ChaChaPoly.seal(Data(bytes: input, count: len), using: key)
+        let blob = enclave.dataRepresentation
+        let size = Data([UInt8(blob.count >> 8), UInt8(blob.count & 0xff)])
+        return size + blob + sender.publicKey.rawRepresentation + box.combined
+    }
+}
+
+@_cdecl("enclave_open")
+public func enclaveOpen(
+    _ input: UnsafePointer<UInt8>, _ len: Int, _ out: UnsafeMutablePointer<UInt8>, _ capacity: Int
+) -> Int {
+    let sealed = [UInt8](UnsafeBufferPointer(start: input, count: len))
+    guard len > 2 else { return failed }
+    let sender = 2 + Int(sealed[0]) << 8 + Int(sealed[1])
+    guard len > sender + 64 else { return failed }
+    return reply(out, capacity) {
+        let enclave = try SecureEnclave.P256.KeyAgreement.PrivateKey(
+            dataRepresentation: Data(sealed[2..<sender]))
+        let from = try P256.KeyAgreement.PublicKey(rawRepresentation: sealed[sender..<sender + 64])
+        let key = wrappingKey(try enclave.sharedSecretFromKeyAgreement(with: from))
+        return try ChaChaPoly.open(ChaChaPoly.SealedBox(combined: sealed[(sender + 64)...]), using: key)
+    }
+}
