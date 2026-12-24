@@ -10,6 +10,7 @@ use rusqlite::OptionalExtension;
 use rusqlite::Params;
 use rusqlite::Row;
 use rusqlite_migration::Migrations;
+use zeroize::Zeroizing;
 
 mod macros;
 pub(crate) use macros::from_row;
@@ -29,6 +30,8 @@ pub struct Stores {
     /// `None` keeps every database in memory.
     dir: Option<String>,
     files: String,
+    /// `None` once a database was opened without one, so a late key can't go unnoticed.
+    key: OnceLock<Option<Zeroizing<[u8; 32]>>>,
     identity: OnceLock<Mutex<Connection>>,
     contacts: OnceLock<Mutex<Connection>>,
     messages: OnceLock<Mutex<Connection>>,
@@ -67,6 +70,7 @@ impl Stores {
         Self {
             dir,
             files,
+            key: OnceLock::new(),
             identity: OnceLock::new(),
             contacts: OnceLock::new(),
             messages: OnceLock::new(),
@@ -75,6 +79,12 @@ impl Stores {
             transfers: OnceLock::new(),
             mls: OnceLock::new(),
         }
+    }
+
+    /// Encrypts every database file. Call it before anything opens one; the host must link SQLCipher.
+    /// Hosts whose system keeps other programs out of the app's folder don't need it.
+    pub fn set_key(&self, key: Zeroizing<[u8; 32]>) {
+        assert!(self.key.set(Some(key)).is_ok(), "database key set twice or too late");
     }
 
     pub fn identity(&self) -> &Mutex<Connection> {
@@ -122,6 +132,9 @@ impl Stores {
             None => Connection::open_in_memory(),
         }
         .expect("db open failed");
+        if let Some(key) = self.key.get_or_init(|| None) {
+            unlock(&conn, key).expect("db unlock failed");
+        }
         migrate(&mut conn);
         if !watched.is_empty() {
             register_change_hook(&mut conn, watched);
@@ -137,6 +150,14 @@ impl Stores {
         }
         dir
     }
+}
+
+fn unlock(conn: &Connection, key: &[u8; 32]) -> rusqlite::Result<()> {
+    let raw = Zeroizing::new(format!("x'{}'", *Zeroizing::new(hex::encode(key))));
+    conn.pragma_update(None, "key", raw.as_str())?;
+    // Plain SQLite ignores an unknown pragma and would go on to write a readable file.
+    conn.pragma_query_value(None, "cipher_version", |r| r.get::<_, String>(0))?;
+    Ok(())
 }
 
 fn db_path(dir: &str, file_name: &str) -> String {

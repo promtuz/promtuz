@@ -21,7 +21,10 @@ use crate::platform;
 
 const NONCE: usize = 24;
 
-pub struct Secrets(XChaCha20Poly1305);
+pub struct Secrets {
+    cipher: XChaCha20Poly1305,
+    pub database_key: Zeroizing<[u8; 32]>,
+}
 
 impl Secrets {
     /// Only an empty `dir` may get a new key. With data already there, a new one could never open it.
@@ -82,7 +85,10 @@ impl Secrets {
             [PLAIN, key @ ..] => key.to_vec(),
             _ => bail!("The saved key is damaged"),
         });
-        Ok(Self(XChaCha20Poly1305::new_from_slice(&key).context("The saved key is damaged")?))
+        Ok(Self {
+            cipher: XChaCha20Poly1305::new_from_slice(&key).context("The saved key is damaged")?,
+            database_key: blake3::derive_key("com.promtuz.Desktop databases 2026-12", &key).into(),
+        })
     }
 }
 
@@ -94,7 +100,7 @@ const LOST: &str = "The key that opens your chats is missing from the system's k
 impl SecureStore for Secrets {
     fn seal(&self, plaintext: Vec<u8>) -> Result<Vec<u8>, CoreError> {
         let nonce: [u8; NONCE] = rand::random();
-        let sealed = self.0.encrypt(&XNonce::from(nonce), &*plaintext);
+        let sealed = self.cipher.encrypt(&XNonce::from(nonce), &*plaintext);
         let sealed = sealed.map_err(|_| anyhow::anyhow!("seal failed"))?;
         Ok([&nonce[..], &sealed].concat())
     }
@@ -102,7 +108,7 @@ impl SecureStore for Secrets {
     fn open(&self, ciphertext: Vec<u8>) -> Result<Vec<u8>, CoreError> {
         let (nonce, sealed) =
             ciphertext.split_first_chunk::<NONCE>().context("sealed value is too short")?;
-        let plain = self.0.decrypt(&XNonce::from(*nonce), sealed);
+        let plain = self.cipher.decrypt(&XNonce::from(*nonce), sealed);
         Ok(plain.map_err(|_| anyhow::anyhow!("sealed with another key"))?)
     }
 }

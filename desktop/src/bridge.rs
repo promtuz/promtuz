@@ -94,6 +94,10 @@ async fn start_core(dir: PathBuf, tx: Sender<ConnectionState>, cx: &mut AsyncApp
     cx.background_spawn(async move {
         // Core panics when a database can't be opened, and a panic here would end the app wordlessly.
         std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let db = &pz::state::core().db;
+            db.set_key(secrets.database_key.clone());
+            // Core opens it only later, on threads that would fail and retry forever.
+            db.identity();
             init::init(
                 Arc::new(secrets),
                 Arc::new(Events(tx)),
