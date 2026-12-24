@@ -450,7 +450,7 @@ impl LinkScreen {
             .child(page.part(1, div().mt(px(20.)).child(title("Link to your phone", 28.))))
             .child(page.part(2, div().mt(px(6.)).child(self.line(theme, false))))
             .child(div().mt(px(26.)).child(steps))
-            .child(page.part(6, div().mt(px(28.)).child(self.chip(name, theme, cx))))
+            .child(page.part(6, div().mt(px(28.)).child(shows_up_as(theme)).child(self.chip(name, theme, cx))))
     }
 
     /// Above the code when nothing fits beside it.
@@ -479,10 +479,10 @@ impl LinkScreen {
             .top(px(top + if height < 560. { 16. } else { 24. }))
             .flex()
             .justify_center()
-            .child(page.part(2, div().child(self.chip(name, theme, cx))))
+            .child(page.part(2, div().flex().flex_col().items_center().child(shows_up_as(theme)).child(self.chip(name, theme, cx))))
     }
 
-    /// "Shows up as", which turns into a field where it stands.
+    /// The name, which turns into a field where it stands.
     fn chip(&self, name: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let edit = self.edit.get().clamp(0., 1.);
         let glyph = |path, color| svg().path(path).size(px(18.)).flex_none().text_color(color);
@@ -502,8 +502,7 @@ impl LinkScreen {
             .text_size(px(14.))
             .line_height(px(20.))
             .overflow_hidden()
-            .child(glyph(icon::LAPTOP, theme.muted).size(px(20.)))
-            .child(div().flex_none().text_color(theme.muted).child("Shows up as"));
+            .child(glyph(icon::LAPTOP, theme.muted).size(px(20.)));
         let name_style = div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM);
         let end = div()
             .id("save")
@@ -612,22 +611,22 @@ fn title(text: &'static str, height: f32) -> impl IntoElement {
         .child(text)
 }
 
-/// The chip's width at rest: icons, gaps and padding around its two texts.
+fn shows_up_as(theme: &Theme) -> Div {
+    div().mb(px(6.)).text_size(px(13.)).line_height(px(18.)).text_color(theme.muted).child("Shows up as")
+}
+
+/// The chip's width at rest: icons, gaps and padding around the name.
 fn chip_width(name: &SharedString, window: &Window) -> f32 {
-    let width = |text: SharedString, weight| {
-        let font = gpui::Font { weight, ..window.text_style().font() };
-        let run = gpui::TextRun {
-            len: text.len(),
-            font,
-            color: gpui::black(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        f32::from(window.text_system().shape_line(text, px(14.), &[run], None).width())
+    let run = gpui::TextRun {
+        len: name.len(),
+        font: gpui::Font { weight: FontWeight::MEDIUM, ..window.text_style().font() },
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
     };
-    let texts = width("Shows up as".into(), FontWeight::NORMAL) + width(name.clone(), FontWeight::MEDIUM);
-    (texts + 28. + 3. + 20. + 18. + 30.).ceil() + 1.
+    let name = window.text_system().shape_line(name.clone(), px(14.), &[run], None).width();
+    (f32::from(name) + 28. + 3. + 20. + 18. + 20.).ceil() + 1.
 }
 
 /// The point a share `t` of the way round a rounded square, from the middle of its top edge.
