@@ -1,0 +1,39 @@
+#!/bin/sh
+# Builds target/Promtuz.app, signed ad hoc for this Mac only. Pass --release for an optimized one.
+set -e
+cd "$(dirname "$0")/.."
+
+case "${1:-}" in
+    --release)
+        profile=release
+        export MACOSX_DEPLOYMENT_TARGET=12.0
+        ;;
+    "") profile=debug ;;
+    *) echo "usage: bundle-mac.sh [--release]" >&2; exit 1 ;;
+esac
+
+export CARGO_TARGET_DIR=../target
+cargo build $1
+
+app=../target/Promtuz.app
+version=$(cargo pkgid | sed 's/.*[#@]//')
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+mkdir "$work/Promtuz.iconset"
+for size in 16 32 128 256 512; do
+    for scale in 1 2; do
+        px=$((size * scale))
+        [ $scale = 2 ] && suffix=@2x || suffix=
+        sips -s format png --resampleHeightWidth $px $px pkg/icon.svg \
+            --out "$work/Promtuz.iconset/icon_${size}x${size}$suffix.png" >/dev/null
+    done
+done
+
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+iconutil -c icns "$work/Promtuz.iconset" -o "$app/Contents/Resources/Promtuz.icns"
+sed "s/@VERSION@/$version/" pkg/macos/Info.plist > "$app/Contents/Info.plist"
+cp "../target/$profile/promtuz" "$app/Contents/MacOS/"
+codesign --force --sign - "$app"
+echo "target/Promtuz.app"

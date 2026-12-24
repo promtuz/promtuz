@@ -1,0 +1,19 @@
+[package]
+name = "desktop"
+version.workspace = true
+edition = "2024"
+rust-version = "1.101"
+description = "Promtuz for macOS, Windows and Linux"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "promtuz"
+path = "src/main.rs"
+
+[dependencies]
+ui = { path = "ui" }
+
+gpui.workspace = true
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }

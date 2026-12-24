@@ -1,0 +1,12 @@
+[package]
+name = "ui"
+version.workspace = true
+edition = "2024"
+rust-version = "1.101"
+description = "Promtuz's own desktop components, on GPUI"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+gpui.workspace = true

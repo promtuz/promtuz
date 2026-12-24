@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Promtuz
+GenericName=Messenger
+Comment=Decentralized, end-to-end encrypted messenger
+Exec=promtuz
+Icon=com.promtuz.Desktop
+Terminal=false
+Categories=Network;InstantMessaging;
+Keywords=chat;message;messenger;encrypted;
+StartupWMClass=com.promtuz.Desktop

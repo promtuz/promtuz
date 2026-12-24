@@ -49,6 +49,7 @@ libcore/    Client state, MLS, messaging, media policy, storage and transfers; U
 media/      AVIF wrapper and native libavif/dav1d build; rav1e encoder integration
 android/    Working client: Kotlin, Jetpack Compose, Material 3 and platform adapters
 ios/        SwiftUI scaffold, not a working client
+desktop/    GPUI app for macOS, Windows and Linux; only opens a window so far
 relay/      Routing, DHT, offline queues and peer connection assistance
 resolver/   Relay and gateway discovery
 gateway/    Push registration, FCM dispatch and encrypted sticker storage
