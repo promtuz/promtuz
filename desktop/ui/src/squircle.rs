@@ -19,21 +19,35 @@ use gpui::px;
 const STEPS: usize = 24;
 
 pub struct Squircle {
-    bounds: Bounds<Pixels>,
-    /// How far a corner runs along each side.
-    reach:  f32,
-    /// Of the superellipse each corner is a quarter of.
-    power:  f32,
+    bounds:  Bounds<Pixels>,
+    /// Clockwise from the top right.
+    corners: [Corner; 4],
+}
+
+#[derive(Clone, Copy)]
+struct Corner {
+    /// How far it runs along each side.
+    reach: f32,
+    /// Of the superellipse it is a quarter of.
+    power: f32,
 }
 
 impl Squircle {
     /// Cuts as much off the tip of each corner as a round one of `radius` does.
     pub fn new(bounds: Bounds<Pixels>, radius: Pixels) -> Self {
-        let half = f32::from(bounds.size.width.min(bounds.size.height)) / 2.;
-        let radius = f32::from(radius).clamp(0.01, half.max(0.01));
-        let reach = (radius * 1.6).min(half.max(0.01));
-        let cut = radius * (1. - std::f32::consts::FRAC_1_SQRT_2);
-        Self { bounds, reach, power: -std::f32::consts::LN_2 / (1. - cut / reach).ln() }
+        Self::uneven(bounds, [f32::from(radius); 4])
+    }
+
+    /// A radius for each corner, clockwise from the top right.
+    pub fn uneven(bounds: Bounds<Pixels>, radii: [f32; 4]) -> Self {
+        let half = (f32::from(bounds.size.width.min(bounds.size.height)) / 2.).max(0.01);
+        let corners = radii.map(|radius| {
+            let radius = radius.clamp(0.01, half);
+            let reach = (radius * 1.6).min(half);
+            let cut = radius * (1. - std::f32::consts::FRAC_1_SQRT_2);
+            Corner { reach, power: -std::f32::consts::LN_2 / (1. - cut / reach).ln() }
+        });
+        Self { bounds, corners }
     }
 
     pub fn bounds(&self) -> Bounds<Pixels> {
@@ -43,25 +57,33 @@ impl Squircle {
     /// How deep inside the edge a point is.
     pub fn depth(&self, at: Point<Pixels>) -> f32 {
         let (from, half) = (at - self.bounds.center(), self.bounds.size / 2.);
-        let x = f32::from(from.x.abs() - half.width) + self.reach;
-        let y = f32::from(from.y.abs() - half.height) + self.reach;
-        let out = (x.max(0.).powf(self.power) + y.max(0.).powf(self.power)).powf(1. / self.power);
-        self.reach - out - x.max(y).min(0.)
+        let corner = match (from.x >= px(0.), from.y >= px(0.)) {
+            (true, false) => 0,
+            (true, true) => 1,
+            (false, true) => 2,
+            (false, false) => 3,
+        };
+        let Corner { reach, power } = self.corners[corner];
+        let x = f32::from(from.x.abs() - half.width) + reach;
+        let y = f32::from(from.y.abs() - half.height) + reach;
+        let out = (x.max(0.).powf(power) + y.max(0.).powf(power)).powf(1. / power);
+        reach - out - x.max(y).min(0.)
     }
 
     /// Clockwise from the top right corner.
     fn outline(&self) -> Vec<Point<Pixels>> {
         let half = self.bounds.size / 2.;
-        let corner = |i: usize| {
+        let corner = |turn: usize, i: usize| {
+            let Corner { reach, power } = self.corners[turn];
             let (sin, cos) = (i as f32 / STEPS as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
-            let along = |v: f32| px(self.reach * (v.max(0.).powf(2. / self.power) - 1.));
+            let along = |v: f32| px(reach * (v.max(0.).powf(2. / power) - 1.));
             (half.width + along(sin), half.height + along(cos))
         };
         let quarter = |turn: usize, i: usize| match turn {
-            0 => (corner(i).0, -corner(i).1),
-            1 => (corner(STEPS - i).0, corner(STEPS - i).1),
-            2 => (-corner(i).0, corner(i).1),
-            _ => (-corner(STEPS - i).0, -corner(STEPS - i).1),
+            0 => (corner(0, i).0, -corner(0, i).1),
+            1 => (corner(1, STEPS - i).0, corner(1, STEPS - i).1),
+            2 => (-corner(2, i).0, corner(2, i).1),
+            _ => (-corner(3, STEPS - i).0, -corner(3, STEPS - i).1),
         };
         (0..4)
             .flat_map(|turn| (0..=STEPS).map(move |i| (turn, i)))

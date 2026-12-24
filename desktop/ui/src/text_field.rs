@@ -1,6 +1,7 @@
-//! One line of editable text. The caller draws whatever is around it.
+//! Editable text, in one line or several. The caller draws whatever is around it.
 
 use std::ops::Range;
+use std::time::Instant;
 
 use gpui::App;
 use gpui::Bounds;
@@ -20,9 +21,8 @@ use gpui::MouseMoveEvent;
 use gpui::Pixels;
 use gpui::Point;
 use gpui::Role;
-use gpui::ShapedLine;
+use gpui::ScrollEvent;
 use gpui::SharedString;
-use gpui::TextAlign;
 use gpui::TextRun;
 use gpui::UTF16Selection;
 use gpui::UnderlineStyle;
@@ -36,11 +36,15 @@ use gpui::prelude::*;
 use gpui::px;
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::Motion;
+use crate::Paragraph;
 use crate::Theme;
+use crate::frame_time;
 
 actions!(text_field, [
     Backspace, Delete, DeleteWord, Left, Right, WordLeft, WordRight, Home, End, SelectLeft, SelectRight,
     SelectWordLeft, SelectWordRight, SelectHome, SelectEnd, SelectAll, Copy, Cut, Paste, Submit, Cancel,
+    Up, Down, SelectUp, SelectDown, NewLine, Undo, Redo,
 ]);
 
 const CONTEXT: &str = "TextField";
@@ -59,13 +63,21 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("end", End, context),
         KeyBinding::new("shift-home", SelectHome, context),
         KeyBinding::new("shift-end", SelectEnd, context),
+        KeyBinding::new("up", Up, context),
+        KeyBinding::new("down", Down, context),
+        KeyBinding::new("shift-up", SelectUp, context),
+        KeyBinding::new("shift-down", SelectDown, context),
         KeyBinding::new("enter", Submit, context),
+        KeyBinding::new("shift-enter", NewLine, context),
+        KeyBinding::new("alt-enter", NewLine, context),
         KeyBinding::new("escape", Cancel, context),
     ]);
     #[cfg(target_os = "macos")]
     cx.bind_keys([
+        KeyBinding::new("cmd-z", Undo, context),
+        KeyBinding::new("cmd-shift-z", Redo, context),
         KeyBinding::new("cmd-a", SelectAll, context),
-        KeyBinding::new("cmd-c", Copy, context),
+        KeyBinding::new("cmd-c", Copy, None),
         KeyBinding::new("cmd-x", Cut, context),
         KeyBinding::new("cmd-v", Paste, context),
         KeyBinding::new("alt-backspace", DeleteWord, context),
@@ -80,8 +92,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
+        KeyBinding::new("ctrl-z", Undo, context),
+        KeyBinding::new("ctrl-shift-z", Redo, context),
+        KeyBinding::new("ctrl-y", Redo, context),
         KeyBinding::new("ctrl-a", SelectAll, context),
-        KeyBinding::new("ctrl-c", Copy, context),
+        KeyBinding::new("ctrl-c", Copy, None),
         KeyBinding::new("ctrl-x", Cut, context),
         KeyBinding::new("ctrl-v", Paste, context),
         KeyBinding::new("ctrl-backspace", DeleteWord, context),
@@ -102,6 +117,8 @@ pub enum FieldEvent {
 pub struct TextField {
     label:     SharedString,
     max_chars: usize,
+    /// The most it grows to before it scrolls. Enter still submits.
+    max_rows:  usize,
     focus:     FocusHandle,
     text:      SharedString,
     /// Byte offsets. The caret is at `head`; the selection runs from it to `anchor`.
@@ -109,10 +126,27 @@ pub struct TextField {
     anchor:    usize,
     /// What an input method is still composing.
     marked:    Option<Range<usize>>,
-    scroll:    Pixels,
-    line:      Option<ShapedLine>,
+    scroll:    Point<Pixels>,
+    /// Whether the caret has to be in view, until the wheel moves the text away from it.
+    follow:    bool,
+    laid:      Option<Paragraph>,
     bounds:    Bounds<Pixels>,
     dragging:  bool,
+    past:      Vec<Edit>,
+    undone:    Vec<Edit>,
+    /// Where the last edit ended while it was plain typing, which one undo takes back together.
+    typed:     Option<usize>,
+    /// How far right Up and Down stay over shorter rows.
+    column:    Option<Pixels>,
+    caret:     [Motion; 2],
+    drawn:     Option<Instant>,
+}
+
+/// The text and selection to go back to.
+struct Edit {
+    text:   SharedString,
+    head:   usize,
+    anchor: usize,
 }
 
 impl EventEmitter<FieldEvent> for TextField {}
@@ -127,8 +161,8 @@ impl TextField {
     pub fn new(label: &'static str, max_chars: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         // Switching to another app blurs too, and must not save half a name.
-        cx.on_blur(&focus, window, |_, window, cx| {
-            if window.is_window_active() {
+        cx.on_blur(&focus, window, |this: &mut Self, window, cx| {
+            if window.is_window_active() && this.is_single() {
                 cx.emit(FieldEvent::Submit);
             }
         })
@@ -136,16 +170,41 @@ impl TextField {
         Self {
             label: label.into(),
             max_chars,
+            max_rows: 1,
             focus,
             text: SharedString::default(),
             head: 0,
             anchor: 0,
             marked: None,
-            scroll: px(0.),
-            line: None,
+            scroll: Point::default(),
+            follow: true,
+            laid: None,
             bounds: Bounds::default(),
             dragging: false,
+            past: vec![],
+            undone: vec![],
+            typed: None,
+            column: None,
+            caret: [0, 1].map(|_| Motion::new(0., 1400., 70.)),
+            drawn: None,
         }
+    }
+
+    /// Grows with its text up to `rows`.
+    pub fn rows(mut self, rows: usize) -> Self {
+        self.max_rows = rows;
+        self
+    }
+
+    /// How many rows it shows in this width, at this size of text.
+    pub fn rows_in(&self, width: Pixels, font_size: Pixels, window: &Window) -> usize {
+        let run = TextRun { len: self.text.len(), ..window.text_style().to_run(0) };
+        Paragraph::new(self.text.clone(), font_size, px(1.), &[run], Some(width), window).rows().min(self.max_rows)
+    }
+
+    /// Where the text starts on screen.
+    fn origin(&self) -> Point<Pixels> {
+        self.bounds.origin - self.scroll
     }
 
     pub fn text(&self) -> &SharedString {
@@ -157,8 +216,24 @@ impl TextField {
         (self.anchor, self.head) = (0, text.len());
         self.text = text;
         self.marked = None;
-        self.scroll = px(0.);
+        self.scroll = Point::default();
+        // The caret is there at once.
+        self.bounds = Bounds::default();
+        self.follow = true;
+        self.past.clear();
+        self.undone.clear();
+        self.typed = None;
+        self.column = None;
         cx.notify();
+    }
+
+    pub fn deselect(&mut self, cx: &mut Context<Self>) {
+        self.anchor = self.head;
+        cx.notify();
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.head != self.anchor
     }
 
     fn selection(&self) -> Range<usize> {
@@ -167,6 +242,9 @@ impl TextField {
 
     fn go(&mut self, to: usize, select: bool, cx: &mut Context<Self>) {
         self.head = to;
+        self.follow = true;
+        self.typed = None;
+        self.column = None;
         if !select {
             self.anchor = to;
         }
@@ -198,37 +276,98 @@ impl TextField {
         self.replace(self.selection(), "", cx);
     }
 
+    fn is_single(&self) -> bool {
+        self.max_rows == 1
+    }
+
+    /// Its row's ends, or the text's while it isn't laid out.
+    fn row(&self) -> Range<usize> {
+        self.laid().map_or(0..self.text.len(), |laid| laid.row(self.head))
+    }
+
+    /// A row up or down, and to the very start or end past the last one.
+    fn climb(&mut self, by: f32, select: bool, cx: &mut Context<Self>) {
+        if self.is_single() {
+            return cx.propagate();
+        }
+        let Some(laid) = self.laid() else { return };
+        let (at, end) = (laid.position(self.head), if by < 0. { 0 } else { self.text.len() });
+        let column = self.column.unwrap_or(at.x);
+        let row = laid.size().height / laid.rows() as f32;
+        let to = point(column, at.y + row * (by + 0.5));
+        let to = if to.y < px(0.) || to.y > laid.size().height { end } else { laid.index_at(to) };
+        self.go(to, select, cx);
+        self.column = Some(column);
+    }
+
+    fn edit(&self) -> Edit {
+        Edit { text: self.text.clone(), head: self.head, anchor: self.anchor }
+    }
+
+    fn step_back(&mut self, redo: bool, cx: &mut Context<Self>) {
+        let edit = if redo { self.undone.pop() } else { self.past.pop() };
+        let Some(edit) = edit else { return };
+        let now = self.edit();
+        if redo { self.past.push(now) } else { self.undone.push(now) }
+        (self.text, self.anchor, self.marked) = (edit.text, edit.anchor, None);
+        self.go(edit.head, true, cx);
+    }
+
     /// Returns how many bytes of `new` fit.
     fn replace(&mut self, range: Range<usize>, new: &str, cx: &mut Context<Self>) -> usize {
         let rest = self.text[..range.start].chars().count() + self.text[range.end..].chars().count();
-        let new: String =
-            new.chars().filter(|c| !c.is_control()).take(self.max_chars.saturating_sub(rest)).collect();
+        let many = !self.is_single();
+        let new = new.replace("\r\n", "\n").replace('\t', "    ");
+        let new = new.chars().filter(|&c| !c.is_control() || many && c == '\n');
+        let new: String = new.take(self.max_chars.saturating_sub(rest)).collect();
+        if range.is_empty() && new.is_empty() {
+            return 0;
+        }
+        // A word is one step, and so is all that an input method composes.
+        let goes_on = self.marked.is_some() || range.is_empty() && self.typed == Some(range.start);
+        if !goes_on {
+            self.past.push(self.edit());
+            self.past.drain(..self.past.len().saturating_sub(200));
+        }
+        self.undone.clear();
+        self.follow = true;
+        self.column = None;
         self.text = [&self.text[..range.start], &new, &self.text[range.end..]].concat().into();
         self.head = range.start + new.len();
         self.anchor = self.head;
         self.marked = None;
+        self.typed = (new.graphemes(true).count() == 1 && !new.trim().is_empty()).then_some(self.head);
         cx.notify();
         new.len()
     }
 
     fn copy(&self, cx: &mut Context<Self>) {
-        if self.head != self.anchor {
+        if self.head == self.anchor {
+            // Whatever is around it may have something to copy.
+            cx.propagate();
+        } else {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.selection()].to_string()));
         }
     }
 
-    // ponytail: gpui puts the caret at the wrong end of right-to-left text; nothing to do here.
     fn index_at(&self, position: Point<Pixels>) -> usize {
-        self.line().map_or(0, |line| line.closest_index_for_x(self.x_in_line(position)))
+        self.laid().map_or(0, |laid| laid.index_at(position - self.origin()))
     }
 
     /// `None` while the text is newer than what was last drawn.
-    fn line(&self) -> Option<&ShapedLine> {
-        self.line.as_ref().filter(|line| line.text == self.text)
+    fn laid(&self) -> Option<&Paragraph> {
+        self.laid.as_ref().filter(|laid| laid.text == self.text)
     }
 
-    fn x_in_line(&self, position: Point<Pixels>) -> Pixels {
-        position.x - self.bounds.left() + self.scroll
+    fn wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let room = self.laid.as_ref().map_or(px(0.), |laid| laid.size().height) - self.bounds.size.height;
+        if room > px(0.) {
+            let by = event.delta.pixel_delta(window.line_height()).y;
+            self.scroll.y = (self.scroll.y - by).clamp(px(0.), room);
+            self.follow = false;
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -236,15 +375,20 @@ impl TextField {
         self.dragging = event.click_count == 1;
         match event.click_count {
             2 => {
-                let under = self.line().and_then(|line| line.index_for_x(self.x_in_line(event.position)));
+                let under = self.laid().and_then(|laid| laid.under(event.position - self.origin()));
                 let mut words = self.text.split_word_bound_indices();
-                if let Some((i, word)) = words.rfind(|(i, _)| *i <= under.unwrap_or(self.text.len())) {
+                if let Some((i, word)) = words.rfind(|(i, _)| *i <= under.unwrap_or(at.saturating_sub(1))) {
                     let end = i + word.len();
                     self.anchor = i;
                     self.go(end, true, cx);
                 }
             },
-            3.. => {
+            3 => {
+                let row = self.row();
+                self.anchor = row.start;
+                self.go(row.end, true, cx);
+            },
+            4.. => {
                 self.anchor = 0;
                 self.go(self.text.len(), true, cx);
             },
@@ -299,28 +443,48 @@ impl TextField {
         .filter(|run| run.len > 0)
         .collect();
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let line = window.text_system().shape_line(self.text.clone(), font_size, &runs, None);
+        let row = window.line_height();
+        let width = (!self.is_single()).then_some(bounds.size.width);
+        let laid = Paragraph::new(self.text.clone(), font_size, row, &runs, width, window);
 
-        let caret = line.x_for_index(self.head);
-        let room = bounds.size.width - px(2.);
-        self.scroll = self.scroll.min(caret).max(caret - room).min((line.width() - room).max(px(0.)));
-        let origin = bounds.origin - point(self.scroll, px(0.));
+        let caret = laid.position(self.head);
+        // Leaves the caret in view, and no more room after the text than it needs.
+        let keep = |scroll: Pixels, caret: Pixels, after: Pixels, room: Pixels, all: Pixels| {
+            let scroll = if self.follow { scroll.min(caret).max(caret + after - room) } else { scroll };
+            scroll.min(all - room).max(px(0.))
+        };
+        let (room, all) = (bounds.size, laid.size());
+        self.scroll.x = match width {
+            None => keep(self.scroll.x, caret.x, px(2.), room.width, all.width + px(2.)),
+            Some(_) => px(0.),
+        };
+        self.scroll.y = keep(self.scroll.y, caret.y, row, room.height, all.height);
+        let origin = bounds.origin - self.scroll;
         let focused = self.focus.is_focused(window);
         let accent = Theme::of(window).accent;
+
+        // It glides to where it is going, except when it comes from somewhere else entirely.
+        let dt = if focused && self.bounds == bounds { frame_time(self.drawn, cx) } else { f32::INFINITY };
+        let moving = self.caret[0].step(caret.x.into(), dt) | self.caret[1].step(caret.y.into(), dt);
+        self.drawn = moving.then(|| cx.background_executor().now());
+        if moving {
+            window.request_animation_frame();
+        }
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             if focused {
                 let selection = self.selection();
-                let from = point(origin.x + line.x_for_index(selection.start), bounds.top());
-                let to = point(origin.x + line.x_for_index(selection.end), bounds.bottom());
-                let quad = match selection.is_empty() {
-                    true => fill(Bounds::from_corners(from, to + point(px(1.5), px(0.))), accent),
-                    false => fill(Bounds::from_corners(from, to), gpui::Rgba { a: 0.3, ..accent }),
-                };
-                window.paint_quad(quad);
+                if selection.is_empty() {
+                    let at = origin + point(px(self.caret[0].get()), px(self.caret[1].get()));
+                    window.paint_quad(fill(Bounds::new(at, gpui::size(px(1.5), row)), accent));
+                }
+                for mut part in laid.boxes(&selection) {
+                    part.origin += origin;
+                    window.paint_quad(fill(part, gpui::Rgba { a: 0.3, ..accent }));
+                }
             }
-            line.paint(origin, bounds.size.height, TextAlign::Left, None, window, cx).ok();
+            laid.paint(origin, window, cx);
         });
-        self.line = Some(line);
+        self.laid = Some(laid);
         self.bounds = bounds;
     }
 }
@@ -372,10 +536,12 @@ impl EntityInputHandler for TextField {
     fn bounds_for_range(
         &mut self, range: Range<usize>, bounds: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let line = self.line()?;
+        let laid = self.laid()?;
         let range = self.utf8_range(&range);
-        let x = |index| bounds.left() - self.scroll + line.x_for_index(index);
-        Some(Bounds::from_corners(point(x(range.start), bounds.top()), point(x(range.end), bounds.bottom())))
+        let origin = bounds.origin - self.scroll;
+        let (from, to) = (laid.position(range.start), laid.position(range.end));
+        let to = if to.y == from.y { to } else { from };
+        Some(Bounds::from_corners(origin + from, origin + to + point(px(0.), laid.size().height / laid.rows() as f32)))
     }
 
     fn character_index_for_point(
@@ -397,7 +563,8 @@ impl Render for TextField {
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .w_full()
-            .h(window.line_height())
+            .when(self.is_single(), |field| field.h(window.line_height()))
+            .when(!self.is_single(), |field| field.h_full())
             .on_action(cx.listener(|f, _: &Backspace, _, cx| f.delete_to(f.before(f.head), cx)))
             .on_action(cx.listener(|f, _: &Delete, _, cx| f.delete_to(f.after(f.head), cx)))
             .on_action(cx.listener(|f, _: &DeleteWord, _, cx| f.delete_to(f.word_before(f.head), cx)))
@@ -411,14 +578,14 @@ impl Render for TextField {
             }))
             .on_action(cx.listener(|f, _: &WordLeft, _, cx| f.go(f.word_before(f.head), false, cx)))
             .on_action(cx.listener(|f, _: &WordRight, _, cx| f.go(f.word_after(f.head), false, cx)))
-            .on_action(cx.listener(|f, _: &Home, _, cx| f.go(0, false, cx)))
-            .on_action(cx.listener(|f, _: &End, _, cx| f.go(f.text.len(), false, cx)))
+            .on_action(cx.listener(|f, _: &Home, _, cx| f.go(f.row().start, false, cx)))
+            .on_action(cx.listener(|f, _: &End, _, cx| f.go(f.row().end, false, cx)))
             .on_action(cx.listener(|f, _: &SelectLeft, _, cx| f.go(f.before(f.head), true, cx)))
             .on_action(cx.listener(|f, _: &SelectRight, _, cx| f.go(f.after(f.head), true, cx)))
             .on_action(cx.listener(|f, _: &SelectWordLeft, _, cx| f.go(f.word_before(f.head), true, cx)))
             .on_action(cx.listener(|f, _: &SelectWordRight, _, cx| f.go(f.word_after(f.head), true, cx)))
-            .on_action(cx.listener(|f, _: &SelectHome, _, cx| f.go(0, true, cx)))
-            .on_action(cx.listener(|f, _: &SelectEnd, _, cx| f.go(f.text.len(), true, cx)))
+            .on_action(cx.listener(|f, _: &SelectHome, _, cx| f.go(f.row().start, true, cx)))
+            .on_action(cx.listener(|f, _: &SelectEnd, _, cx| f.go(f.row().end, true, cx)))
             .on_action(cx.listener(|f, _: &SelectAll, _, cx| {
                 f.anchor = 0;
                 f.go(f.text.len(), true, cx)
@@ -433,9 +600,20 @@ impl Render for TextField {
                     f.replace(f.selection(), &text, cx);
                 }
             }))
+            .on_action(cx.listener(|f, _: &Up, _, cx| f.climb(-1., false, cx)))
+            .on_action(cx.listener(|f, _: &Down, _, cx| f.climb(1., false, cx)))
+            .on_action(cx.listener(|f, _: &SelectUp, _, cx| f.climb(-1., true, cx)))
+            .on_action(cx.listener(|f, _: &SelectDown, _, cx| f.climb(1., true, cx)))
+            .on_action(cx.listener(|f, _: &NewLine, _, cx| match f.is_single() {
+                true => cx.propagate(),
+                false => drop(f.replace(f.selection(), "\n", cx)),
+            }))
+            .on_action(cx.listener(|f, _: &Undo, _, cx| f.step_back(false, cx)))
+            .on_action(cx.listener(|f, _: &Redo, _, cx| f.step_back(true, cx)))
             .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(FieldEvent::Submit)))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(FieldEvent::Cancel)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_scroll(cx.listener(Self::wheel))
             .child(
                 canvas(|_, _, _| (), move |bounds, _, window, cx| {
                     let focus = field.read(cx).focus.clone();
