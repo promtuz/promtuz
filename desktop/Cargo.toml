@@ -2,7 +2,6 @@
 name = "desktop"
 version.workspace = true
 edition = "2024"
-rust-version = "1.101"
 description = "Promtuz for macOS, Windows and Linux"
 license.workspace = true
 repository.workspace = true

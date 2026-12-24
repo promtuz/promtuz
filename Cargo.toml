@@ -14,20 +14,6 @@ members = [
     "tools/uniffi-bindgen",
     "tests",
 ]
-# Everything but desktop, which needs the newer Rust in desktop/rust-toolchain.toml.
-default-members = [
-    "resolver",
-    "relay",
-    "gateway",
-    "common",
-    "libcore",
-    "media/avif-sys",
-    "media/avif",
-    "tools/media-bench",
-    "tools/sim",
-    "tools/uniffi-bindgen",
-    "tests",
-]
 resolver = "2"
 
 [workspace.package]

@@ -11,12 +11,9 @@ pkg/        Icon source, bundle metadata and packaging scripts
 ## Running
 
 ```sh
-cd desktop
-cargo run                  # plain binary
-./pkg/bundle-mac.sh        # target/Promtuz.app at the repo root, with its icon and name
+cargo run -p desktop           # plain binary
+./desktop/pkg/bundle-mac.sh    # target/Promtuz.app at the repo root, with its icon and name
 ```
-
-Run Cargo from this folder: `rust-toolchain.toml` picks a newer Rust here than the rest of the repo uses, because GPUI tracks the latest stable.
 
 On macOS, GPUI's guide asks for Xcode. Windows needs the MSVC tools and SDK. Linux needs the development packages for Wayland, xkbcommon, XCB, Fontconfig and Vulkan. Only macOS has been built so far. See the [GPUI installation guide](https://gpui.rs/docs/installation/).
 
