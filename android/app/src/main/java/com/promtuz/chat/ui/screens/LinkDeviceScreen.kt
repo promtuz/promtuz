@@ -66,6 +66,7 @@ class LinkDeviceVM(label: String, private val tablet: Boolean) : ViewModel() {
             val kind: UByte = if (tablet) 1u else 0u
             while (true) {
                 _intro.value = null
+                _code.value = null
                 try {
                     _code.value = CoreBridge.linkOffer(name.value.ifBlank { Build.MODEL }, kind).toByteArray(Charsets.ISO_8859_1)
                     _notice.value = null

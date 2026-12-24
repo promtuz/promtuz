@@ -40,6 +40,7 @@ use zeroize::Zeroizing;
 
 use crate::data::device::AccountSecrets;
 use crate::data::identity::Identity;
+use crate::data::relay::Relay;
 use crate::state::core;
 
 const SCHEME: &str = "promtuz-link:2";
@@ -216,20 +217,25 @@ impl Channel {
 /// Main can scan a code before the new device's own connection has reached the relay.
 const JOIN_GRACE: Duration = Duration::from_secs(15);
 
-/// Dials `addr` and joins or opens the rendezvous; returns once both sides are there.
+type Pipe = (quinn::Connection, quinn::SendStream, quinn::RecvStream);
 
-async fn rendezvous(
-    addr: SocketAddr, relay_id: &str, id: [u8; 32], join: bool,
-) -> Result<(quinn::Connection, quinn::SendStream, quinn::RecvStream)> {
+/// Dials the code's relay and joins or opens its rendezvous.
+async fn knock(code: &LinkCode, join: bool) -> Result<Pipe> {
+    let conn = crate::quic::dialer::connect(code.relay_addr, &code.relay_id).await?;
+    let (mut tx, rx) = conn.open_bi().await?;
+    CHandshakePacket::Link { rendezvous: Bytes(code.rendezvous), join }.send(&mut tx).await?;
+    Ok((conn, tx, rx))
+}
+
+/// Main's side; returns once both devices are there.
+async fn join(code: &LinkCode) -> Result<Pipe> {
     let deadline = tokio::time::Instant::now() + JOIN_GRACE;
     loop {
-        let conn = crate::quic::dialer::connect(addr, relay_id).await?;
-        let (mut tx, mut rx) = conn.open_bi().await?;
-        CHandshakePacket::Link { rendezvous: Bytes(id), join }.send(&mut tx).await?;
+        let (conn, tx, mut rx) = knock(code, true).await?;
         match SHandshakePacket::unpack(&mut rx).await? {
             SHandshakePacket::LinkJoined => return Ok((conn, tx, rx)),
             SHandshakePacket::HandshakeResult(ServerHandshakeResultP::Reject { reason })
-                if join && reason == "expired" && tokio::time::Instant::now() < deadline =>
+                if reason == "expired" && tokio::time::Instant::now() < deadline =>
             {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             },
@@ -255,6 +261,7 @@ fn short_name(name: &str) -> String {
 
 struct Waiting {
     code:   LinkCode,
+    pipe:   Pipe,
     secret: SigningKey,
     kem_sk: Zeroizing<Vec<u8>>,
     kem_pk: Vec<u8>,
@@ -302,13 +309,18 @@ pub struct LinkIntro {
 /// 2 desktop.
 pub async fn offer(name: String, kind: u8) -> Result<String> {
     ensure!(Identity::local_ipk().is_none(), "this device already has an account");
-    cancel();
+    let cancel = CancellationToken::new();
+    {
+        let mut state = NEW_SIDE.lock();
+        state.cancel.cancel();
+        *state = NewState { side: None, cancel: cancel.clone() };
+    }
     let net = core().net.get().ok_or(anyhow!("not initialized"))?;
-    let relay = match crate::data::relay::Relay::fetch_best() {
+    let relay = match Relay::fetch_best() {
         Ok(relay) => relay,
         Err(_) => {
-            crate::data::relay::Relay::resolve(&net.seeds).await?;
-            crate::data::relay::Relay::fetch_best()?
+            let resolved = Relay::resolve(&net.seeds).await;
+            Relay::fetch_best().or_else(|_| Relay::fetch_backoff_candidate()).or_else(|e| resolved.and(Err(e.into())))?
         },
     };
     let secret = common::crypto::get_signing_key();
@@ -320,9 +332,17 @@ pub async fn offer(name: String, kind: u8) -> Result<String> {
         relay_id:   relay.id.to_string(),
         relay_addr: SocketAddr::new(relay.host.parse()?, relay.port),
     };
+    // A code nobody can reach is worse than none.
+    let pipe = unless_cancelled(&cancel, async {
+        // A relay that moved has to fail out of the cache before the resolver is asked again.
+        knock(&code, false).await.inspect_err(|_| _ = relay.record_failure())
+    })
+    .await?;
+    relay.record_success().ok();
     let text = code.to_string();
     let waiting = Waiting {
         code,
+        pipe,
         secret,
         kem_sk,
         kem_pk,
@@ -331,8 +351,9 @@ pub async fn offer(name: String, kind: u8) -> Result<String> {
         name: short_name(&name),
     };
     let mut state = NEW_SIDE.lock();
-    state.cancel.cancel();
-    *state = NewState { side: Some(NewSide::Waiting(waiting)), cancel: CancellationToken::new() };
+    ensure!(!cancel.is_cancelled(), "linking was cancelled");
+    ensure!(Identity::local_ipk().is_none(), "this device already has an account");
+    state.side = Some(NewSide::Waiting(waiting));
     Ok(text)
 }
 
@@ -348,7 +369,11 @@ pub async fn await_main() -> Result<LinkIntro> {
     let (side, cancel) = take_new_side();
     let Some(NewSide::Waiting(w)) = side else { bail!("show a link code first") };
     let (channel, ipk, intro) = unless_cancelled(&cancel, async {
-        let (conn, mut tx, mut rx) = rendezvous(w.code.relay_addr, &w.code.relay_id, w.code.rendezvous, false).await?;
+        let (conn, mut tx, mut rx) = w.pipe;
+        match SHandshakePacket::unpack(&mut rx).await? {
+            SHandshakePacket::LinkJoined => {},
+            other => bail!("the relay ended the link: {other:?}"),
+        }
         write_blob(&mut tx, &w.kem_pk).await?;
         let mut eph = [0u8; 32];
         rx.read_exact(&mut eph).await?;
@@ -491,7 +516,7 @@ pub async fn scan(code: &str) -> Result<LinkCandidate> {
 }
 
 async fn meet(code: &LinkCode, identity: &Identity) -> Result<(Channel, (Bytes<32>, Bytes<32>, DeviceKind, String))> {
-    let (conn, mut tx, mut rx) = rendezvous(code.relay_addr, &code.relay_id, code.rendezvous, true).await?;
+    let (conn, mut tx, mut rx) = join(code).await?;
     let kem_pk = read_blob(&mut rx).await?;
     ensure!(kem_hash(&kem_pk) == code.kem, "the device's key doesn't match its code");
     let eph = common::crypto::get_signing_key();
