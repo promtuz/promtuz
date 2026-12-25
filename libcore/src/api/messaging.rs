@@ -196,6 +196,7 @@ fn forward(
     source_id: Vec<u8>, dispatch_ids: Vec<Vec<u8>>, target_ids: Vec<Vec<u8>>, comment: String,
 ) -> anyhow::Result<Vec<[u8; 16]>> {
     use anyhow::{anyhow, ensure};
+    let refused = |why: &str| anyhow!(crate::platform::Refused(why.into()));
     let source = fixed::<16>(&source_id, "conversation id")?;
     let _source_access = crate::privacy::require_access(&source)?;
     let targets = target_ids.iter().map(|t| fixed::<16>(t, "conversation id")).collect::<Result<Vec<_>, _>>()?;
@@ -204,14 +205,14 @@ fn forward(
     let mut items = Vec::new();
     for d in &dispatch_ids {
         let did = fixed::<16>(d, "dispatch_id")?;
-        let msg = Message::get_live(&source, &did).ok_or_else(|| anyhow!("That message is gone"))?;
+        let msg = Message::get_live(&source, &did).ok_or_else(|| refused("That message is gone"))?;
         let (content, mut media) =
             crate::messaging::body::split_body(crate::messaging::body::stored_body(&source, &msg)?);
         let mut file = false;
         if let Some(m) = &mut media {
             if let Some(f) = m.file_id.as_deref().and_then(|f| <[u8; 32]>::try_from(f).ok()) {
-                ensure!(!locked_source, "Files from a locked chat can't be forwarded");
-                ensure!(crate::transfer::retain_for_forward(&f)?, "Download the file before forwarding it");
+                ensure!(!locked_source, refused("Files from a locked chat can't be forwarded"));
+                ensure!(crate::transfer::retain_for_forward(&f)?, refused("Download the file before forwarding it"));
                 file = true;
             }
             if m.hd.as_ref().is_some_and(|hd| locked_source || !crate::transfer::retain_for_forward(&hd.file_id).unwrap_or(false)) {
@@ -231,7 +232,7 @@ fn forward(
     let mut target_access = Vec::new();
     for t in &targets {
         target_access.push(crate::privacy::require_access(t)?);
-        ensure!(!crate::privacy::is_private(t) || !items.iter().any(|i| i.3), "Files can't be forwarded into a locked chat");
+        ensure!(!crate::privacy::is_private(t) || !items.iter().any(|i| i.3), refused("Files can't be forwarded into a locked chat"));
     }
     crate::staging::each_chat(&targets, |to, _| {
         let mut saved = Vec::new();
