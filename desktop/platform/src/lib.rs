@@ -9,6 +9,17 @@ pub use macos::*;
 mod fallback;
 #[cfg(not(target_os = "macos"))]
 pub use fallback::*;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;
+
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 pub enum DateStyle {
     /// 14:02
@@ -29,4 +40,16 @@ pub enum Owner {
     Cancelled,
     NoPassword,
     Unavailable,
+    /// This system has no way to ask.
+    Unasked,
+}
+
+/// Asks the system to leave this app's windows out of screenshots and shared screens, until
+/// everything that hid them shows them again. Only from the main thread.
+pub fn hide_from_capture(hidden: bool) {
+    static HOLDERS: AtomicUsize = AtomicUsize::new(0);
+    let others = if hidden { HOLDERS.fetch_add(1, Ordering::Relaxed) } else { HOLDERS.fetch_sub(1, Ordering::Relaxed) - 1 };
+    if others == 0 {
+        hide_windows(hidden);
+    }
 }

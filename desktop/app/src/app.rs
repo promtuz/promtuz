@@ -31,7 +31,7 @@ use crate::root::Root;
 
 const NAME: &str = "Promtuz";
 
-actions!(promtuz, [Quit, Hide, CloseWindow, Minimize]);
+actions!(promtuz, [Quit, Hide, CloseWindow, Minimize, OpenAtLogin]);
 
 pub fn run(dir: PathBuf) {
     let app = gpui_platform::application().with_assets(Assets);
@@ -64,22 +64,34 @@ pub fn run(dir: PathBuf) {
         if cfg!(target_os = "macos") {
             cx.bind_keys([shortcut("cmd-h", Hide, cx), shortcut("cmd-m", Minimize, cx)]);
         }
-        cx.set_menus([
-            Menu::new(NAME).items([
-                MenuItem::action("Hide Promtuz", Hide),
-                MenuItem::separator(),
-                MenuItem::action("Quit Promtuz", Quit),
-            ]),
-            Menu::new("Window").items([
-                MenuItem::action("Minimize", Minimize),
-                MenuItem::action("Close", CloseWindow),
-            ]),
-        ]);
-        if !std::env::args().any(|arg| arg == "--background") {
+        cx.on_action(|_: &OpenAtLogin, cx| {
+            platform::open_at_login(platform::opens_at_login() == Some(false));
+            set_menus(cx);
+        });
+        set_menus(cx);
+        if !platform::was_opened_at_login() && !std::env::args().any(|arg| arg == "--background") {
             open_window(cx);
             cx.activate(true);
         }
     });
+}
+
+fn set_menus(cx: &mut App) {
+    let login = platform::opens_at_login().map(|on| {
+        [MenuItem::action("Open at Login", OpenAtLogin).checked(on), MenuItem::separator()]
+    });
+    let end = [
+        MenuItem::action("Hide Promtuz", Hide),
+        MenuItem::separator(),
+        MenuItem::action("Quit Promtuz", Quit),
+    ];
+    cx.set_menus([
+        Menu::new(NAME).items(login.into_iter().flatten().chain(end)),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Close", CloseWindow),
+        ]),
+    ]);
 }
 
 /// `KeyBinding::new` panics on `secondary` (Cmd on macOS, Ctrl elsewhere); only `load` resolves it.

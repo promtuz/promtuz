@@ -35,9 +35,9 @@ impl Secrets {
         }
         let saved = cx.update(|cx| cx.read_credentials(ID)).await;
         match saved.context("The system's key store couldn't be opened")? {
-            Some((_, saved)) => Self::unwrap(&saved),
+            Some((_, saved)) => cx.background_executor().spawn(async move { Self::unwrap(&saved) }).await,
             None if empty => {
-                let (secrets, saved) = Self::create()?;
+                let (secrets, saved) = cx.background_executor().spawn(async { Self::create() }).await?;
                 let written = cx.update(|cx| platform::save_key(ID, &saved, cx)).await;
                 if !written.context("The system's key store couldn't save a key")? {
                     bail!("Another copy of Promtuz was starting. Open it again");

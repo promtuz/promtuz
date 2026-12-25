@@ -4,8 +4,6 @@ use std::ffi::c_void;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use std::time::UNIX_EPOCH;
 
 use anyhow::Result;
@@ -30,7 +28,10 @@ unsafe extern "C" {
     fn week_start() -> i32;
     fn ask_owner(reason: *const u8, len: usize, context: *mut c_void, done: extern "C" fn(*mut c_void, i32)) -> *mut c_void;
     fn stop_asking(question: *mut c_void);
-    fn hide_windows(hidden: bool);
+    fn set_hidden(hidden: bool);
+    fn at_login() -> i32;
+    fn set_at_login(on: bool);
+    fn opened_at_login() -> bool;
     fn photo(input: *const u8, len: usize, size: *mut u32, out: *mut u8) -> bool;
 }
 
@@ -83,6 +84,10 @@ pub fn hardware_open(sealed: &[u8]) -> Result<Option<Vec<u8>>> {
 pub fn cloud_folder() -> Option<(&'static str, PathBuf)> {
     let drive = std::env::home_dir()?.join("Library/Mobile Documents/com~apple~CloudDocs");
     drive.is_dir().then_some(("iCloud Drive", drive))
+}
+
+pub fn open_clock_settings(cx: &App) {
+    cx.open_url("x-apple.systempreferences:com.apple.Date-Time-Settings.extension");
 }
 
 /// What this computer is called.
@@ -187,13 +192,25 @@ pub fn confirm_owner(reason: &str, cx: &App) -> Task<Owner> {
     })
 }
 
-/// Asks the system to leave this app's windows out of screenshots and shared screens, until
-/// everything that hid them shows them again. Only from the main thread.
-pub fn hide_from_capture(hidden: bool) {
-    static HOLDERS: AtomicUsize = AtomicUsize::new(0);
-    let others = if hidden { HOLDERS.fetch_add(1, Ordering::Relaxed) } else { HOLDERS.fetch_sub(1, Ordering::Relaxed) - 1 };
-    if others == 0 {
-        // SAFETY: takes no memory.
-        unsafe { hide_windows(hidden) };
-    }
+pub(crate) fn hide_windows(hidden: bool) {
+    // SAFETY: takes no memory.
+    unsafe { set_hidden(hidden) };
+}
+
+/// Whether the system opens this app at login. `None` where it can't.
+pub fn opens_at_login() -> Option<bool> {
+    // SAFETY: only reads the system's answer.
+    let answer = unsafe { at_login() };
+    (answer >= 0).then_some(answer > 0)
+}
+
+pub fn open_at_login(on: bool) {
+    // SAFETY: takes no memory of ours.
+    unsafe { set_at_login(on) }
+}
+
+/// Whether the system started this, and nobody asked to see it. Only known while the app starts.
+pub fn was_opened_at_login() -> bool {
+    // SAFETY: on the main thread, as the app starts.
+    unsafe { opened_at_login() }
 }

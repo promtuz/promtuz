@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import ImageIO
 import LocalAuthentication
+import ServiceManagement
 
 // Sealed layout: enclave key size (2 bytes), enclave key, sender public key (64), ChaChaPoly box.
 // The enclave key is itself encrypted by the enclave and works on this Mac only.
@@ -164,9 +165,35 @@ public func stopAsking(_ asking: UnsafeMutableRawPointer) {
     Unmanaged<LAContext>.fromOpaque(asking).takeRetainedValue().invalidate()
 }
 
-@_cdecl("hide_windows")
-public func hideWindows(_ hidden: Bool) {
+@_cdecl("set_hidden")
+public func setHidden(_ hidden: Bool) {
     MainActor.assumeIsolated {
         for window in NSApplication.shared.windows { window.sharingType = hidden ? .none : .readOnly }
     }
+}
+
+/// 1 while the system opens this at login, 0 while it doesn't, and -1 where it can't: before macOS 13,
+/// or outside of a real app.
+@_cdecl("at_login")
+public func atLogin() -> Int32 {
+    guard #available(macOS 13, *), Bundle.main.bundleURL.pathExtension == "app" else { return -1 }
+    return SMAppService.mainApp.status == .enabled ? 1 : 0
+}
+
+@_cdecl("set_at_login")
+public func setAtLogin(_ on: Bool) {
+    guard #available(macOS 13, *) else { return }
+    let app = SMAppService.mainApp
+    if !on { return (try? app.unregister()) ?? () }
+    try? app.register()
+    // The person turned it off in System Settings before, and only they can turn it on again.
+    if app.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+}
+
+/// Only while the app finishes launching.
+@_cdecl("opened_at_login")
+public func openedAtLogin() -> Bool {
+    let event = NSAppleEventManager.shared().currentAppleEvent
+    return event?.eventID == AEEventID(kAEOpenApplication)
+        && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
 }

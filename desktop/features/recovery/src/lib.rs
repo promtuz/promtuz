@@ -62,6 +62,8 @@ pub struct Phrase {
     due:    bool,
     /// Why it isn't shown.
     note:   &'static str,
+    /// The system can't ask who is there, and the next press shows the words anyway.
+    unasked: bool,
     /// The words on their way out, while they fade.
     words:  Vec<SharedString>,
     /// Seconds since they came or began to leave.
@@ -107,6 +109,7 @@ impl Phrase {
         Self {
             state: State::Hidden,
             due,
+            unasked: false,
             note: "",
             words: vec![],
             clock: f32::INFINITY,
@@ -123,7 +126,10 @@ impl Phrase {
         }
         (self.state, self.note, self.clock) = (State::Asking, "", 0.);
         self.words.clear();
-        let owner = platform::confirm_owner("show your recovery phrase", cx);
+        let owner = match self.unasked {
+            true => Task::ready(Owner::Confirmed),
+            false => platform::confirm_owner("show your recovery phrase", cx),
+        };
         self.task = cx.spawn_in(window, async move |this, cx| {
             let owner = owner.await;
             // The window comes back to the front once the system's is gone, unless its owner went elsewhere.
@@ -132,6 +138,7 @@ impl Phrase {
                 cx.background_executor().timer(BLINK).await;
                 waited += BLINK;
             }
+            let unasked = matches!(owner, Owner::Unasked);
             let words = match owner {
                 Owner::Confirmed if waited >= RETURN => Err(""),
                 Owner::Confirmed => cx
@@ -139,11 +146,14 @@ impl Phrase {
                     .await
                     .map_err(|_| "Your phrase couldn't be read. Try again."),
                 Owner::Cancelled => Err(""),
+                Owner::NoPassword if cfg!(windows) => Err("Set up Windows Hello first."),
                 Owner::NoPassword => Err("Set a password for this computer first."),
                 Owner::Unavailable => Err("This computer couldn't check that it's you."),
+                Owner::Unasked => Err("This computer can't check that it's you. Press again to show it anyway."),
             };
             let shown = this.update_in(cx, |this, window, cx| {
                 this.clock = 0.;
+                this.unasked |= unasked;
                 cx.notify();
                 let words = words.and_then(|words| if window.is_window_active() { Ok(words) } else { Err("") });
                 match words {
