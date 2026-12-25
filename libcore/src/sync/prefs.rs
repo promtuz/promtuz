@@ -6,7 +6,7 @@ use rusqlite::Connection;
 
 use crate::data::app_prefs;
 
-pub(super) const SETTINGS: [&str; 1] = ["message_requests"];
+pub(super) const SETTINGS: [&str; 2] = ["message_requests", crate::p2p::consent::RELAY_ONLY];
 
 pub(crate) fn collection(key: &str) -> Option<Collection> {
     if key.starts_with("nickname:") || key.starts_with("blocked:")
@@ -61,6 +61,9 @@ pub(super) fn applied(e: &Entry) {
     crate::data::peer_profile::notify_changed();
     if [&b"profile-key:"[..], b"profile-sharing:", b"profile-sent:", b"profile-host:"].iter().any(|p| e.key.starts_with(p)) {
         crate::profile_sync::store::wake();
+    }
+    if e.key == crate::p2p::consent::RELAY_ONLY.as_bytes() {
+        crate::p2p::drop_refused();
     }
     if let Some(who) = peer(&e.key).filter(|_| e.key.starts_with(b"profile-peer:")) {
         crate::profile_sync::store::invalidate(who);

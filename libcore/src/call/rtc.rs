@@ -251,9 +251,9 @@ async fn gather(relay: &Option<Relay>, rtc: &mut Rtc) -> Result<(Transport, Vec<
     let socket = Arc::new(UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await?);
     let port = socket.local_addr()?.port();
 
-    // The call socket is v4, so only v4 hosts.
-    let hosts: Vec<SocketAddr> =
-        crate::p2p::candidate::local_candidates(port).into_iter().filter(|a| a.is_ipv4()).collect();
+    // The call socket is v4, so only v4 hosts. Without any, none of our addresses is offered.
+    let hosts = if crate::p2p::consent::relay_only() { vec![] } else { crate::p2p::candidate::local_candidates(port) };
+    let hosts: Vec<SocketAddr> = hosts.into_iter().filter(|a| a.is_ipv4()).collect();
     // A v6-only carrier behind 464XLAT has no v4 host; the call then rides the relay alone.
     let base = hosts.first().copied().unwrap_or(socket.local_addr()?);
 

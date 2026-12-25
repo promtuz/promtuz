@@ -586,6 +586,16 @@ pub(crate) fn drop_link(ipk: &[u8; 32]) {
     }
 }
 
+/// Links that consent no longer allows. A transfer over one goes on over the next link.
+pub(crate) fn drop_refused() {
+    if let Some(ep) = core().p2p.endpoint.lock().clone() {
+        let links: Vec<_> = ep.links.lock().links.values().cloned().collect();
+        for link in links.into_iter().filter(|link| !link.still_permitted()) {
+            link.conn.close(0u32.into(), b"consent revoked");
+        }
+    }
+}
+
 /// Bridge tokens bind exact source addresses, so the endpoint and its links are retired.
 pub(crate) async fn network_changed() {
     diagnostics::record(Event::NetworkChanged);
