@@ -16,6 +16,8 @@ pub struct List {
     pub chats:    Vec<Chat>,
     /// Places in `chats`, top to bottom.
     pub rows:     Vec<usize>,
+    /// Lists the message requests, and otherwise all but them.
+    pub requests: bool,
     pub selected: Option<Id>,
     /// The one selected before nothing was, while it fades.
     last:         Option<Id>,
@@ -27,7 +29,7 @@ pub struct List {
     /// Only rows in which something moves.
     live:         HashMap<Id, Live>,
     /// Fading out where they were.
-    gone:         Vec<(Chat, f32, Live)>,
+    pub gone:     Vec<(Chat, f32, Live)>,
     /// How far the highlight still is from the selected row.
     glide:        Motion,
 }
@@ -70,6 +72,7 @@ impl List {
     pub fn new() -> Self {
         Self {
             chats: vec![],
+            requests: false,
             rows: vec![],
             selected: None,
             last: None,
@@ -86,7 +89,7 @@ impl List {
     pub fn set(&mut self, chats: Vec<Chat>, query: &str, searched: bool) {
         let top = self.top();
         let query = query.trim().to_lowercase();
-        let found = |chat: &Chat| query.is_empty() || chat.name.to_lowercase().contains(&query);
+        let found = |chat: &Chat| chat.request == self.requests && (query.is_empty() || chat.name.to_lowercase().contains(&query));
         let rows = (0..chats.len()).filter(|&i| found(&chats[i])).collect();
         let old = std::mem::replace(&mut self.chats, chats);
         let old_rows = std::mem::replace(&mut self.rows, rows);
@@ -185,6 +188,11 @@ impl List {
         if let Some(chat) = self.chats.iter().find(|chat| chat.id == *id) {
             self.live.entry(id.clone()).or_insert_with(|| Live::new(chat)).line.jump(0.);
         }
+    }
+
+    /// Nobody was added yet. Requests don't count.
+    pub fn is_empty(&self) -> bool {
+        !self.requests && self.chats.iter().all(|chat| chat.request)
     }
 
     /// The furthest it scrolls.
@@ -287,6 +295,7 @@ mod tests {
             pinned: false,
             muted: false,
             locked: false,
+            request: false,
             members: 0,
             here: false,
         }

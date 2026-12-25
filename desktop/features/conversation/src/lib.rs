@@ -122,8 +122,17 @@ pub enum Event {
     Leave,
     /// Shows this above everything.
     Open(Entity<Popup>),
+    /// To a message request.
+    Answer(Answer),
     /// These, said in short.
     Forward(Vec<Id>, SharedString),
+}
+
+#[derive(Clone, Copy)]
+pub enum Answer {
+    Accept,
+    Delete,
+    Block,
 }
 
 /// What a chat left behind gets back when it is opened again.
@@ -163,6 +172,7 @@ pub struct Conversation {
     loaded:    bool,
     unread:    u32,
     closed:    Option<&'static str>,
+    request:   bool,
     name:      SharedString,
     /// The newest one that core was told was seen.
     seen:      String,
@@ -262,6 +272,7 @@ impl Conversation {
             loaded: false,
             unread: 0,
             closed: None,
+            request: false,
             name: SharedString::default(),
             seen: String::new(),
             typing: HashMap::new(),
@@ -330,7 +341,8 @@ impl Conversation {
     /// Whether the keyboard is somewhere in here.
     pub fn is_focused(&self, window: &Frame, cx: &Context<Self>) -> bool {
         let mut fields = [&self.composer.field].into_iter().chain(self.find.as_ref().map(|find| &find.field));
-        self.focus.is_focused(window) || fields.any(|field| field.focus_handle(cx).is_focused(window))
+        let answers = self.composer.answers.iter().any(|answer| answer.is_focused(window));
+        answers || self.focus.is_focused(window) || fields.any(|field| field.focus_handle(cx).is_focused(window))
     }
 
     /// Whether something in the messages here is still on its way.
@@ -409,7 +421,11 @@ impl Conversation {
     }
 
     fn show(&mut self, ask: Ask, loaded: Loaded, from: Option<From>, cx: &mut Context<Self>) {
-        let Loaded { messages, mut window, unread, name, closed } = loaded;
+        let Loaded { messages, mut window, unread, mut name, mut closed, mut request } = loaded;
+        // It was declined, and this only fades out.
+        if self.request && name.is_empty() {
+            (name, closed, request) = (self.name.clone(), self.closed, true);
+        }
         let first = !std::mem::replace(&mut self.loaded, true);
         if !first {
             // It may be gone since this was asked for.
@@ -472,6 +488,11 @@ impl Conversation {
         self.renew_picks();
         self.unread = unread;
         self.closed = closed;
+        self.request = request;
+        if first {
+            self.composer.asks.jump(request as u8 as f32);
+            self.composer.tall = None;
+        }
         self.name = name;
         self.paging &= !matches!(ask, Ask::Older | Ask::Newer);
         cx.notify();
@@ -736,7 +757,7 @@ impl Conversation {
         let dt = frame_time(self.drawn, cx);
         let column = (self.size.0 - 2. * SIDES).clamp(1., COLUMN);
         self.column = column;
-        let mut moving = self.composer.step(column, self.closed.is_some(), dt, window, cx);
+        let mut moving = self.composer.step(column, self.closed.is_some(), self.request, dt, window, cx);
         let finding = self.covered();
         moving |= self.pull(dt, window, cx) | self.picks.step(dt);
         moving |= self.stage.place((column, self.height()), self.composer.space(), dt, window);
@@ -948,6 +969,10 @@ impl Render for Conversation {
         self.composer.active = window.is_window_active();
         if self.closed.is_some() && self.composer.field.focus_handle(cx).is_focused(window) {
             cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));
+        }
+        // Its button went with the request.
+        if !self.request && self.composer.answers.iter().any(|answer| answer.is_focused(window)) {
+            cx.defer_in(window, |this, window, cx| this.focus(window, cx));
         }
         self.step(window, cx);
         if self.closed.is_none() && !self.left && !self.picks.on() && self.focus.is_focused(window) {

@@ -421,7 +421,7 @@ impl Render for Forward {
         });
         let rows: Vec<_> = self.list.visible().into_iter().map(|row| self.row(row, theme, cx).into_any_element()).collect();
         let empty = self.list.rows.is_empty().then(|| {
-            let text = if self.list.chats.is_empty() { "No chats yet" } else { "Nothing found" };
+            let text = if self.list.is_empty() { "No chats yet" } else { "Nothing found" };
             div().absolute().top(px(60.)).w_full().text_center().text_color(theme.muted).child(text)
         });
         let title = div()

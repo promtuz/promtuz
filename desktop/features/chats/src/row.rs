@@ -214,7 +214,7 @@ impl ChatsScreen {
     }
 }
 
-fn badge(count: u32, muted: bool, size: f32, theme: &Theme) -> Div {
+pub(crate) fn badge(count: u32, muted: bool, size: f32, theme: &Theme) -> Div {
     let (fill, text) = if muted { (theme.switch_off, theme.text) } else { (theme.accent_fill, rgb(0xFFFFFF)) };
     let label = if count > 99 { "99+".into() } else { count.to_string() };
     div()

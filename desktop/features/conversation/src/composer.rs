@@ -12,6 +12,7 @@ use gpui::canvas;
 use gpui::size;
 use gpui::svg;
 use session::outbox::Quality;
+use ui::button;
 use ui::clear;
 use ui::icon;
 use ui::mix;
@@ -23,12 +24,15 @@ use crate::bubble::LINE;
 use crate::bubble::PAD;
 use crate::bubble::TEXT;
 use crate::bubble::line as stroke;
+use crate::message::UNTIL;
 
 /// Around the text, and below the box.
 const INSET: (f32, f32) = (14., 10.);
 /// Where the text begins, after the paperclip.
 const LEFT: f32 = 44.;
 const BELOW: f32 = 12.;
+/// The box's height when it asks about a message request.
+const ASKS: f32 = 84.;
 pub const ABOVE: f32 = 8.;
 const ROWS: usize = 9;
 pub const BUTTON: f32 = 32.;
@@ -48,7 +52,7 @@ pub struct Composer {
     why:        Motion,
     /// Whether the window is the one in use.
     pub active: bool,
-    tall:       Option<Motion>,
+    pub tall:       Option<Motion>,
     /// 1 when there is something to send.
     full:       Motion,
     /// Swings to 0 after something failed.
@@ -74,6 +78,9 @@ pub struct Composer {
     pub photos:   Motion,
     pub high:     Motion,
     pub as_files: Motion,
+    /// 1 while it asks what to do with a message request, and the buttons that say so.
+    pub asks: Motion,
+    pub answers: [FocusHandle; 3],
     /// The paper plane flies off when something is sent.
     launch:   Motion,
 }
@@ -131,6 +138,8 @@ impl Composer {
             photos: Motion::new(0., 420., 34.),
             high: Motion::new(0., 420., 34.),
             as_files: Motion::new(0., 420., 34.),
+            asks: Motion::new(0., 420., 34.),
+            answers: [0; 3].map(|_| cx.focus_handle().tab_stop(true)),
             launch: Motion::new(1., 130., 22.),
         }
     }
@@ -145,14 +154,15 @@ impl Composer {
         self.open.get() * BANNER + self.strip.get() * STRIP
     }
 
-    pub fn step(&mut self, column: f32, closed: bool, dt: f32, window: &Frame, cx: &Context<Conversation>) -> bool {
+    pub fn step(&mut self, column: f32, closed: bool, request: bool, dt: f32, window: &Frame, cx: &Context<Conversation>) -> bool {
         let width = px(column - LEFT - INSET.0 - BUTTON - if self.has_photos() { BUTTON } else { 0. });
         let rows = if closed { 1 } else { self.field.read(cx).rows_in(width, px(TEXT), window) };
-        let needs = rows as f32 * LINE + 2. * INSET.1;
+        let needs = if request { ASKS } else { rows as f32 * LINE + 2. * INSET.1 };
         let mut moving = self.tall.get_or_insert_with(|| Motion::new(needs, 420., 38.)).step(needs, dt);
         moving |= self.full.step((self.has_items() || !self.text.trim().is_empty()) as u8 as f32, dt);
         moving |= self.strip.step(self.has_items() as u8 as f32, dt);
         moving |= self.launch.step(1., dt);
+        moving |= self.asks.step(request as u8 as f32, dt);
         moving |= self.photos.step(self.has_photos() as u8 as f32, dt);
         moving |= self.high.step((self.quality == Quality::High) as u8 as f32, dt);
         moving |= self.as_files.step((self.quality == Quality::File) as u8 as f32, dt);
@@ -321,11 +331,12 @@ impl Conversation {
         let back = surface(tall.min(40.) / 2.4, move |_, _| (card, mix(edge, theme.danger, why)));
         let bar = div().absolute().left_0().bottom(px(BELOW)).w_full().h(px(tall)).child(back);
         let bar = match self.closed {
+            Some(_) if self.request => bar,
             Some(why) => bar.child(div().relative().size_full().flex().items_center().justify_center().text_color(theme.muted).child(why)),
             None => {
                 // It waits until what was written has left.
                 let caption = composer.has_items();
-                let hint = if caption { composer.strip.get() } else { 1. - composer.full.get() }.clamp(0., 1.);
+                let hint = if caption { composer.strip.get() } else { 1. - composer.full.get() - composer.asks.get() }.clamp(0., 1.);
                 let hint = div().absolute().text_color(theme.muted).opacity(hint).child(if caption { "Add a caption" } else { "Message" });
                 let field = div()
                     .absolute()
@@ -352,6 +363,7 @@ impl Conversation {
                     .children(self.plane(theme))
             },
         };
+        let bar = bar.children((composer.asks.get() > 0.01).then(|| self.request_answers(theme, cx)));
         let shake = composer.shake.get();
         // Nothing shows through below the box.
         let floor = div().absolute().left(px(-self.left() - shake)).w(px(self.size.0)).bottom_0().h(px(BELOW + tall / 2.));
@@ -372,6 +384,32 @@ impl Conversation {
             .child(bar)
             .children(why)
             .children((self.down.get() > 0.01).then(|| self.down_button(theme, cx)))
+    }
+
+    fn request_answers(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
+        let answers = [("Block", Answer::Block), ("Delete", Answer::Delete), ("Accept", Answer::Accept)];
+        let buttons = answers.into_iter().zip(&self.composer.answers).enumerate().map(|(i, ((label, answer), focus))| {
+            button(label, i == 2, focus, theme)
+                .h(px(36.))
+                .flex_1()
+                .min_w_0()
+                .px(px(6.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // It fades out after the answer.
+                    if this.request {
+                        cx.emit(Event::Answer(answer));
+                    }
+                }))
+        });
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(10.))
+            .px(px(INSET.1))
+            .opacity(self.composer.asks.get().clamp(0., 1.))
+            .child(div().h(px(20.)).truncate().text_center().text_size(px(13.)).text_color(theme.muted).child(UNTIL))
+            .child(div().mt(px(8.)).w_full().max_w(px(380.)).mx_auto().flex().gap(px(8.)).children(buttons))
     }
 
     /// Which message is answered or edited. A click goes to it.

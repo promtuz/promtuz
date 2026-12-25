@@ -6,7 +6,7 @@ use pz::api::messaging;
 
 use super::*;
 
-const SIDE: f32 = 34.;
+pub(super) const SIDE: f32 = 34.;
 
 impl ChatsScreen {
     pub(crate) fn add_someone(&mut self, window: &mut Window, cx: &mut Context<Self>) {

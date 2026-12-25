@@ -28,12 +28,15 @@ use session::Session;
 const READ: &str = "read";
 /// More chats than this at once, as after days offline, are told in one notice.
 const MOST: usize = 5;
-/// The tag of that one. Every other tag is a chat's id in hex.
+/// The tag of that one. Every tag but this and the next is a chat's id in hex.
 const MANY: &str = "many";
+/// The tag of the one for all message requests. It remembers the newest one's chat instead of a dispatch.
+const ASKS: &str = "requests";
 const REST: Duration = Duration::from_millis(150);
 
 /// By tag, the newest message a notice tells: its row and its dispatch. `None` for one from before
 /// this start, if it is there.
+/// For the requests, how many it says instead of a message.
 type Shown = HashMap<String, Option<(String, Id)>>;
 
 pub struct Notices {
@@ -87,7 +90,8 @@ impl Notices {
                         this.read.extend(chat.map(|chat| (chat, told.map(|(_, dispatch)| dispatch))));
                         return this.wake();
                     }
-                    this.clicked = Some(chat.unwrap_or_default());
+                    let asks = told.filter(|_| response.tag.as_str() == ASKS).map(|(_, chat)| chat);
+                    this.clicked = Some(chat.or(asks).unwrap_or_default());
                     cx.notify();
                 });
             }
@@ -166,21 +170,26 @@ fn compare(was: Option<Shown>, active: bool, open: Option<Id>) -> (Vec<SystemNot
     let records = messaging::list_conversations();
     let unread: HashMap<Id, u32> =
         messaging::unread_counts().into_iter().map(|it| (it.conversation_id, it.count)).collect();
-    // Requests stay on the phone until the desktop has a place for them.
     let silent = |chat: &ConversationRecord| {
         !all || chat.muted || chat.request || open.as_ref() == Some(&chat.id) || !if chat.kind == KIND_GROUP { groups } else { chats }
     };
 
     let mut shown = was.unwrap_or_else(|| {
         let tags = records.iter().map(|chat| hex::encode(&chat.id));
-        tags.chain([MANY.into()]).map(|tag| (tag, None)).collect()
+        tags.chain([MANY.into(), ASKS.into()]).map(|tag| (tag, None)).collect()
     });
+    let asks = records.iter().filter(|chat| chat.request && all && on("notif_requests"));
+    let asks: Vec<_> = asks.filter(|chat| unread.contains_key(&chat.id) && open.as_ref() != Some(&chat.id)).collect();
     let mut gone = vec![];
     let waiting = records.iter().any(|chat| unread.contains_key(&chat.id) && !silent(chat));
     shown.retain(|tag, message| {
         let id = hex::decode(tag).ok();
         let chat = records.iter().find(|chat| Some(&chat.id) == id.as_ref());
         let stays = match (chat, message) {
+            (_, Some((count, asked))) if tag == ASKS => {
+                *count == asks.len().to_string() && asks.iter().any(|chat| chat.id == *asked)
+            },
+            _ if tag == ASKS => !asks.is_empty(),
             _ if tag == MANY => !active && waiting,
             (Some(chat), _) if silent(chat) || !unread.contains_key(&chat.id) => false,
             (Some(chat), Some((message, _))) => find(&chat.id, message).is_some(),
@@ -192,6 +201,10 @@ fn compare(was: Option<Shown>, active: bool, open: Option<Id>) -> (Vec<SystemNot
         }
         stays
     });
+
+    if let (Some(told @ None), Some(chat)) = (shown.get_mut(ASKS), asks.first()) {
+        *told = Some((asks.len().to_string(), chat.id.clone()));
+    }
 
     let told: Vec<String> = pending.values().flatten().cloned().collect();
     let (new, _): (Vec<_>, Vec<_>) =
@@ -219,6 +232,16 @@ fn compare(was: Option<Shown>, active: bool, open: Option<Id>) -> (Vec<SystemNot
             notices.push(notice(tag.clone(), title, body, vec![read]));
             shown.insert(tag, Some((message.id, message.dispatch_id)));
         }
+    }
+    let newest = asks.iter().filter_map(|chat| Some((pending.get(&chat.id)?.iter().max()?, chat))).max_by_key(|(id, _)| *id);
+    if let Some((_, chat)) = newest {
+        let body = match asks.len() {
+            _ if !previews => "Someone new wrote to you".into(),
+            1 => format!("{} sent you a message", one_line(&chat.display_name)),
+            count => format!("{count} people sent you messages"),
+        };
+        notices.push(notice(ASKS.into(), "Message request".into(), body, vec![]));
+        shown.insert(ASKS.into(), Some((asks.len().to_string(), chat.id.clone())));
     }
     if !told.is_empty() {
         Message::mark_notified(&told).ok();

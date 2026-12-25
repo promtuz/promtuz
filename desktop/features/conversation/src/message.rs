@@ -296,6 +296,8 @@ fn may_be_unread(row: &MessageRecord) -> bool {
     !row.outgoing && row.system == SYSTEM_NONE
 }
 
+pub const UNTIL: &str = "They can't see that you read this.";
+
 /// What the screen shows, the oldest message first.
 pub struct Loaded {
     pub messages: Vec<Message>,
@@ -304,6 +306,8 @@ pub struct Loaded {
     pub name:     SharedString,
     /// Why nothing can be written here.
     pub closed:   Option<&'static str>,
+    /// It waits for an answer to be accepted.
+    pub request:  bool,
 }
 
 /// Blocks. `typing` is the key of who writes right now.
@@ -313,6 +317,7 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
     let saved = record.as_ref().is_some_and(|it| it.kind == KIND_SELF);
     let closed = match &record {
         None => Some("Unlock this chat on your phone"),
+        Some(it) if it.request => Some(UNTIL),
         Some(it) if group && !it.am_member => Some("You’re no longer in this group"),
         Some(it) if group && !it.can_send => Some("Only admins can send messages"),
         _ => None,
@@ -431,7 +436,8 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
     if let Some(key) = typing.filter(|_| window.at_end()) {
         messages.push(Message::typing(group.then(|| Person { name: name(&key), key })));
     }
-    Loaded { messages, window, unread, name: record.map(|it| it.display_name.into()).unwrap_or_default(), closed }
+    let request = record.as_ref().is_some_and(|it| it.request);
+    Loaded { messages, window, unread, name: record.map(|it| it.display_name.into()).unwrap_or_default(), closed, request }
 }
 
 /// What a message says, or what it holds.

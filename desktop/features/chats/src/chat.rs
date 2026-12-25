@@ -49,6 +49,8 @@ pub struct Chat {
     pub pinned: bool,
     pub muted:  bool,
     pub locked: bool,
+    /// From someone who isn't a contact, and not accepted yet.
+    pub request: bool,
     /// Of a group, with us.
     pub members: usize,
     /// The other person has the app open.
@@ -80,17 +82,18 @@ pub fn load() -> (Account, Vec<Chat>, Known) {
         messaging::unread_counts().into_iter().map(|u| (u.conversation_id, u.count)).collect();
     let contacts: HashMap<_, _> = messaging::get_contacts().into_iter().map(|c| (c.ipk.clone(), c)).collect();
 
-    let chats = messaging::list_conversations().into_iter().filter(|chat| !chat.request).filter_map(|chat| {
+    let chats = messaging::list_conversations().into_iter().filter_map(|chat| {
         let newest = newest.remove(&chat.id);
         let contact = chat.peer.as_ref().and_then(|peer| contacts.get(peer));
         // Opened once and never written in. Saved Messages joins with its first message.
-        let started = newest.is_some() || chat.locked;
+        let started = newest.is_some() || chat.locked || chat.request;
         if !started && (chat.kind == KIND_SELF || chat.kind == KIND_DIRECT && contact.is_none()) {
             return None;
         }
         let status = contact.map(|c| c.status);
         let (line, tone) = match &newest {
             _ if chat.locked => ("Locked chat".into(), Tone::Quiet),
+            None if chat.request => ("Wants to write to you".into(), Tone::Quiet),
             None if status == Some(PAIR_STATUS_PENDING) => ("Waiting to connect…".into(), Tone::Accent),
             _ if status == Some(PAIR_STATUS_REJECTED) => {
                 (declined(contact.and_then(|c| c.reject_reason)).into(), Tone::Danger)
@@ -112,6 +115,7 @@ pub fn load() -> (Account, Vec<Chat>, Known) {
             pinned: chat.pinned,
             muted: chat.muted,
             locked: chat.locked,
+            request: chat.request,
             members: members(chat.kind, chat.others.len()),
             here: false,
             id: chat.id,

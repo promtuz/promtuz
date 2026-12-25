@@ -19,7 +19,7 @@ use ui::icon;
 use crate::ChatsScreen;
 use crate::chat::Id;
 
-type Done = Result<(), CoreError>;
+pub(crate) type Done = Result<(), CoreError>;
 
 impl ChatsScreen {
     pub(crate) fn open_menu(&mut self, id: Id, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -43,18 +43,20 @@ impl ChatsScreen {
                 .detach();
             }
         };
-        let mut choices = vec![];
-        if !chat.locked {
+        let mut choices = if chat.request { Self::answers(&id, cx) } else { vec![] };
+        if !chat.locked && !chat.request {
             choices.push(match chat.pinned {
                 true => Choice::new("Unpin", act(|id| messaging::set_conversation_pinned(id, false))).icon(icon::UNPIN),
                 false => Choice::new("Pin", act(|id| messaging::set_conversation_pinned(id, true))).icon(icon::PIN),
             });
         }
-        choices.push(match chat.muted {
-            true => Choice::new("Unmute", act(|id| messaging::set_conversation_muted(id, false))).icon(icon::VOLUME),
-            false => Choice::new("Mute", act(|id| messaging::set_conversation_muted(id, true))).icon(icon::VOLUME_OFF),
-        });
-        if !chat.locked {
+        if !chat.request {
+            choices.push(match chat.muted {
+                true => Choice::new("Unmute", act(|id| messaging::set_conversation_muted(id, false))).icon(icon::VOLUME),
+                false => Choice::new("Mute", act(|id| messaging::set_conversation_muted(id, true))).icon(icon::VOLUME_OFF),
+            });
+        }
+        if !chat.locked && !chat.request {
             if chat.unread > 0 {
                 choices.push(Choice::new("Mark read", act(messaging::mark_conversation_read)).icon(icon::MESSAGE_CHECK));
             }
@@ -99,7 +101,7 @@ impl ChatsScreen {
     }
 
     /// Core's own runtime runs it: some of it talks to the network.
-    fn run(&mut self, act: impl Future<Output = Done> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run(&mut self, act: impl Future<Output = Done> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             // `None` is core stopping.
             let Ok(Some(Err(error))) = pz::state::core().spawn(act).await else { return };
@@ -116,7 +118,7 @@ impl ChatsScreen {
         .detach();
     }
 
-    fn sure(label: &'static str, act: impl Future<Output = Done> + Send + 'static, cx: &Context<Self>) -> Choice {
+    pub(crate) fn sure(label: &'static str, act: impl Future<Output = Done> + Send + 'static, cx: &Context<Self>) -> Choice {
         let screen = cx.weak_entity();
         let run = move |window: &mut Window, cx: &mut App| {
             screen.update(cx, |this, cx| this.run(act, window, cx)).ok();

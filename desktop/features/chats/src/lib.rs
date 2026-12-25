@@ -8,6 +8,7 @@ mod found;
 mod list;
 mod presence;
 mod remind;
+mod requests;
 mod row;
 
 use std::collections::HashMap;
@@ -91,6 +92,7 @@ const TYPING: Duration = Duration::from_secs(6);
 const BLIP: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
 const CONNECTED: &str = "Chats";
+const REQUESTS: &str = "Message requests";
 const UPDATING: &str = "Updating";
 
 actions!(chats, [Find]);
@@ -133,6 +135,14 @@ pub struct ChatsScreen {
     /// 1 while it shows.
     remind:   Motion,
     reminder: FocusHandle,
+    /// How many requests there are and who they are from.
+    asks:     (u32, SharedString),
+    /// 1 while the card of the requests shows.
+    asked:    Motion,
+    request:  FocusHandle,
+    /// 1 while the requests are listed, and the button that leaves them.
+    apart:    Motion,
+    back:     FocusHandle,
     /// Our own picture.
     own:      FocusHandle,
     /// The buttons that add someone: in the header and under an empty list.
@@ -170,6 +180,11 @@ impl Frame {
     fn picture_left(&self) -> f32 {
         16. + ((self.side - 1. - PICTURE) / 2. - 16.) * self.shut
     }
+}
+
+/// Unlike what the title says of the connection.
+fn is_place(title: &str) -> bool {
+    title == CONNECTED || title == REQUESTS
 }
 
 fn ease(t: f32) -> f32 {
@@ -256,6 +271,11 @@ impl ChatsScreen {
             need: Need::Phrase,
             remind: Motion::new(0., 260., 27.),
             reminder: cx.focus_handle().tab_stop(true),
+            asks: (0, SharedString::default()),
+            asked: Motion::new(0., 260., 27.),
+            request: cx.focus_handle().tab_stop(true),
+            apart: Motion::new(0., 320., 34.),
+            back: cx.focus_handle().tab_stop(true),
             own: cx.focus_handle().tab_stop(true),
             add: [0; 2].map(|_| cx.focus_handle().tab_stop(true)),
             arrival: arrival.map(|(account, chats)| Arrival { account, chats, clock: 0. }),
@@ -311,9 +331,16 @@ impl ChatsScreen {
         let at = |chats: &[Chat], id: &Id| chats.iter().find(|chat| chat.id == *id).map(|chat| chat.at);
         self.typing.retain(|(id, _), _| at(&chats, id) <= at(&self.list.chats, id));
         self.found.keep(&chats);
+        self.count_requests(&chats);
         // Its newest message is gone, and maybe more.
         let less = self.found.hits.iter().any(|hit| at(&chats, &hit.chat.id) < at(&self.list.chats, &hit.chat.id));
+        let request = |list: &List| list.current().is_some_and(|chat| chat.request);
+        let asked = request(&self.list);
         self.list.set(chats, &self.query, false);
+        // The open one is a chat now, or the last one was answered.
+        if asked && self.list.selected.is_some() && !request(&self.list) || self.asks.0 == 0 {
+            self.show_requests(false, cx);
+        }
         if less {
             self.find(cx);
         }
@@ -344,7 +371,8 @@ impl ChatsScreen {
     }
 
     fn follow_connection(&mut self, cx: &mut Context<Self>) {
-        let title = |cx: &Context<Self>| match Session::get(cx).read(cx) {
+        let title = |this: &Self, cx: &Context<Self>| match Session::get(cx).read(cx) {
+            Session::Running(ConnectionState::Connected) if this.list.requests => REQUESTS,
             Session::Running(ConnectionState::Connected) => CONNECTED,
             Session::Running(ConnectionState::Syncing) => UPDATING,
             Session::Running(ConnectionState::Resolving | ConnectionState::Connecting | ConnectionState::Handshaking) => {
@@ -352,12 +380,13 @@ impl ChatsScreen {
             },
             _ => "Offline",
         };
-        if title(cx) == CONNECTED {
-            return self.set_title(CONNECTED, cx);
+        let now = title(self, cx);
+        if is_place(now) {
+            return self.set_title(now, cx);
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(BLIP).await;
-            this.update(cx, |this, cx| this.set_title(title(cx), cx)).ok();
+            this.update(cx, |this, cx| this.set_title(title(this, cx), cx)).ok();
         })
         .detach();
     }
@@ -368,25 +397,28 @@ impl ChatsScreen {
             self.turn.jump(0.);
             cx.notify();
         }
-        if title != CONNECTED && title != UPDATING {
+        if !is_place(title) && title != UPDATING {
             self.lose_sight();
             cx.notify();
         }
     }
 
     fn select(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
-        if self.list.selected.as_ref() != Some(&id) && self.list.chats.iter().any(|chat| chat.id == id) {
+        let request = self.list.chats.iter().find(|chat| chat.id == id).map(|chat| chat.request);
+        if self.list.selected.as_ref() != Some(&id) && let Some(request) = request {
+            self.show_requests(request, cx);
             self.leave(cx);
             self.wanted = None;
             self.list.select(id.clone());
             let kept = self.kept.remove(&id);
             let chat = cx.new(|cx| Conversation::new(id, kept, window, cx));
-            cx.subscribe_in(&chat, window, |this, _, event, window, cx| match event {
+            cx.subscribe_in(&chat, window, |this, chat, event, window, cx| match event {
                 Event::Leave => {
                     this.focus.focus(window, cx);
                     this.close_chat(cx);
                 },
                 Event::Open(popup) => this.open(popup.clone(), cx),
+                Event::Answer(answer) => this.answer(chat.read(cx).chat.clone(), *answer, window, cx),
                 Event::Forward(items, subject) => this.forward(items.clone(), subject.clone(), window, cx),
             })
             .detach();
@@ -484,6 +516,10 @@ impl ChatsScreen {
         let by = match event.keystroke.key.as_str() {
             "down" => 1,
             "up" => -1,
+            "escape" if self.list.selected.is_none() && self.query.is_empty() && self.list.requests => {
+                self.show_requests(false, cx);
+                return self.settle(window, cx);
+            },
             "escape" if self.list.selected.is_none() => return self.end_search(window, cx),
             "escape" if self.chat.as_ref().is_some_and(|chat| chat.update(cx, |chat, cx| chat.back(cx))) => {
                 return cx.stop_propagation();
@@ -560,9 +596,16 @@ impl ChatsScreen {
         let need = self.needed(cx);
         self.need = need.unwrap_or(self.need);
         moving |= self.remind.step(need.is_some() as u8 as f32, dt);
+        // The strip has no room for the way back.
+        if self.list.requests && want == STRIP && width >= NARROW {
+            cx.defer_in(window, |this, _, cx| this.show_requests(false, cx));
+        }
+        let asks = self.asks.0 > 0 && !self.list.requests && self.query.is_empty();
+        moving |= self.asked.step(asks as u8 as f32, dt);
+        moving |= self.apart.step(self.list.requests as u8 as f32, dt);
         let side = self.side.as_ref().map_or(want, Motion::get);
         let shut = 1. - ease((side - 100.) / 120.);
-        let top = LIST_TOP + REMINDER * self.remind.get() * (1. - shut);
+        let top = LIST_TOP + REMINDER * (self.remind.get() + self.asked.get()) * (1. - shut);
         self.list.height = (f32::from(window.viewport_size().height) - top).max(ROW);
         self.list.below = self.found.height();
         moving |= self.list.step(dt) | self.found.step(self.list.rows.len(), dt);
@@ -599,8 +642,9 @@ impl ChatsScreen {
             window.request_animation_frame();
         }
         // The strip hides these, and the first chat takes the last.
-        let gone = shut >= 1. && [&self.own, &self.reminder, &self.add[0]].iter().any(|it| it.is_focused(window));
-        if gone || (shut >= 1. || !self.list.chats.is_empty()) && self.add[1].is_focused(window) {
+        let gone = !self.list.requests && self.back.is_focused(window) || !asks && self.request.is_focused(window);
+        let gone = gone || shut >= 1. && [&self.own, &self.reminder, &self.request, &self.back, &self.add[0]].iter().any(|it| it.is_focused(window));
+        if gone || (shut >= 1. || !self.list.is_empty()) && self.add[1].is_focused(window) {
             cx.defer_in(window, |this, window, cx| this.settle(window, cx));
         }
         // And the field. Left alone, losing it would count as pressing Enter.
@@ -636,6 +680,7 @@ impl Render for ChatsScreen {
             .child(self.header(&frame, window, cx))
             .child(self.search(&frame, window, cx))
             .children(self.reminder(&frame, cx))
+            .children(self.requests_card(&frame, cx))
             .child(self.rows(&frame, cx));
         let edge = div()
             .id("edge")
@@ -720,7 +765,7 @@ impl ChatsScreen {
                 .truncate()
                 .top(px(up))
                 .opacity(shown)
-                .text_color(if text == CONNECTED { theme.text } else { theme.muted })
+                .text_color(if is_place(text) { theme.text } else { theme.muted })
                 .child(text)
         };
         div()
@@ -741,7 +786,9 @@ impl ChatsScreen {
     fn header(&self, frame: &Frame, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let buttons = cfg!(target_os = "macos") && !window.is_fullscreen();
         let shown = 1. - (frame.shut * 1.6).min(1.);
-        let own = self.account.as_ref().filter(|_| shown > 0. && frame.part(0., 0.6) >= 1.);
+        let apart = self.apart.get().clamp(0., 1.);
+        let own = self.account.as_ref().filter(|_| shown > 0. && apart < 1. && frame.part(0., 0.6) >= 1.);
+        let buttons_wide = (add::SIDE + 8. + OWN_PICTURE) * (1. - apart);
         div()
             .absolute()
             .top_0()
@@ -754,10 +801,15 @@ impl ChatsScreen {
             .items_center()
             .gap(px(8.))
             .opacity(shown)
+            .children((shown > 0. && apart > 0.).then(|| self.back_button(apart, frame.theme, cx)))
             // Left out once invisible: a screen reader would still read it.
             .when(shown > 0., |header| header.child(div().flex_1().min_w_0().opacity(frame.part(0.45, 0.25)).child(self.title(frame.theme))))
-            .children(own.map(|_| self.add_button(frame.theme, cx)))
-            .children(own.map(|account| self.own_picture(account, frame.theme, cx)))
+            .children(own.map(|account| {
+                let both = div().flex().flex_none().items_center().gap(px(8.)).opacity(1. - apart);
+                both.when(apart > 0., |both| both.w(px(buttons_wide)).overflow_hidden())
+                    .child(self.add_button(frame.theme, cx))
+                    .child(self.own_picture(account, frame.theme, cx))
+            }))
     }
 
     fn search(&self, frame: &Frame, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -807,7 +859,7 @@ impl ChatsScreen {
             div().absolute().top(px(y)).left(px(8.)).right(px(8.)).h(px(ROW)).opacity(self.open.get().clamp(0., 1.)).child(back)
         });
         let rows: Vec<_> = self.list.visible().into_iter().map(|row| self.row(row, frame, cx)).collect();
-        let empty = match (self.list.chats.is_empty(), self.list.rows.is_empty()) {
+        let empty = match (self.list.is_empty(), self.list.rows.is_empty()) {
             (true, _) => Some(("No chats yet", "Add someone to start one.")),
             (_, true) if self.found.nothing && self.found.height() == 0. => Some(("Nothing found", "")),
             _ => None,
@@ -827,7 +879,7 @@ impl ChatsScreen {
             .children(empty.filter(|_| frame.shut < 0.5).map(|(title, text)| {
                 let title = div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).text_color(theme.text).child(title);
                 let page = div().absolute().top(px(110.)).left_0().right_0().px(px(24.)).flex().flex_col().items_center();
-                let add = self.list.chats.is_empty().then(|| button("Add someone", true, &self.add[1], theme).mt(px(14.)));
+                let add = self.list.is_empty().then(|| button("Add someone", true, &self.add[1], theme).mt(px(14.)));
                 page.text_color(theme.muted).opacity(frame.part(0.45, 0.25)).child(title).child(text)
                     .children(add.map(|add| add.on_click(cx.listener(|this, _, window, cx| this.add_someone(window, cx)))))
             }))
@@ -838,7 +890,7 @@ impl ChatsScreen {
         let theme = frame.theme;
         let shown = self.opened.get().clamp(0., 1.);
         let pane = div().absolute().top_0().bottom_0().right_0().left(px(frame.side)).overflow_hidden().opacity(frame.part(0.4, 0.3));
-        let state = (frame.shut > 0. && self.title.0 != CONNECTED).then(|| {
+        let state = (frame.shut > 0. && !is_place(self.title.0)).then(|| {
             div().relative().flex_none().text_color(theme.muted).child(self.title.0)
         });
         let open = self.open.get().clamp(0., 1.);
@@ -875,7 +927,7 @@ impl ChatsScreen {
             .child(div().flex_1().min_w_0().opacity((1. - finding * 2.).max(0.)).children(name.filter(|_| finding < 0.5)))
             .children(state.map(|state| state.opacity(frame.shut * (1. - finding))))
             .children(bars);
-        let hint = !self.list.chats.is_empty() && open < 1.;
+        let hint = !self.list.is_empty() && open < 1.;
         let hint = hint.then(|| div().opacity(1. - open).child("Choose a chat"));
         let middle = div().size_full().flex().items_center().justify_center().text_color(theme.muted).children(hint);
         let wall = div().absolute().top_0().left_0().size_full().bg(theme.wallpaper).opacity(open);

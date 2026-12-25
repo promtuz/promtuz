@@ -56,6 +56,10 @@ pub fn set_message_requests_enabled(enabled: bool) -> Result<(), CoreError> {
 pub fn accept_message_request(ipk: Vec<u8>) -> Result<(), CoreError> {
     let peer = fixed::<32>(&ipk, "ipk")?;
     if !Contact::accept_request(&peer)? {
+        // Accepted twice, or on another device already.
+        if Contact::get(&peer).is_some_and(|it| it.inner.status == crate::data::contact::PAIR_STATUS_PAIRED) {
+            return Ok(());
+        }
         return Err(anyhow!("This request is no longer available").into());
     }
     crate::messaging::welcome::confirm_pair(peer);

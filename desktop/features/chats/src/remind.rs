@@ -1,8 +1,10 @@
 //! The ways to the recovery phrase and the backup, and the card above the chats while either needs care.
 
 use backup::Backup;
+use gpui::App;
 use gpui::ClickEvent;
 use gpui::Stateful;
+use pz::api::messaging;
 use recovery::Phrase;
 use session::backup::Backups;
 use ui::Choice;
@@ -14,18 +16,31 @@ pub(crate) const REMINDER: f32 = 64.;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Need {
+    /// Off by this many seconds. Core runs on the relay's time, so this only asks to set it.
+    Clock(u64),
     Phrase,
     Backup,
     Fix,
 }
 
 impl Need {
-    fn words(self) -> (&'static str, &'static str) {
-        match self {
+    fn words(self) -> (&'static str, SharedString) {
+        let (title, text) = match self {
+            Self::Clock(off) => return ("This computer's clock is wrong", format!("It's off by {}.", about(off)).into()),
             Self::Phrase => ("Save your recovery phrase", "Without it, this account can be lost."),
             Self::Backup => ("Back up your chats", "They're only on this computer."),
             Self::Fix => ("Your chats aren't being backed up", "See what's wrong."),
-        }
+        };
+        (title, text.into())
+    }
+}
+
+fn about(secs: u64) -> String {
+    match secs {
+        ..3000 => format!("about {} minutes", secs / 60),
+        3000..5400 => "about an hour".into(),
+        5400..129_600 => format!("about {} hours", (secs + 1800) / 3600),
+        _ => format!("about {} days", (secs + 43_200) / 86_400),
     }
 }
 
@@ -56,7 +71,12 @@ impl ChatsScreen {
 
     pub(crate) fn needed(&self, cx: &Context<Self>) -> Option<Need> {
         let backups = Backups::get(cx).read(cx);
+        if self.list.requests {
+            return None;
+        }
+        let off = messaging::clock_offset_secs().unsigned_abs();
         match self.account.as_ref()? {
+            _ if off >= 5 * 60 => Some(Need::Clock(off)),
             account if account.main && self.due => Some(Need::Phrase),
             _ if backups.is_failing() => Some(Need::Fix),
             // A linked computer's chats are on the phone too.
@@ -103,22 +123,37 @@ impl ChatsScreen {
     }
 
     pub(crate) fn reminder(&self, frame: &Frame, cx: &mut Context<Self>) -> Option<Div> {
-        let shown = self.remind.get().clamp(0., 1.) * (1. - frame.shut);
-        let (theme, ring) = (frame.theme, self.reminder.clone());
-        let (fill, over, accent) = (theme.card_high, theme.divider, theme.accent);
         let need = self.need;
+        let arrow = svg().path(icon::CHEVRON_RIGHT).size(px(18.)).flex_none().text_color(frame.theme.muted);
         let (title, text) = need.words();
+        let click = cx.listener(move |this, _, window, cx| match need {
+            Need::Clock(_) => platform::open_clock_settings(cx),
+            Need::Phrase => this.open_phrase(false, window, cx),
+            _ => this.open_backup(window, cx),
+        });
+        self.card((title, text), arrow, &self.reminder, (self.remind.get(), 0.), frame, click)
+    }
+
+    /// Above the chats, `shown` of the way in and `below` others.
+    pub(crate) fn card(
+        &self, (title, text): (&'static str, SharedString), end: impl IntoElement, focus: &FocusHandle,
+        (shown, below): (f32, f32), frame: &Frame, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Option<Div> {
+        let shown = shown.clamp(0., 1.) * (1. - frame.shut);
+        let (theme, ring) = (frame.theme, focus.clone());
+        let (fill, over, accent) = (theme.card_high, theme.divider, theme.accent);
         (shown > 0.).then(|| {
             let card = div()
-                .id("reminder")
+                .id(title)
                 .role(Role::Button)
-                .aria_label(title)
-                .track_focus(&self.reminder)
+                .aria_label(format!("{title}, {text}"))
+                .track_focus(focus)
                 .relative()
                 .h(px(REMINDER - 8.))
                 .px(px(12.))
                 .flex()
                 .items_center()
+                .gap(px(8.))
                 .cursor_pointer()
                 .hover(|style| style)
                 .child(surface(16., move |hovered, window| {
@@ -132,13 +167,11 @@ impl ChatsScreen {
                         .child(div().truncate().font_weight(FontWeight::MEDIUM).text_color(theme.text).child(title))
                         .child(div().truncate().text_size(px(13.)).line_height(px(18.)).text_color(theme.muted).child(text)),
                 )
-                .child(svg().path(icon::CHEVRON_RIGHT).size(px(18.)).flex_none().text_color(theme.muted))
-                .on_click(cx.listener(move |this, _, window, cx| match need {
-                    Need::Phrase => this.open_phrase(false, window, cx),
-                    _ => this.open_backup(window, cx),
-                }));
+                .child(end)
+                .on_click(click);
             let opacity = ((shown - 0.4) / 0.6).clamp(0., 1.) * frame.part(0.45, 0.25);
-            div().absolute().top(px(LIST_TOP - (1. - shown) * 12.)).left(px(12.)).right(px(12.)).opacity(opacity).child(card)
+            let top = LIST_TOP + below * (1. - frame.shut) - (1. - shown) * 12.;
+            div().absolute().top(px(top)).left(px(12.)).right(px(12.)).opacity(opacity).child(card)
         })
     }
 }
