@@ -27,7 +27,7 @@ const N: usize = Qr::SIZE;
 /// The drawn signs are laid out on a grid this wide.
 const ART: f32 = 33.;
 const SPRING: SpringConfig = SpringConfig::new(330., 26., 1.);
-/// Less ink than this doesn't fill a block.
+/// Less ink than this leaves a block a dot of the background. More makes it as large as the ink.
 const FAINT: f32 = 0.12;
 /// By then a change has reached every block.
 const SPREAD: f32 = 0.7;
@@ -233,7 +233,7 @@ impl Face {
         match self {
             Self::Filled(color) => (1., *color),
             Self::Sign(ink) => match ink.get(i) {
-                Some(&ink) if ink > FAINT => (1., faded(blue, ink)),
+                Some(&ink) if ink > FAINT => (grown(ink), blue),
                 _ => (0.2, faded(blue, 0.45)),
             },
             _ if block.finder => (0., blue),
@@ -243,7 +243,7 @@ impl Face {
             },
             Self::Code(dark) => (dark.get(i).is_some_and(|dark| *dark) as u8 as f32, blue),
             Self::Tick => match tick(u, v) {
-                d if inked(d) > FAINT => (1., faded(blue, inked(d))),
+                d if inked(d) > FAINT => (grown(inked(d)), blue),
                 d => (around(d), faded(blue, 0.6)),
             },
             Self::Offline => {
@@ -259,7 +259,7 @@ impl Face {
                 } else {
                     (pulse * std::f32::consts::PI).sin()
                 };
-                (1., faded(grey, inked(d) * (1. - 0.55 * dim)))
+                (grown(inked(d)), faded(grey, 1. - 0.55 * dim))
             },
         }
     }
@@ -273,8 +273,6 @@ pub fn sign(initials: &str, svg: &SvgRenderer) -> Option<Vec<f32>> {
     const WIDEST: f32 = 47.;
     /// A block is looked at this many times each way, for smooth edges.
     const PARTS: usize = 4;
-    /// More leaves fewer blocks half filled.
-    const CRISP: f32 = 1.6;
     let body = if initials.is_empty() {
         r#"<circle cx="120" cy="48" r="13"/><path d="M94 90a26 23 0 0 1 52 0z"/>"#.to_string()
     } else {
@@ -301,7 +299,16 @@ pub fn sign(initials: &str, svg: &SvgRenderer) -> Option<Vec<f32>> {
         bytes.get((y as usize * wide + x as usize) * 4 + 3).filter(|_| inside).map_or(0., |it| *it as f32 / 255.)
     };
     let block = |i: usize| (0..PARTS * PARTS).map(|part| ink(i % N, i / N, part)).sum::<f32>() / (PARTS * PARTS) as f32;
-    Some((0..N * N).map(|i| ((block(i) - 0.5) * CRISP + 0.5).clamp(0., 1.)).collect())
+    let inks: Vec<_> = (0..N * N).map(block).collect();
+    // Along a straight edge every block has the same ink, and a row of dots would look like a comb.
+    let straight = |i: usize| {
+        let same = |it: usize| inks.get(it).is_some_and(|ink| (ink - inks[i]).abs() < 0.06);
+        [1, N].iter().any(|&by| {
+            let at = |steps: isize| same(i.wrapping_add_signed(steps * by as isize));
+            at(-1) && at(1) || at(1) && at(2) || at(-1) && at(-2)
+        })
+    };
+    Some((0..N * N).map(|i| if straight(i) { inks[i].round() } else { inks[i] }).collect())
 }
 
 fn is_finder(x: usize, y: usize) -> bool {
@@ -329,6 +336,11 @@ pub fn noise(i: usize, salt: usize) -> f32 {
 /// How much of a block is ink, from its distance to a drawing's edge.
 fn inked(d: f32) -> f32 {
     (0.5 - d * N as f32 / ART).clamp(0., 1.)
+}
+
+/// The size of a block with this much ink. Nearly full ones fill up: a hairline would show between them.
+fn grown(ink: f32) -> f32 {
+    if ink > 0.8 { 1. } else { ink.sqrt() * 0.92 }
 }
 
 /// Distance to a line, negative inside its stroke.
