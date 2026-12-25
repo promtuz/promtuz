@@ -662,3 +662,28 @@ async fn only_transport_failures_retry_and_automatic_resumes_respect_the_outcome
         "a ready response cannot renew its own budget");
     drop(writer);
 }
+
+#[tokio::test]
+async fn a_sealed_copy_is_written_once_and_only_leaves_whole() {
+    let scope = crate::test_support::ScopedCore::new();
+    scope.core.db.set_key(zeroize::Zeroizing::new([7; 32]));
+    let bytes: Vec<u8> = (0..wire::CHUNK_SIZE * 2 + 77).map(|i| (i * 31 >> 3) as u8).collect();
+    let (path, manifest) = crate::private_files::stage_ordinary(&mut bytes.as_slice(), bytes.len() as u64).unwrap();
+    let file = manifest.file_id();
+    let packed = postcard::to_allocvec(&manifest).unwrap();
+    store::retention_put_tx(&scope.core.db.transfers().lock(), &file, &path, manifest.total_size, manifest.chunk_size, &packed, u64::MAX >> 1).unwrap();
+    crate::private_files::publish_ordinary(&file).unwrap();
+    assert_eq!(store::retention_get(&file).unwrap().path, path, "it isn't copied again");
+    let mut disk = std::fs::read(&path).unwrap();
+    assert!(!disk.windows(64).any(|part| part == &bytes[..64]));
+    let mut out = vec![];
+    export(&file, &mut out).unwrap();
+    assert!(out == bytes);
+    let last = disk.len() - 100;
+    disk[last] ^= 1;
+    std::fs::write(&path, &disk).unwrap();
+    out.clear();
+    assert!(export(&file, &mut out).is_err());
+    assert!(out.len() < bytes.len() && bytes.starts_with(&out), "nothing unchecked comes out");
+    assert!(export(&[1; 32], &mut out).is_err());
+}

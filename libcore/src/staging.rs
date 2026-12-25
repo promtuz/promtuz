@@ -351,7 +351,7 @@ fn prepare_source(id:u64,source:&mut crate::media::ports::SourceLease,size:u64,m
         Some(uri) if binding.is_none() => {let manifest=crate::private_files::hash_reader(&mut reader,size)?;(uri,manifest)},
         original => {
             if let Some(uri)=original {crate::private_files::remove_temporary(&uri)}
-            crate::private_files::stage_reader(&mut reader,size)?
+            if binding.is_none() {crate::private_files::stage_ordinary(&mut reader,size)?} else {crate::private_files::stage_reader(&mut reader,size)?}
         },
     };
     // A poster lets a photo or video sent as a file show as media on the other side.

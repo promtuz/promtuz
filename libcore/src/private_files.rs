@@ -226,6 +226,37 @@ pub(crate) fn stage_reader(reader: &mut impl Read, size: u64) -> Result<(String,
     stage_reader_in(reader,size,std::path::Path::new(&core().db.files_dir("private-files")))
 }
 
+/// The copy an ordinary chat keeps. Where files are sealed it is written once, sealed for good.
+pub(crate) fn stage_ordinary(reader: &mut impl Read, size: u64) -> Result<(String, crate::transfer::wire::Manifest)> {
+    if core().db.file_key().is_none() { return stage_reader(reader, size) }
+    let name = hex::encode(random::<24>());
+    let path = format!("{}/{name}.stage", core().db.files_dir("private-files"));
+    let result = (|| {
+        let mut out = StorageFile::open(&path, true)?;
+        let mut blocks = io::BufWriter::with_capacity(BLOCK, &mut out);
+        let manifest = manifest_into(reader, size, &mut blocks)?;
+        blocks.flush()?;
+        drop(blocks);
+        out.sync_data()?;
+        let kept = format!("{}/{name}.src", core().db.files_dir("transfers"));
+        std::fs::rename(&path, &kept)?;
+        Ok((kept, manifest))
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&path); }
+    result
+}
+
+/// Copies the last run was still making. One that is made right now is newer.
+pub(crate) fn sweep_stages() {
+    let old = std::time::Duration::from_secs(24 * 3600);
+    for entry in std::fs::read_dir(core().db.files_dir("private-files")).into_iter().flatten().flatten() {
+        let age = entry.metadata().and_then(|it| it.modified()).ok().and_then(|at| at.elapsed().ok());
+        if entry.path().extension().is_some_and(|it| it == "stage") && age.is_some_and(|age| age > old) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 pub(crate) fn stage_reader_in(reader:&mut impl Read,size:u64,directory:&std::path::Path)->Result<(String,crate::transfer::wire::Manifest)> {
     std::fs::create_dir_all(directory)?;
     let path=directory.join(format!("{}.stage",hex::encode(random::<24>()))).to_string_lossy().into_owned();

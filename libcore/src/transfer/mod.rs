@@ -205,6 +205,30 @@ pub fn gc(now: u64) {
 pub fn sweep_orphaned_retention() {
     let fids = store::retention_file_ids_tx(&core().db.transfers().lock());
     crate::data::media::unlink_orphaned(core(), &core().db.messages().lock(), &fids);
+    crate::private_files::sweep_stages();
+}
+
+/// Writes out a whole file we hold, each part only once it matches what the sender named. A locked
+/// chat's isn't here.
+pub fn export(file_id: &[u8; 32], out: &mut impl std::io::Write) -> anyhow::Result<()> {
+    use std::io::Read;
+    let partial = store::partial_get(file_id).filter(|p| p.is_complete());
+    let held = partial.and_then(|p| Some((p.path, p.manifest?))).or_else(|| store::retention_get(file_id).map(|r| (r.path, r.manifest)));
+    let (path, manifest) = held.ok_or_else(|| anyhow::anyhow!("This file isn't on this device"))?;
+    anyhow::ensure!(!crate::private_files::is_private_path(&path)?, "Chat is locked");
+    let manifest: wire::Manifest = postcard::from_bytes(&manifest)?;
+    anyhow::ensure!(manifest.file_id() == *file_id && manifest.chunk_size as usize <= wire::CHUNK_SIZE, "This file is damaged");
+    let mut file = crate::private_files::StorageFile::open(&path, false)?;
+    let (mut left, mut part) = (manifest.total_size, zeroize::Zeroizing::new(vec![0; manifest.chunk_size as usize]));
+    for hash in &manifest.chunks {
+        let n = left.min(part.len() as u64) as usize;
+        file.read_exact(&mut part[..n])?;
+        anyhow::ensure!(blake3::hash(&part[..n]).as_bytes() == hash, "This file is damaged");
+        out.write_all(&part[..n])?;
+        left -= n as u64;
+    }
+    anyhow::ensure!(left == 0, "This file is damaged");
+    Ok(())
 }
 
 pub fn should_auto_download(ipk: &[u8; 32], size: u64, on_wifi: bool) -> bool {

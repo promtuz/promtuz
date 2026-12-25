@@ -138,7 +138,8 @@ impl Stores {
             None => Connection::open_in_memory(),
         }
         .expect("db open failed");
-        if let Some(key) = self.key.get_or_init(|| None) {
+        // One in memory has no file to encrypt.
+        if let Some(key) = self.key.get_or_init(|| None).as_ref().filter(|_| self.dir.is_some()) {
             unlock(&conn, key).expect("db unlock failed");
         }
         migrate(&mut conn);
