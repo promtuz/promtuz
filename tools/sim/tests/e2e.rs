@@ -584,6 +584,11 @@ fn a_bot_approves_a_new_device_and_links_it_via_link_scan() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    let own = |args: &[&str]| must(sim_cmd(&net, dir.path(), model.addr, args), "own devices");
+    let listed = own(&["cmd", "mira", "own_devices"]);
+    let phone = listed.as_array().unwrap().iter().find(|d| d["name"] == "Phone").unwrap()["id"].clone();
+    own(&["cmd", "mira", &json!({ "cmd": "remove_device", "id": phone }).to_string()]);
+    assert_eq!(own(&["cmd", "mira", "own_devices"]).as_array().unwrap().len(), 1);
 }
 
 #[test]

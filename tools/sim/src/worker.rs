@@ -706,6 +706,11 @@ async fn run_cmd(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             api::link::leave_account().await?;
             Value::Null
         },
+        "remove_device" => {
+            let id = cmd["id"].as_u64().context("id is missing")?;
+            api::link::remove_device(id.try_into()?).await?;
+            Value::Null
+        },
         "own_devices" => json!(
             api::link::own_devices()
                 .iter()
