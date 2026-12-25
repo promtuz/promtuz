@@ -98,7 +98,8 @@ fn init_inner(
         .set(Net { endpoint, dialer, seeds: seeds.clone() })
         .map_err(|_| anyhow::anyhow!("init called twice"))?;
 
-    core.spawn_blocking(crate::transfer::sweep_orphaned_retention);
+    let started = std::time::SystemTime::now();
+    core.spawn_blocking(move || crate::transfer::sweep_orphaned_retention(started));
     core.supervise("outbox", redrive_outbox);
     core.supervise("relay loop", move |cancel| relay_loop(seeds.clone(), cancel));
     core.supervise("push registration", crate::push::maintain_registration);

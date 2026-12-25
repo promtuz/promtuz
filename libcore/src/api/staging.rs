@@ -189,8 +189,14 @@ pub fn begin_preparing(
             mime: item.mime, name: item.name, size: item.size, width: item.width, height: item.height,
             duration_ms: item.duration_ms, thumb: item.thumb, source: item.source, quality: item.quality,
         };
-        let msg = crate::preparing::begin(to, if i == 0 { &caption } else { "" }, reply, group_id, placeholder)?;
-        ids.push(msg.inner.dispatch_id);
+        match crate::preparing::begin(to, if i == 0 { &caption } else { "" }, reply, group_id, placeholder) {
+            Ok(msg) => ids.push(msg.inner.dispatch_id),
+            // All or none, or the host would send the first ones again.
+            Err(error) => {
+                for id in ids { let _ = cancel_preparing(conversation_id.clone(), id); }
+                return Err(error.into());
+            },
+        }
     }
     Ok(ids)
 }

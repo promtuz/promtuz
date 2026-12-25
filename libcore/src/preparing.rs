@@ -46,26 +46,34 @@ pub fn begin(
         duration_ms: p.duration_ms, blob: None, thumb: p.thumb.clone(), file_id: None, sticker: None, hd: None,
     };
     let mut msg = crate::data::media::save_outgoing_full(&conversation, caption, reply_to, Some(&row), None)?;
-    let db = core().db.messages().lock();
-    db.execute(
-        "UPDATE messages SET status = ?1 WHERE conversation_id = ?2 AND dispatch_id = ?3",
-        (STATUS_PREPARING, conversation.as_slice(), msg.inner.dispatch_id.as_slice()),
-    )?;
     msg.inner.status = STATUS_PREPARING;
     let did: [u8; 16] = msg.inner.dispatch_id.as_slice().try_into()?;
-    // A locked chat's source names a private file, so its job can't outlive the process.
-    let source = p.source.clone().filter(|_| !crate::privacy::is_private_tx(&db, &conversation).unwrap_or(true));
     let announcement = announcement(did, caption, reply_to, group_id, &p);
-    db.execute(
-        "INSERT OR REPLACE INTO send_jobs (conversation_id, dispatch_id, source, mime, name, quality, announced)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        rusqlite::params![conversation.as_slice(), did.as_slice(), source.unwrap_or_default(), p.mime, p.name, p.quality, announcement.is_some()],
-    )?;
-    drop(db);
+    if let Err(error) = save_job(&conversation, &did, &p, announcement.is_some()) {
+        Message::hard_delete(&conversation, &did);
+        return Err(error);
+    }
     if let Some(update) = announcement {
         tell(conversation, AppPayload::Media(MediaUpdate::Preparing(update)));
     }
     Ok(msg)
+}
+
+fn save_job(conversation: &[u8; 16], did: &[u8; 16], p: &Placeholder, announced: bool) -> Result<()> {
+    let mut db = core().db.messages().lock();
+    let db = db.transaction()?;
+    db.execute(
+        "UPDATE messages SET status = ?1 WHERE conversation_id = ?2 AND dispatch_id = ?3",
+        (STATUS_PREPARING, conversation.as_slice(), did.as_slice()),
+    )?;
+    // A locked chat's source names a private file, so its job can't outlive the process.
+    let source = p.source.clone().filter(|_| !crate::privacy::is_private_tx(&db, conversation).unwrap_or(true));
+    db.execute(
+        "INSERT OR REPLACE INTO send_jobs (conversation_id, dispatch_id, source, mime, name, quality, announced)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![conversation.as_slice(), did.as_slice(), source.unwrap_or_default(), p.mime, p.name, p.quality, announced],
+    )?;
+    Ok(db.commit()?)
 }
 
 /// Recipients show a video as preparing until its completion arrives. Only an encode is sure to

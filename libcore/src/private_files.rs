@@ -246,12 +246,12 @@ pub(crate) fn stage_ordinary(reader: &mut impl Read, size: u64) -> Result<(Strin
     result
 }
 
-/// Copies the last run was still making. One that is made right now is newer.
-pub(crate) fn sweep_stages() {
-    let old = std::time::Duration::from_secs(24 * 3600);
-    for entry in std::fs::read_dir(core().db.files_dir("private-files")).into_iter().flatten().flatten() {
-        let age = entry.metadata().and_then(|it| it.modified()).ok().and_then(|at| at.elapsed().ok());
-        if entry.path().extension().is_some_and(|it| it == "stage") && age.is_some_and(|age| age > old) {
+/// Copies the last run left behind. Their keys went with it.
+pub(crate) fn sweep_stages(started: std::time::SystemTime) {
+    let folders = ["private-files", "media-imports"].map(|it| std::fs::read_dir(core().db.files_dir(it)));
+    for entry in folders.into_iter().flatten().flatten().flatten() {
+        let before = entry.metadata().and_then(|it| it.modified()).is_ok_and(|at| at < started);
+        if before && entry.path().extension().is_some_and(|it| it == "stage") {
             let _ = std::fs::remove_file(entry.path());
         }
     }

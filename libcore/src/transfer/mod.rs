@@ -202,10 +202,10 @@ pub fn gc(now: u64) {
 }
 
 /// At startup: a staged chip that died with the process leaves retention that nothing names.
-pub fn sweep_orphaned_retention() {
+pub fn sweep_orphaned_retention(started: std::time::SystemTime) {
     let fids = store::retention_file_ids_tx(&core().db.transfers().lock());
     crate::data::media::unlink_orphaned(core(), &core().db.messages().lock(), &fids);
-    crate::private_files::sweep_stages();
+    crate::private_files::sweep_stages(started);
 }
 
 /// Writes out a whole file we hold, each part only once it matches what the sender named. A locked
