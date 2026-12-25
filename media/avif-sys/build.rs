@@ -29,6 +29,11 @@ fn main() {
     println!("cargo:rerun-if-env-changed=ANDROID_NDK_HOME");
     println!("cargo:rerun-if-env-changed=ANDROID_NDK_ROOT");
 
+    // Neither tool takes other settings for a folder it knows.
+    for old in [&dav1d_build, &avif_build] {
+        std::fs::remove_dir_all(old).ok();
+    }
+
     let mut meson = Command::new(env::var_os("PROMTUZ_MESON").unwrap_or_else(|| "meson".into()));
     meson
         .arg("setup")
@@ -47,6 +52,11 @@ fn main() {
         meson.arg("--cross-file").arg(android_cross_file(&out, &target));
     } else if let Some(sdk) = ios_sdk(&target) {
         meson.arg("--cross-file").arg(ios_cross_file(&out, &target, sdk));
+    } else if is_elsewhere(&target) {
+        meson.arg("--cross-file").arg(desktop_cross_file(&out, &target));
+    }
+    if target.contains("windows") {
+        meson.arg(format!("-Db_vscrt={}", if is_crt_static() { "mt" } else { "md" }));
     }
     run(&mut meson, "Meson is required to build the vendored dav1d decoder");
     run(Command::new("ninja").arg("-C").arg(&dav1d_build), "Ninja is required to build dav1d");
@@ -89,6 +99,20 @@ fn main() {
             .arg(format!("-DCMAKE_OSX_DEPLOYMENT_TARGET={IOS_MIN}"))
             .arg("-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY");
     }
+    if !target.contains("android") {
+        // The NDK has a default for this.
+        cmake.arg("-DCMAKE_BUILD_TYPE=Release");
+    }
+    if target.contains("windows") {
+        let dll = if is_crt_static() { "" } else { "DLL" };
+        cmake.arg("-GNinja").arg(format!("-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded{dll}"));
+    }
+    if is_elsewhere(&target) {
+        // From cargo-zigbuild or cargo-xwin.
+        let file = format!("CMAKE_TOOLCHAIN_FILE_{}", target.replace('-', "_"));
+        let file = env::var(&file).unwrap_or_else(|_| panic!("{file} is needed to build for {target} here"));
+        cmake.arg(format!("-DCMAKE_TOOLCHAIN_FILE={file}")).arg("-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY");
+    }
     run(&mut cmake, "CMake could not configure the vendored libavif decoder");
     run(Command::new("cmake").arg("--build").arg(&avif_build), "CMake could not build libavif");
 
@@ -99,13 +123,50 @@ fn main() {
         .warnings(true)
         .compile("promtuz_avif_shim");
     println!("cargo:rustc-link-search=native={}", avif_build.display());
-    println!("cargo:rustc-link-lib=static=avif");
+    println!("cargo:rustc-link-lib=static=avif_internal");
     println!("cargo:rustc-link-search=native={}", dav1d_install.join("lib").display());
     println!("cargo:rustc-link-lib=static=dav1d");
 }
 
 fn dav1d_asm_enabled(target: &str) -> bool {
-    !target.starts_with("x86_64-") || Command::new("nasm").arg("-v").output().is_ok()
+    let has_nasm = !target.starts_with("x86_64-") || Command::new("nasm").arg("-v").output().is_ok();
+    if !has_nasm {
+        println!("cargo:warning=nasm isn't installed, so photos are decoded several times slower");
+    }
+    has_nasm
+}
+
+/// Linux or Windows, from another system or processor.
+fn is_elsewhere(target: &str) -> bool {
+    let host = env::var("HOST").unwrap();
+    let same = |system: &str| host.contains(system) && host.split('-').next() == target.split('-').next();
+    ["linux-gnu", "windows"].iter().any(|system| target.contains(system) && !same(system))
+}
+
+fn is_crt_static() -> bool {
+    env::var("CARGO_CFG_TARGET_FEATURE").is_ok_and(|features| features.split(',').any(|it| it == "crt-static"))
+}
+
+/// The compiler cargo uses for the target too.
+fn desktop_cross_file(out: &Path, target: &str) -> PathBuf {
+    let build = cc::Build::new();
+    let compiler = build.get_compiler();
+    let words = std::iter::once(compiler.path().display().to_string())
+        .chain(compiler.args().iter().map(|arg| arg.to_string_lossy().into_owned()));
+    let words: Vec<_> = words.map(|word| format!("'{word}'")).collect();
+    let system = if target.contains("windows") { "windows" } else { "linux" };
+    let cpu = target.split('-').next().unwrap();
+    let cross = out.join(format!("dav1d-{target}.meson"));
+    std::fs::write(
+        &cross,
+        format!(
+            "[binaries]\nc = [{}]\nar = '{}'\n\n[properties]\nneeds_exe_wrapper = true\n\n[host_machine]\nsystem = '{system}'\ncpu_family = '{cpu}'\ncpu = '{cpu}'\nendian = 'little'\n",
+            words.join(", "),
+            build.get_archiver().get_program().to_string_lossy(),
+        ),
+    )
+    .expect("could not write dav1d cross file");
+    cross
 }
 
 fn run(command: &mut Command, missing_tool: &str) {
