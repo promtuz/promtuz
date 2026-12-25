@@ -90,7 +90,7 @@ impl ChatsScreen {
         self.menu_of = None;
     }
 
-    fn dialog(
+    pub(crate) fn dialog(
         &mut self, title: &'static str, text: String, choices: Vec<Choice>, window: &mut Window, cx: &mut Context<Self>,
     ) {
         self.close_popup(window, cx);

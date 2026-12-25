@@ -67,6 +67,7 @@ use crate::bubble::Look;
 use crate::bubble::PICTURE;
 use crate::calendar::Calendar;
 use crate::find::Find;
+pub use crate::composer::stay;
 pub use crate::find::found;
 use crate::message::Ask;
 pub use crate::message::Id;
@@ -101,6 +102,8 @@ pub enum Event {
     Leave,
     /// Shows this above everything.
     Open(Entity<Popup>),
+    /// These, said in short.
+    Forward(Vec<Id>, SharedString),
 }
 
 /// What a chat left behind gets back when it is opened again.

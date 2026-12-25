@@ -2,6 +2,7 @@
 
 mod actions;
 mod chat;
+mod forward;
 mod found;
 mod list;
 mod presence;
@@ -113,7 +114,7 @@ pub struct ChatsScreen {
     /// The one before it, fading out below it.
     last:     Option<Entity<Conversation>>,
     kept:     HashMap<Id, Kept>,
-    /// Where to go once the chats are there.
+    /// Where to go once it is listed.
     wanted:   Option<Id>,
     /// What the pane says fading in.
     opened:   Motion,
@@ -345,6 +346,7 @@ impl ChatsScreen {
     fn select(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         if self.list.selected.as_ref() != Some(&id) && self.list.chats.iter().any(|chat| chat.id == id) {
             self.leave(cx);
+            self.wanted = None;
             self.list.select(id.clone());
             let kept = self.kept.remove(&id);
             let chat = cx.new(|cx| Conversation::new(id, kept, window, cx));
@@ -354,6 +356,7 @@ impl ChatsScreen {
                     this.close_chat(cx);
                 },
                 Event::Open(popup) => this.open(popup.clone(), cx),
+                Event::Forward(items, subject) => this.forward(items.clone(), subject.clone(), window, cx),
             })
             .detach();
             self.chat = Some(chat);
@@ -529,7 +532,7 @@ impl ChatsScreen {
         if self.opened.get() >= 1. && open || self.open.get() <= 0. {
             self.last = None;
         }
-        if self.account.is_some() && let Some(id) = self.wanted.take() {
+        if self.account.is_some() && let Some(id) = self.wanted.take_if(|id| self.list.chats.iter().any(|chat| chat.id == *id)) {
             cx.defer_in(window, |this, window, cx| {
                 this.close_popup(window, cx);
                 this.select(id, window, cx);

@@ -90,7 +90,7 @@ pub struct Popup {
     focus:   FocusHandle,
     /// Gets the keyboard back.
     before:  Option<FocusHandle>,
-    closing: bool,
+    pub closing: bool,
     shown:   Motion,
     drawn:   Option<Instant>,
 }

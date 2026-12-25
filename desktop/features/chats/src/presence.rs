@@ -41,10 +41,10 @@ pub struct People {
 }
 
 #[derive(Default, PartialEq)]
-struct Status {
-    text:   SharedString,
-    typing: bool,
-    here:   bool,
+pub struct Status {
+    pub text: SharedString,
+    typing:   bool,
+    pub here: bool,
 }
 
 impl People {
@@ -103,10 +103,15 @@ impl ChatsScreen {
 
     fn status(&self) -> Status {
         let Some(chat) = self.list.marked().filter(|chat| !chat.locked && !chat.saved && self.shows_chat()) else { return Status::default() };
-        if let Some(text) = self.typing_line(chat) {
-            return Status { text: text.into(), typing: true, here: true };
+        match self.typing_line(chat) {
+            Some(text) => Status { text: text.into(), typing: true, here: true },
+            None => self.status_of(chat),
         }
+    }
+
+    pub(crate) fn status_of(&self, chat: &Chat) -> Status {
         let text = match self.people.here.get(&chat.key) {
+            _ if chat.saved => String::new(),
             _ if chat.members > 0 => format!("{} members", chat.members),
             Some(Presence::Online) => return Status { text: "online".into(), typing: false, here: true },
             Some(Presence::Idle { since: at } | Presence::Offline { last_seen: at }) if *at > 0 => {

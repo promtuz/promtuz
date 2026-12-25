@@ -34,6 +34,7 @@ icons! {
     CLOSE = "outlined/morph/oi_close.svg",
     COPY = "outlined/oi_copy.svg",
     EDIT = "outlined/oi_edit.svg",
+    FORWARD = "outlined/oi_forward.svg",
     LAPTOP = "outlined/oi_laptop.svg",
     LINK = "outlined/oi_link.svg",
     MESSAGE_CHECK = "outlined/oi_message_check.svg",

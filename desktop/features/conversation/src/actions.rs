@@ -84,6 +84,13 @@ impl Conversation {
         if self.closed.is_none() && message.editable() {
             choices.push(Choice::new("Edit", act(Box::new(|this, message, window, cx| this.begin(this.about(true, &message), window, cx)))).icon(icon::EDIT));
         }
+        if message.kind != Kind::Call {
+            choices.push(Choice::new("Forward", act(Box::new(|this, message, _, cx| {
+                let about = this.about(false, &message);
+                let name = if message.ours { "You".into() } else { about.name };
+                cx.emit(Event::Forward(message.items.clone(), format!("{name}: {}", about.text).into()));
+            }))).icon(icon::FORWARD));
+        }
         choices.push(Choice::new("Delete", act(Box::new(Self::ask_delete))).icon(icon::TRASH).danger());
         let menu = cx.new(|cx| Popup::menu(event.position, choices, window, cx));
         self.menu = Some((message.id.clone(), menu.downgrade()));

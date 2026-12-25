@@ -1,6 +1,7 @@
 //! What the list knows about a chat, read from core.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -23,14 +24,15 @@ use pz::data::conversation::KIND_SELF;
 
 use crate::presence::members;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub enum Tone {
+    #[default]
     Quiet,
     Accent,
     Danger,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Chat {
     pub id:     Id,
     pub name:   SharedString,
@@ -116,6 +118,29 @@ pub fn load() -> (Account, Vec<Chat>, Known) {
     let paired = |key: &&Vec<u8>| contacts.get(*key).is_some_and(|contact| contact.status == PAIR_STATUS_PAIRED);
     let ask = chats.iter().map(|chat| &chat.key).chain(contacts.keys()).filter(paired).cloned().collect();
     (account, chats, Known { ask, names: contacts.into_values().map(|c| (c.ipk, c.name.into())).collect() })
+}
+
+/// Every chat that can be written in, for picking one. Saved Messages first.
+pub fn targets() -> Vec<Chat> {
+    let paired = messaging::get_contacts().into_iter().filter(|contact| contact.status == PAIR_STATUS_PAIRED);
+    let paired: HashSet<_> = paired.map(|contact| contact.ipk).collect();
+    let takes = |chat: &messaging::ConversationRecord| match chat.kind {
+        _ if chat.locked || chat.request => false,
+        KIND_DIRECT => chat.peer.as_ref().is_some_and(|peer| paired.contains(peer)),
+        KIND_SELF => true,
+        _ => chat.can_send,
+    };
+    let chats = messaging::list_conversations().into_iter().filter(takes).map(|chat| Chat {
+        name: chat.display_name.into(),
+        saved: chat.kind == KIND_SELF,
+        members: members(chat.kind, chat.others.len()),
+        key: chat.peer.unwrap_or_else(|| chat.id.clone()),
+        id: chat.id,
+        ..Chat::default()
+    });
+    let mut chats: Vec<_> = chats.collect();
+    chats.sort_by_key(|chat| !chat.saved);
+    chats
 }
 
 fn declined(reason: Option<u8>) -> &'static str {
