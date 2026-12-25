@@ -74,6 +74,7 @@ pub use crate::message::is_from_someone;
 use crate::message::load;
 pub use crate::message::one_line;
 pub use crate::message::preview;
+pub use crate::message::said_by;
 use crate::stage::From;
 use crate::stage::LINE;
 use crate::stage::Row;
@@ -269,8 +270,9 @@ impl Conversation {
             let mut calm = Instant::now();
             while let Ok(mut job) = todo.recv().await {
                 // While core keeps changing things this mostly rests.
-                while let Job::Show(Ask::Again) = job {
+                while let Job::Show(Ask::Again | Ask::Open(_)) = job {
                     match todo.try_recv() {
+                        Ok(Job::Show(Ask::Again)) => {},
                         Ok(next) => job = next,
                         Err(_) if Instant::now() < calm => cx.background_executor().timer(Duration::from_millis(8)).await,
                         Err(_) => break,
@@ -410,10 +412,12 @@ impl Conversation {
         (self.size.0 - self.column) / 2.
     }
 
-    fn jump(&mut self, id: String, cx: &mut Context<Self>) {
+    pub fn jump(&mut self, id: String, cx: &mut Context<Self>) {
+        self.place = None;
         match self.stage.rows.iter().any(|row| row.message.id == id) {
             true => {
-                self.stage.show(&id, SHOWN, Some(self.height()));
+                let fly = (self.came.get() > 0.).then(|| self.height());
+                self.stage.show(&id, SHOWN, fly);
                 self.lit = Some((id, cx.background_executor().now()));
             },
             false => self.ask(Ask::To(id)),

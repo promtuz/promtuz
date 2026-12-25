@@ -2,6 +2,7 @@
 
 mod actions;
 mod chat;
+mod found;
 mod list;
 mod presence;
 mod row;
@@ -55,6 +56,7 @@ use ui::surface;
 use crate::chat::Account;
 use crate::chat::Chat;
 use crate::chat::Id;
+use crate::found::Found;
 use crate::list::List;
 use crate::list::ROW;
 use crate::presence::People;
@@ -94,6 +96,7 @@ pub struct ChatsScreen {
     turn:     Motion,
     field:    Entity<TextField>,
     query:    SharedString,
+    found:    Found,
     focus:    FocusHandle,
     /// The last one is open, the others are fading out.
     popups:   Vec<Entity<Popup>>,
@@ -182,6 +185,7 @@ impl ChatsScreen {
                 this.query = text;
                 let chats = this.list.chats.clone();
                 this.list.set(chats, &this.query, true);
+                this.find(cx);
                 cx.notify();
             }
         })
@@ -193,6 +197,8 @@ impl ChatsScreen {
                     let id = id.unwrap_or(&this.list.chats[first]).id.clone();
                     this.select(id, window, cx);
                     this.end_search(window, cx);
+                } else if let Some((chat, id)) = this.found.first() {
+                    this.open_at(chat, id, window, cx);
                 }
             },
             FieldEvent::Submit => {},
@@ -210,6 +216,7 @@ impl ChatsScreen {
             turn: Motion::new(1., 240., 30.),
             field,
             query: SharedString::default(),
+            found: Found::default(),
             focus,
             popups: vec![],
             menu_of: None,
@@ -268,7 +275,13 @@ impl ChatsScreen {
         // A message ends the typing that announced it.
         let at = |chats: &[Chat], id: &Id| chats.iter().find(|chat| chat.id == *id).map(|chat| chat.at);
         self.typing.retain(|(id, _), _| at(&chats, id) <= at(&self.list.chats, id));
+        self.found.keep(&chats);
+        // Its newest message is gone, and maybe more.
+        let less = self.found.hits.iter().any(|hit| at(&chats, &hit.chat.id) < at(&self.list.chats, &hit.chat.id));
         self.list.set(chats, &self.query, false);
+        if less {
+            self.find(cx);
+        }
         // It may be the open one that is gone.
         if self.list.selected.is_none() {
             self.leave(cx);
@@ -346,6 +359,15 @@ impl ChatsScreen {
         }
     }
 
+    /// At a message that was found. The others stay listed.
+    fn open_at(&mut self, chat: Id, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(chat.clone(), window, cx);
+        // It may be gone.
+        let Some(open) = self.chat.as_ref().filter(|open| open.read(cx).chat == chat) else { return };
+        open.update(cx, |open, cx| open.jump(message, cx));
+        self.write(window, cx);
+    }
+
     pub fn open_chat(&self) -> Option<&Id> {
         self.list.selected.as_ref()
     }
@@ -381,7 +403,10 @@ impl ChatsScreen {
 
     fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.field.update(cx, |field, cx| field.set_text(SharedString::default(), cx));
-        self.focus.focus(window, cx);
+        // Unless a message is being written.
+        if self.field.focus_handle(cx).is_focused(window) {
+            self.focus.focus(window, cx);
+        }
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -392,6 +417,7 @@ impl ChatsScreen {
         let by = match event.keystroke.key.as_str() {
             "down" => 1,
             "up" => -1,
+            "escape" if self.list.selected.is_none() => return self.end_search(window, cx),
             "escape" => return self.close_chat(cx),
             "enter" => {
                 self.write(window, cx);
@@ -460,7 +486,8 @@ impl ChatsScreen {
             Some(side) => side.jump(want),
             None => self.side = Some(Motion::new(want, 260., 27.)),
         }
-        moving |= self.list.step(dt);
+        self.list.below = self.found.height();
+        moving |= self.list.step(dt) | self.found.step(self.list.rows.len(), dt);
         moving |= self.turn.step(1., dt);
         moving |= self.step_status(self.opened.get() <= 0., dt);
         moving |= self.opened.step(1., dt);
@@ -709,7 +736,7 @@ impl ChatsScreen {
         let rows: Vec<_> = self.list.visible().into_iter().map(|row| self.row(row, frame, cx)).collect();
         let empty = match (self.list.chats.is_empty(), self.list.rows.is_empty()) {
             (true, _) => Some(("No chats yet", "Chats from your phone show up here.")),
-            (_, true) => Some(("No chats found", "")),
+            (_, true) if self.found.nothing && self.found.height() == 0. => Some(("Nothing found", "")),
             _ => None,
         };
         div()
@@ -723,7 +750,7 @@ impl ChatsScreen {
             .bottom_0()
             .overflow_y_scroll()
             .track_scroll(&self.list.scroll)
-            .child(div().relative().w_full().h(px(self.list.rows.len() as f32 * ROW)).children(highlight).children(rows))
+            .child(div().relative().w_full().h(px(self.list.rows.len() as f32 * ROW + self.list.below)).children(highlight).children(rows).children(self.hits(frame, cx)))
             .children(empty.filter(|_| frame.shut < 0.5).map(|(title, text)| {
                 let title = div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).text_color(theme.text).child(title);
                 let page = div().absolute().top(px(110.)).left_0().right_0().px(px(24.)).text_center();

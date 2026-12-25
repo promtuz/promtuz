@@ -22,6 +22,8 @@ pub struct List {
     pub scroll:   ScrollHandle,
     /// Of the part that shows.
     pub height:   f32,
+    /// Of what is listed below the chats.
+    pub below:    f32,
     /// Only rows in which something moves.
     live:         HashMap<Id, Live>,
     /// Fading out where they were.
@@ -74,6 +76,7 @@ impl List {
             gone: vec![],
             scroll: ScrollHandle::new(),
             height: 0.,
+            below: 0.,
             live: HashMap::new(),
             glide: Motion::new(0., 420., 38.),
         }
@@ -104,7 +107,7 @@ impl List {
             _ if top <= 0. => 0.,
             _ => top + shift.unwrap_or(0.),
         };
-        let new_top = new_top.min(self.rows.len() as f32 * ROW - self.height).max(0.);
+        let new_top = new_top.min(self.most()).max(0.);
 
         let shows = |y: f32| y > -ROW && y < self.height;
         self.gone.retain(|(chat, ..)| !now.contains_key(&chat.id));
@@ -184,9 +187,14 @@ impl List {
         }
     }
 
-    fn top(&self) -> f32 {
+    /// The furthest it scrolls.
+    fn most(&self) -> f32 {
+        self.rows.len() as f32 * ROW + self.below - self.height
+    }
+
+    pub fn top(&self) -> f32 {
         // A window that grew leaves the offset past the end until the list is drawn.
-        (-f32::from(self.scroll.offset().y)).min(self.rows.len() as f32 * ROW - self.height).max(0.)
+        (-f32::from(self.scroll.offset().y)).min(self.most()).max(0.)
     }
 
     fn row(&self, place: usize) -> Row<'_> {

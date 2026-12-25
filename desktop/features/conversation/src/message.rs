@@ -197,16 +197,20 @@ impl Window {
     }
 
     /// Moves to what is asked for and returns the messages there, the oldest first. `read` gives up
-    /// to so many before an id.
-    fn go(&mut self, ask: &Ask, read: impl Fn(&str, usize) -> Vec<MessageRecord>) -> Vec<MessageRecord> {
+    /// to so many before an id, `steps` where the pages between an id and the end begin.
+    fn go(
+        &mut self, ask: &Ask, read: impl Fn(&str, usize) -> Vec<MessageRecord>, steps: impl Fn(&str) -> Vec<String>,
+    ) -> Vec<MessageRecord> {
         match ask {
             Ask::Open(_) | Ask::End | Ask::To(_) => {
                 let to = if let Ask::To(id) = ask { id.as_str() } else { "~" };
                 let mut left = if let Ask::Open(unread) = ask { *unread } else { 0 };
                 *self = Self::default();
                 // Walks back to it with a little above, letting go of what is far below.
-                // ponytail: a page at a time. Core could count the pages if a million messages feel slow.
                 let mut pages = vec![String::new()];
+                if let Ask::To(id) = ask {
+                    pages.extend(steps(id));
+                }
                 loop {
                     let page = read(&pages[pages.len() - 1], PAGE);
                     self.start = page.len() < PAGE;
@@ -294,7 +298,8 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
     let unread = count.map_or(0, |it| it.count);
     let ask = if let Ask::Open(_) = ask { Ask::Open(unread) } else { ask };
     let read = |before: &str, limit| messaging::get_messages(chat.clone(), limit as u32, before.into()).unwrap_or_default();
-    let rows = window.go(&ask, read);
+    let steps = |id: &str| chat.as_slice().try_into().map_or(vec![], |chat| Stored::steps_to(chat, id, PAGE));
+    let rows = window.go(&ask, read, steps);
     let me = profile::profile_identity();
     let mut names: HashMap<Vec<u8>, SharedString> = HashMap::new();
     let mut name = |key: &[u8]| match names.get(key) {
@@ -406,19 +411,23 @@ pub fn is_from_someone(message: &MessageRecord) -> bool {
 
 /// One message as the chat list and a notification say it.
 pub fn preview(message: &MessageRecord, kind: u8) -> String {
-    let text = match message.system {
-        SYSTEM_NONE | SYSTEM_CALL => words(message),
-        _ => return event_line(message, &profile::profile_identity()),
-    };
+    match message.system {
+        SYSTEM_NONE | SYSTEM_CALL => format!("{}{}", said_by(message, kind), words(message)),
+        _ => event_line(message, &profile::profile_identity()),
+    }
+}
+
+/// Before what they said, where it isn't clear without.
+pub fn said_by(message: &MessageRecord, kind: u8) -> String {
     if message.outgoing && kind != KIND_SELF {
-        return format!("You: {text}");
+        return "You: ".into();
     }
     match message.sender_ipk.as_deref().and_then(|who| who.try_into().ok()) {
         Some(who) if kind == KIND_GROUP => {
             let name = peer_name::resolve(who);
-            format!("{}: {text}", name.split_whitespace().next().unwrap_or(&name))
+            format!("{}: ", name.split_whitespace().next().unwrap_or(&name))
         },
-        _ => text,
+        _ => String::new(),
     }
 }
 
@@ -563,10 +572,10 @@ mod tests {
     #[test]
     fn walks_a_long_chat_to_its_start_and_back() {
         let (mut window, read) = (Window::default(), chat(1000));
-        assert_eq!(span(&window.go(&Ask::Open(0), &read)), (920, 999));
+        assert_eq!(span(&window.go(&Ask::Open(0), &read, steps)), (920, 999));
         let (mut oldest, mut newest) = (920, 999);
         while !window.start {
-            let rows = window.go(&Ask::Older, &read);
+            let rows = window.go(&Ask::Older, &read, steps);
             assert!(rows.len() <= MOST + PAGE / 2);
             assert!(span(&rows).0 < oldest);
             assert!(span(&rows).1 >= oldest, "what was on screen stays loaded");
@@ -574,7 +583,7 @@ mod tests {
         }
         assert_eq!(oldest, 0);
         while !window.at_end() {
-            let (from, to) = span(&window.go(&Ask::Newer, &read));
+            let (from, to) = span(&window.go(&Ask::Newer, &read, steps));
             assert!(to > newest && from <= newest, "{from} {to} {newest}");
             newest = to;
         }
@@ -585,7 +594,7 @@ mod tests {
     fn opens_at_the_first_of_many_unread() {
         for unread in [0, 5, 59, 60, 61, 79, 80, 100, 139, 160, 700, 999, 1000] {
             let mut window = Window::default();
-            let (from, to) = span(&window.go(&Ask::Open(unread), chat(1000)));
+            let (from, to) = span(&window.go(&Ask::Open(unread), chat(1000), steps));
             let first = 1000 - unread as usize;
             assert!(from <= first && (to >= first || unread == 0), "{unread}: {from} {to}");
             assert_eq!(window.fresh, (unread > 0).then(|| format!("{first:06}")));
@@ -594,31 +603,43 @@ mod tests {
         }
     }
 
+    /// Of a chat with a thousand messages.
+    fn steps(id: &str) -> Vec<String> {
+        let id = id.parse::<usize>().unwrap() + 1;
+        (id..1000).rev().skip(PAGE - 1).step_by(PAGE).map(|i| format!("{i:06}")).collect()
+    }
+
     #[test]
     fn opens_around_any_message() {
         for to in [0, 3, 21, 500, 920, 999] {
             let mut window = Window::default();
-            let (from, last) = span(&window.go(&Ask::To(format!("{to:06}")), chat(1000)));
+            let (from, mut last) = span(&window.go(&Ask::To(format!("{to:06}")), chat(1000), steps));
             assert!(from <= to && last >= to && (from == 0 || from + 15 <= to), "{to}: {from} {last}");
+            while !window.at_end() {
+                let (from, to) = span(&window.go(&Ask::Newer, chat(1000), steps));
+                assert!(to > last && from <= last, "{from} {to} {last}");
+                last = to;
+            }
+            assert_eq!(last, 999);
         }
     }
 
     #[test]
     fn new_messages_join_what_is_loaded() {
         let mut window = Window::default();
-        window.go(&Ask::Open(0), chat(100));
-        assert_eq!(span(&window.go(&Ask::Again, chat(103))), (20, 102));
-        assert_eq!(window.go(&Ask::Again, chat(0)).len(), 0);
+        window.go(&Ask::Open(0), chat(100), steps);
+        assert_eq!(span(&window.go(&Ask::Again, chat(103), steps)), (20, 102));
+        assert_eq!(window.go(&Ask::Again, chat(0), steps).len(), 0);
     }
 
     #[test]
     fn many_new_messages_leave_what_is_read() {
         let mut window = Window::default();
-        window.go(&Ask::Open(0), chat(100));
+        window.go(&Ask::Open(0), chat(100), steps);
         window.back = true;
-        assert_eq!(span(&window.go(&Ask::Again, chat(1000))), (20, 339));
+        assert_eq!(span(&window.go(&Ask::Again, chat(1000), steps)), (20, 339));
         assert!(!window.at_end());
-        let (from, to) = span(&window.go(&Ask::Newer, chat(1000)));
+        let (from, to) = span(&window.go(&Ask::Newer, chat(1000), steps));
         assert!(from <= 300 && to > 339, "{from} {to}");
     }
 
