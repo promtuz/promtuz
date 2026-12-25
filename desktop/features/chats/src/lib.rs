@@ -58,6 +58,7 @@ use ui::clear;
 use ui::frame_time;
 use ui::icon;
 use ui::mix;
+use ui::scrollbar;
 use ui::surface;
 
 use crate::chat::Account;
@@ -681,7 +682,8 @@ impl Render for ChatsScreen {
             .child(self.search(&frame, window, cx))
             .children(self.reminder(&frame, cx))
             .children(self.requests_card(&frame, cx))
-            .child(self.rows(&frame, cx));
+            .child(self.rows(&frame, cx))
+            .child(div().absolute().top(px(frame.top)).left_0().right(px(4.)).bottom_0().child(scrollbar("chats bar", &self.list.scroll, window, cx)));
         let edge = div()
             .id("edge")
             .absolute()

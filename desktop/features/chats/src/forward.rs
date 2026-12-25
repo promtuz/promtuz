@@ -42,6 +42,7 @@ use ui::frame_time;
 use ui::icon;
 use ui::mix;
 use ui::saved_avatar;
+use ui::scrollbar;
 use ui::surface;
 
 use crate::ChatsScreen;
@@ -424,6 +425,7 @@ impl Render for Forward {
             let text = if self.list.is_empty() { "No chats yet" } else { "Nothing found" };
             div().absolute().top(px(60.)).w_full().text_center().text_color(theme.muted).child(text)
         });
+        let scroll = scrollbar("targets bar", &self.list.scroll, window, cx);
         let title = div()
             .flex()
             .gap(px(6.))
@@ -483,6 +485,7 @@ impl Render for Forward {
                     .child(div().relative().w_full().h(px(self.list.rows.len() as f32 * ROW)).children(highlight).children(rows))
                     .children(empty),
             )
+            .child(div().absolute().top(px(TOP)).left_0().w_full().h(px(self.list.height)).child(scroll))
             .children(foot)
     }
 }
