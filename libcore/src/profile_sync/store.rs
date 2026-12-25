@@ -39,7 +39,7 @@ impl From<ProfileField> for Field {
         }
     }
 }
-#[derive(Serialize, Deserialize, uniffi::Record)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ProfileSharing {
     pub accepted_contacts: bool,
     pub excluded: Vec<Vec<u8>>,
@@ -48,8 +48,11 @@ fn policy_key(field: Field) -> String {
     format!("profile-sharing:{}", field.id())
 }
 fn policy(field: Field) -> Result<ProfileSharing> {
+    policy_tx(&core().db.messages().lock(), field)
+}
+fn policy_tx(conn: &Connection, field: Field) -> Result<ProfileSharing> {
     let stored: Option<String> = one(
-        &core().db.messages().lock(),
+        conn,
         "SELECT value FROM app_prefs WHERE key=?1",
         [policy_key(field)],
         |r| r.get(0),
@@ -64,17 +67,32 @@ pub fn profile_sharing(field: ProfileField) -> Result<ProfileSharing, crate::pla
 }
 #[uniffi::export]
 pub fn set_profile_sharing(
-    field: ProfileField, mut sharing: ProfileSharing,
+    field: ProfileField, sharing: ProfileSharing,
+) -> Result<(), crate::platform::CoreError> {
+    update_profile_sharing(field, None, sharing)
+}
+pub fn update_profile_sharing(
+    field: ProfileField, expected: Option<ProfileSharing>, mut sharing: ProfileSharing,
 ) -> Result<(), crate::platform::CoreError> {
     if sharing.excluded.iter().any(|p| p.len() != 32) {
         return Err(anyhow!("invalid profile exclusions").into());
     }
     sharing.excluded.sort();
     sharing.excluded.dedup();
-    crate::data::app_prefs::set(
-        &policy_key(field.into()),
-        &hex::encode(sharing.ser().map_err(anyhow::Error::from)?),
-    )?;
+    let key = policy_key(field.into());
+    let value = hex::encode(sharing.ser().map_err(anyhow::Error::from)?);
+    let apply = |conn: &Connection| {
+        if let Some(expected) = expected && policy_tx(conn, field.into())? != expected {
+            bail!(crate::platform::Refused("Privacy changed. Review the latest settings and try again.".into()));
+        }
+        crate::data::app_prefs::set_tx(conn, &key, &value)
+    };
+    if let Some(origin) = crate::sync::this_device() {
+        let collection = common::proto::sync::Collection::Settings;
+        crate::sync::write_with(origin, collection, key.as_bytes().to_vec(), Some(value.as_bytes().to_vec()), apply)?;
+    } else {
+        apply(&core().db.messages().lock())?;
+    }
     wake();
     Ok(())
 }
@@ -721,6 +739,17 @@ mod tests {
         assert!(apply(&conn, &other, name()).is_err());
         assert!(apply(&conn, &value(Field::Avatar, 1), Some(Content::Bio("wrong".into()))).is_err());
         assert!(cached(&conn, &[1; 32], Field::Avatar).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn stale_exceptions_cannot_reopen_a_hidden_field() {
+        let _scope = crate::test_support::ScopedCore::new();
+        let field = ProfileField::Bio;
+        let original = profile_sharing(field).unwrap();
+        set_profile_sharing(field, ProfileSharing { accepted_contacts: false, excluded: vec![] }).unwrap();
+        let edit = ProfileSharing { accepted_contacts: true, excluded: vec![vec![1; 32]] };
+        assert!(update_profile_sharing(field, Some(original), edit).is_err());
+        assert!(!profile_sharing(field).unwrap().accepted_contacts);
     }
 
     /// A contact who leaves the audience while holding the current key forces a new one, is told

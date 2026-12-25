@@ -1,5 +1,19 @@
 use super::*;
 
+#[tokio::test]
+async fn a_failed_sync_write_rolls_back_the_preference() {
+    let scope = crate::test_support::ScopedCore::new();
+    scope.core.db.messages().lock().execute_batch(
+        "CREATE TEMP TRIGGER refuse_sync BEFORE INSERT ON sync_state BEGIN SELECT RAISE(ABORT, 'full'); END;",
+    ).unwrap();
+    let key = "profile-sharing:1";
+    let result = write_with(1, Collection::Settings, key.as_bytes().to_vec(), Some(vec![1]), |conn| {
+        app_prefs::set_tx(conn, key, "1")
+    });
+    assert!(result.is_err());
+    assert_eq!(app_prefs::get(key), None);
+}
+
 fn db() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(

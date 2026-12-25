@@ -1,6 +1,7 @@
 //! Own profile, and the pictures others told us. Pictures cross the FFI as AVIF bytes both ways,
 //! so the platform decodes them like an inline image.
 
+pub use crate::profile_sync::store::{ProfileField, ProfileSharing, profile_sharing, update_profile_sharing};
 use common::types::bytes::fixed;
 use common::utils::now_ms;
 

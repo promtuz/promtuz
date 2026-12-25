@@ -184,9 +184,16 @@ fn observe(conn: &Connection, hlc: u64) -> Result<()> {
 /// Records a local change: `None` deletes the key. The caller has already written the app table.
 pub(crate) fn write(collection: Collection, key: Vec<u8>, value: Option<Vec<u8>>) -> Result<()> {
     let Some(origin) = this_device() else { return Ok(()) };
+    write_with(origin, collection, key, value, |_| Ok(()))
+}
+
+pub(crate) fn write_with(
+    origin: DeviceId, collection: Collection, key: Vec<u8>, value: Option<Vec<u8>>, apply: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<()> {
     let entry = {
         let mut conn = core().db.messages().lock();
         let tx = conn.transaction()?;
+        apply(&tx)?;
         let entry = Entry {
             collection,
             key,
