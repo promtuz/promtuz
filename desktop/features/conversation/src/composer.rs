@@ -190,7 +190,7 @@ impl Conversation {
         self.composer.launch.jump(0.);
         let items = self.composer.items();
         self.composer.attached.clear();
-        self.jobs.try_send(Job::Send((text, about, items), Some(From { bounds: Bounds::new(corner, wide), field: true }))).ok();
+        self.jobs.try_send(Job::Send((text, about, items), Some(From { bounds: Bounds::new(corner, wide), field: true, turn: self.turn }))).ok();
         self.stop_typing(cx);
         self.put(SharedString::default(), cx);
         self.composer.about = None;

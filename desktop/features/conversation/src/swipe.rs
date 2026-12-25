@@ -9,12 +9,19 @@ use super::*;
 /// How far it has to be pulled.
 const FAR: f32 = 52.;
 
+/// It is known after this much whether the fingers go up or aside.
+const SURE: f32 = 6.;
+
 pub struct Swipe {
-    /// The message, once the fingers went sideways.
+    /// The message that is pulled, or springs back.
     id:    Option<String>,
-    /// Whether they are still down, and could still go either way.
+    /// Whether the fingers are still down.
     held:  bool,
-    open:  bool,
+    /// How far they went while they could still go either way.
+    open:  Option<(f32, f32)>,
+    /// What they do is no scrolling, nor what follows by itself.
+    taken: bool,
+    last:  Instant,
     by:    f32,
     pull:  Motion,
     /// Pops when it is far enough.
@@ -23,7 +30,8 @@ pub struct Swipe {
 
 impl Default for Swipe {
     fn default() -> Self {
-        Self { id: None, held: false, open: false, by: 0., pull: Motion::new(0., 420., 30.), ready: Motion::new(0., 700., 24.) }
+        let (pull, ready) = (Motion::new(0., 420., 30.), Motion::new(0., 700., 24.));
+        Self { id: None, held: false, open: None, taken: false, last: Instant::now(), by: 0., pull, ready }
     }
 }
 
@@ -47,21 +55,31 @@ impl Conversation {
     pub(crate) fn swipe(&mut self, event: &ScrollEvent, window: &mut Frame, cx: &mut Context<Self>) -> bool {
         let ScrollDelta::Pixels(by) = event.delta else { return false };
         let (x, y) = (f32::from(by.x), f32::from(by.y));
+        let now = cx.background_executor().now();
+        let quiet = now.saturating_duration_since(std::mem::replace(&mut self.swipe.last, now)) > Duration::from_millis(150);
         if event.touch_phase == TouchPhase::Started {
-            // What the last one still does by itself ends here.
-            (self.swipe.held, self.swipe.open, self.swipe.by) = (false, true, 0.);
+            // ponytail: gpui tells only on macOS when the fingers are lifted.
+            (self.swipe.held, self.swipe.taken, self.swipe.open) = (false, false, cfg!(target_os = "macos").then_some((0., 0.)));
+        } else if quiet && !self.swipe.held {
+            self.swipe.taken = false;
         }
-        if self.swipe.open && x.abs().max(y.abs()) >= 1. {
-            self.swipe.open = false;
-            let message = self.message_at(event.position, window).filter(|it| it.kind != Kind::Call && x < 0. && x.abs() > y.abs() * 1.5);
-            self.swipe.id = message.filter(|_| self.closed.is_none() && !self.picks.on()).map(|it| it.id.clone());
-            self.swipe.held = self.swipe.id.is_some();
-        }
-        if self.swipe.id.is_none() {
-            return false;
-        }
-        if self.swipe.held {
+        if let Some((ax, ay)) = &mut self.swipe.open {
+            (*ax, *ay) = (*ax + x, *ay + y);
+            let (ax, ay) = (*ax, *ay);
+            if ax.abs().max(ay.abs()) < SURE {
+                return false;
+            }
+            self.swipe.open = None;
+            let message = self.message_at(event.position, window).filter(|it| it.kind != Kind::Call && ax < 0. && ax.abs() > ay.abs() * 1.5);
+            if let Some(message) = message.filter(|_| self.closed.is_none() && !self.picks.on()) {
+                self.swipe.id = Some(message.id.clone());
+                (self.swipe.held, self.swipe.taken, self.swipe.by) = (true, true, ax);
+            }
+        } else if self.swipe.held {
             self.swipe.by = (self.swipe.by + x).min(0.);
+        }
+        if !self.swipe.taken {
+            return false;
         }
         if matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) && std::mem::take(&mut self.swipe.held) {
             let far = self.swipe.is_far() && event.touch_phase == TouchPhase::Ended;
@@ -74,6 +92,21 @@ impl Conversation {
         true
     }
 
+    /// Something may lie over the messages by the time the fingers are lifted.
+    pub(crate) fn swipe_end(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let this = cx.entity();
+        self.swipe.held.then(|| {
+            canvas(|_, _, _| (), move |_, _, window, _| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase.capture() && event.touch_phase != TouchPhase::Moved {
+                        this.update(cx, |this, cx| this.swipe.held && this.swipe(event, window, cx));
+                    }
+                });
+            })
+            .absolute()
+        })
+    }
+
     pub(crate) fn swiped(&self, id: &str) -> f32 {
         if self.swipe.id.as_deref() == Some(id) { self.swipe.pull.get() } else { 0. }
     }
@@ -82,8 +115,11 @@ impl Conversation {
     pub(crate) fn swipe_mark(&self, row: &Row, bounds: Bounds<Pixels>) -> Option<AnyElement> {
         let pull = -self.swiped(&row.message.id);
         let laid = row.laid.as_ref().filter(|_| pull > 1.)?;
-        let (ready, theme) = (self.swipe.ready.get(), laid.theme);
+        let (ready, theme) = (self.swipe.ready.get().max(0.), laid.theme);
         let side = 30. * ((pull / 36.).min(1.) * 0.7 + 0.3 * ready);
+        if side < 1. {
+            return None;
+        }
         let middle = bounds.right() + px(pull / 2. + 6.);
         let (rest, lit) = (theme.card, theme.accent_fill);
         let t = ready.clamp(0., 1.);

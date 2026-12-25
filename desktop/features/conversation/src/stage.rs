@@ -63,6 +63,8 @@ pub struct From {
     pub bounds: Bounds<Pixels>,
     /// Out of the text field, with its text where it was written.
     pub field:  bool,
+    /// Which send this was.
+    pub turn:   usize,
 }
 
 impl Row {
@@ -188,7 +190,7 @@ impl Stage {
                     if new && row.message.ours {
                         row.from = sent;
                     } else if let Some((old, y)) = dots.take_if(|(old, _)| new && old.message.from == row.message.from && row.message.kind != Kind::Event) {
-                        row.from = Some(From { bounds: old.bounds(y), field: false });
+                        row.from = Some(From { bounds: old.bounds(y), field: false, turn: 0 });
                         row.tall = old.tall;
                     }
                     rows.push(row);
@@ -359,6 +361,13 @@ impl Stage {
                 continue;
             }
             break;
+        }
+        // Those that left the view on their flight have landed.
+        for (i, row) in self.rows.iter_mut().enumerate().filter(|(_, row)| row.from.is_some()) {
+            if i <= self.at && placed.iter().all(|(at, _)| *at != i) {
+                row.from = None;
+                row.come.jump(1.);
+            }
         }
         placed.reverse();
         let mut y = height + self.hang;

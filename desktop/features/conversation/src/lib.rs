@@ -78,6 +78,7 @@ use ui::surface;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::actions::About;
+use crate::attach::Flight;
 use crate::bubble::Look;
 use crate::bubble::PICTURE;
 use crate::calendar::Calendar;
@@ -181,7 +182,9 @@ pub struct Conversation {
     /// The photo that is open, and in which viewer.
     viewing:   Option<(Id, EntityId)>,
     /// Where photos fly from that were just sent.
-    flights:   Vec<(Id, Bounds<Pixels>)>,
+    flights:   Vec<Flight>,
+    /// How often something was sent.
+    turn:      usize,
     swipe:     Swipe,
     /// Files are held over it, and how far it shows that.
     dropping:  bool,
@@ -273,6 +276,7 @@ impl Conversation {
             saving: HashSet::new(),
             viewing: None,
             flights: vec![],
+            turn: 0,
             swipe: Swipe::default(),
             dropping: false,
             drop: Motion::new(0., 380., 26.),
@@ -440,8 +444,8 @@ impl Conversation {
         let height = self.height();
         let moved = ask == Ask::Again && !first;
         self.stage.set(messages, window.fresh.as_deref(), moved, from);
-        if from.is_some() {
-            self.land();
+        if let Some(from) = from {
+            self.land(from.turn);
         }
         match &ask {
             Ask::Open(_) => {
@@ -992,7 +996,8 @@ impl Render for Conversation {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::open_menu))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .child(rows.opacity(self.came.get().clamp(0., 1.)).children(self.floating_day(cx)))
-            .children(dragging);
+            .children(dragging)
+            .children(self.swipe_end(cx));
         // What is typed while messages are picked is still written.
         let typed = self.field().filter(|_| self.picks.on()).cloned().map(|field| {
             let focus = self.focus.clone();

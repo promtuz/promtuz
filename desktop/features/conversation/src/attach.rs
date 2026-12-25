@@ -30,6 +30,13 @@ pub const ROUND: f32 = 14.;
 pub const FILE: f32 = 176.;
 pub const GAP: f32 = 8.;
 
+/// A photo on its way from the text bar into its bubble.
+pub struct Flight {
+    turn: usize,
+    item: Id,
+    from: Bounds<Pixels>,
+}
+
 pub struct Attached {
     item:      Item,
     pub media: Media,
@@ -81,34 +88,37 @@ impl Conversation {
         let composer = &self.composer;
         let top = self.size.1 - composer.space() + composer::ABOVE + composer.open.get() * BANNER + composer.strip.get() * STRIP - STRIP + 12.;
         let mut left = f32::from(composer.scroll.offset().x) + 10.;
-        self.flights = vec![];
+        self.turn += 1;
+        let turn = self.turn;
+        // The ones before these are done or on their way.
+        self.flights.retain(|it| it.turn + 3 > turn);
         for it in &composer.attached {
             let wide = if it.media.is_picture() { TILE } else { FILE };
             if it.media.is_picture() && !it.gone {
                 let place = Bounds::new(point(px(left), px(top)), gpui::size(px(TILE), px(TILE)));
                 // Out of view it starts from the nearer end of the row.
                 let place = Bounds { origin: point(place.origin.x.clamp(px(0.), px(self.column - TILE)), place.origin.y), ..place };
-                self.flights.push((it.media.item.clone(), place));
+                self.flights.push(Flight { turn, item: it.media.item.clone(), from: place });
             }
             left += (wide + GAP) * it.come.get();
         }
     }
 
     /// The photos of messages that were just sent are those from the composer.
-    pub(crate) fn land(&mut self) {
-        let sent = self.stage.rows.iter().filter(|row| row.from.is_some_and(|from| from.field));
+    pub(crate) fn land(&mut self, turn: usize) {
+        let sent = self.stage.rows.iter().filter(|row| row.from.is_some_and(|from| from.turn == turn));
         let pictures = sent.flat_map(|row| &row.message.media).filter(|it| it.is_picture());
-        for (media, (item, _)) in pictures.zip(&mut self.flights) {
-            self.pictures.pass(item, &media.item);
-            item.clone_from(&media.item);
+        for (media, flight) in pictures.zip(self.flights.iter_mut().filter(|it| it.turn == turn)) {
+            self.pictures.pass(&flight.item, &media.item);
+            flight.item.clone_from(&media.item);
         }
     }
 
     /// Where a picture is in its bubble while that flies.
     pub(crate) fn flown(&self, row: &Row, item: &Id, to: Bounds<Pixels>) -> Bounds<Pixels> {
-        let from = self.flights.iter().find(|(of, _)| of == item && row.from.is_some());
+        let from = self.flights.iter().find(|it| it.item == *item && row.from.is_some()).map(|it| it.from);
         let y = self.stage.placed.iter().find(|(i, _)| std::ptr::eq(&self.stage.rows[*i], row));
-        let (Some((_, from)), Some((_, y))) = (from, y) else { return to };
+        let (Some(from), Some((_, y))) = (from, y) else { return to };
         let bubble = row.bounds(*y).origin;
         viewer::between(Bounds::new(from.origin - bubble, from.size), to, row.come.get())
     }
@@ -344,7 +354,7 @@ impl Conversation {
         let button = div()
             .id("quality")
             .role(Role::Button)
-            .aria_label(label(composer.quality))
+            .aria_label(format!("Photo quality: {}", label(composer.quality)))
             .absolute()
             .right(px(4. + BUTTON + 2.))
             .bottom(px(4. - (1. - there) * 10.))
