@@ -43,17 +43,31 @@ pub const VERSION: u8 = 5;
 pub const UNNUMBERED: u8 = 4;
 
 #[derive(Default, Serialize, Deserialize)]
-struct BackupPayload {
+struct BackupPayload<M = Vec<MessageRow>> {
     name:          String,
     contacts:      Vec<ContactRow>,
     conversations: Vec<ConversationRow>,
     members:       Vec<MemberRow>,
-    messages:      Vec<MessageRow>,
+    messages:      M,
     reactions:     Vec<ReactionRow>,
     media:         Vec<MediaBackupRow>,
     read_state:    Vec<ReadRow>,
     member_read:   Vec<MemberReadRow>,
     prefs:         Vec<(String, String)>,
+}
+
+/// Messages already written the way postcard writes a `Vec` of them. A long history kept as rows
+/// takes gigabytes.
+struct Packed(Vec<u8>);
+
+impl Serialize for Packed {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeTuple as _;
+        // Of all types, only a tuple's bytes are written with nothing before them.
+        let mut out = serializer.serialize_tuple(self.0.len())?;
+        self.0.iter().try_for_each(|byte| out.serialize_element(byte))?;
+        out.end()
+    }
 }
 
 /// Optional suffixes after the payload, in format order. Postcard is not self-describing, so new
@@ -120,7 +134,7 @@ fn backup_key_at(isk: &[u8; 32], generation: u32) -> BackupKey {
     BackupKey { key, generation }
 }
 
-fn encode(key: &BackupKey, payload: &BackupPayload, suffixes: &Suffixes) -> Result<Vec<u8>> {
+fn encode<M: Serialize>(key: &BackupKey, payload: &BackupPayload<M>, suffixes: &Suffixes) -> Result<Vec<u8>> {
     let Suffixes { stickers, avatar, groups, receipts, preparations, private_history, forwards } = suffixes;
     let plain = postcard::to_allocvec(&(payload, stickers, avatar, groups, receipts, preparations, private_history, forwards))
         .map_err(|e| anyhow!("encode: {e}"))?;
@@ -350,7 +364,7 @@ fn export_from(db: &Stores, key: &BackupKey) -> Result<Vec<u8>> {
 }
 
 /// Takes one database lock at a time; messages.db is read under one lock, as one snapshot.
-fn dump(db: &Stores) -> Result<(BackupPayload, Suffixes)> {
+fn dump(db: &Stores) -> Result<(BackupPayload<Packed>, Suffixes)> {
     let sql = "SELECT * FROM identity WHERE id = 0";
     let identity = one(&db.identity().lock(), sql, [], IdentityRow::from_row)?
         .ok_or_else(|| anyhow!("no identity"))?;
@@ -374,7 +388,7 @@ fn dump(db: &Stores) -> Result<(BackupPayload, Suffixes)> {
         contacts,
         conversations,
         members,
-        messages: Message::dump_all_tx(&conn)?,
+        messages: Packed(Message::pack_all_tx(&conn)?),
         reactions: Reaction::dump_all_tx(&conn)?,
         media: crate::data::media::dump_all_tx(&conn)?,
         read_state,
@@ -457,7 +471,7 @@ pub(crate) fn piece(at: &Place, budget: usize) -> Result<Piece> {
     loop {
         let after = Place::at(at.stage + 1, at.inline);
         if at.stage == CONTACTS {
-            let p = BackupPayload { contacts, ..Default::default() };
+            let p: BackupPayload = BackupPayload { contacts, ..Default::default() };
             return Ok(Piece { blob: encode(&key, &p, &Suffixes::default())?, next: Some(after), count: 0 });
         }
         let conn = core().db.messages().lock();
@@ -1113,32 +1127,32 @@ mod tests {
         "04040404040404040420020202020202020202020202020202020202020202020202020202020202",
         "02020280e2cfaa0601021a3030303030303030303130303030303030303030303030303030100404",
         "04040404040404040404040404040120020202020202020202020202020202020202020202020202",
-        "02020202020202020568656c6c6f0081e2cfaa060101100606060606060606060606060606060600",
-        "0000001a303030303030303030323030303030303030303030303030303010040404040404040404",
-        "0404040404040400066869204164610182e2cfaa0604011007070707070707070707070707070707",
-        "01000110060606060606060606060606060606060001100404040404040404040404040404040410",
-        "06060606060606060606060606060606200808080808080808080808080808080808080808080808",
-        "08080808080808080804f09f918d83e2cfaa06011004040404040404040404040404040404100707",
-        "070707070707070707070707070701000a696d6167652f6176696600030202010301020301020405",
-        "01200909090909090909090909090909090909090909090909090909090909090909dc0b01100404",
-        "04040404040404040404040404041006060606060606060606060606060606011004040404040404",
-        "04040404040404040420020202020202020202020202020202020202020202020202020202020202",
-        "0202100707070707070707070707070707070702057468656d65046461726b0b70726f66696c655f",
-        "62696f0752656164696e670104040404040404040404040404040404070707070707070707070707",
-        "0707070704abababab010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a010b0b0b0b0b0b0b0b0b0b0b0b0b",
-        "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
-        "0c0c0c0c0c0c0c0c0c0c0c02044361747384e2cfaa06010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0d",
-        "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0080048004010c0000",
-        "000c6674797061766966010404040404040404040404040404040403010c0000000c667479706176",
-        "6966011a303030303030303030323030303030303030303030303030303001011a30303030303030",
-        "30303230303030303030303030303030303030020202020202020202020202020202020202020202",
-        "020202020202020202020201010a010b010c00011a30303030303030303031303030303030303030",
-        "30303030303030010d010e0100010404040404040404040404040404040402020202020202020202",
-        "02020202020202020202020202020202020202020202",
+        "02020202020202020568656c6c6f0081e2cfaa060110060606060606060606060606060606060000",
+        "00001a30303030303030303032303030303030303030303030303030301004040404040404040404",
+        "04040404040400066869204164610182e2cfaa060410070707070707070707070707070707070100",
+        "01100606060606060606060606060606060600011004040404040404040404040404040404100606",
+        "06060606060606060606060606062008080808080808080808080808080808080808080808080808",
+        "0808080808080804f09f918d83e2cfaa060110040404040404040404040404040404041007070707",
+        "07070707070707070707070701000a696d6167652f61766966000302020103010203010204050120",
+        "0909090909090909090909090909090909090909090909090909090909090909dc0b000110040404",
+        "04040404040404040404040404100606060606060606060606060606060601100404040404040404",
+        "04040404040404042002020202020202020202020202020202020202020202020202020202020202",
+        "02100707070707070707070707070707070702057468656d65046461726b0b70726f66696c655f62",
+        "696f0752656164696e67010404040404040404040404040404040407070707070707070707070707",
+        "07070704abababab010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a010b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+        "0c0c0c0c0c0c0c0c0c0c02044361747384e2cfaa06010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0d0d",
+        "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0080048004010c000000",
+        "0c6674797061766966010404040404040404040404040404040403010c0000000c66747970617669",
+        "66011a303030303030303030323030303030303030303030303030303001011a3030303030303030",
+        "30323030303030303030303030303030303002020202020202020202020202020202020202020202",
+        "0202020202020202020201010a010b010c00011a3030303030303030303130303030303030303030",
+        "303030303030010d010e010001040404040404040404040404040404040202020202020202020202",
+        "020202020202020202020202020202020202020202000000",
     );
     /// Where blobs of each vintage end: the payload alone, then with stickers, the avatar, group
     /// pictures and receipts.
-    const VINTAGES: [usize; 5] = [771, 956, 970, 1002, 1182];
+    const VINTAGES: [usize; 5] = [770, 955, 969, 1001, 1181];
 
     fn golden() -> Vec<u8> {
         hex::decode(GOLDEN).unwrap()

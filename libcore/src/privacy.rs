@@ -698,7 +698,7 @@ mod tests {
         assert!(Message::pending_notification_ids(&conv).unwrap().is_empty());
         unlock("a secret code").unwrap();
         assert!(Reaction::for_conversation(&conv).is_empty());
-        assert!(Message::dump_all_tx(&scope.core.db.messages().lock()).unwrap().is_empty());
+        assert_eq!(Message::pack_all_tx(&scope.core.db.messages().lock()).unwrap(), [0]);
         let other = [91; 16];
         Message::save_incoming(
             other,

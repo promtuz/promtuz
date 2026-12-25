@@ -484,8 +484,15 @@ impl Message {
         }))
     }
 
-    pub fn dump_all_tx(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<MessageRow>> {
-        all(conn, "SELECT * FROM messages WHERE conversation_id NOT IN (SELECT conversation_id FROM private_conversations) ORDER BY id ASC", [], MessageRow::from_row)
+    /// The bytes of a postcard `Vec<MessageRow>`.
+    pub(crate) fn pack_all_tx(conn: &rusqlite::Connection) -> Result<Vec<u8>> {
+        const OPEN: &str = "FROM messages WHERE conversation_id NOT IN (SELECT conversation_id FROM private_conversations)";
+        let count: usize = conn.query_row(&format!("SELECT COUNT(*) {OPEN}"), [], |r| r.get(0))?;
+        let mut out = postcard::to_allocvec(&count)?;
+        for row in conn.prepare(&format!("SELECT * {OPEN} ORDER BY id ASC"))?.query_map([], MessageRow::from_row)? {
+            out = postcard::to_extend(&row?, out)?;
+        }
+        Ok(out)
     }
 
     pub fn import_rows_tx(conn: &rusqlite::Connection, rows: &[MessageRow]) -> Result<usize> {
