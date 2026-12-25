@@ -2,6 +2,7 @@ import AppKit
 import CryptoKit
 import Foundation
 import ImageIO
+import IOKit
 import LocalAuthentication
 import ServiceManagement
 
@@ -62,7 +63,17 @@ public func computerName(_ out: UnsafeMutablePointer<UInt8>, _ capacity: Int) ->
 @_cdecl("system_version")
 public func systemVersion(_ out: UnsafeMutablePointer<UInt8>, _ capacity: Int) -> Int {
     let version = ProcessInfo.processInfo.operatingSystemVersion
-    return reply(out, capacity) { Data("macOS \(version.majorVersion).\(version.minorVersion)".utf8) }
+    return reply(out, capacity) { Data("macOS \(version.majorVersion).\(version.minorVersion)\(model())".utf8) }
+}
+
+/// ", MacBook Air". Intel Macs don't say.
+private func model() -> String {
+    let product = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/product")
+    guard product != IO_OBJECT_NULL else { return "" }
+    defer { IOObjectRelease(product) }
+    let name = IORegistryEntryCreateCFProperty(product, "product-name" as CFString, nil, 0)?.takeRetainedValue() as? Data
+    guard let name, let text = String(data: name, encoding: .utf8) else { return "" }
+    return ", " + text.prefix { $0 != "(" && $0 != "\0" }.trimmingCharacters(in: .whitespaces)
 }
 
 @_cdecl("reduces_motion")

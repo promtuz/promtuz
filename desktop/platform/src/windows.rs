@@ -19,6 +19,8 @@ use windows::Win32::Globalization::LOCALE_IFIRSTDAYOFWEEK;
 use windows::Win32::Globalization::LOCALE_SMONTHDAY;
 use windows::Win32::Globalization::TIME_NOSECONDS;
 use windows::Win32::Security::Cryptography::*;
+use windows::Win32::System::Power::GetSystemPowerStatus;
+use windows::Win32::System::Power::SYSTEM_POWER_STATUS;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
@@ -114,9 +116,13 @@ pub fn device_name() -> Option<String> {
     std::env::var("COMPUTERNAME").ok()
 }
 
-/// The system this runs on.
+/// The system this runs on, and whether that is a laptop.
 pub fn system() -> String {
-    "Windows".into()
+    let mut power = SYSTEM_POWER_STATUS::default();
+    // SAFETY: writes one `SYSTEM_POWER_STATUS`.
+    let read = unsafe { GetSystemPowerStatus(&mut power) };
+    // Unknown and "no battery" both have the highest bit.
+    if read.is_ok() && power.BatteryFlag < 128 { "Windows, laptop" } else { "Windows" }.into()
 }
 
 pub fn reduce_motion() -> bool {

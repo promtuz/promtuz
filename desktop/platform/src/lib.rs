@@ -44,12 +44,20 @@ pub enum Owner {
     Unasked,
 }
 
+static HOLDERS: AtomicUsize = AtomicUsize::new(0);
+
 /// Asks the system to leave this app's windows out of screenshots and shared screens, until
 /// everything that hid them shows them again. Only from the main thread.
 pub fn hide_from_capture(hidden: bool) {
-    static HOLDERS: AtomicUsize = AtomicUsize::new(0);
     let others = if hidden { HOLDERS.fetch_add(1, Ordering::Relaxed) } else { HOLDERS.fetch_sub(1, Ordering::Relaxed) - 1 };
     if others == 0 {
         hide_windows(hidden);
+    }
+}
+
+/// For a window that opened since.
+pub fn hide_new_window() {
+    if HOLDERS.load(Ordering::Relaxed) > 0 {
+        hide_windows(true);
     }
 }

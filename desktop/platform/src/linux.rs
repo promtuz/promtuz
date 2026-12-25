@@ -41,9 +41,11 @@ pub fn device_name() -> Option<String> {
     Some(name.trim().into()).filter(|name: &String| !name.is_empty())
 }
 
-/// The system this runs on.
+/// The system this runs on, and whether that is a laptop.
 pub fn system() -> String {
-    "Linux".into()
+    let mut supplies = std::fs::read_dir("/sys/class/power_supply").into_iter().flatten().flatten();
+    let laptop = supplies.any(|it| it.file_name().to_string_lossy().starts_with("BAT"));
+    if laptop { "Linux, laptop" } else { "Linux" }.into()
 }
 
 /// GNOME's setting, which others follow too.

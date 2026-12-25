@@ -96,7 +96,7 @@ pub fn device_name() -> Option<String> {
     text(|out, capacity| unsafe { computer_name(out, capacity) })
 }
 
-/// The system and its version.
+/// The system, its version and what kind of Mac this is.
 pub fn system() -> String {
     // SAFETY: writes only inside the buffer.
     text(|out, capacity| unsafe { system_version(out, capacity) }).unwrap_or_else(|| "macOS".into())
