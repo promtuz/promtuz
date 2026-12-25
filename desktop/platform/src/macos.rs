@@ -3,6 +3,7 @@ use std::ffi::c_char;
 use std::ffi::c_void;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::UNIX_EPOCH;
@@ -76,6 +77,12 @@ pub fn hardware_seal(plain: &[u8]) -> Result<Option<Vec<u8>>> {
 
 pub fn hardware_open(sealed: &[u8]) -> Result<Option<Vec<u8>>> {
     call(enclave_open, sealed)
+}
+
+/// The folder here that Apple keeps on its servers too.
+pub fn cloud_folder() -> Option<(&'static str, PathBuf)> {
+    let drive = std::env::home_dir()?.join("Library/Mobile Documents/com~apple~CloudDocs");
+    drive.is_dir().then_some(("iCloud Drive", drive))
 }
 
 /// What this computer is called.

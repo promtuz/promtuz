@@ -1,0 +1,16 @@
+[package]
+name = "backup"
+version.workspace = true
+edition = "2024"
+description = "Where a copy of the chats is kept"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+platform = { path = "../../platform" }
+pz = { package = "core", path = "../../../libcore" }
+session = { path = "../../session" }
+ui = { path = "../../ui" }
+
+gpui.workspace = true

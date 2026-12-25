@@ -268,17 +268,27 @@ impl Face {
 /// Someone's initials in blocks, or a person without any. Slow the first time, when it reads the
 /// system's fonts.
 pub fn sign(initials: &str, svg: &SvgRenderer) -> Option<Vec<f32>> {
+    if initials.is_empty() {
+        return drawn(r#"<circle cx="120" cy="48" r="13"/><path d="M94 90a26 22 0 0 1 52 0z"/>"#, true, svg);
+    }
+    let text = initials.replace('&', "&amp;").replace('<', "&lt;");
+    let text = format!(r#"<text x="120" y="75" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="700" font-size="40">{text}</text>"#);
+    drawn(&text, false, svg)
+}
+
+/// An arrow into a tray, for what is being kept.
+pub fn keep_sign(svg: &SvgRenderer) -> Option<Vec<f32>> {
+    const ARROW: &str = r##"<path d="M120 24v42M101 49l19 19 19-19M88 75v7q0 9 9 9h46q9 0 9-9v-7" fill="none" stroke="#000" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>"##;
+    drawn(ARROW, true, svg)
+}
+
+/// Only `whole` blocks, or dots as large as their ink.
+fn drawn(body: &str, whole_blocks: bool, svg: &SvgRenderer) -> Option<Vec<f32>> {
     /// Pixels per block, for initials that aren't too wide.
     const FINE: f32 = 2.6;
     const WIDEST: f32 = 47.;
     /// A block is looked at this many times each way, for smooth edges.
     const PARTS: usize = 4;
-    let body = if initials.is_empty() {
-        r#"<circle cx="120" cy="48" r="13"/><path d="M94 90a26 22 0 0 1 52 0z"/>"#.to_string()
-    } else {
-        let text = initials.replace('&', "&amp;").replace('<', "&lt;");
-        format!(r#"<text x="120" y="75" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="700" font-size="40">{text}</text>"#)
-    };
     let drawing = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120">{body}</svg>"#);
     let image = svg.render_single_frame(drawing.as_bytes(), 1.).ok()?;
     let (wide, bytes) = (image.size(0).width.0 as usize, image.as_bytes(0)?);
@@ -301,10 +311,9 @@ pub fn sign(initials: &str, svg: &SvgRenderer) -> Option<Vec<f32>> {
     let block = |i: usize| (0..PARTS * PARTS).map(|part| ink(i % N, i / N, part)).sum::<f32>() / (PARTS * PARTS) as f32;
     let inks: Vec<_> = (0..N * N).map(block).collect();
     // Along a straight edge every block has the same ink, and a row of dots would look like a comb.
-    // The person stays in whole blocks, like every other sign.
     let whole = |i: usize| {
         let same = |it: usize| inks.get(it).is_some_and(|ink| (ink - inks[i]).abs() < 0.06);
-        initials.is_empty() || [1, N].iter().any(|&by| {
+        whole_blocks || [1, N].iter().any(|&by| {
             let at = |steps: isize| same(i.wrapping_add_signed(steps * by as isize));
             at(-1) && at(1) || at(1) && at(2) || at(-1) && at(-2)
         })

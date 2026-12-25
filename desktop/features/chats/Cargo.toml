@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+backup = { path = "../backup" }
 conversation = { path = "../conversation" }
 common = { path = "../../../common" }
 invite = { path = "../invite" }

@@ -801,6 +801,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "backup"
+version = "0.7.1"
+dependencies = [
+ "core",
+ "gpui",
+ "platform",
+ "session",
+ "ui",
+]
+
+[[package]]
 name = "base16ct"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1283,6 +1294,7 @@ name = "chats"
 version = "0.7.1"
 dependencies = [
  "async-channel",
+ "backup",
  "common",
  "conversation",
  "core",

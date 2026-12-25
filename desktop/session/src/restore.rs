@@ -2,9 +2,6 @@
 //! running out of space halfway loses nothing.
 
 use std::fs;
-use std::fs::File;
-use std::io::Write as _;
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -17,6 +14,7 @@ use pz::api::recovery;
 use pz::api::should_launch_app;
 use pz::presence::presence_is_active;
 
+use crate::backup::keep;
 use crate::folder::data_dir;
 
 static HELD: AtomicBool = AtomicBool::new(false);
@@ -90,17 +88,6 @@ fn offline<T>(work: impl FnOnce() -> T) -> T {
     let _back = Offline;
     init::on_task_removed();
     work()
-}
-
-/// Whole or not at all.
-fn keep(backup: &[u8], file: &Path) -> Result<()> {
-    let part = file.with_extension("part");
-    let written = File::create(&part).and_then(|mut it| it.write_all(backup).and_then(|()| it.sync_all()));
-    if let Err(error) = written.and_then(|()| fs::rename(&part, file)) {
-        fs::remove_file(&part).ok();
-        return Err(error.into());
-    }
-    Ok(())
 }
 
 fn file() -> Result<PathBuf> {

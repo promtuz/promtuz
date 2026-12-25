@@ -44,6 +44,7 @@ use pz::data::app_prefs;
 use pz::events::connection::ConnectionState;
 use session::Change;
 use session::Session;
+use session::backup::Backups;
 use ui::FieldEvent;
 use ui::Motion;
 use ui::Popup;
@@ -65,6 +66,7 @@ use crate::found::Found;
 use crate::list::List;
 use crate::list::ROW;
 use crate::presence::People;
+use crate::remind::Need;
 use crate::remind::REMINDER;
 
 const HEADER: f32 = 52.;
@@ -126,7 +128,9 @@ pub struct ChatsScreen {
     open:     Motion,
     /// The recovery phrase isn't written down.
     due:      bool,
-    /// 1 while the card says so.
+    /// What the card is about, also while it leaves.
+    need:     Need,
+    /// 1 while it shows.
     remind:   Motion,
     reminder: FocusHandle,
     /// Our own picture.
@@ -249,6 +253,7 @@ impl ChatsScreen {
             opened: Motion::new(1., 320., 34.),
             open: Motion::new(0., 420., 38.),
             due: false,
+            need: Need::Phrase,
             remind: Motion::new(0., 260., 27.),
             reminder: cx.focus_handle().tab_stop(true),
             own: cx.focus_handle().tab_stop(true),
@@ -256,6 +261,7 @@ impl ChatsScreen {
             arrival: arrival.map(|(account, chats)| Arrival { account, chats, clock: 0. }),
             drawn: None,
         };
+        cx.observe(&Backups::get(cx).clone(), |_, _, cx| cx.notify()).detach();
         this.follow_connection(cx);
         this.keep_reading(changes, cx);
         this
@@ -551,7 +557,9 @@ impl ChatsScreen {
             Some(side) => side.jump(want),
             None => self.side = Some(Motion::new(want, 260., 27.)),
         }
-        moving |= self.remind.step(self.due as u8 as f32, dt);
+        let need = self.needed(cx);
+        self.need = need.unwrap_or(self.need);
+        moving |= self.remind.step(need.is_some() as u8 as f32, dt);
         let side = self.side.as_ref().map_or(want, Motion::get);
         let shut = 1. - ease((side - 100.) / 120.);
         let top = LIST_TOP + REMINDER * self.remind.get() * (1. - shut);

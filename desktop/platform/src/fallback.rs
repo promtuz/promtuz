@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::path::PathBuf;
 
 use anyhow::Result;
 use gpui::App;
@@ -27,6 +28,12 @@ pub fn mark_from_outside(path: &Path) {
         mark.push(":Zone.Identifier");
         std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n").ok();
     }
+}
+
+/// The folder here that Microsoft keeps on its servers too.
+pub fn cloud_folder() -> Option<(&'static str, PathBuf)> {
+    let drive = PathBuf::from(std::env::var_os("OneDrive")?);
+    drive.is_dir().then_some(("OneDrive", drive))
 }
 
 /// What this computer is called.

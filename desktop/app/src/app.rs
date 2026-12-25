@@ -21,6 +21,7 @@ use gpui::size;
 
 use notices::Notices;
 use session::Session;
+use session::backup::Backups;
 use ui::Assets;
 use ui::FocusNext;
 use ui::FocusPrevious;
@@ -41,6 +42,7 @@ pub fn run(dir: PathBuf) {
         cx.set_reduce_motion(platform::reduce_motion());
         cx.set_app_identity(session::ID, NAME);
         Session::start(dir, cx);
+        Backups::start(cx);
         Notices::start(cx);
         faces::start(cx);
         cx.observe(&Notices::get(cx).clone(), |notices, cx| {

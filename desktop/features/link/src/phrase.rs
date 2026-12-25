@@ -1,7 +1,5 @@
 //! The page that brings an account back from its recovery phrase. The blocks count the words.
 
-use std::fs::File;
-use std::io::Read as _;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -9,8 +7,6 @@ use gpui::DismissEvent;
 use gpui::PathPromptOptions;
 use platform::DateStyle;
 use pz::data::backup::Look;
-use pz::data::backup::UNNUMBERED;
-use pz::data::backup::VERSION;
 use pz::data::recovery;
 use ui::Choice;
 
@@ -30,9 +26,6 @@ const ASK: &str = "This computer becomes your main device. Your other devices ar
 pub const WORDS: usize = 24;
 /// Room for numbers and line breaks between the words.
 const CHARS: usize = 400;
-/// What a backup file starts with.
-const MARK: &[u8] = b"PZBK";
-const MOST: u64 = 1 << 30;
 
 /// Keeps the window out of screenshots while it exists.
 pub struct Unseen;
@@ -72,27 +65,7 @@ fn words(text: &str) -> Vec<String> {
 }
 
 fn read_backup(path: &Path, words: &[String]) -> Result<(Vec<u8>, Look), &'static str> {
-    let read = || {
-        let (mut file, mut blob) = (File::open(path)?, vec![]);
-        file.by_ref().take(MARK.len() as u64).read_to_end(&mut blob)?;
-        // Anything can be chosen, however big.
-        if blob == MARK {
-            file.take(MOST).read_to_end(&mut blob)?;
-        }
-        std::io::Result::Ok(blob)
-    };
-    let blob = read().map_err(|error| {
-        eprintln!("the backup can't be read: {error}");
-        "That file couldn't be read."
-    })?;
-    if !blob.starts_with(MARK) {
-        return Err("That isn't a Promtuz backup.");
-    }
-    match blob.get(MARK.len()) {
-        Some(version) if *version > VERSION => return Err("That backup needs a newer Promtuz."),
-        Some(version) if *version < UNNUMBERED => return Err("That backup is too old to open."),
-        _ => {},
-    }
+    let blob = session::backup::read(path)?;
     let look = recovery::look(words, &blob).map_err(|error| {
         eprintln!("the backup doesn't open: {error:#}");
         "That backup doesn't open with this phrase."

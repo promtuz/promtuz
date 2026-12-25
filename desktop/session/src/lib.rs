@@ -1,5 +1,6 @@
 //! Starts libcore and carries its events, which arrive on core's threads, to the UI thread.
 
+pub mod backup;
 mod folder;
 mod photos;
 pub mod outbox;

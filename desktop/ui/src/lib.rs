@@ -42,6 +42,7 @@ pub use popup::Popup;
 pub use popup::Tooltip;
 pub use qr::Face;
 pub use qr::Qr;
+pub use qr::keep_sign;
 pub use qr::noise;
 pub use qr::sign;
 pub use squircle::Squircle;
