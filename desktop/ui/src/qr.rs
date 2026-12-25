@@ -276,12 +276,6 @@ pub fn sign(initials: &str, svg: &SvgRenderer) -> Option<Vec<f32>> {
     drawn(&text, false, svg)
 }
 
-/// An arrow into a tray, for what is being kept.
-pub fn keep_sign(svg: &SvgRenderer) -> Option<Vec<f32>> {
-    const ARROW: &str = r##"<path d="M120 24v42M101 49l19 19 19-19M88 75v7q0 9 9 9h46q9 0 9-9v-7" fill="none" stroke="#000" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>"##;
-    drawn(ARROW, true, svg)
-}
-
 /// Only `whole` blocks, or dots as large as their ink.
 fn drawn(body: &str, whole_blocks: bool, svg: &SvgRenderer) -> Option<Vec<f32>> {
     /// Pixels per block, for initials that aren't too wide.
