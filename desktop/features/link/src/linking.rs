@@ -17,6 +17,8 @@ use ui::Faces;
 use ui::Qr;
 
 const DESKTOP: u8 = 2;
+/// How long someone is welcomed back.
+const WELCOME: Duration = Duration::from_millis(2600);
 const RETRY: Duration = Duration::from_secs(3);
 /// The app opens without the chats after this. They keep coming in behind it.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -124,12 +126,13 @@ impl Linking {
         self.restart(cx);
     }
 
-    pub fn create(&mut self, name: String, cx: &mut Context<Self>) {
+    /// A new account, or the one these words bring back.
+    pub fn create(&mut self, name: String, words: Option<Vec<String>>, cx: &mut Context<Self>) {
         self.set(Stage::Making, cx);
         let computer = self.name.to_string();
         self.task = cx.spawn(async move |this, cx| {
             // Fails only once the screen is gone.
-            create(name, computer, &this, cx).await.ok();
+            create(name, words, computer, &this, cx).await.ok();
         });
     }
 
@@ -224,16 +227,20 @@ async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Res
     }
 }
 
-async fn create(name: String, computer: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Result<()> {
+async fn create(
+    name: String, words: Option<Vec<String>>, computer: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp,
+) -> Result<()> {
+    let restored = words.is_some();
     let work = cx.background_executor().clone();
     let made = work.spawn(async move {
-        api::identity::enroll(name)?;
-        recovery::set_due();
-        for device in api::link::own_devices() {
-            if let Err(error) = api::link::rename_device(device.id, computer.clone()).await {
-                eprintln!("this computer has no name on the account: {error}");
-            }
+        match words {
+            Some(words) => api::recovery::restore_from_phrase(words, name)?,
+            None => {
+                api::identity::enroll(name)?;
+                recovery::set_due();
+            },
         }
+        session::name_device(&computer);
         api::init::on_foreground();
         anyhow::Ok(Account { name: api::profile::profile_name().into(), ipk: api::profile::profile_identity() })
     });
@@ -248,6 +255,10 @@ async fn create(name: String, computer: String, this: &WeakEntity<Linking>, cx: 
                 this.set(Stage::Naming, cx)
             });
         },
+    }
+    if restored {
+        work.timer(WELCOME).await;
+        return leave(false, this, cx).await;
     }
     Ok(())
 }

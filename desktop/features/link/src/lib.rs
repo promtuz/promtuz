@@ -4,6 +4,7 @@
 mod create;
 mod linking;
 mod loose;
+mod phrase;
 
 use std::time::Duration;
 use std::time::Instant;
@@ -38,6 +39,7 @@ use gpui::svg;
 use ui::Face;
 use ui::FieldEvent;
 use ui::Motion;
+use ui::Popup;
 use ui::Portrait;
 use ui::Qr;
 use ui::Squircle;
@@ -106,8 +108,8 @@ pub struct LinkScreen {
 
 /// The sentence under the title, and the one it is replacing.
 struct Line {
-    now:  (&'static str, bool),
-    was:  (&'static str, bool),
+    now:  (SharedString, bool),
+    was:  (SharedString, bool),
     turn: Motion,
 }
 
@@ -143,7 +145,7 @@ impl LinkScreen {
             this.finish_editing(matches!(event, FieldEvent::Submit), window, cx);
         })
         .detach();
-        let line = ("", false);
+        let line = (SharedString::default(), false);
         Self {
             linking,
             field,
@@ -154,7 +156,7 @@ impl LinkScreen {
             clock: 0.,
             drawn: None,
             account: None,
-            line: Line { now: line, was: line, turn: Motion::new(1., 160., 25.) },
+            line: Line { now: line.clone(), was: line, turn: Motion::new(1., 160., 25.) },
             page: Motion::new(0., 130., 20.),
             cover: Motion::new(0., 120., 22.),
             picture: Motion::new(0., 420., 41.),
@@ -249,14 +251,17 @@ impl LinkScreen {
             _ => Face::Tick,
         });
         let new = matches!(linking.stage, Stage::Naming | Stage::Making | Stage::Made(_));
-        let line = match (&linking.stage, linking.failed) {
-            (Stage::Naming, _) if self.create.empty => ("Enter your name first.", true),
-            (Stage::Naming, true) => ("That didn't work. Check the name and try again.", true),
-            _ if new => (create::LINE, false),
-            (Stage::Offline, _) => ("Can't reach the network. Trying again…", true),
-            (_, true) => ("That didn't finish. Scan the new code.", true),
-            _ => ("Your chats show up here within seconds.", false),
+        let (words, warn) = match (&linking.stage, linking.failed) {
+            (Stage::Naming, _) if self.create.restoring && !self.create.wrong.is_empty() => (self.create.wrong.clone(), true),
+            (Stage::Naming, _) if self.create.empty => ("Enter your name first.".into(), true),
+            (Stage::Naming, true) => ("That didn't work. Try another name.".into(), true),
+            _ if new && self.create.restoring => (phrase::LINE.into(), false),
+            _ if new => (create::LINE.into(), false),
+            (Stage::Offline, _) => ("Can't reach the network. Trying again…".into(), true),
+            (_, true) => ("That didn't finish. Scan the new code.".into(), true),
+            _ => ("Your chats show up here within seconds.".into(), false),
         };
+        let line: (SharedString, bool) = (words, warn);
         if self.line.now != line {
             self.line.was = std::mem::replace(&mut self.line.now, line);
             self.line.turn.jump(if self.line.was.0.is_empty() { 1. } else { 0. });
@@ -269,7 +274,7 @@ impl LinkScreen {
         moving |= self.picture.step(on(self.qr.is_filled()), dt);
         moving |= self.chats.step(on(chats), dt);
         moving |= self.edit.step(on(self.editing), dt);
-        moving |= self.create.shown.step(on(new), dt);
+        moving |= self.create.shown.step(if new { 1. + on(self.create.restoring) } else { 0. }, dt);
         moving |= self.line.turn.step(1., dt);
         moving |= self.chip.get_or_insert_with(|| Motion::new(chip_width, 300., 30.)).step(chip_width, dt);
         moving |= self.gone.step(on(gone), dt);
@@ -280,6 +285,9 @@ impl LinkScreen {
         moving |= !still && scanned.is_some();
         if scanned.is_none() && !moving {
             self.account = None;
+        }
+        if self.page.get() > 0.98 {
+            self.create.forget(cx);
         }
         self.drawn = moving.then_some(now);
         moving
@@ -333,10 +341,11 @@ impl Render for LinkScreen {
         }
         let wide = w >= WIDE;
         let (mut from, side) = code_place(viewport);
-        let new = self.create.shown.get().clamp(0., 1.);
+        let at_page = self.create.shown.get().clamp(0., 2.);
+        let new = at_page.min(1.);
         let mut shown = side;
         if !wide {
-            let (to, small) = create::place(viewport);
+            let (to, small) = create::place(viewport, at_page - new);
             let at = |a: f32, b: f32| a + (b - a) * new;
             (from, shown) = (point(at(from.x, to.x), at(from.y, to.y)), at(side, small));
         }
@@ -370,22 +379,26 @@ impl Render for LinkScreen {
             .when(page < 0.98, |root| {
                 let page = Leaving(page);
                 // One goes before the other comes.
-                let turned = (new * 2. - 1.).abs();
+                let turned = 1. - (at_page - at_page.round()).abs() * 2.;
                 let words = div().absolute().size_full().left(px((1. - turned) * 14.)).opacity(turned);
                 let (left, top, bottom) = (from.x + side / 2. + GAP, from.y - shown / 2., from.y + shown / 2.);
-                root.child(match (wide, new < 0.5) {
+                root.child(match (wide, at_page < 0.5) {
                     (true, true) => words.child(self.steps(left, &name, page, theme, cx)),
-                    (true, false) => words.child(self.form_beside(left, page, theme, cx)),
+                    (true, false) => words.child(self.form_beside(left, at_page > 1.5, page, theme, cx)),
                     (false, true) => words
                         .child(self.heading("Link to your phone", HINT, top, h, page, theme))
                         .child(self.name_below(bottom, h, &name, page, theme, cx)),
                     (false, false) => words
-                        .child(self.heading("Create your account", create::LINE, top, h, page, theme))
-                        .child(self.form_below(bottom, page, theme, cx)),
+                        .child(match at_page > 1.5 {
+                            true => self.heading(phrase::TITLE, phrase::LINE, top, h, page, theme),
+                            false => self.heading(create::TITLE, create::LINE, top, h, page, theme),
+                        })
+                        .child(self.form_below(bottom, at_page > 1.5, page, theme, cx)),
                 })
             })
             .when(!handed, |root| root.children(self.recent_chats(center, w, cx)))
             .when(page > 0.5, |root| root.children(self.approve(to.y + loose::NEAR.1 + 14., page, theme, cx)))
+            .children(self.create.popup.clone())
     }
 }
 
@@ -412,12 +425,13 @@ impl LinkScreen {
     fn plate(&self, plate: Plate, cx: &mut Context<Self>) -> impl IntoElement {
         let screen = cx.entity();
         let bounds = plate.bounds;
-        let label = match &self.linking.read(cx).stage {
-            Stage::GettingCode => "Getting a code",
-            Stage::Offline => "No code, the network can't be reached",
-            Stage::Code(_) => "Code to scan with your phone",
-            Stage::Approve(_) | Stage::GettingChats(_) => "Picture of the account that scanned the code",
-            Stage::Naming | Stage::Making | Stage::Made(_) => "Your picture",
+        let label: SharedString = match &self.linking.read(cx).stage {
+            Stage::GettingCode => "Getting a code".into(),
+            Stage::Offline => "No code, the network can't be reached".into(),
+            Stage::Code(_) => "Code to scan with your phone".into(),
+            Stage::Approve(_) | Stage::GettingChats(_) => "Picture of the account that scanned the code".into(),
+            Stage::Naming if self.create.restoring => format!("{} of {} words", self.create.known, phrase::WORDS).into(),
+            Stage::Naming | Stage::Making | Stage::Made(_) => "Your picture".into(),
         };
         let picture = self.account.as_ref().filter(|_| self.picture.get() > 0.002).map(|(account, _)| {
             let side = bounds.size.width;
@@ -493,8 +507,8 @@ impl LinkScreen {
     /// `hint` stands in for a sentence that isn't a warning, in the middle of a narrow window.
     fn line(&self, theme: &Theme, hint: Option<&'static str>) -> impl IntoElement {
         let turn = self.line.turn.get();
-        let text = |(text, warn): (&'static str, bool)| hint.filter(|_| !warn).unwrap_or(text);
-        let line = |now: (&'static str, bool), opacity: f32, down: f32| {
+        let text = |(text, warn): &(SharedString, bool)| hint.filter(|_| !warn).map_or(text.clone(), Into::into);
+        let line = |now: &(SharedString, bool), opacity: f32, down: f32| {
             div()
                 .absolute()
                 .w_full()
@@ -504,13 +518,13 @@ impl LinkScreen {
                 .opacity(opacity.clamp(0., 1.))
                 .child(text(now))
         };
-        let status = div().id("status").role(Role::Status).aria_label(text(self.line.now));
+        let status = div().id("status").role(Role::Status).aria_label(text(&self.line.now));
         status
             .relative()
             .w_full()
             .h(px(if hint.is_some() { 40. } else { 22. }))
-            .when(turn < 1., |status| status.child(line(self.line.was, 1. - turn * 2.2, turn * -8.)))
-            .child(line(self.line.now, turn * 1.6 - 0.6, (1. - turn) * 8.))
+            .when(turn < 1., |status| status.child(line(&self.line.was, 1. - turn * 2.2, turn * -8.)))
+            .child(line(&self.line.now, turn * 1.6 - 0.6, (1. - turn) * 8.))
     }
 
     fn steps(
@@ -564,7 +578,7 @@ impl LinkScreen {
     fn heading(
         &self, words: &'static str, hint: &'static str, bottom: f32, height: f32, page: Leaving, theme: &Theme,
     ) -> impl IntoElement {
-        let low = height < 560.;
+        let low = height < 620.;
         let below = div().mt(px(6.)).w_full().text_size(px(14.)).line_height(px(20.)).child(self.line(theme, Some(hint)));
         div()
             .absolute()
@@ -664,7 +678,7 @@ impl LinkScreen {
             .relative()
             .w_full()
             .h(px(34.))
-            .children(heading(if made { format!("Welcome, {}", account.name.split_whitespace().next().unwrap_or_default()).into() } else { "Approve on your phone".into() }, 1. - chats * 2.))
+            .children(heading(if made { format!("{}, {}", if self.create.restoring { "Welcome back" } else { "Welcome" }, account.name.split_whitespace().next().unwrap_or_default()).into() } else { "Approve on your phone".into() }, 1. - chats * 2.))
             .children(heading("Getting your chats".into(), chats * 2. - 1.));
         let approving = matches!(self.linking.read(cx).stage, Stage::Approve(_));
         let (button, over, accent, focus) = (theme.card_high, theme.divider, theme.accent, self.cancel.clone());
@@ -713,8 +727,8 @@ impl LinkScreen {
                         .child(part(3, div().mt(px(28.)).child(div().opacity(left).child(cancel))))
                 })
                 .when(made, |page| {
-                    let [words, buttons] = self.welcome(theme, cx);
-                    page.child(part(2, div().mt(px(6.)).child(words))).child(part(3, div().mt(px(24.)).child(buttons)))
+                    let (words, buttons) = self.welcome(theme, cx);
+                    page.child(part(2, div().mt(px(6.)).child(words))).children(buttons.map(|it| part(3, div().mt(px(24.)).child(it))))
                 }),
         )
     }

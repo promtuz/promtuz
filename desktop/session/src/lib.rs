@@ -21,7 +21,9 @@ use gpui::EventEmitter;
 use gpui::Global;
 use gpui::SharedString;
 use pz::api::init;
+use pz::api::link;
 use pz::api::messaging;
+use pz::data::app_prefs;
 use pz::events::connection::ConnectionState;
 use pz::platform::CallEvent;
 use pz::platform::CoreEvents;
@@ -37,6 +39,8 @@ use crate::secrets::Secrets;
 
 /// Matches the bundle identifier and the Linux desktop entry's file name.
 pub const ID: &str = "com.promtuz.Desktop";
+
+const NAME: &str = "desktop_name";
 
 pub enum Session {
     Starting,
@@ -84,7 +88,12 @@ impl Session {
                 set(Self::Running(ConnectionState::Disconnected), cx);
                 while let Ok(event) = rx.recv().await {
                     match event {
-                        Event::Connection(state) => set(Self::Running(state), cx),
+                        Event::Connection(state) => {
+                            if state == ConnectionState::Connected {
+                                pz::state::core().spawn(give_name());
+                            }
+                            set(Self::Running(state), cx)
+                        },
                         Event::Change(change) => session.update(cx, |_, cx| cx.emit(change)),
                     }
                 }
@@ -140,6 +149,25 @@ impl Session {
     }
 }
 
+/// What the account's list of devices will call this computer, once it is online: until then a
+/// restore may still replace the list.
+pub fn name_device(name: &str) {
+    if let Err(error) = app_prefs::set(NAME, name) {
+        eprintln!("the name of this computer wasn't kept: {error:#}");
+    }
+}
+
+async fn give_name() {
+    let unnamed = link::own_devices().into_iter().find(|device| device.this && device.main && device.name.is_empty());
+    let name = app_prefs::get(NAME).or_else(platform::device_name);
+    if let (Some(device), Some(name)) = (unnamed, name) {
+        match link::rename_device(device.id, name).await {
+            Ok(()) => drop(app_prefs::remove(NAME)),
+            Err(error) => eprintln!("this computer has no name on the account: {error}"),
+        }
+    }
+}
+
 async fn start_core(dir: PathBuf, tx: Sender<Event>, cx: &mut AsyncApp) -> Result<()> {
     let secrets = Secrets::load(&dir, cx).await?;
     cx.background_spawn(async move {
@@ -150,7 +178,7 @@ async fn start_core(dir: PathBuf, tx: Sender<Event>, cx: &mut AsyncApp) -> Resul
             // Core opens it only later, on threads that would fail and retry forever.
             db.identity();
             let version = env!("CARGO_PKG_VERSION");
-            pz::api::link::set_app_info(format!("Promtuz Desktop {version}"), platform::system());
+            link::set_app_info(format!("Promtuz Desktop {version}"), platform::system());
             init::init(
                 Arc::new(secrets),
                 Arc::new(Events(tx)),

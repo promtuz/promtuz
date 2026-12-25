@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use anyhow::anyhow;
+use bip39::Language;
 use bip39::Mnemonic;
 use common::types::bytes::fixed;
 use zeroize::Zeroizing;
@@ -37,6 +38,15 @@ fn isk_from_phrase(words: &[String]) -> Result<Zeroizing<[u8; 32]>> {
     let isk: [u8; 32] =
         entropy.as_slice().try_into().map_err(|_| anyhow!("phrase must be 24 words"))?;
     Ok(Zeroizing::new(isk))
+}
+
+/// For telling apart a mistyped word while the phrase is still being typed.
+pub fn is_word(word: &str) -> bool {
+    Language::English.find_word(word).is_some()
+}
+
+pub fn is_phrase(words: &[String]) -> bool {
+    isk_from_phrase(words).is_ok()
 }
 
 pub fn restore_from_phrase(words: &[String], name: &str) -> Result<()> {

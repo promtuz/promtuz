@@ -3,9 +3,11 @@
 use gpui::KeyDownEvent;
 
 use super::*;
+use crate::phrase::Unseen;
 
 #[cfg(target_os = "macos")]
 const LINK: &str = "Link this Mac";
+pub const TITLE: &str = "Create your account";
 #[cfg(not(target_os = "macos"))]
 const LINK: &str = "Link this computer";
 #[cfg(target_os = "macos")]
@@ -22,7 +24,9 @@ pub struct Create {
     pub name:    Entity<TextField>,
     /// The way here, the button, and the way back.
     pub focus:   [FocusHandle; 3],
-    /// 0 is the code's page, 1 this one.
+    /// The way to the recovery phrase.
+    pub restore: FocusHandle,
+    /// 0 is the code's page, 1 this one, 2 the recovery phrase's.
     pub shown:   Motion,
     /// Said when the button is pressed without a name.
     pub empty:   bool,
@@ -30,6 +34,17 @@ pub struct Create {
     pub sign:    Option<Vec<f32>>,
     initials:    Option<String>,
     drawing:     Task<()>,
+
+    /// The recovery phrase's page, which has the name in common.
+    pub restoring: bool,
+    pub phrase:    Entity<TextField>,
+    /// How many of its words are recovery words.
+    pub known:     usize,
+    pub whole:     bool,
+    pub wrong:     SharedString,
+    pub read:      SharedString,
+    pub unseen:    Option<Unseen>,
+    pub popup:     Option<Entity<Popup>>,
 }
 
 impl Create {
@@ -38,18 +53,28 @@ impl Create {
         cx.observe(&name, |this, _, cx| this.spell(cx)).detach();
         cx.subscribe_in(&name, window, |this, name, event, window, cx| match event {
             FieldEvent::Submit if name.focus_handle(cx).is_focused(window) => this.create(window, cx),
-            FieldEvent::Cancel => this.back_to_code(window, cx),
+            FieldEvent::Cancel => this.go_back(window, cx),
             FieldEvent::Submit | FieldEvent::Paste(_) => {},
         })
         .detach();
+        let phrase = phrase::field(window, cx);
         Self {
             name,
             focus: [0; 3].map(|_| cx.focus_handle().tab_stop(true)),
+            restore: cx.focus_handle().tab_stop(true),
             shown: Motion::new(0., 220., 27.),
             empty: false,
             sign: None,
             initials: None,
             drawing: Task::ready(()),
+            restoring: false,
+            phrase,
+            known: 0,
+            whole: false,
+            wrong: SharedString::default(),
+            read: SharedString::default(),
+            unseen: None,
+            popup: None,
         }
     }
 }
@@ -74,8 +99,19 @@ impl LinkScreen {
         self.create.empty = false;
     }
 
-    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// One page back.
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.create.restoring {
+            true => self.back_to_new(window, cx),
+            false => self.back_to_code(window, cx),
+        }
+    }
+
+    pub(crate) fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.linking.read(cx).stage != Stage::Naming {
+            return;
+        }
+        if self.create.restoring && !self.is_whole(window, cx) {
             return;
         }
         let name = self.create.name.read(cx).text().trim().to_string();
@@ -84,18 +120,22 @@ impl LinkScreen {
             self.create.name.focus_handle(cx).focus(window, cx);
             return cx.notify();
         }
+        if self.create.restoring {
+            return self.ask(name, window, cx);
+        }
         // What is typed from here on wouldn't count.
         window.blur(cx);
-        self.linking.update(cx, |linking, cx| linking.create(name, cx));
+        self.linking.update(cx, |linking, cx| linking.create(name, None, cx));
     }
 
-    /// Draws the initials when they changed.
-    fn spell(&mut self, cx: &mut Context<Self>) {
+    /// Draws the initials when they changed, or how much of the phrase is there.
+    pub(crate) fn spell(&mut self, cx: &mut Context<Self>) {
         let initials = initials(self.create.name.read(cx).text());
+        self.create.empty &= initials.is_empty();
+        let initials = if self.create.restoring && !self.create.whole { self.create.known.to_string() } else { initials };
         if self.create.initials.as_ref() == Some(&initials) {
             return;
         }
-        self.create.empty &= initials.is_empty();
         self.create.initials = Some(initials.clone());
         let svg = cx.svg_renderer();
         let sign = cx.background_spawn(async move { sign(&initials, &svg) });
@@ -116,7 +156,7 @@ impl LinkScreen {
         beside("New to Promtuz?", theme).child(link.on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))))
     }
 
-    fn form(&self, page: Leaving, centred: bool, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
+    fn form(&self, restoring: bool, page: Leaving, centred: bool, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
         let field = self.create.name.clone();
         let focus = field.focus_handle(cx);
         let hint = field.read(cx).text().is_empty().then(|| div().absolute().left(px(15.)).text_color(theme.muted).child("Your name"));
@@ -134,25 +174,40 @@ impl LinkScreen {
             .children(hint)
             .child(div().relative().flex_1().min_w_0().child(field.clone()))
             .on_click(move |_, window, cx| field.focus_handle(cx).focus(window, cx));
-        let create = button("Create account", true, &self.create.focus[1], theme);
+        let create = button(if restoring { "Restore account" } else { "Create account" }, true, &self.create.focus[1], theme);
         let create = create.on_click(cx.listener(|this, _, window, cx| this.create(window, cx)));
-        let back = text_button(LINK, &self.create.focus[2], theme);
-        let back = back.on_click(cx.listener(|this, _, window, cx| this.back_to_code(window, cx)));
+        let line = || div().flex().when(centred, |line| line.justify_center());
+        let ways = match restoring {
+            true => {
+                let new = text_button("Create an account", &self.create.focus[2], theme);
+                line().child(beside("New to Promtuz?", theme).child(new.on_click(cx.listener(|this, _, window, cx| this.back_to_new(window, cx)))))
+            },
+            false => {
+                let back = text_button(LINK, &self.create.focus[2], theme);
+                let back = back.on_click(cx.listener(|this, _, window, cx| this.back_to_code(window, cx)));
+                let restore = text_button("Restore it", &self.create.restore, theme);
+                let restore = restore.on_click(cx.listener(|this, _, window, cx| this.start_restoring(window, cx)));
+                div()
+                    .child(line().child(beside("Already on your phone?", theme).child(back)))
+                    .child(line().mt(px(8.)).child(beside("Have a recovery phrase?", theme).child(restore)))
+            },
+        };
         div()
             .w(px(COLUMN))
             .flex()
             .flex_col()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    this.back_to_code(window, cx);
+                    this.go_back(window, cx);
                 }
             }))
+            .when(restoring, |form| form.child(page.part(2, div().mb(px(12.)).child(self.phrase(theme, cx)))))
             .child(page.part(2, div().child(name)))
             .child(page.part(3, div().mt(px(12.)).child(create)))
-            .child(page.part(4, div().mt(px(24.)).flex().when(centred, |line| line.justify_center()).child(beside("Already on your phone?", theme).child(back))))
+            .child(page.part(4, div().mt(px(24.)).child(ways)))
     }
 
-    pub(crate) fn form_beside(&self, left: f32, page: Leaving, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn form_beside(&self, left: f32, restoring: bool, page: Leaving, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
         div()
             .absolute()
             .left(px(left))
@@ -161,40 +216,41 @@ impl LinkScreen {
             .flex()
             .flex_col()
             .justify_center()
-            .child(page.part(0, div().child(title("Create your account", 28.))))
+            .child(page.part(0, div().child(title(if restoring { phrase::TITLE } else { TITLE }, 28.))))
             .child(page.part(1, div().mt(px(6.)).child(self.line(theme, None))))
-            .child(div().mt(px(22.)).child(self.form(page, false, theme, cx)))
+            .child(div().mt(px(22.)).child(self.form(restoring, page, false, theme, cx)))
     }
 
-    pub(crate) fn form_below(&self, top: f32, page: Leaving, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
-        div().absolute().left_0().right_0().top(px(top + 16.)).flex().justify_center().child(self.form(page, true, theme, cx))
+    pub(crate) fn form_below(&self, top: f32, restoring: bool, page: Leaving, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
+        div().absolute().left_0().right_0().top(px(top + 16.)).flex().justify_center().child(self.form(restoring, page, true, theme, cx))
     }
 }
 
 impl LinkScreen {
-    /// What a new account's owner should do first.
-    pub(crate) fn welcome(&self, theme: &'static Theme, cx: &mut Context<Self>) -> [Div; 2] {
+    /// What a new account's owner should do first. Nothing for one who came back.
+    pub(crate) fn welcome(&self, theme: &'static Theme, cx: &mut Context<Self>) -> (Div, Option<Div>) {
+        let words = div().w(px(COLUMN)).text_center().text_color(theme.muted);
+        if self.create.restoring {
+            return (words.child(phrase::BACK), None);
+        }
         let go = |phrase: bool| {
             cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| this.linking.update(cx, |linking, cx| linking.go_on(phrase, cx)))
         };
         let later = button("Later", false, &self.create.focus[2], theme).on_click(go(false));
         let show = button("Show the phrase", true, &self.create.focus[1], theme).on_click(go(true));
-        [
-            div().w(px(COLUMN)).text_center().text_color(theme.muted).child(SAVE),
-            div().w(px(COLUMN)).flex().gap(px(8.)).child(later.flex_1()).child(show.flex_1()),
-        ]
+        (words.child(SAVE), Some(div().w(px(COLUMN)).flex().gap(px(8.)).child(later.flex_1()).child(show.flex_1())))
     }
 }
 
-/// Where the blocks are and how big, when nothing fits beside them.
-pub fn place(window: Size<Pixels>) -> (Point<f32>, f32) {
+/// Where the blocks are and how big, when nothing fits beside them. `phrase` is 1 on its page.
+pub fn place(window: Size<Pixels>, phrase: f32) -> (Point<f32>, f32) {
     let (w, h) = (f32::from(window.width), f32::from(window.height));
-    let side = (h - 310.).clamp(96., 200.);
-    // The heading above takes 96, the form below 160.
-    (point(w / 2., h / 2. - 32.), side)
+    let side = (h - 322. - 62. * phrase).clamp(80., 200.);
+    // The heading above takes 96, the form below 188 or 268.
+    (point(w / 2., h / 2. - 46. - 40. * phrase), side)
 }
 
-fn beside(words: &'static str, theme: &Theme) -> Div {
+pub(crate) fn beside(words: &'static str, theme: &Theme) -> Div {
     div().flex().gap(px(5.)).text_size(px(14.)).line_height(px(20.)).text_color(theme.muted).child(words)
 }
 
