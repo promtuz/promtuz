@@ -2,7 +2,7 @@ use anyhow::Result;
 use gpui::App;
 use gpui::Task;
 use jiff::Timestamp;
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 
 use crate::DateStyle;
@@ -48,8 +48,8 @@ pub fn offset_at(seconds: i64) -> i32 {
     local(seconds).offset().seconds()
 }
 
-fn local(seconds: i64) -> Zoned {
-    Timestamp::from_second(seconds).unwrap_or_default().to_zoned(TimeZone::system())
+fn local(seconds: i64) -> ZonedDateTime {
+    Timestamp::from_second(seconds).unwrap_or_default().to_zoned_datetime(TimeZone::system())
 }
 
 // ponytail: replaces a key saved since the caller looked. Two first runs on different data folders
