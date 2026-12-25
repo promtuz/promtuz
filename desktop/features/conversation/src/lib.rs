@@ -9,12 +9,15 @@ mod media;
 mod message;
 mod picks;
 mod pictures;
+mod saving;
 mod stage;
 mod tiles;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
@@ -159,6 +162,9 @@ pub struct Conversation {
     selecting: bool,
     picks:     Picks,
     pictures:  Pictures,
+    /// Where files went that were saved, and those on their way there.
+    saved:     HashMap<Id, PathBuf>,
+    saving:    HashSet<Id>,
     /// The link that is pressed.
     pressed:   Option<String>,
     /// Lights up after it was jumped to, and when that was.
@@ -192,7 +198,8 @@ impl EventEmitter<Event> for Conversation {}
 enum Hit {
     Text { id: String, index: usize, link: Option<String> },
     Quote(String),
-    Tile,
+    /// One of what the message holds.
+    Tile(usize),
     Bubble,
 }
 
@@ -241,6 +248,8 @@ impl Conversation {
             selecting: false,
             picks: Picks::new(),
             pictures: Pictures::default(),
+            saved: HashMap::new(),
+            saving: HashSet::new(),
             pressed: None,
             lit: None,
             menu: None,
@@ -542,8 +551,8 @@ impl Conversation {
         if matches!(row.message.kind, Kind::Event | Kind::Typing) {
             return Some(Hit::Bubble);
         }
-        if laid.tiles.iter().any(|tile| tile.bounds.contains(&at)) {
-            return Some(Hit::Tile);
+        if let Some(i) = laid.tiles.iter().position(|tile| tile.bounds.contains(&at)) {
+            return Some(Hit::Tile(i));
         }
         let under = laid.text.under(at - laid.at);
         let link = under.and_then(|index| row.message.links.iter().find(|(range, _)| range.contains(&index)));
@@ -579,7 +588,7 @@ impl Conversation {
                 self.selecting = event.click_count == 1;
                 self.pressed = link.filter(|_| self.selecting);
             },
-            Some(Hit::Tile) => {},
+            Some(Hit::Tile(_)) => {},
             // Beside its text a message is answered.
             _ if event.click_count == 2 && self.closed.is_none() => {
                 if let Some(about) = self.message_at(event.position, window).filter(|it| it.kind != Kind::Call).map(|it| self.about(false, it)) {
@@ -901,7 +910,7 @@ impl Render for Conversation {
         let cursor = match self.hit(window.mouse_position(), window) {
             _ if self.picks.on() => CursorStyle::PointingHand,
             _ if self.selecting => CursorStyle::IBeam,
-            Some(Hit::Text { link: Some(_), .. } | Hit::Quote(_) | Hit::Tile) => CursorStyle::PointingHand,
+            Some(Hit::Text { link: Some(_), .. } | Hit::Quote(_) | Hit::Tile(_)) => CursorStyle::PointingHand,
             Some(Hit::Text { .. }) => CursorStyle::IBeam,
             _ => CursorStyle::Arrow,
         };

@@ -82,6 +82,8 @@ impl Conversation {
             let text = text.to_string();
             choices.push(Choice::new(label, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text))).icon(icon::COPY));
         }
+        let under = if let Some(Hit::Tile(i)) = self.hit(event.position, window) { message.media.get(i) } else { None };
+        choices.extend(self.media_choices(&message.media, under, cx));
         if let Some(Hit::Text { link: Some(link), .. }) = self.hit(event.position, window) {
             choices.push(Choice::new("Copy link", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(link))).icon(icon::LINK));
         }

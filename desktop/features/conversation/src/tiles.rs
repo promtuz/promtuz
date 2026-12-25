@@ -74,7 +74,7 @@ impl Conversation {
         let tiles = message.media.iter().zip(&laid.tiles).enumerate().filter_map(|(i, (media, tile))| {
             let picture = self.pictures.get(&media.item)?;
             let state = self.pictures.state(media, cx);
-            let note = media.note(state);
+            let note = if self.saving.contains(&media.item) { "Saving".into() } else { media.note(state) };
             let base = div()
                 .id(("tile", i))
                 .role(Role::Button)
@@ -108,10 +108,14 @@ impl Conversation {
         tiles.collect()
     }
 
-    fn open_media(&mut self, media: &Media, _: &mut Frame, cx: &mut Context<Self>) {
-        if let (Some(file), State::Away | State::Failed | State::Held) = (media.file, media.state) {
-            self.pictures.ask(&media.item, cx);
-            cx.background_spawn(async move { download_attachment(file.to_vec()) }).detach_and_log_err(cx);
+    fn open_media(&mut self, media: &Media, window: &mut Frame, cx: &mut Context<Self>) {
+        match (media.file, media.state) {
+            (Some(file), State::Away | State::Failed | State::Held) => {
+                self.pictures.ask(&media.item, cx);
+                cx.background_spawn(async move { download_attachment(file.to_vec()) }).detach_and_log_err(cx);
+            },
+            (_, State::Here) if media.sort != Sort::Photo => self.save(vec![media.clone()], window, cx),
+            _ => {},
         }
         cx.notify();
     }

@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::Result;
 use gpui::App;
 use gpui::Task;
@@ -15,6 +17,15 @@ pub fn hardware_seal(_: &[u8]) -> Result<Option<Vec<u8>>> {
 
 pub fn hardware_open(_: &[u8]) -> Result<Option<Vec<u8>>> {
     Ok(None)
+}
+
+/// Windows checks what comes from others before it opens it. Not every disk can keep this.
+pub fn mark_from_outside(path: &Path) {
+    if cfg!(windows) {
+        let mut mark = path.as_os_str().to_owned();
+        mark.push(":Zone.Identifier");
+        std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n").ok();
+    }
 }
 
 /// What this computer is called.

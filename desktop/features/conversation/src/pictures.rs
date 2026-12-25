@@ -268,16 +268,21 @@ fn draw(item: &Id, want: &Want, reel: Option<Reel>, still: bool) -> Result<Drawn
             bytes.0
         },
     };
-    if !bytes.get(4..).is_some_and(|it| it.starts_with(b"ftyp")) {
-        return Ok((shape(decode_sdr_still(&bytes)?, want)?, None, None));
-    }
-    let moves = !still && pz::api::media::inspect_avif(bytes.clone())?.is_some_and(|it| it.animated);
+    let moves = !still && is_avif(&bytes) && pz::api::media::inspect_avif(bytes.clone())?.is_some_and(|it| it.animated);
     if !moves {
-        return Ok((shape(decode_avif_sdr(&bytes, u32::MAX)?, want)?, None, None));
+        return Ok((shape(pixels(&bytes)?, want)?, None, None));
     }
     let reel = Reel { decoder: AvifDecoder::open(bytes.clone())?, bytes };
     let (image, wait) = next(&reel, want)?.context("no frames")?;
     Ok((image, Some(reel), Some(wait)))
+}
+
+fn is_avif(bytes: &[u8]) -> bool {
+    bytes.get(4..).is_some_and(|it| it.starts_with(b"ftyp"))
+}
+
+pub fn pixels(bytes: &[u8]) -> Result<DecodedStill> {
+    if is_avif(bytes) { decode_avif_sdr(bytes, u32::MAX) } else { decode_sdr_still(bytes) }
 }
 
 fn next(reel: &Reel, want: &Want) -> Result<Option<(RenderImage, Duration)>> {

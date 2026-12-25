@@ -1,3 +1,10 @@
+use std::ffi::CString;
+use std::ffi::c_char;
+use std::ffi::c_void;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
 use anyhow::Result;
 use anyhow::bail;
 use gpui::App;
@@ -6,6 +13,7 @@ use gpui::Task;
 use crate::DateStyle;
 
 unsafe extern "C" {
+    fn setxattr(path: *const c_char, name: *const c_char, value: *const c_void, size: usize, position: u32, options: i32) -> i32;
     fn enclave_seal(input: *const u8, len: usize, out: *mut u8, capacity: usize) -> isize;
     fn enclave_open(input: *const u8, len: usize, out: *mut u8, capacity: usize) -> isize;
     fn computer_name(out: *mut u8, capacity: usize) -> isize;
@@ -14,6 +22,16 @@ unsafe extern "C" {
     fn format_date(seconds: i64, template: *const u8, len: usize, out: *mut u8, capacity: usize) -> isize;
     fn utc_offset(seconds: i64) -> i32;
     fn week_start() -> i32;
+}
+
+/// The system checks what comes from others before it opens it. Not every disk can keep this.
+pub fn mark_from_outside(path: &Path) {
+    let since = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+    let mark = format!("0081;{since:08x};Promtuz;");
+    if let Ok(path) = CString::new(path.as_os_str().as_bytes()) {
+        // SAFETY: both names end with a zero, and the mark is read only during the call.
+        unsafe { setxattr(path.as_ptr(), c"com.apple.quarantine".as_ptr(), mark.as_ptr().cast(), mark.len(), 0, 0) };
+    }
 }
 
 /// Seals to this Mac's Secure Enclave. `None` on a Mac without one.

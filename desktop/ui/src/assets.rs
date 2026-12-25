@@ -36,6 +36,8 @@ icons! {
     COPY = "outlined/oi_copy.svg",
     DOWNLOAD = "outlined/oi_download.svg",
     EDIT = "outlined/oi_edit.svg",
+    EXPORT = "outlined/oi_export.svg",
+    EXTERNAL_LINK = "outlined/oi_external_link.svg",
     FILE = "outlined/oi_file_attachment.svg",
     FORWARD = "outlined/oi_forward.svg",
     LAPTOP = "outlined/oi_laptop.svg",

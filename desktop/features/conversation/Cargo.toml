@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+rand.workspace = true
 session = { path = "../../session" }
 common = { path = "../../../common" }
 platform = { path = "../../platform" }
@@ -17,7 +18,8 @@ ui = { path = "../../ui" }
 anyhow.workspace = true
 async-channel = "2.5.0"
 gpui.workspace = true
+dirs = "7.0.0"
 hex.workspace = true
-image = { version = "0.25.10", default-features = false }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 jiff = "1.1.1"
 unicode-segmentation = "1.13.3"
