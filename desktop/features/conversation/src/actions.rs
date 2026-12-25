@@ -42,7 +42,7 @@ impl Conversation {
             Some(from) => from.name.clone(),
             None => self.name.clone(),
         };
-        let text = if edit { message.text.clone() } else { one_line(&message.text).into() };
+        let text = if edit { message.text.clone() } else { one_line(&message.said()).into() };
         About { edit, id: message.id.clone(), dispatch: message.dispatch.clone(), name, text }
     }
 
@@ -76,7 +76,7 @@ impl Conversation {
             }));
             choices.push(Choice::new("Reply", act(Box::new(|this, message, window, cx| this.begin(this.about(false, &message), window, cx)))).icon(icon::REPLY));
         }
-        if matches!(message.kind, Kind::Text | Kind::Emoji) {
+        if message.says_something() {
             let part = self.part(&message.id);
             let (label, text) = if part.is_empty() { ("Copy", &*message.text) } else { ("Copy selected", &message.text[part]) };
             let text = text.to_string();
@@ -121,7 +121,8 @@ impl Conversation {
         let one = matches!(&messages[..], [one] if one.items.len() < 2);
         let title = match &messages[..] {
             _ if one => "Delete message?".into(),
-            [one] => format!("Delete {} photos?", one.items.len()),
+            [one] if one.media.iter().all(|it| it.is_picture()) => format!("Delete {} photos?", one.items.len()),
+            [one] => format!("Delete {} files?", one.items.len()),
             all => format!("Delete {} messages?", all.len()),
         };
         // In Saved Messages there are no others, and nobody has what failed.

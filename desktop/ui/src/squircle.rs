@@ -100,6 +100,28 @@ impl Squircle {
         self.paint(PathBuilder::stroke(width), color, window);
     }
 
+    /// The first `part` of its edge, clockwise from the middle of the top.
+    pub fn trace(&self, width: Pixels, part: f32, color: Rgba, window: &mut Window) {
+        let top = point(self.bounds.center().x, self.bounds.top());
+        let edge: Vec<_> = [top].into_iter().chain(self.outline()).chain([top]).collect();
+        let long = |pair: &[Point<Pixels>]| (pair[1] - pair[0]).magnitude() as f32;
+        let mut left = part * edge.windows(2).map(long).sum::<f32>();
+        let mut path = vec![top];
+        for pair in edge.windows(2) {
+            if left <= 0. {
+                break;
+            }
+            let part = (left / long(pair).max(0.001)).min(1.);
+            path.push(pair[0] + (pair[1] - pair[0]) * part);
+            left -= long(pair);
+        }
+        let mut stroke = PathBuilder::stroke(width);
+        stroke.add_polygon(&path, false);
+        if let Some(path) = stroke.build().ok().filter(|_| part > 0.) {
+            window.paint_path(path, color);
+        }
+    }
+
     fn paint(&self, mut path: PathBuilder, color: impl Into<Background>, window: &mut Window) {
         path.add_polygon(&self.outline(), true);
         if let Ok(path) = path.build() {

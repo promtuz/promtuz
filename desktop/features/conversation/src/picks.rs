@@ -436,5 +436,5 @@ pub fn can_forward(message: &Message) -> bool {
 }
 
 fn says_something(message: &Message) -> bool {
-    matches!(message.kind, Kind::Text | Kind::Emoji)
+    message.says_something()
 }

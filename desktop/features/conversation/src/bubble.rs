@@ -29,6 +29,11 @@ use ui::clear;
 use ui::mix;
 
 use crate::find::found;
+use crate::media::EDGE;
+use crate::media::FILE;
+use crate::media::State;
+use crate::media::Tile;
+use crate::media::place;
 use crate::message::Kind;
 use crate::message::Message;
 use crate::message::Sent;
@@ -47,6 +52,9 @@ const TICKS: f32 = 20.;
 /// A reaction's height.
 pub const CHIP: f32 = 25.;
 
+/// Behind what is written on a picture.
+pub const SHADE: Rgba = Rgba { r: 0., g: 0., b: 0., a: 0.5 };
+
 /// A message laid out for a width.
 pub struct Laid {
     pub within: f32,
@@ -63,6 +71,10 @@ pub struct Laid {
     time:       Option<(Paragraph, Point<Pixels>)>,
     /// The reactions, from the bubble's corner.
     pub chips:  Vec<Bounds<Pixels>>,
+    /// What it holds, in the order of its media.
+    pub tiles:  Vec<Tile>,
+    /// The time lies on the last picture.
+    over:       bool,
     kind:       Kind,
     ours:       bool,
 }
@@ -90,7 +102,23 @@ impl Laid {
         };
         let faint = if message.ours && kind != Kind::Emoji { Rgba { a: 0.6, ..ink } } else { theme.muted };
         let indent = if message.from.is_some() { INDENT } else { 0. };
-        let most = ((within - indent) * 0.78).clamp(60., 480.) - 2. * PAD.0;
+        let widest = ((within - indent) * 0.78).clamp(60., 480.);
+        let (media, quiet) = (&message.media, message.text.is_empty() && !message.media.is_empty());
+        let time = |color| words(message.time.clone(), 11., color, FontWeight::NORMAL, window);
+        let meta = f32::from(time(faint).size().width) + if message.sent.is_some() { TICKS } else { 0. };
+        let mut files = 0f32;
+        for (i, it) in media.iter().enumerate().filter(|(_, it)| !it.is_picture()) {
+            let wide = |text: String, font, weight| f32::from(words(text.into(), font, ink, weight, window).size().width);
+            let last = quiet && i + 1 == media.len();
+            // As wide as it ever gets.
+            let note = |state| wide(it.note(state), 12., FontWeight::NORMAL);
+            let note = note(State::Coming(1.)).max(note(State::Held)) + if last { 12. + meta } else { 0. };
+            files = files.max(wide(it.name.to_string(), TEXT, FontWeight::MEDIUM).max(note) + FILE + 30.);
+        }
+        let files = files.clamp(200f32.min(widest), 340f32.min(widest));
+        let (_, wide, _) = place(media, 0., !quiet, files, widest);
+        let pictured = media.iter().any(|it| it.is_picture());
+        let most = if pictured { wide } else { widest } - 2. * PAD.0;
 
         let count = message.text.chars().filter(|c| *c as u32 > 0x2000 && *c != '\u{FE0F}' && *c != '\u{200D}').count();
         let (font, row) = match kind {
@@ -115,7 +143,7 @@ impl Laid {
 
         let mut this = Self {
             within, named, theme, left: 0., size: (0., 0.), text, at: point(px(PAD.0), px(PAD.1)), name: None, origin: None, quote: None,
-            time: None, chips: vec![], kind, ours: message.ours,
+            time: None, chips: vec![], tiles: vec![], over: false, kind, ours: message.ours,
         };
         if kind == Kind::Event {
             this.size = (wide + 2. * PAD.0, tall + 8.);
@@ -153,10 +181,28 @@ impl Laid {
             this.quote = Some((name, line, top + 1.));
             top += QUOTE + 5.;
         }
-        let time = words(message.time.clone(), 11., faint, FontWeight::NORMAL, window);
-        let meta = f32::from(time.size().width) + if message.sent.is_some() { TICKS } else { 0. };
         let mut end = f32::from(this.text.end()) + 10. + meta;
         let mut bottom = top + tall;
+        if !media.is_empty() {
+            let bare = top == PAD.1;
+            let (tiles, wide, below) = place(media, if bare && pictured { EDGE } else if bare { 0. } else { top }, !quiet, files, widest);
+            (this.tiles, inner, bottom) = (tiles, inner.max(wide - 2. * PAD.0), below);
+            this.over = quiet && message.given.is_empty() && media.last().is_some_and(|it| it.is_picture());
+            if quiet {
+                // Beside the note of the last file there is room.
+                end = if media.last().is_some_and(|it| it.is_picture()) { f32::INFINITY } else { 0. };
+            } else {
+                top = below + 6.;
+                bottom = top + tall;
+            }
+        }
+        if this.over {
+            this.size = (inner + 2. * PAD.0, bottom + EDGE);
+            let at = point(px(this.size.0 - EDGE - 12. - meta), px(bottom - 21.));
+            this.time = Some((time(rgb(0xFFFFFF)), at));
+            this.left = if message.ours { within - this.size.0 } else { indent };
+            return this;
+        }
         if !message.given.is_empty() {
             let mut x = 0.;
             bottom += 6.;
@@ -181,7 +227,7 @@ impl Laid {
         }
         this.at.y = px(top);
         this.size = (inner + 2. * PAD.0, bottom + PAD.1);
-        this.time = Some((time, point(px(PAD.0 + inner - meta), px(bottom - 14.))));
+        this.time = Some((time(faint), point(px(PAD.0 + inner - meta), px(bottom - 14.))));
         this.left = if message.ours { within - this.size.0 } else { indent };
         this
     }
@@ -316,6 +362,11 @@ impl Look {
         let Some((time, at)) = &self.laid.time else { return };
         let moved = point(bounds.size.width - px(self.laid.size.0), bounds.size.height - px(self.laid.size.1));
         let at = bounds.origin + *at + moved;
+        if self.laid.over {
+            let wide = time.size().width + px(if self.sent.is_some() { TICKS } else { 0. });
+            let pill = Bounds::new(at, size(wide, px(16.))).dilate(px(1.)).extend(gpui::Edges { left: px(5.), right: px(5.), ..Default::default() });
+            Squircle::new(pill, px(7.)).fill(SHADE, window);
+        }
         time.paint(at, window, cx);
         if self.sent.is_some() {
             self.paint_ticks(at + point(time.size().width + px(4.), px(2.)), window);
@@ -324,13 +375,18 @@ impl Look {
 
     fn paint_ticks(&self, at: Point<Pixels>, window: &mut Window) {
         let theme = self.laid.theme;
-        let faint = Rgba { a: 0.6, ..if self.laid.kind == Kind::Emoji { theme.muted } else { theme.on_bubble_out } };
+        let faint = match self.laid.kind {
+            _ if self.laid.over => rgb(0xFFFFFF),
+            Kind::Emoji => Rgba { a: 0.6, ..theme.muted },
+            _ => Rgba { a: 0.6, ..theme.on_bubble_out },
+        };
         if self.sent == Some(Sent::Failed) {
             line(&[(4., 2.), (12., 10.)], 1., at, theme.danger, window);
             return line(&[(12., 2.), (4., 10.)], 1., at, theme.danger, window);
         }
         let [first, second, read] = self.ticks.map(|it| it.clamp(0., 1.));
-        let color = mix(faint, theme.accent, read);
+        // The accent of the light theme is too dark on a picture.
+        let color = mix(faint, if self.laid.over { rgb(0x6FD3FF) } else { theme.accent }, read);
         if first < 1. {
             // Its hands become the tick.
             let away = mix(faint, clear(faint), first);

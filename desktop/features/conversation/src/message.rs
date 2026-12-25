@@ -34,6 +34,8 @@ use pz::db::messages::SYSTEM_TITLED;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::composer;
+use crate::media::Media;
+use crate::media::file_name;
 
 pub type Id = Vec<u8>;
 
@@ -64,6 +66,8 @@ pub enum Kind {
     Text,
     /// Nothing but a few emoji, shown large without a bubble.
     Emoji,
+    /// Pictures and files, with or without words.
+    Media,
     /// Something without its own look yet, said in words.
     File,
     Call,
@@ -114,6 +118,7 @@ pub struct Message {
     pub origin:   Option<SharedString>,
     /// All pictures of an album, or only itself.
     pub items:    Vec<Id>,
+    pub media:    Vec<Media>,
     pub given:    Vec<Reaction>,
 }
 
@@ -136,14 +141,31 @@ impl Message {
             quote: None,
             origin: None,
             items: vec![],
+            media: vec![],
             given: vec![],
         }
     }
 
     /// Longer ones aren't loaded whole.
     pub fn editable(&self) -> bool {
-        let words = matches!(self.kind, Kind::Text | Kind::Emoji) && self.items.len() < 2;
-        self.ours && self.origin.is_none() && words && self.text.chars().count() <= composer::MOST
+        self.ours && self.origin.is_none() && self.says_something() && self.items.len() < 2 && self.text.chars().count() <= composer::MOST
+    }
+
+    /// Whether there are words to copy.
+    pub fn says_something(&self) -> bool {
+        matches!(self.kind, Kind::Text | Kind::Emoji) || self.kind == Kind::Media && !self.text.is_empty()
+    }
+
+    /// Its words, or what it holds.
+    pub fn said(&self) -> SharedString {
+        match &self.media[..] {
+            [one, ..] if self.text.is_empty() => match self.media.iter().filter(|it| it.sort == one.sort).count() {
+                1 => one.word().to_string().into(),
+                n if one.is_picture() => format!("{n} {}s", one.word().to_lowercase()).into(),
+                n => format!("{n} files").into(),
+            },
+            _ => self.text.clone(),
+        }
     }
 
     /// Whether `next` continues what this one's author was saying.
@@ -300,6 +322,11 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
     let read = |before: &str, limit| messaging::get_messages(chat.clone(), limit as u32, before.into()).unwrap_or_default();
     let steps = |id: &str| chat.as_slice().try_into().map_or(vec![], |chat| Stored::steps_to(chat, id, PAGE));
     let rows = window.go(&ask, read, steps);
+    let mut held: HashMap<Id, media::MediaRecord> = HashMap::new();
+    if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+        let found = media::media_between(chat.clone(), &first.id, &last.id).unwrap_or_default();
+        held.extend(found.into_iter().map(|it| (it.dispatch_id.clone(), it)));
+    }
     let me = profile::profile_identity();
     let mut names: HashMap<Vec<u8>, SharedString> = HashMap::new();
     let mut name = |key: &[u8]| match names.get(key) {
@@ -332,7 +359,19 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
         let (chat, id) = (chat.as_slice().try_into().ok()?, id.as_slice().try_into().ok()?);
         Stored::get_live(&chat, &id).map(|it| MessageRecord::from(it.inner))
     };
-    let message = |row: MessageRecord| {
+    // Pictures sent together, also where a page ends between them.
+    let mut albums: Vec<Vec<MessageRecord>> = vec![];
+    for row in rows {
+        let group = |row: &MessageRecord| held.get(&row.dispatch_id).and_then(|it| it.group_id.clone());
+        match albums.last_mut() {
+            Some(album) if group(&row).is_some_and(|it| group(&album[0]) == Some(it)) && album[0].sender_ipk == row.sender_ipk => album.push(row),
+            _ => albums.push(vec![row]),
+        }
+    }
+    let mut message = |rows: Vec<MessageRecord>| {
+        let (items, sent) = (rows.iter().map(|row| row.dispatch_id.clone()).collect(), sent(&rows));
+        let held: Vec<_> = rows.iter().filter_map(|row| held.remove(&row.dispatch_id)).collect();
+        let row = rows.into_iter().next()?;
         let quote = row.reply_to.as_ref().map(|id| match quoted(id) {
             Some(it) => {
                 let who = if it.outgoing { "You".into() } else { it.sender_ipk.as_deref().map(&mut name).unwrap_or_default() };
@@ -346,7 +385,14 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
         };
         let origin = origin.map(|from| if from.trim().is_empty() { "Forwarded".into() } else { format!("Forwarded from {}", one_line(&from)).into() });
         let event = !matches!(row.system, SYSTEM_NONE | SYSTEM_CALL);
-        let mut text = if event { event_line(&row, &me) } else { words(&row) };
+        let spoken = held.first().map(said).unwrap_or_default();
+        let media: Vec<Media> = held.into_iter().filter_map(Media::of).collect();
+        let mut text = match () {
+            _ if event => event_line(&row, &me),
+            _ if row.system == SYSTEM_CALL => "Call".into(),
+            _ if !row.content.is_empty() || !media.is_empty() => row.content.clone(),
+            _ => spoken,
+        };
         if let Some((end, _)) = text.char_indices().nth(LONGEST) {
             text.truncate(end);
             text.push('…');
@@ -354,28 +400,30 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
         let kind = match () {
             _ if event => Kind::Event,
             _ if row.system == SYSTEM_CALL => Kind::Call,
+            _ if !media.is_empty() => Kind::Media,
             _ if row.content.is_empty() => Kind::File,
             _ if quote.is_none() && origin.is_none() && is_emoji(&text) => Kind::Emoji,
             _ => Kind::Text,
         };
-        Message {
-            links: if kind == Kind::Text { links(&text) } else { vec![] },
+        Some(Message {
+            links: if matches!(kind, Kind::Text | Kind::Media) { links(&text) } else { vec![] },
             text: text.into(),
             kind,
             ours: row.outgoing,
             from: row.sender_ipk.as_ref().filter(|_| group && !row.outgoing && !event).map(|key| Person { key: key.clone(), name: name(key) }),
             at: row.timestamp,
             time: [if row.edited { "edited " } else { "" }, &platform::format_time(row.timestamp as i64, DateStyle::Clock)].concat().into(),
-            sent: (row.outgoing && !saved).then(|| Sent::of(row.status)),
+            sent: sent.filter(|_| row.outgoing && !saved),
             quote,
             origin,
-            items: if row.album_items.is_empty() { vec![row.dispatch_id.clone()] } else { row.album_items },
+            items,
+            media,
             given: given.remove(&row.dispatch_id).unwrap_or_default(),
             id: row.id,
             dispatch: row.dispatch_id,
-        }
+        })
     };
-    let mut messages: Vec<_> = rows.into_iter().filter(|row| !row.in_album).map(message).collect();
+    let mut messages: Vec<_> = albums.into_iter().filter_map(&mut message).collect();
     if let Some(key) = typing.filter(|_| window.at_end()) {
         messages.push(Message::typing(group.then(|| Person { name: name(&key), key })));
     }
@@ -390,18 +438,32 @@ pub fn words(row: &MessageRecord) -> String {
     if !row.content.is_empty() {
         return row.content.clone();
     }
-    let file = media::get_message_media(row.conversation_id.clone(), row.dispatch_id.clone()).ok().flatten();
-    let Some(file) = file else { return "Message".into() };
-    match file.kind {
+    let held = media::media_between(row.conversation_id.clone(), &row.id, &row.id).unwrap_or_default();
+    held.first().map_or("Message".into(), said)
+}
+
+fn said(it: &media::MediaRecord) -> String {
+    match it.kind {
         1 => "Photo".into(),
-        2 if file.mime.starts_with("image/") => "Photo".into(),
-        2 if file.mime.starts_with("video/") => "Video".into(),
-        2 if !file.name.is_empty() => file.name,
-        2 => "File".into(),
+        2 if it.mime.starts_with("image/") => "Photo".into(),
+        2 if it.mime.starts_with("video/") => "Video".into(),
+        2 => file_name(&it.name),
         3 => "Voice message".into(),
         4 => "Sticker".into(),
         _ => "Message".into(),
     }
+}
+
+/// How far messages sent together got: as far as the last of them.
+fn sent(rows: &[MessageRecord]) -> Option<Sent> {
+    let far = |it: &Sent| match it {
+        Sent::Failed => 0,
+        Sent::Waiting => 1,
+        Sent::Sent => 2,
+        Sent::Delivered => 3,
+        Sent::Read => 4,
+    };
+    rows.iter().map(|row| Sent::of(row.status)).min_by_key(far)
 }
 
 /// Not a line about the chat, which names who did it by itself.

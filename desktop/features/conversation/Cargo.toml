@@ -14,8 +14,10 @@ platform = { path = "../../platform" }
 pz = { package = "core", path = "../../../libcore" }
 ui = { path = "../../ui" }
 
+anyhow.workspace = true
 async-channel = "2.5.0"
 gpui.workspace = true
 hex.workspace = true
+image = { version = "0.25.10", default-features = false }
 jiff = "1.1.1"
 unicode-segmentation = "1.13.3"

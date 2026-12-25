@@ -1,0 +1,189 @@
+//! The pictures and files inside a bubble.
+
+use gpui::AnyElement;
+use gpui::Bounds;
+use gpui::Context;
+use gpui::Div;
+use gpui::FontWeight;
+use gpui::Rgba;
+use gpui::Role;
+use gpui::SharedString;
+use gpui::Window as Frame;
+use gpui::canvas;
+use gpui::div;
+use gpui::prelude::*;
+use gpui::px;
+use gpui::rgb;
+use gpui::svg;
+use pz::api::media::download_attachment;
+use ui::Squircle;
+use ui::Tooltip;
+use ui::clear;
+use ui::icon;
+use ui::surface;
+
+use crate::Conversation;
+use crate::bubble::SHADE;
+use crate::media::Media;
+use crate::media::Sort;
+use crate::media::State;
+use crate::media::Tile;
+use crate::media::amount;
+use crate::media::clock;
+use crate::pictures::Picture;
+use crate::pictures::Pictures;
+use crate::pictures::Shows;
+use crate::stage::Row;
+
+/// The button on a picture, and the box beside a file's name.
+const BUTTON: f32 = 44.;
+
+impl Shows for Conversation {
+    fn pictures(&mut self) -> &mut Pictures {
+        &mut self.pictures
+    }
+}
+
+impl Conversation {
+    /// Reads the pictures in view. Returns whether something still moves.
+    pub(crate) fn see(&mut self, dt: f32, window: &mut Frame, cx: &mut Context<Self>) -> bool {
+        let (scale, this, mut moving) = (window.scale_factor(), cx.weak_entity(), false);
+        self.pictures.begin();
+        for (i, y) in &self.stage.placed {
+            let row = &self.stage.rows[*i];
+            // One that leaves keeps the picture it has.
+            let tiles = row.laid.iter().filter(|_| !row.leaving).flat_map(|laid| &laid.tiles);
+            for (media, tile) in row.message.media.iter().zip(tiles) {
+                let (top, side) = (y + f32::from(tile.bounds.top()), tile.bounds.size.map(|side| (f32::from(side) * scale).round() as u32));
+                let near = top < self.size.1 + 200. && top + f32::from(tile.bounds.size.height) > -200.;
+                if near {
+                    let radii = tile.radii.map(|radius| radius * scale);
+                    moving |= self.pictures.show(&self.chat, media, ((side.width, side.height), radii), dt, this.clone(), cx);
+                }
+            }
+        }
+        self.pictures.end(window);
+        moving
+    }
+
+    pub(crate) fn tiles(&self, row: &Row, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (Some(laid), message) = (&row.laid, &row.message) else { return vec![] };
+        let there = if row.leaving { (row.come.get() * 3. - 2.).max(0.) } else { 1. };
+        let ink = if message.ours { laid.theme.on_bubble_out } else { laid.theme.text };
+        let tint = if message.ours { ink } else { laid.theme.accent };
+        let tiles = message.media.iter().zip(&laid.tiles).enumerate().filter_map(|(i, (media, tile))| {
+            let picture = self.pictures.get(&media.item)?;
+            let state = self.pictures.state(media, cx);
+            let note = media.note(state);
+            let base = div()
+                .id(("tile", i))
+                .role(Role::Button)
+                .aria_label(format!("{}, {note}", media.word()))
+                .absolute()
+                .left(tile.bounds.left())
+                .top(tile.bounds.top())
+                .w(tile.bounds.size.width)
+                .h(tile.bounds.size.height)
+                .opacity(there);
+            let base = match media.is_picture() {
+                true => base.children(self.picture(media, state, tile, picture, tint)),
+                false => {
+                    let name = div().text_ellipsis_middle().overflow_hidden().whitespace_nowrap().font_weight(FontWeight::MEDIUM).text_color(ink);
+                    let note = div().text_size(px(12.)).line_height(px(16.)).whitespace_nowrap().text_color(Rgba { a: 0.6, ..ink }).child(note);
+                    let words = div().flex_1().min_w_0().child(name.child(media.name.clone())).child(note);
+                    base.flex().items_center().gap(px(10.)).child(self.file_box(media, state, picture, tint)).child(words)
+                },
+            };
+            let wait = matches!(state, State::Held | State::Failed | State::Preparing) && media.is_picture();
+            let base = base.when(wait, |base| {
+                let why: SharedString = media.note(state).into();
+                base.tooltip(move |_, cx| cx.new(|_| Tooltip(why.clone())).into())
+            });
+            let (media, busy) = (media.clone(), row.leaving || self.picks.on());
+            let base = base.when(!busy && !matches!(state, State::Preparing | State::Connecting | State::Coming(_)), |base| {
+                base.on_click(cx.listener(move |this, _, window, cx| this.open_media(&media, window, cx)))
+            });
+            Some(base.into_any_element())
+        });
+        tiles.collect()
+    }
+
+    fn open_media(&mut self, media: &Media, _: &mut Frame, cx: &mut Context<Self>) {
+        if let (Some(file), State::Away | State::Failed | State::Held) = (media.file, media.state) {
+            self.pictures.ask(&media.item, cx);
+            cx.background_spawn(async move { download_attachment(file.to_vec()) }).detach_and_log_err(cx);
+        }
+        cx.notify();
+    }
+
+    fn picture(&self, media: &Media, state: State, tile: &Tile, picture: &Picture, tint: Rgba) -> Vec<AnyElement> {
+        let radii = tile.radii;
+        let shown = picture.shown.get().clamp(0., 1.);
+        let mut parts = vec![];
+        if shown < 1. && picture.old.is_none() {
+            let back = canvas(|_, _, _| (), move |bounds, _, window, _| Squircle::uneven(bounds, radii).fill(Rgba { a: 0.12, ..tint }, window));
+            parts.push(back.absolute().size_full().into_any_element());
+        }
+        for (image, shown) in [(&picture.old, 1.), (&picture.image, shown)] {
+            let Some(image) = image.clone() else { continue };
+            let image = canvas(|_, _, _| (), move |bounds: Bounds<_>, _, window, _| {
+                window.paint_image(bounds, bounds, Default::default(), image.clone(), 0, false).ok();
+            });
+            parts.push(div().absolute().size_full().opacity(shown).child(image.size_full()).into_any_element());
+        }
+        let away = picture.away.get().clamp(0., 1.2);
+        if away > 0.01 {
+            let button = self.badge(state, picture, rgb(0xFFFFFF), SHADE);
+            parts.push(div().absolute().size_full().flex().items_center().justify_center().opacity(away.min(1.)).child(button).into_any_element());
+        }
+        let label = match media.sort {
+            Sort::Video if state == State::Here => clock(media.secs),
+            Sort::Video => format!("{}, {}", clock(media.secs), amount(media.bytes)),
+            _ => amount(media.bytes),
+        };
+        let there = if media.sort == Sort::Video { 1. } else { away.min(1.) };
+        // On the small ones of an album there is no room.
+        if there > 0. && tile.bounds.size.width > px(110.) && tile.bounds.size.height > px(80.) {
+            let pill = div().absolute().left(px(7.)).top(px(7.)).px(px(7.)).py(px(2.)).opacity(there).text_size(px(11.)).line_height(px(15.)).text_color(rgb(0xFFFFFF));
+            let mark = (media.sort == Sort::Video).then(|| svg().path(icon::VIDEO_FILLED).size(px(12.)).text_color(rgb(0xFFFFFF)));
+            let label = div().relative().flex().items_center().gap(px(4.)).children(mark).child(label);
+            parts.push(pill.child(surface(8., |_, _| (SHADE, clear(SHADE)))).child(label).into_any_element());
+        }
+        parts
+    }
+
+    /// What it is, or what has to happen first.
+    fn file_box(&self, media: &Media, state: State, picture: &Picture, tint: Rgba) -> Div {
+        let away = picture.away.get().clamp(0., 1.);
+        let kind = media.name.rsplit_once('.').map(|(_, end)| end.to_uppercase()).filter(|it| (1..=4).contains(&it.chars().count()));
+        let what = match kind {
+            Some(kind) => div().relative().text_size(px(if kind.len() > 3 { 11. } else { 12.5 })).font_weight(FontWeight::BOLD).text_color(tint).child(kind),
+            None => div().relative().child(svg().path(icon::FILE).size(px(20.)).text_color(tint)),
+        };
+        let what = div().absolute().size_full().flex().items_center().justify_center().opacity(1. - away).child(what);
+        self.badge(state, picture, Rgba { a: tint.a * away, ..tint }, Rgba { a: 0.13, ..tint }).child(what)
+    }
+
+    /// How much is here goes around it. The arrow falls while there is no answer yet.
+    fn badge(&self, state: State, picture: &Picture, ink: Rgba, back: Rgba) -> Div {
+        let far = picture.far.get().clamp(0., 1.);
+        let path = if state == State::Held { icon::CLOCK } else { icon::DOWNLOAD };
+        let fall = if state == State::Connecting { (self.clock * 1.1).fract() } else { 0.5 };
+        let ease = ((fall - 0.5) * 2.).powi(3);
+        let arrow = svg().path(path).size(px(21.)).text_color(Rgba { a: ink.a * (1. - ease.abs()), ..ink });
+        let ring = canvas(|_, _, _| (), move |bounds, _, window, _| {
+            Squircle::new(bounds.inset(px(2.)), px(BUTTON / 2.875 - 2.)).trace(px(2.5), far, ink, window);
+        });
+        div()
+            .relative()
+            .flex_none()
+            .size(px(BUTTON))
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .child(surface(BUTTON / 2.875, move |_, _| (back, clear(back))))
+            .child(div().relative().top(px(ease * 16.)).child(arrow))
+            .child(ring.absolute().top_0().left_0().size_full())
+    }
+}

@@ -5,9 +5,12 @@ mod bubble;
 mod calendar;
 mod composer;
 mod find;
+mod media;
 mod message;
 mod picks;
+mod pictures;
 mod stage;
+mod tiles;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -70,6 +73,7 @@ use crate::calendar::Calendar;
 use crate::find::Find;
 pub use crate::composer::stay;
 pub use crate::find::found;
+use crate::media::State;
 use crate::message::Ask;
 pub use crate::message::Id;
 use crate::message::Kind;
@@ -85,6 +89,7 @@ pub use crate::message::one_line;
 pub use crate::message::preview;
 pub use crate::message::said_by;
 use crate::picks::Picks;
+use crate::pictures::Pictures;
 use crate::stage::From;
 use crate::stage::LINE;
 use crate::stage::Row;
@@ -153,6 +158,7 @@ pub struct Conversation {
     selected:  Option<(String, usize, usize)>,
     selecting: bool,
     picks:     Picks,
+    pictures:  Pictures,
     /// The link that is pressed.
     pressed:   Option<String>,
     /// Lights up after it was jumped to, and when that was.
@@ -186,6 +192,7 @@ impl EventEmitter<Event> for Conversation {}
 enum Hit {
     Text { id: String, index: usize, link: Option<String> },
     Quote(String),
+    Tile,
     Bubble,
 }
 
@@ -197,6 +204,7 @@ impl Conversation {
         jobs.try_send(Job::Show(if again { Ask::Again } else { Ask::Open(0) })).ok();
         cx.subscribe(&Session::get(cx).clone(), |this, _, change, cx| match change {
             Change::Data(tables) if tables.iter().any(|table| table != "partials") => this.ask(Ask::Again),
+            Change::Data(_) if this.waits() => this.ask(Ask::Again),
             Change::Data(_) => {},
             Change::Activity { chat, person, bits } if *chat == this.chat => this.activity(person, *bits, cx),
             Change::Activity { .. } | Change::Presence { .. } => {},
@@ -211,6 +219,7 @@ impl Conversation {
             cx.notify();
         })
         .detach();
+        cx.on_release(|this, cx| this.pictures.clear(cx)).detach();
         let this = Self {
             chat,
             size: (0., 0.),
@@ -231,6 +240,7 @@ impl Conversation {
             selected: None,
             selecting: false,
             picks: Picks::new(),
+            pictures: Pictures::default(),
             pressed: None,
             lit: None,
             menu: None,
@@ -281,6 +291,11 @@ impl Conversation {
     pub fn is_focused(&self, window: &Frame, cx: &Context<Self>) -> bool {
         let mut fields = [&self.composer.field].into_iter().chain(self.find.as_ref().map(|find| &find.field));
         self.focus.is_focused(window) || fields.any(|field| field.focus_handle(cx).is_focused(window))
+    }
+
+    /// Whether something in the messages here is still on its way.
+    fn waits(&self) -> bool {
+        self.stage.rows.iter().any(|row| row.message.media.iter().any(|it| it.state != State::Here))
     }
 
     fn ask(&self, ask: Ask) {
@@ -527,6 +542,9 @@ impl Conversation {
         if matches!(row.message.kind, Kind::Event | Kind::Typing) {
             return Some(Hit::Bubble);
         }
+        if laid.tiles.iter().any(|tile| tile.bounds.contains(&at)) {
+            return Some(Hit::Tile);
+        }
         let under = laid.text.under(at - laid.at);
         let link = under.and_then(|index| row.message.links.iter().find(|(range, _)| range.contains(&index)));
         let link = link.map(|(_, link)| link.clone());
@@ -561,6 +579,7 @@ impl Conversation {
                 self.selecting = event.click_count == 1;
                 self.pressed = link.filter(|_| self.selecting);
             },
+            Some(Hit::Tile) => {},
             // Beside its text a message is answered.
             _ if event.click_count == 2 && self.closed.is_none() => {
                 if let Some(about) = self.message_at(event.position, window).filter(|it| it.kind != Kind::Call).map(|it| self.about(false, it)) {
@@ -668,6 +687,7 @@ impl Conversation {
         let finding = self.covered();
         moving |= self.pull(dt, window, cx) | self.picks.step(dt);
         moving |= self.stage.place((column, self.height()), self.composer.space(), dt, window);
+        moving |= self.see(dt, window, cx);
         moving |= self.loaded && self.came.step(1., dt);
         let far = self.loaded && !(self.stage.at_end() && self.window.at_end());
         let far = far && (self.stage.hang > 60. || !self.stage.at_last() || !self.window.at_end());
@@ -685,10 +705,8 @@ impl Conversation {
         moving |= scrolling | self.day.step((scrolling || self.aimed) as u8 as f32, dt);
         // The dots hop while they are in view.
         let dots = self.stage.placed.last().and_then(|(i, _)| self.stage.rows.get(*i)).is_some_and(|row| row.message.kind == Kind::Typing);
-        if dots && self.composer.active && !cx.reduce_motion() {
-            self.clock += dt;
-            moving = true;
-        }
+        moving |= dots && self.composer.active && !cx.reduce_motion();
+        self.clock += if dt.is_finite() { dt } else { 0. };
         self.drawn = moving.then_some(now);
         if moving {
             window.request_animation_frame();
@@ -707,7 +725,7 @@ impl Conversation {
         let lit = self.lit.as_ref().filter(|(id, _)| *id == message.id).zip(self.drawn);
         let lit = lit.map_or(0., |((_, at), now)| 1. - ((now - *at).as_secs_f32() / LIT.as_secs_f32() * 2. - 1.).clamp(0., 1.));
         let held = self.menu.as_ref().filter(|(id, _)| *id == message.id).map_or(0., |_| self.held.get());
-        let gone = if row.leaving && matches!(message.kind, Kind::Text | Kind::File | Kind::Call) { 1. - come } else { 0. };
+        let gone = if row.leaving && matches!(message.kind, Kind::Text | Kind::Media | Kind::File | Kind::Call) { 1. - come } else { 0. };
         if gone > 0. {
             bounds.size = gpui::size(px(laid.size.0), px(laid.size.1));
         }
@@ -738,7 +756,7 @@ impl Conversation {
         let mut said = vec![];
         said.extend(message.from.as_ref().map(|from| from.name.to_string()));
         said.extend(message.origin.as_ref().map(|origin| origin.to_string()));
-        said.extend([message.text.to_string(), message.time.to_string()]);
+        said.extend([message.said().to_string(), message.time.to_string()]);
         let bubble = div()
             .id(SharedString::from(message.id.clone()))
             .role(Role::ListItem)
@@ -756,6 +774,7 @@ impl Conversation {
                     canvas(|_, _, _| (), move |bounds, _, window, cx| look.paint(bounds, window, cx)).size_full(),
                 ),
             )
+            .children(self.tiles(row, cx))
             .child(
                 div().absolute().size_full().opacity(inside.max(0.) * settled).child(
                     canvas(|_, _, _| (), move |bounds, _, window, cx| time.paint_time(bounds, window, cx)).size_full(),
@@ -882,7 +901,7 @@ impl Render for Conversation {
         let cursor = match self.hit(window.mouse_position(), window) {
             _ if self.picks.on() => CursorStyle::PointingHand,
             _ if self.selecting => CursorStyle::IBeam,
-            Some(Hit::Text { link: Some(_), .. } | Hit::Quote(_)) => CursorStyle::PointingHand,
+            Some(Hit::Text { link: Some(_), .. } | Hit::Quote(_) | Hit::Tile) => CursorStyle::PointingHand,
             Some(Hit::Text { .. }) => CursorStyle::IBeam,
             _ => CursorStyle::Arrow,
         };

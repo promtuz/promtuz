@@ -1569,11 +1569,13 @@ dependencies = [
 name = "conversation"
 version = "0.7.1"
 dependencies = [
+ "anyhow",
  "async-channel",
  "common",
  "core",
  "gpui",
  "hex",
+ "image",
  "jiff 1.1.1",
  "platform",
  "session",
