@@ -18,6 +18,7 @@ use common::utils::now_ms;
 use ed25519_dalek::Signature;
 use ed25519_dalek::Signer as _;
 use ed25519_dalek::SigningKey;
+use parking_lot::Mutex;
 use rusqlite::Connection;
 use rusqlite::OptionalExtension as _;
 
@@ -114,6 +115,11 @@ pub(crate) fn sign_list(mut list: DeviceList) -> Result<DeviceList> {
 
 /// Main's own device and the first list, naming only it. Ids continue above any list we hold.
 fn mint_main_device() -> Result<DeviceAuth> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock();
+    if let Some(auth) = ThisDevice::auth_tx(&core().db.identity().lock())? {
+        return Ok(auth);
+    }
     let store = core().secure_store.get().ok_or(anyhow!("API is not initialized"))?;
     let previous = own_list();
     let id = previous.as_ref().map_or(1, |l| l.max_id + 1);
@@ -127,7 +133,7 @@ fn mint_main_device() -> Result<DeviceAuth> {
             device_id: id,
             device_pk: auth.device_pk,
             tls_pk:    auth.tls_pk,
-            kind:      DeviceKind::Phone,
+            kind:      if cfg!(any(target_os = "android", target_os = "ios")) { DeviceKind::Phone } else { DeviceKind::Desktop },
             name:      String::new(),
             added_at:  now_ms(),
         }],
