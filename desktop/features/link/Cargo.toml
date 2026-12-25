@@ -16,4 +16,3 @@ ui = { path = "../../ui" }
 
 anyhow.workspace = true
 gpui.workspace = true
-qrcodegen = "1.8.0"

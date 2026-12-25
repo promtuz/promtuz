@@ -10,4 +10,5 @@ publish = false
 [dependencies]
 gpui.workspace = true
 image = { version = "0.25.10", default-features = false }
+qrcodegen = "1.8.0"
 unicode-segmentation = "1.13.3"

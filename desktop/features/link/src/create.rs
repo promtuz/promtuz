@@ -27,7 +27,7 @@ pub struct Create {
     /// Said when the button is pressed without a name.
     pub empty:   bool,
     /// Initials, in blocks.
-    pub sign:    Option<Vec<bool>>,
+    pub sign:    Option<Vec<f32>>,
     initials:    Option<String>,
     drawing:     Task<()>,
 }

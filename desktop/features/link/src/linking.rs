@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use anyhow::Context as _;
 use anyhow::Result;
 use gpui::AppContext as _;
 use gpui::AsyncApp;
@@ -12,10 +13,6 @@ use gpui::Task;
 use gpui::WeakEntity;
 use pz::api;
 use pz::data::conversation::KIND_GROUP;
-use qrcodegen::QrCode;
-use qrcodegen::QrCodeEcc;
-use qrcodegen::QrSegment;
-use qrcodegen::Version;
 use ui::Faces;
 use ui::Qr;
 
@@ -167,7 +164,7 @@ async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Res
                 continue;
             },
         };
-        let blocks = blocks(&code)?;
+        let blocks = Qr::blocks(code.as_bytes()).context("a code too long to show")?;
         this.update(cx, |this, cx| this.set(Stage::Code(blocks), cx))?;
 
         let shown = cx.background_executor().now();
@@ -278,12 +275,4 @@ fn recent_chats() -> Vec<Chat> {
         })
         .take(crate::loose::CHATS)
         .collect()
-}
-
-/// Always the same number of blocks, so one code can turn into the next.
-fn blocks(code: &str) -> Result<Vec<bool>> {
-    let version = Version::new((Qr::SIZE as u8 - 17) / 4);
-    let segments = [QrSegment::make_bytes(code.as_bytes())];
-    let qr = QrCode::encode_segments_advanced(&segments, QrCodeEcc::Low, version, version, None, true)?;
-    Ok((0..Qr::SIZE as i32).flat_map(|y| (0..Qr::SIZE as i32).map(move |x| (x, y))).map(|(x, y)| qr.get_module(x, y)).collect())
 }

@@ -15,6 +15,10 @@ use gpui::point;
 use gpui::px;
 use gpui::rgb;
 use gpui::size;
+use qrcodegen::QrCode;
+use qrcodegen::QrCodeEcc;
+use qrcodegen::QrSegment;
+use qrcodegen::Version;
 
 use crate::Squircle;
 use crate::mix;
@@ -23,6 +27,8 @@ const N: usize = Qr::SIZE;
 /// The drawn signs are laid out on a grid this wide.
 const ART: f32 = 33.;
 const SPRING: SpringConfig = SpringConfig::new(330., 26., 1.);
+/// Less ink than this doesn't fill a block.
+const FAINT: f32 = 0.12;
 /// By then a change has reached every block.
 const SPREAD: f32 = 0.7;
 
@@ -34,8 +40,8 @@ pub enum Face {
     Code(Vec<bool>),
     Offline,
     Tick,
-    /// What `sign` drew.
-    Sign(Vec<bool>),
+    /// What `sign` drew: how much of each block is ink.
+    Sign(Vec<f32>),
     /// Every block grown together into one surface of this colour.
     Filled(Rgba),
 }
@@ -85,6 +91,15 @@ impl Qr {
     pub const SIZE: usize = 61;
     /// Side of the white plate, in blocks: the code and the empty border scanners need.
     pub const PLATE: f32 = N as f32 + 8.;
+
+    /// The blocks of a code. Always the same number, so one code can turn into the next.
+    pub fn blocks(data: &[u8]) -> Option<Vec<bool>> {
+        let version = Version::new((Self::SIZE as u8 - 17) / 4);
+        let segments = [QrSegment::make_bytes(data)];
+        let code = QrCode::encode_segments_advanced(&segments, QrCodeEcc::Low, version, version, None, true).ok()?;
+        let side = 0..Self::SIZE as i32;
+        Some(side.clone().flat_map(|y| side.clone().map(move |x| (x, y))).map(|(x, y)| code.get_module(x, y)).collect())
+    }
 
     pub fn show(&mut self, face: Face) {
         let last = self.faces.back().expect("a face is always shown");
@@ -201,7 +216,7 @@ impl Face {
             Self::Shuffle => chance(3) * 0.25,
             Self::Code(_) => from(16.5, 16.5) * 0.25 + chance(5) * 0.3,
             Self::Offline => from(16.5, 16.5) * 0.4,
-            Self::Tick if tick(u, v) <= 0. => 0.1 + (u - 9.) / 15. * 0.28,
+            Self::Tick if inked(tick(u, v)) > FAINT => 0.1 + (u - 9.) / 15. * 0.28,
             Self::Tick => from(16.5, 16.5) * 0.16,
             Self::Sign(_) => from(16.5, 16.5) * 0.2 + chance(5) * 0.06,
             Self::Filled(_) => from(15.5, 18.5) * 0.34,
@@ -217,8 +232,10 @@ impl Face {
         let around = |distance: f32| if distance < 1.2 { 0. } else { 0.3 };
         match self {
             Self::Filled(color) => (1., *color),
-            Self::Sign(dark) if dark.get(i).is_some_and(|dark| *dark) => (1., blue),
-            Self::Sign(_) => (0.2, faded(blue, 0.45)),
+            Self::Sign(ink) => match ink.get(i) {
+                Some(&ink) if ink > FAINT => (1., faded(blue, ink)),
+                _ => (0.2, faded(blue, 0.45)),
+            },
             _ if block.finder => (0., blue),
             Self::Shuffle => {
                 let turn = if still { 0 } else { (t / 1.1 + noise(i, 7)) as usize };
@@ -226,13 +243,13 @@ impl Face {
             },
             Self::Code(dark) => (dark.get(i).is_some_and(|dark| *dark) as u8 as f32, blue),
             Self::Tick => match tick(u, v) {
-                d if d <= 0. => (1., blue),
+                d if inked(d) > FAINT => (1., faded(blue, inked(d))),
                 d => (around(d), faded(blue, 0.6)),
             },
             Self::Offline => {
                 let grey = rgb(0x6B6F76);
                 let (d, part) = no_wifi(u, v);
-                if d > 0. {
+                if inked(d) <= FAINT {
                     return (around(d), faded(grey, 0.45));
                 }
                 // The waves light up one after another: it is still trying.
@@ -242,7 +259,7 @@ impl Face {
                 } else {
                     (pulse * std::f32::consts::PI).sin()
                 };
-                (1., faded(grey, 1. - 0.55 * dim))
+                (1., faded(grey, inked(d) * (1. - 0.55 * dim)))
             },
         }
     }
@@ -250,10 +267,14 @@ impl Face {
 
 /// Someone's initials in blocks, or a person without any. Slow the first time, when it reads the
 /// system's fonts.
-pub fn sign(initials: &str, svg: &SvgRenderer) -> Option<Vec<bool>> {
+pub fn sign(initials: &str, svg: &SvgRenderer) -> Option<Vec<f32>> {
     /// Pixels per block, for initials that aren't too wide.
     const FINE: f32 = 2.6;
     const WIDEST: f32 = 47.;
+    /// A block is looked at this many times each way, for smooth edges.
+    const PARTS: usize = 4;
+    /// More leaves fewer blocks half filled.
+    const CRISP: f32 = 1.6;
     let body = if initials.is_empty() {
         r#"<circle cx="120" cy="48" r="13"/><path d="M94 90a26 23 0 0 1 52 0z"/>"#.to_string()
     } else {
@@ -266,13 +287,21 @@ pub fn sign(initials: &str, svg: &SvgRenderer) -> Option<Vec<bool>> {
     let ink: Vec<_> = bytes.as_chunks::<4>().0.iter().enumerate().filter(|(_, it)| it[3] > 127).map(|(i, _)| (i % wide, i / wide)).collect();
     let (left, right) = (ink.iter().map(|it| it.0).min()?, ink.iter().map(|it| it.0).max()?);
     let (top, bottom) = (ink.iter().map(|it| it.1).min()?, ink.iter().map(|it| it.1).max()?);
-    let step = FINE.max((right - left) as f32 / WIDEST);
-    let inked = |x: usize, y: usize| {
-        let at = |i: usize, from: usize, to: usize| (from + to) as f32 / 2. + (i as f32 + 0.5 - N as f32 / 2.) * step;
-        let (x, y) = (at(x, left, right).round(), at(y, top, bottom).round());
-        x >= 0. && y >= 0. && x < wide as f32 && bytes.get((y as usize * wide + x as usize) * 4 + 3).is_some_and(|it| *it > 127)
+    let (width, height) = ((right + 1 - left) as f32, (bottom + 1 - top) as f32);
+    let step = FINE.max(width / WIDEST);
+    // Whole blocks from top to bottom, and from the left: straight edges stay sharp.
+    let step = height / (height / step).round().max(1.);
+    let first = |length: f32| ((N as f32 - length / step) / 2.).round();
+    let (first_x, first_y) = (first(width), first(height));
+    let part = |i: usize| (i as f32 + 0.5) / PARTS as f32;
+    let ink = |x: usize, y: usize, i: usize| {
+        let x = left as f32 + (x as f32 + part(i % PARTS) - first_x) * step;
+        let y = top as f32 + (y as f32 + part(i / PARTS) - first_y) * step;
+        let inside = x >= 0. && y >= 0. && x < wide as f32;
+        bytes.get((y as usize * wide + x as usize) * 4 + 3).filter(|_| inside).map_or(0., |it| *it as f32 / 255.)
     };
-    Some((0..N * N).map(|i| inked(i % N, i / N)).collect())
+    let block = |i: usize| (0..PARTS * PARTS).map(|part| ink(i % N, i / N, part)).sum::<f32>() / (PARTS * PARTS) as f32;
+    Some((0..N * N).map(|i| ((block(i) - 0.5) * CRISP + 0.5).clamp(0., 1.)).collect())
 }
 
 fn is_finder(x: usize, y: usize) -> bool {
@@ -295,6 +324,11 @@ pub fn noise(i: usize, salt: usize) -> f32 {
     h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
     h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
     (h ^ (h >> 15)) as f32 / u32::MAX as f32
+}
+
+/// How much of a block is ink, from its distance to a drawing's edge.
+fn inked(d: f32) -> f32 {
+    (0.5 - d * N as f32 / ART).clamp(0., 1.)
 }
 
 /// Distance to a line, negative inside its stroke.
