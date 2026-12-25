@@ -12,6 +12,8 @@
     <string>promtuz</string>
     <key>CFBundleIconFile</key>
     <string>Promtuz</string>
+    <key>CFBundleIconName</key>
+    <string>Promtuz</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

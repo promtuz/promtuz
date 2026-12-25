@@ -19,19 +19,12 @@ version=$(cargo pkgid -p desktop | sed 's/.*[#@]//')
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-mkdir "$work/Promtuz.iconset"
-for size in 16 32 128 256 512; do
-    for scale in 1 2; do
-        px=$((size * scale))
-        [ $scale = 2 ] && suffix=@2x || suffix=
-        sips -s format png --resampleHeightWidth $px $px pkg/icon.svg \
-            --out "$work/Promtuz.iconset/icon_${size}x${size}$suffix.png" >/dev/null
-    done
-done
+xcrun actool ../design/Promtuz.icon --compile "$work" --app-icon Promtuz --platform macosx \
+    --minimum-deployment-target 12.0 --output-partial-info-plist "$work/icon.plist" >/dev/null
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-iconutil -c icns "$work/Promtuz.iconset" -o "$app/Contents/Resources/Promtuz.icns"
+cp "$work/Assets.car" "$work/Promtuz.icns" "$app/Contents/Resources/"
 sed "s/@VERSION@/$version/" pkg/macos/Info.plist > "$app/Contents/Info.plist"
 cp "../target/$profile/promtuz" "$app/Contents/MacOS/"
 codesign --force --options runtime --sign "${SIGN_IDENTITY:--}" "$app"
