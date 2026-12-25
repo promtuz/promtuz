@@ -71,6 +71,8 @@ pub struct Composer {
     pub photos:   Motion,
     pub high:     Motion,
     pub as_files: Motion,
+    /// The paper plane flies off when something is sent.
+    launch:   Motion,
 }
 
 impl Composer {
@@ -124,6 +126,7 @@ impl Composer {
             photos: Motion::new(0., 420., 34.),
             high: Motion::new(0., 420., 34.),
             as_files: Motion::new(0., 420., 34.),
+            launch: Motion::new(1., 130., 22.),
         }
     }
 
@@ -144,6 +147,7 @@ impl Composer {
         let mut moving = self.tall.get_or_insert_with(|| Motion::new(needs, 420., 38.)).step(needs, dt);
         moving |= self.full.step((self.has_items() || !self.text.trim().is_empty()) as u8 as f32, dt);
         moving |= self.strip.step(self.has_items() as u8 as f32, dt);
+        moving |= self.launch.step(1., dt);
         moving |= self.photos.step(self.has_photos() as u8 as f32, dt);
         moving |= self.high.step((self.quality == Quality::High) as u8 as f32, dt);
         moving |= self.as_files.step((self.quality == Quality::File) as u8 as f32, dt);
@@ -173,6 +177,8 @@ impl Conversation {
         let top = self.size.1 - space + ABOVE + lift;
         let corner = point(px(LEFT - PAD.0), px(top + INSET.1 - PAD.1));
         let wide = size(px(self.column - BUTTON - LEFT + INSET.0), px(space - lift - ABOVE - BELOW - 2. * (INSET.1 - PAD.1)));
+        self.lift_off();
+        self.composer.launch.jump(0.);
         let items = self.composer.items();
         self.composer.attached.clear();
         self.jobs.try_send(Job::Send((text, about, items), Some(From { bounds: Bounds::new(corner, wide), field: true }))).ok();
@@ -334,6 +340,7 @@ impl Conversation {
                     .child(self.clip_button(theme, cx))
                     .children(self.quality_button(theme, cx))
                     .child(self.send_button(theme, cx))
+                    .children(self.plane(theme))
             },
         };
         let shake = composer.shake.get();
@@ -438,6 +445,18 @@ impl Conversation {
             .when(full > 0.5, |button| {
                 button.cursor_pointer().hover(|style| style).on_mouse_down(MouseButton::Left, stay).on_click(cx.listener(|this, _, _, cx| this.send(cx)))
             })
+    }
+
+    fn plane(&self, theme: &'static Theme) -> Option<impl IntoElement> {
+        let t = self.composer.launch.get();
+        // It dips before it takes off.
+        let (aside, up) = (46. * t * t - 14. * (t * std::f32::consts::PI).sin(), 74. * t * t - 4. * (t * std::f32::consts::PI).sin());
+        let side = BUTTON * 0.5 * (1. + 0.25 * t);
+        let ink = mix(gpui::rgb(0xFFFFFF), theme.accent_fill, (t * 5.).min(1.));
+        let plane = svg().path(icon::SEND).size(ui::half(side)).text_color(ink);
+        let plane = plane.with_transformation(gpui::Transformation::rotate(gpui::radians(-0.9 * t)));
+        let place = 4. + (BUTTON - side) / 2.;
+        (t < 0.99).then(|| div().absolute().right(px(place - aside)).bottom(px(place + up)).opacity(((1. - t) * 1.6).clamp(0., 1.)).child(plane))
     }
 
     fn down_button(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement {

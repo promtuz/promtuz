@@ -3,6 +3,7 @@
 use gpui::AnyElement;
 use gpui::Bounds;
 use gpui::Context;
+use gpui::Corners;
 use gpui::Div;
 use gpui::FontWeight;
 use gpui::Pixels;
@@ -38,6 +39,7 @@ use crate::pictures::Picture;
 use crate::pictures::Pictures;
 use crate::pictures::Shows;
 use crate::stage::Row;
+use crate::viewer::cover;
 
 /// The button on a picture, and the box beside a file's name.
 const BUTTON: f32 = 44.;
@@ -91,15 +93,16 @@ impl Conversation {
             let picture = self.pictures.get(&media.item)?;
             let state = self.pictures.state(media, cx);
             let note = if self.saving.contains(&media.item) { "Saving".into() } else { media.note(state) };
+            let bounds = self.flown(row, &media.item, tile.bounds);
             let base = div()
                 .id(("tile", i))
                 .role(Role::Button)
                 .aria_label(format!("{}, {note}", media.word()))
                 .absolute()
-                .left(tile.bounds.left())
-                .top(tile.bounds.top())
-                .w(tile.bounds.size.width)
-                .h(tile.bounds.size.height)
+                .left(bounds.left())
+                .top(bounds.top())
+                .w(bounds.size.width)
+                .h(bounds.size.height)
                 .opacity(if self.viewing.as_ref() == Some(&media.item) { 0. } else { there });
             let base = match media.is_picture() {
                 true => base.children(self.picture(media, state, tile, picture, tint)),
@@ -160,7 +163,12 @@ impl Conversation {
         for (image, shown) in [(&picture.old, 1.), (&picture.image, shown)] {
             let Some(image) = image.clone() else { continue };
             let image = canvas(|_, _, _| (), move |bounds: Bounds<_>, _, window, _| {
-                window.paint_image(bounds, bounds, Default::default(), image.clone(), 0, false).ok();
+                // On its way out of the composer it has another shape than the place it goes to.
+                let size = image.size(0).map(|side| i32::from(side) as f32);
+                let all = cover((size.width, size.height), bounds);
+                let apart = (all.size.width - bounds.size.width).max(all.size.height - bounds.size.height);
+                let (all, radius) = if apart > px(2.) { (all, 13.) } else { (bounds, 0.) };
+                window.paint_image(bounds, all, Corners::all(px(radius)), image.clone(), 0, false).ok();
             });
             parts.push(div().absolute().size_full().opacity(shown).child(image.size_full()).into_any_element());
         }

@@ -12,6 +12,7 @@ mod picks;
 mod pictures;
 mod saving;
 mod stage;
+mod swipe;
 mod tiles;
 mod viewer;
 
@@ -103,6 +104,7 @@ use crate::stage::From;
 use crate::stage::LINE;
 use crate::stage::Row;
 use crate::stage::Stage;
+use crate::swipe::Swipe;
 
 /// Wider windows leave the sides empty, so that an answer stays near its question.
 const COLUMN: f32 = 820.;
@@ -176,6 +178,9 @@ pub struct Conversation {
     saving:    HashSet<Id>,
     /// The photo that is open over the window, whose place here stays empty.
     viewing:   Option<Id>,
+    /// Where photos fly from that were just sent.
+    flights:   Vec<(Id, Bounds<Pixels>)>,
+    swipe:     Swipe,
     /// Files are held over it, and how far it shows that.
     dropping:  bool,
     drop:      Motion,
@@ -265,6 +270,8 @@ impl Conversation {
             saved: HashMap::new(),
             saving: HashSet::new(),
             viewing: None,
+            flights: vec![],
+            swipe: Swipe::default(),
             dropping: false,
             drop: Motion::new(0., 380., 26.),
             pressed: None,
@@ -427,6 +434,9 @@ impl Conversation {
         let height = self.height();
         let moved = ask == Ask::Again && !first;
         self.stage.set(messages, window.fresh.as_deref(), moved, from);
+        if from.is_some() {
+            self.land();
+        }
         match &ask {
             Ask::Open(_) => {
                 if let Some(fresh) = &window.fresh {
@@ -508,7 +518,10 @@ impl Conversation {
         cx.notify();
     }
 
-    fn wheel(&mut self, event: &ScrollEvent, _: &mut Frame, cx: &mut Context<Self>) {
+    fn wheel(&mut self, event: &ScrollEvent, window: &mut Frame, cx: &mut Context<Self>) {
+        if self.swipe(event, window, cx) {
+            return;
+        }
         match event.delta {
             ScrollDelta::Pixels(by) => self.stage.scroll(by.y.into()),
             ScrollDelta::Lines(by) => self.stage.glide(by.y * 48.),
@@ -726,6 +739,7 @@ impl Conversation {
         let now = cx.background_executor().now();
         self.lit.take_if(|(_, at)| now - *at > LIT);
         self.burst.take_if(|(_, _, at)| now - *at > actions::BURST);
+        moving |= self.swipe.step(dt);
         moving |= self.lit.is_some() | self.burst.is_some();
         self.find.take_if(|find| !find.step(&mut moving, dt));
         // The header was drawn before this.
@@ -751,7 +765,7 @@ impl Conversation {
         let come = row.come.get().clamp(0., 1.);
         let mut bounds = row.bounds(y);
         let room = if message.ours || message.kind == Kind::Event { 0. } else { self.picks.shown() * picks::ROOM };
-        bounds.origin.x += px(room);
+        bounds.origin.x += px(room + self.swiped(&message.id));
         // The light goes out at the end.
         let lit = self.lit.as_ref().filter(|(id, _)| *id == message.id).zip(self.drawn);
         let lit = lit.map_or(0., |((_, at), now)| 1. - ((now - *at).as_secs_f32() / LIT.as_secs_f32() * 2. - 1.).clamp(0., 1.));
@@ -813,6 +827,7 @@ impl Conversation {
             );
         let bubble = bubble.children(self.chips(row, cx));
         let mut parts = self.pick_box(row, bounds, come);
+        parts.extend(self.swipe_mark(row, bounds));
         parts.push(bubble.into_any_element());
         if let Some(from) = message.from.as_ref().filter(|_| !row.joined.1) {
             let top = bounds.bottom() - px(PICTURE);

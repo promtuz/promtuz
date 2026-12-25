@@ -100,6 +100,16 @@ impl Pictures {
         if waits && matches!(media.state, State::Away | State::Failed | State::Held) { State::Connecting } else { media.state }
     }
 
+    /// What was shown as `from` is now shown as `to`, until that was read itself.
+    pub fn pass(&mut self, from: &Id, to: &Id) {
+        if let Some(mut it) = self.all.remove(from) {
+            it.want = None;
+            it.work = None;
+            it.shown.jump(1.);
+            self.all.insert(to.clone(), it);
+        }
+    }
+
     pub fn ask(&mut self, item: &Id, cx: &App) {
         if let Some(picture) = self.all.get_mut(item) {
             picture.asked = Some(cx.background_executor().now());

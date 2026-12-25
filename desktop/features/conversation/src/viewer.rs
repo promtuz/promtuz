@@ -189,14 +189,14 @@ impl Conversation {
     }
 }
 
-fn mix(from: Bounds<Pixels>, to: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
+pub fn between(from: Bounds<Pixels>, to: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
     let at = |a: Pixels, b: Pixels| a + (b - a) * t;
     let origin = point(at(from.origin.x, to.origin.x), at(from.origin.y, to.origin.y));
     Bounds::new(origin, size(at(from.size.width, to.size.width), at(from.size.height, to.size.height)))
 }
 
 /// All of a picture with these sides, so that it fills the box.
-fn cover((wide, tall): (f32, f32), over: Bounds<Pixels>) -> Bounds<Pixels> {
+pub fn cover((wide, tall): (f32, f32), over: Bounds<Pixels>) -> Bounds<Pixels> {
     let scale = (f32::from(over.size.width) / wide).max(f32::from(over.size.height) / tall);
     Bounds::centered_at(over.center(), size(px(wide * scale), px(tall * scale)))
 }
@@ -412,8 +412,8 @@ impl Viewer {
         full.origin.x += px(away);
         let home = self.chat.read(cx).place_of(&shot.item, window).filter(|_| here);
         let (shown, seen) = match home {
-            Some(home) => (mix(home, full, open), 1.),
-            None if here => (mix(Bounds::centered_at(full.center(), full.size.map(|side| side * 0.9)), full, open), open.clamp(0., 1.)),
+            Some(home) => (between(home, full, open), 1.),
+            None if here => (between(Bounds::centered_at(full.center(), full.size.map(|side| side * 0.9)), full, open), open.clamp(0., 1.)),
             None => (full, open.clamp(0., 1.)),
         };
         let whole = cover(shot.size, shown);

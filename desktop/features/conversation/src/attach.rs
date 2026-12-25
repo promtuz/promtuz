@@ -76,6 +76,43 @@ impl Conversation {
         cx.notify();
     }
 
+    /// Remembers where the photos are that are sent now, from the top left of the messages.
+    pub(crate) fn lift_off(&mut self) {
+        let composer = &self.composer;
+        let top = self.size.1 - composer.space() + composer::ABOVE + composer.open.get() * BANNER + composer.strip.get() * STRIP - STRIP + 12.;
+        let mut left = f32::from(composer.scroll.offset().x) + 10.;
+        self.flights = vec![];
+        for it in &composer.attached {
+            let wide = if it.media.is_picture() { TILE } else { FILE };
+            if it.media.is_picture() && !it.gone {
+                let place = Bounds::new(point(px(left), px(top)), gpui::size(px(TILE), px(TILE)));
+                // Out of view it starts from the nearer end of the row.
+                let place = Bounds { origin: point(place.origin.x.clamp(px(0.), px(self.column - TILE)), place.origin.y), ..place };
+                self.flights.push((it.media.item.clone(), place));
+            }
+            left += (wide + GAP) * it.come.get();
+        }
+    }
+
+    /// The photos of messages that were just sent are those from the composer.
+    pub(crate) fn land(&mut self) {
+        let sent = self.stage.rows.iter().filter(|row| row.from.is_some_and(|from| from.field));
+        let pictures = sent.flat_map(|row| &row.message.media).filter(|it| it.is_picture());
+        for (media, (item, _)) in pictures.zip(&mut self.flights) {
+            self.pictures.pass(item, &media.item);
+            item.clone_from(&media.item);
+        }
+    }
+
+    /// Where a picture is in its bubble while that flies.
+    pub(crate) fn flown(&self, row: &Row, item: &Id, to: Bounds<Pixels>) -> Bounds<Pixels> {
+        let from = self.flights.iter().find(|(of, _)| of == item && row.from.is_some());
+        let y = self.stage.placed.iter().find(|(i, _)| std::ptr::eq(&self.stage.rows[*i], row));
+        let (Some((_, from)), Some((_, y))) = (from, y) else { return to };
+        let bubble = row.bounds(*y).origin;
+        viewer::between(Bounds::new(from.origin - bubble, from.size), to, row.come.get())
+    }
+
     pub(crate) fn attach_paths(&mut self, paths: &[PathBuf], window: &mut Frame, cx: &mut Context<Self>) {
         let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         self.attach(paths.iter().map(|path| (Source::Path(path.clone()), name(path))).collect(), window, cx);
