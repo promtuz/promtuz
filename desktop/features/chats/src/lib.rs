@@ -1,6 +1,7 @@
 //! The main screen: the list of chats beside the one that is open.
 
 mod actions;
+mod add;
 mod chat;
 mod forward;
 mod found;
@@ -50,6 +51,7 @@ use ui::Portrait;
 use ui::TextField;
 use ui::Theme;
 use ui::avatar;
+use ui::button;
 use ui::clear;
 use ui::frame_time;
 use ui::icon;
@@ -129,6 +131,8 @@ pub struct ChatsScreen {
     reminder: FocusHandle,
     /// Our own picture.
     own:      FocusHandle,
+    /// The buttons that add someone: in the header and under an empty list.
+    add:      [FocusHandle; 2],
     arrival:  Option<Arrival>,
     drawn:    Option<Instant>,
 }
@@ -248,6 +252,7 @@ impl ChatsScreen {
             remind: Motion::new(0., 260., 27.),
             reminder: cx.focus_handle().tab_stop(true),
             own: cx.focus_handle().tab_stop(true),
+            add: [0; 2].map(|_| cx.focus_handle().tab_stop(true)),
             arrival: arrival.map(|(account, chats)| Arrival { account, chats, clock: 0. }),
             drawn: None,
         };
@@ -585,8 +590,9 @@ impl ChatsScreen {
         if moving {
             window.request_animation_frame();
         }
-        // The strip hides these.
-        if shut >= 1. && [&self.own, &self.reminder].iter().any(|it| it.is_focused(window)) {
+        // The strip hides these, and the first chat takes the last.
+        let gone = shut >= 1. && [&self.own, &self.reminder, &self.add[0]].iter().any(|it| it.is_focused(window));
+        if gone || (shut >= 1. || !self.list.chats.is_empty()) && self.add[1].is_focused(window) {
             cx.defer_in(window, |this, window, cx| this.settle(window, cx));
         }
         // And the field. Left alone, losing it would count as pressing Enter.
@@ -742,6 +748,7 @@ impl ChatsScreen {
             .opacity(shown)
             // Left out once invisible: a screen reader would still read it.
             .when(shown > 0., |header| header.child(div().flex_1().min_w_0().opacity(frame.part(0.45, 0.25)).child(self.title(frame.theme))))
+            .children(own.map(|_| self.add_button(frame.theme, cx)))
             .children(own.map(|account| self.own_picture(account, frame.theme, cx)))
     }
 
@@ -793,7 +800,7 @@ impl ChatsScreen {
         });
         let rows: Vec<_> = self.list.visible().into_iter().map(|row| self.row(row, frame, cx)).collect();
         let empty = match (self.list.chats.is_empty(), self.list.rows.is_empty()) {
-            (true, _) => Some(("No chats yet", "Chats from your phone show up here.")),
+            (true, _) => Some(("No chats yet", "Add someone to start one.")),
             (_, true) if self.found.nothing && self.found.height() == 0. => Some(("Nothing found", "")),
             _ => None,
         };
@@ -811,8 +818,10 @@ impl ChatsScreen {
             .child(div().relative().w_full().h(px(self.list.rows.len() as f32 * ROW + self.list.below)).children(highlight).children(rows).children(self.hits(frame, cx)))
             .children(empty.filter(|_| frame.shut < 0.5).map(|(title, text)| {
                 let title = div().text_size(px(15.)).font_weight(FontWeight::MEDIUM).text_color(theme.text).child(title);
-                let page = div().absolute().top(px(110.)).left_0().right_0().px(px(24.)).text_center();
+                let page = div().absolute().top(px(110.)).left_0().right_0().px(px(24.)).flex().flex_col().items_center();
+                let add = self.list.chats.is_empty().then(|| button("Add someone", true, &self.add[1], theme).mt(px(14.)));
                 page.text_color(theme.muted).opacity(frame.part(0.45, 0.25)).child(title).child(text)
+                    .children(add.map(|add| add.on_click(cx.listener(|this, _, window, cx| this.add_someone(window, cx)))))
             }))
     }
 

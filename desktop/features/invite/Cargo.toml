@@ -1,0 +1,15 @@
+[package]
+name = "invite"
+version.workspace = true
+edition = "2024"
+description = "Adding someone, by code or by link"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+pz = { package = "core", path = "../../../libcore" }
+session = { path = "../../session" }
+ui = { path = "../../ui" }
+
+gpui.workspace = true

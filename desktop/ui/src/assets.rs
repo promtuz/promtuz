@@ -52,6 +52,7 @@ icons! {
     SEND = "filled/i_send.svg",
     TRASH = "outlined/oi_trash.svg",
     UNPIN = "outlined/oi_unpin.svg",
+    USER_ADD = "outlined/oi_user_add.svg",
     VIDEO_FILLED = "filled/i_video.svg",
     VOLUME = "outlined/oi_volume.svg",
     VOLUME_OFF = "outlined/oi_volume_off.svg",

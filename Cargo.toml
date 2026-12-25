@@ -8,6 +8,7 @@ members = [
     "desktop/app",
     "desktop/features/chats",
     "desktop/features/conversation",
+    "desktop/features/invite",
     "desktop/features/link",
     "desktop/features/notices",
     "desktop/features/recovery",

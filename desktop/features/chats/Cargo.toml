@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 conversation = { path = "../conversation" }
 common = { path = "../../../common" }
+invite = { path = "../invite" }
 platform = { path = "../../platform" }
 pz = { package = "core", path = "../../../libcore" }
 recovery = { path = "../recovery" }

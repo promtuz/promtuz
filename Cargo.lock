@@ -1287,6 +1287,7 @@ dependencies = [
  "conversation",
  "core",
  "gpui",
+ "invite",
  "platform",
  "recovery",
  "session",
@@ -4534,6 +4535,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "invite"
+version = "0.7.1"
+dependencies = [
+ "core",
+ "gpui",
+ "session",
+ "ui",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5456,7 +5467,6 @@ dependencies = [
  "core",
  "gpui",
  "platform",
- "qrcodegen",
  "recovery",
  "session",
  "ui",
@@ -9724,6 +9734,7 @@ version = "0.7.1"
 dependencies = [
  "gpui",
  "image",
+ "qrcodegen",
  "unicode-segmentation",
 ]
 
