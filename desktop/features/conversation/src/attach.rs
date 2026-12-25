@@ -356,7 +356,7 @@ impl Conversation {
             .role(Role::Button)
             .aria_label(format!("Photo quality: {}", label(composer.quality)))
             .absolute()
-            .right(px(4. + BUTTON + 2.))
+            .right(px(4. + 2. * BUTTON + 2.))
             .bottom(px(4. - (1. - there) * 10.))
             .size(px(BUTTON))
             .flex()

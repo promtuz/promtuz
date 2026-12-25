@@ -45,7 +45,7 @@ use crate::surface;
 type Run = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 pub struct Choice {
-    /// Menus only.
+    /// Menus only. Stands in for the label among the emoji.
     icon:   Option<&'static str>,
     label:  &'static str,
     danger: bool,
@@ -232,7 +232,11 @@ impl Popup {
                     let late = (1. - shown) * (i as f32 + 1.) * 5.;
                     let back = surface(12., move |_, _| (if given { over } else { clear(over) }, clear(over)));
                     let face = div().relative().top(px(late - grown * 3.)).text_size(crate::half(22. + grown * 7.)).line_height(side);
-                    item.size(side).flex().justify_center().child(back).child(face.child(choice.label))
+                    let face = match choice.icon {
+                        Some(path) => face.h_full().flex().items_center().child(svg().path(path).size(px(18. + grown * 2.)).text_color(theme.muted)),
+                        None => face.child(choice.label),
+                    };
+                    item.size(side).flex().justify_center().child(back).child(face)
                 },
                 None => item
                     .h(px(34.))

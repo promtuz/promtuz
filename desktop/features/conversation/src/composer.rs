@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use gpui::App;
 use gpui::Bounds;
+use gpui::ClickEvent;
 use gpui::Div;
 use gpui::MouseButton;
 use gpui::ScrollHandle;
@@ -155,7 +156,7 @@ impl Composer {
     }
 
     pub fn step(&mut self, column: f32, closed: bool, request: bool, dt: f32, window: &Frame, cx: &Context<Conversation>) -> bool {
-        let width = px(column - LEFT - INSET.0 - BUTTON - if self.has_photos() { BUTTON } else { 0. });
+        let width = px(column - LEFT - INSET.0 - 2. * BUTTON - if self.has_photos() { BUTTON } else { 0. });
         let rows = if closed { 1 } else { self.field.read(cx).rows_in(width, px(TEXT), window) };
         let needs = if request { ASKS } else { rows as f32 * LINE + 2. * INSET.1 };
         let mut moving = self.tall.get_or_insert_with(|| Motion::new(needs, 420., 38.)).step(needs, dt);
@@ -195,7 +196,7 @@ impl Conversation {
         let lift = self.composer.lift();
         let top = self.size.1 - space + ABOVE + lift;
         let corner = point(px(LEFT - PAD.0), px(top + INSET.1 - PAD.1));
-        let wide = size(px(self.column - BUTTON - LEFT + INSET.0), px(space - lift - ABOVE - BELOW - 2. * (INSET.1 - PAD.1)));
+        let wide = size(px(self.column - 2. * BUTTON - LEFT + INSET.0), px(space - lift - ABOVE - BELOW - 2. * (INSET.1 - PAD.1)));
         self.lift_off();
         self.composer.launch.jump(0.);
         let items = self.composer.items();
@@ -341,7 +342,7 @@ impl Conversation {
                 let field = div()
                     .absolute()
                     .left(px(LEFT))
-                    .right(px(INSET.0 + BUTTON + if composer.has_photos() { BUTTON } else { 0. }))
+                    .right(px(INSET.0 + 2. * BUTTON + if composer.has_photos() { BUTTON } else { 0. }))
                     .top(px(INSET.1 + composer.lift()))
                     .bottom(px(INSET.1))
                     .overflow_hidden()
@@ -359,6 +360,7 @@ impl Conversation {
                     .child(field)
                     .child(self.clip_button(theme, cx))
                     .children(self.quality_button(theme, cx))
+                    .child(self.smile_button(theme, cx))
                     .child(self.send_button(theme, cx))
                     .children(self.plane(theme))
             },
@@ -464,6 +466,31 @@ impl Conversation {
             .on_mouse_down(MouseButton::Left, stay)
             .on_click(cx.listener(move |this, _, _, cx| this.jump(id.clone(), cx)));
         Some(div().absolute().top_0().left_0().right_0().h(px(shown * BANNER + 4.)).overflow_hidden().child(banner))
+    }
+
+    /// In the corner, until the send button needs it.
+    fn smile_button(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let high = theme.card_high;
+        div()
+            .id("emoji")
+            .role(Role::Button)
+            .aria_label("Emoji")
+            .absolute()
+            .right(px(4. + BUTTON * self.composer.full.get().max(0.)))
+            .bottom(px(4.))
+            .size(px(BUTTON))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|style| style)
+            .child(surface(BUTTON / 2.6, move |over, _| (if over { high } else { clear(high) }, clear(high))))
+            .child(svg().relative().path(icon::SMILE).size(px(20.)).text_color(theme.muted))
+            .on_mouse_down(MouseButton::Left, stay)
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                let above = event.position() - point(px(0.), px(20.));
+                this.pick_emoji(above, window, cx, |this, emoji, cx| this.composer.field.update(cx, |field, cx| field.insert(emoji, cx)));
+            }))
     }
 
     /// Grows out of the corner once there is something to send.

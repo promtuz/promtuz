@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+emojis = "0.9.1"
 gpui.workspace = true
 image = { version = "0.25.10", default-features = false }
 qrcodegen = "1.8.0"

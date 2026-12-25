@@ -1,0 +1,47 @@
+//! Choosing an emoji, to write or to react with.
+
+use pz::data::app_prefs;
+use ui::EmojiPicker;
+use ui::Picked;
+
+use super::*;
+
+/// The last ones used, parted by spaces.
+const RECENT: &str = "emoji_recent";
+const KEPT: usize = 32;
+
+impl Conversation {
+    pub(crate) fn pick_emoji(
+        &mut self, at: Point<Pixels>, window: &mut Frame, cx: &mut Context<Self>,
+        then: impl Fn(&mut Self, &'static str, &mut Context<Self>) + 'static,
+    ) {
+        let recent = cx.background_spawn(async { app_prefs::get(RECENT).unwrap_or_default() });
+        cx.spawn_in(window, async move |this, cx| {
+            let mut recent = recent.await;
+            this.update_in(cx, |this, window, cx| {
+                if this.left {
+                    return;
+                }
+                let picker = cx.new(|cx| EmojiPicker::new(recent.split(' '), window, cx));
+                cx.subscribe_in(&picker, window, move |this, picker, picked, window, cx| {
+                    let Picked(emoji) = *picked;
+                    then(this, emoji, cx);
+                    let old = recent.split(' ').filter(|it| *it != emoji && !it.is_empty());
+                    recent = std::iter::once(emoji).chain(old).take(KEPT).collect::<Vec<_>>().join(" ");
+                    let recent = recent.clone();
+                    cx.background_spawn(async move { app_prefs::set(RECENT, &recent) }).detach();
+                    // Writing took the keyboard.
+                    if window.modifiers().shift {
+                        let picker = picker.focus_handle(cx);
+                        window.defer(cx, move |window, cx| picker.focus(window, cx));
+                    }
+                })
+                .detach();
+                let popup = cx.new(|cx| Popup::view(Some(at), picker, window, cx));
+                cx.emit(Event::Open(popup));
+            })
+            .ok();
+        })
+        .detach();
+    }
+}

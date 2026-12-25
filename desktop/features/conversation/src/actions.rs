@@ -46,6 +46,11 @@ impl Conversation {
         About { edit, id: message.id.clone(), dispatch: message.dispatch.clone(), name, text }
     }
 
+    /// As it is now, unless it has gone.
+    fn message(&self, id: &str) -> Option<Rc<Message>> {
+        self.stage.rows.iter().find(|row| !row.leaving && *row.message.id == *id).map(|row| row.message.clone())
+    }
+
     pub(crate) fn open_menu(&mut self, event: &MouseDownEvent, window: &mut Frame, cx: &mut Context<Self>) {
         let Some(message) = self.message_at(event.position, window).cloned() else { return };
         // The one that is pressed keeps the keyboard.
@@ -59,9 +64,7 @@ impl Conversation {
             let (this, id) = (this.clone(), message.id.clone());
             move |window: &mut Frame, cx: &mut gpui::App| {
                 this.update(cx, |this, cx| {
-                    // It may have changed or gone while the menu was open.
-                    let row = this.stage.rows.iter().find(|row| !row.leaving && row.message.id == id);
-                    if let Some(message) = row.map(|row| row.message.clone()) {
+                    if let Some(message) = this.message(&id) {
                         act(this, message, window, cx);
                     }
                 })
@@ -74,6 +77,16 @@ impl Conversation {
                 let given = message.given.iter().any(|it| it.mine && it.emoji == emoji);
                 Choice::new(emoji, act(Box::new(move |this, message, _, cx| this.react(&message, emoji.into(), cx)))).emoji(given)
             }));
+            let at = event.position;
+            choices.push(Choice::new("More reactions", act(Box::new(move |this, message, window, cx| {
+                this.pick_emoji(at, window, cx, move |this, emoji, cx| {
+                    // Taking one back is for the chip below it.
+                    let message = this.message(&message.id).filter(|it| !it.given.iter().any(|it| it.mine && it.emoji == emoji));
+                    if let Some(message) = message.filter(|_| this.closed.is_none()) {
+                        this.react(&message, emoji.into(), cx);
+                    }
+                });
+            }))).icon(icon::PLUS).emoji(false));
             choices.push(Choice::new("Reply", act(Box::new(|this, message, window, cx| this.begin(this.about(false, &message), window, cx)))).icon(icon::REPLY));
         }
         if message.says_something() {

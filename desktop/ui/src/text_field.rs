@@ -230,6 +230,11 @@ impl TextField {
         cx.notify();
     }
 
+    /// Writes over the selection.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.replace(self.selection(), text, cx);
+    }
+
     pub fn deselect(&mut self, cx: &mut Context<Self>) {
         self.anchor = self.head;
         cx.notify();
