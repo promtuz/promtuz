@@ -67,6 +67,10 @@ pub struct Composer {
     pub quality:  Quality,
     pub scroll:   ScrollHandle,
     pub strip:    Motion,
+    /// Whether photos are there, go in high quality, or as files.
+    pub photos:   Motion,
+    pub high:     Motion,
+    pub as_files: Motion,
 }
 
 impl Composer {
@@ -117,6 +121,9 @@ impl Composer {
             quality: Quality::Standard,
             scroll: ScrollHandle::new(),
             strip: Motion::new(0., 380., 34.),
+            photos: Motion::new(0., 420., 34.),
+            high: Motion::new(0., 420., 34.),
+            as_files: Motion::new(0., 420., 34.),
         }
     }
 
@@ -131,12 +138,15 @@ impl Composer {
     }
 
     pub fn step(&mut self, column: f32, closed: bool, dt: f32, window: &Frame, cx: &Context<Conversation>) -> bool {
-        let width = px(column - LEFT - INSET.0 - BUTTON);
+        let width = px(column - LEFT - INSET.0 - BUTTON - if self.has_photos() { BUTTON } else { 0. });
         let rows = if closed { 1 } else { self.field.read(cx).rows_in(width, px(TEXT), window) };
         let needs = rows as f32 * LINE + 2. * INSET.1;
         let mut moving = self.tall.get_or_insert_with(|| Motion::new(needs, 420., 38.)).step(needs, dt);
         moving |= self.full.step((self.has_items() || !self.text.trim().is_empty()) as u8 as f32, dt);
         moving |= self.strip.step(self.has_items() as u8 as f32, dt);
+        moving |= self.photos.step(self.has_photos() as u8 as f32, dt);
+        moving |= self.high.step((self.quality == Quality::High) as u8 as f32, dt);
+        moving |= self.as_files.step((self.quality == Quality::File) as u8 as f32, dt);
         moving |= self.open.step(self.about.is_some() as u8 as f32, dt);
         moving |= self.why.step(self.failed as u8 as f32, dt);
         moving | self.shake.step(0., dt)
@@ -305,7 +315,7 @@ impl Conversation {
                 let field = div()
                     .absolute()
                     .left(px(LEFT))
-                    .right(px(INSET.0 + BUTTON))
+                    .right(px(INSET.0 + BUTTON + if composer.has_photos() { BUTTON } else { 0. }))
                     .top(px(INSET.1 + composer.lift()))
                     .bottom(px(INSET.1))
                     .overflow_hidden()
@@ -322,6 +332,7 @@ impl Conversation {
                     .children(self.strip(theme, cx))
                     .child(field)
                     .child(self.clip_button(theme, cx))
+                    .children(self.quality_button(theme, cx))
                     .child(self.send_button(theme, cx))
             },
         };

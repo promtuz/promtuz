@@ -42,6 +42,10 @@ impl composer::Composer {
         self.attached.iter().any(|it| !it.gone)
     }
 
+    pub fn has_photos(&self) -> bool {
+        self.attached.iter().any(|it| !it.gone && it.media.sort == Sort::Photo)
+    }
+
     /// What is attached, to be sent as it was chosen.
     pub fn items(&self) -> Vec<Item> {
         let here = self.attached.iter().filter(|it| !it.gone);
@@ -169,7 +173,7 @@ impl Conversation {
             .on_click(cx.listener(|this, _, window, cx| this.choose_files(window, cx)))
     }
 
-    /// What is attached, in a row that scrolls, and in which quality photos go.
+    /// What is attached, in a row that scrolls.
     pub(crate) fn strip(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let composer = &self.composer;
         let shown = composer.strip.get();
@@ -189,8 +193,6 @@ impl Conversation {
             .overflow_x_scroll()
             .track_scroll(&composer.scroll)
             .children(tiles);
-        let photos = composer.attached.iter().any(|it| !it.gone && it.media.sort == Sort::Photo);
-        let quality = photos.then(|| self.quality_button(theme, cx));
         let strip = div()
             .absolute()
             .top(px(composer.open.get() * BANNER))
@@ -199,8 +201,8 @@ impl Conversation {
             .h(px(STRIP * shown))
             .overflow_hidden()
             .opacity(shown.clamp(0., 1.));
-        let row = div().absolute().bottom_0().left(px(10.)).right(px(10.)).h(px(STRIP)).pt(px(6.)).flex().items_center().gap(px(GAP));
-        Some(strip.child(row.child(tiles).children(quality)))
+        let row = div().absolute().bottom_0().left(px(10.)).right(px(10.)).h(px(STRIP)).pt(px(6.)).flex().items_center();
+        Some(strip.child(row.child(tiles)))
     }
 
     fn attached(&self, it: &Attached, theme: &'static Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -267,30 +269,44 @@ impl Conversation {
             .into_any_element()
     }
 
-    fn quality_button(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Beside the send button. It lights up when photos go in high quality.
+    pub(crate) fn quality_button(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let label = |quality| match quality {
             Quality::Standard => "Standard quality",
             Quality::High => "High quality",
             Quality::File => "Send as files",
         };
-        let (rest, over) = (theme.card_high, mix(theme.card_high, theme.text, 0.08));
-        let short = ["Standard", "HD", "As files"][self.composer.quality as usize];
-        div()
+        let composer = &self.composer;
+        let [there, high, file] = [&composer.photos, &composer.high, &composer.as_files].map(|it| it.get().clamp(0., 1.));
+        let (rest, lit, on) = (theme.muted, theme.text, theme.card);
+        let edge = mix(rest, lit, high);
+        let mark = div().relative().w(px(25.)).h(px(18.)).flex().items_center().justify_center().text_size(px(10.5)).line_height(px(18.));
+        let mark = mark
+            .font_weight(gpui::FontWeight::BOLD)
+            .text_color(mix(rest, on, high))
+            .opacity(1. - file)
+            .child(surface(6., move |_, _| (Rgba { a: high, ..edge }, edge)))
+            .child(div().relative().child("HD"));
+        let files = div().absolute().size_full().flex().items_center().justify_center().opacity(file);
+        let files = files.child(svg().path(icon::FILE).size(px(19.)).text_color(lit));
+        let over = theme.card_high;
+        let button = div()
             .id("quality")
             .role(Role::Button)
-            .aria_label(label(self.composer.quality))
-            .relative()
-            .flex_none()
-            .px(px(11.))
-            .py(px(6.))
-            .text_size(px(12.))
-            .line_height(px(16.))
-            .cursor_pointer()
-            .hover(|style| style)
-            .child(surface(10., move |hovered, _| (if hovered { over } else { rest }, clear(rest))))
-            .child(div().relative().child(short))
-            .on_mouse_down(MouseButton::Left, stay)
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            .aria_label(label(composer.quality))
+            .absolute()
+            .right(px(4. + BUTTON + 2.))
+            .bottom(px(4. - (1. - there) * 10.))
+            .size(px(BUTTON))
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(there)
+            .child(surface(BUTTON / 2.6, move |hovered, _| (if hovered { over } else { clear(over) }, clear(over))))
+            .child(mark)
+            .child(files);
+        (there > 0.01).then(|| {
+            button.cursor_pointer().hover(|style| style).on_mouse_down(MouseButton::Left, stay).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let choices = [Quality::Standard, Quality::High, Quality::File].map(|quality| {
                     let weak = cx.weak_entity();
                     let choice = Choice::new(label(quality), move |_, cx| {
@@ -302,9 +318,11 @@ impl Conversation {
                     });
                     if quality == this.composer.quality { choice.icon(icon::CHECK) } else { choice }
                 });
-                let menu = cx.new(|cx| Popup::menu(event.position(), choices.into(), window, cx));
+                let above = event.position() - point(px(0.), px(20.));
+                let menu = cx.new(|cx| Popup::menu(above, choices.into(), window, cx));
                 cx.emit(Event::Open(menu));
             }))
+        })
     }
 
     /// Says that files can be let go of here.
