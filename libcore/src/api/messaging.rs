@@ -391,7 +391,8 @@ pub fn unread_counts() -> Vec<UnreadCount> {
         .collect()
 }
 
-/// Replaces the prior interest set. Each peer independently authorizes its own publication.
+/// Replaces the prior interest set, the most important first. Each peer independently authorizes
+/// its own publication.
 #[uniffi::export]
 pub fn subscribe_presence(contacts: Vec<Vec<u8>>) -> Result<(), CoreError> {
     let list = contacts.iter().map(|c| fixed::<32>(c, "ipk")).collect::<Result<Vec<_>, _>>()?;
@@ -414,7 +415,7 @@ pub fn set_presence(idle: bool) {
     crate::p2p::keep_own_links(!idle);
     core().spawn(async move {
         let session = core().session();
-        if let Err(e) = crate::presence::set_presence(session.as_deref(), idle).await {
+        if let Err(e) = crate::presence::send_presence(session.as_deref()).await {
             log::debug!("PRESENCE: set_presence failed: {e}");
         }
     });

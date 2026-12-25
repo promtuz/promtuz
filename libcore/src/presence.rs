@@ -66,7 +66,8 @@ pub async fn set_activity(
     Ok(())
 }
 
-/// Replaces the prior interest set; the relay pushes a snapshot, then deltas.
+/// Replaces the prior interest set; the relay pushes a snapshot, then deltas. Of more contacts than
+/// a relay takes only the first count.
 pub async fn subscribe_presence(session: Option<&Session>, contacts: Vec<[u8; 32]>) -> Result<()> {
     let _update = core().presence_update.lock().await;
     subscribe_presence_in(core().db.network(), session, contacts).await
@@ -76,12 +77,9 @@ pub async fn subscribe_presence(session: Option<&Session>, contacts: Vec<[u8; 32
 async fn subscribe_presence_in(
     network: &PlMutex<rusqlite::Connection>, session: Option<&Session>, mut contacts: Vec<[u8; 32]>,
 ) -> Result<()> {
+    contacts.truncate(common::proto::client_rel::MAX_PRESENCE_CONTACTS);
     contacts.sort_unstable();
     contacts.dedup();
-    anyhow::ensure!(
-        contacts.len() <= common::proto::client_rel::MAX_PRESENCE_CONTACTS,
-        "too many presence contacts"
-    );
     {
         let mut conn = network.lock();
         let tx = conn.transaction()?;
@@ -249,27 +247,20 @@ pub fn presence_is_active() -> bool {
     !core().presence_idle.load(Ordering::Relaxed)
 }
 
-/// `idle` is sent as the last packet before the app freezes, `false` on return.
-pub async fn set_presence(session: Option<&Session>, idle: bool) -> Result<()> {
-    core().presence_idle.store(idle, Ordering::Relaxed);
-    send_presence(session, idle).await
-}
-
 /// Lease first, then the state: the relay signs the state against its current lease, and a home
 /// rejects a record whose lease has expired.
 pub async fn renew_presence(session: &Session) -> Result<()> {
     renew_presence_lease(session).await?;
-    send_presence(Some(session), false).await
+    send_presence(Some(session)).await
 }
 
-async fn send_presence(session: Option<&Session>, idle: bool) -> Result<()> {
-    let mode = if idle {
-        common::proto::client_rel::PresenceMode::Idle
-    } else {
-        common::proto::client_rel::PresenceMode::Active
-    };
+/// Idle is the last packet before the app freezes.
+pub async fn send_presence(session: Option<&Session>) -> Result<()> {
+    use common::proto::client_rel::PresenceMode;
     let Some(session) = session else { return Ok(()) };
     let _update = core().presence_update.lock().await;
+    // Read under the lock: a renewal that waited must not say we're here after we left.
+    let mode = if presence_is_active() { PresenceMode::Active } else { PresenceMode::Idle };
     require_durable_presence(session).await?;
     presence_request(session, CRelayPacket::SetPresenceDurable(mode)).await
 }
@@ -310,7 +301,7 @@ pub async fn reassert_presence(session: &Session) -> Result<()> {
     if !presence_is_active() {
         return Ok(());
     }
-    set_presence(Some(session), false).await
+    send_presence(Some(session)).await
 }
 
 /// Never stored; a forged signal or a stranger's is dropped silently.
