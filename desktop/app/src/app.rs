@@ -133,7 +133,13 @@ fn open_window(cx: &mut App) {
             app_id: Some(session::ID.into()),
             ..Default::default()
         },
-        |window, cx| cx.new(|cx| Root::new(window, cx)),
+        |window, cx| {
+            cx.new(|cx| {
+                // The person may have been in System Settings.
+                cx.observe_window_activation(window, |_, _, cx| set_menus(cx)).detach();
+                Root::new(window, cx)
+            })
+        },
     );
     cx.spawn(async move |cx| {
         let window = window.await;
