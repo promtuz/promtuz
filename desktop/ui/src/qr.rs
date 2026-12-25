@@ -216,7 +216,7 @@ impl Face {
             Self::Shuffle => chance(3) * 0.25,
             Self::Code(_) => from(16.5, 16.5) * 0.25 + chance(5) * 0.3,
             Self::Offline => from(16.5, 16.5) * 0.4,
-            Self::Tick if inked(tick(u, v)) > FAINT => 0.1 + (u - 9.) / 15. * 0.28,
+            Self::Tick if tick(u, v) <= 0. => 0.1 + (u - 9.) / 15. * 0.28,
             Self::Tick => from(16.5, 16.5) * 0.16,
             Self::Sign(_) => from(16.5, 16.5) * 0.2 + chance(5) * 0.06,
             Self::Filled(_) => from(15.5, 18.5) * 0.34,
@@ -243,13 +243,13 @@ impl Face {
             },
             Self::Code(dark) => (dark.get(i).is_some_and(|dark| *dark) as u8 as f32, blue),
             Self::Tick => match tick(u, v) {
-                d if inked(d) > FAINT => (grown(inked(d)), blue),
+                d if d <= 0. => (1., blue),
                 d => (around(d), faded(blue, 0.6)),
             },
             Self::Offline => {
                 let grey = rgb(0x6B6F76);
                 let (d, part) = no_wifi(u, v);
-                if inked(d) <= FAINT {
+                if d > 0. {
                     return (around(d), faded(grey, 0.45));
                 }
                 // The waves light up one after another: it is still trying.
@@ -259,7 +259,7 @@ impl Face {
                 } else {
                     (pulse * std::f32::consts::PI).sin()
                 };
-                (grown(inked(d)), faded(grey, 1. - 0.55 * dim))
+                (1., faded(grey, 1. - 0.55 * dim))
             },
         }
     }
@@ -301,14 +301,15 @@ pub fn sign(initials: &str, svg: &SvgRenderer) -> Option<Vec<f32>> {
     let block = |i: usize| (0..PARTS * PARTS).map(|part| ink(i % N, i / N, part)).sum::<f32>() / (PARTS * PARTS) as f32;
     let inks: Vec<_> = (0..N * N).map(block).collect();
     // Along a straight edge every block has the same ink, and a row of dots would look like a comb.
-    let straight = |i: usize| {
+    // The person stays in whole blocks, like every other sign.
+    let whole = |i: usize| {
         let same = |it: usize| inks.get(it).is_some_and(|ink| (ink - inks[i]).abs() < 0.06);
-        [1, N].iter().any(|&by| {
+        initials.is_empty() || [1, N].iter().any(|&by| {
             let at = |steps: isize| same(i.wrapping_add_signed(steps * by as isize));
             at(-1) && at(1) || at(1) && at(2) || at(-1) && at(-2)
         })
     };
-    Some((0..N * N).map(|i| if straight(i) { inks[i].round() } else { inks[i] }).collect())
+    Some((0..N * N).map(|i| if whole(i) { inks[i].round() } else { inks[i] }).collect())
 }
 
 fn is_finder(x: usize, y: usize) -> bool {
@@ -331,11 +332,6 @@ pub fn noise(i: usize, salt: usize) -> f32 {
     h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
     h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
     (h ^ (h >> 15)) as f32 / u32::MAX as f32
-}
-
-/// How much of a block is ink, from its distance to a drawing's edge.
-fn inked(d: f32) -> f32 {
-    (0.5 - d * N as f32 / ART).clamp(0., 1.)
 }
 
 /// The size of a block with this much ink. Nearly full ones fill up: a hairline would show between them.
