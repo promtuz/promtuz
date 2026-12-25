@@ -25,6 +25,7 @@ use gpui::px;
 use gpui::rgb;
 use gpui::svg;
 use pz::api::messaging;
+use pz::data::message::Message;
 use pz::platform::CoreError;
 use ui::Choice;
 use ui::FieldEvent;
@@ -90,7 +91,8 @@ impl ChatsScreen {
     pub(crate) fn forward(&mut self, items: Vec<Id>, subject: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         let Some(from) = self.list.selected.clone() else { return };
         cx.spawn_in(window, async move |this, cx| {
-            let mut chats = cx.background_spawn(async { targets() }).await;
+            let chat = from.clone();
+            let (mut chats, items) = cx.background_spawn(async move { (targets(), still_there(&chat, items)) }).await;
             this.update_in(cx, |this, window, cx| {
                 for chat in &mut chats {
                     let status = this.status_of(chat);
@@ -101,10 +103,14 @@ impl ChatsScreen {
                 let popup = cx.new(|cx| Popup::view(None, forward.clone(), window, cx));
                 let at = popup.downgrade();
                 cx.subscribe_in(&forward, window, move |this, _, Sent(to), window, cx| {
+                    let open = at.upgrade().is_some_and(|popup| !popup.read(cx).closing);
+                    if let (Ok(_), true, Some(chat)) = (to, open, &this.chat) {
+                        chat.update(cx, |chat, cx| chat.end_picks(cx));
+                    }
                     match to {
                         Ok(Some(to)) if at.upgrade().is_some() => this.go_to(to.clone(), cx),
                         // It was closed before it could say so itself.
-                        Err(error) if at.upgrade().is_none_or(|popup| popup.read(cx).closing) => {
+                        Err(error) if !open => {
                             this.dialog("That didn't work", error.to_string(), vec![Choice::new("OK", |_, _| ())], window, cx);
                         },
                         _ => {},
@@ -117,6 +123,13 @@ impl ChatsScreen {
         })
         .detach();
     }
+}
+
+/// Leaves out what was deleted meanwhile, unless nothing is left. Core refuses all of them for one.
+fn still_there(chat: &Id, items: Vec<Id>) -> Vec<Id> {
+    let there = |item: &Id| Some(Message::get_live(chat.as_slice().try_into().ok()?, item.as_slice().try_into().ok()?).is_some());
+    let left: Vec<Id> = items.iter().filter(|item| there(item) == Some(true)).cloned().collect();
+    if left.is_empty() { items } else { left }
 }
 
 impl Forward {
@@ -227,8 +240,8 @@ impl Forward {
                 cx.notify();
                 let error: SharedString = match sent {
                     Ok(failed) if failed.is_empty() => {
-                        cx.emit(DismissEvent);
-                        return cx.emit(Sent(Ok(this.picked.first().filter(|_| this.picked.len() == 1).cloned())));
+                        cx.emit(Sent(Ok(this.picked.first().filter(|_| this.picked.len() == 1).cloned())));
+                        return cx.emit(DismissEvent);
                     },
                     // The rest have it already, so another try goes only to these.
                     Ok(failed) => {

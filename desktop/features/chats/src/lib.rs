@@ -448,7 +448,7 @@ impl ChatsScreen {
             "down" => 1,
             "up" => -1,
             "escape" if self.list.selected.is_none() => return self.end_search(window, cx),
-            "escape" if self.chat.as_ref().is_some_and(|chat| chat.update(cx, |chat, cx| chat.close_find(cx))) => {
+            "escape" if self.chat.as_ref().is_some_and(|chat| chat.update(cx, |chat, cx| chat.back(cx))) => {
                 return cx.stop_propagation();
             },
             "escape" => return self.close_chat(cx),
@@ -797,15 +797,15 @@ impl ChatsScreen {
         let name = self.list.marked().filter(|_| open > 0.).map(|chat| {
             div().relative().top(px((1. - shown) * 6.)).opacity(shown).child(self.name(chat, theme))
         });
-        let finding = self.chat.as_ref().map_or(0., |chat| chat.read(cx).finding());
+        let finding = self.chat.as_ref().map_or(0., |chat| chat.read(cx).covered());
         let gone = if self.chat.is_some() { 1. - shown } else { open };
         let bars = self.last.iter().map(|it| (it, gone)).chain(self.chat.iter().map(|it| (it, open)));
         let locked = self.list.marked().is_none_or(|chat| chat.locked);
         let bars: Vec<_> = bars.filter_map(|(it, shown)| {
             // Only one magnifier while a chat turns into the next.
             let magnifier = !locked && (self.chat.is_none() || self.chat.as_ref() == Some(it));
-            let bar = (magnifier || it.read(cx).finding() > 0.).then(|| {
-                it.update(cx, |chat, cx| chat.find_bar(width - frame.side, theme, window, cx).into_any_element())
+            let bar = (magnifier || it.read(cx).covered() > 0.).then(|| {
+                it.update(cx, |chat, cx| chat.bar(width - frame.side, theme, window, cx).into_any_element())
             })?;
             Some(div().id(("find", it.entity_id())).absolute().top_0().left_0().size_full().opacity(shown).child(bar))
         }).collect();
@@ -821,7 +821,7 @@ impl ChatsScreen {
             .items_center()
             .gap(px(10.))
             .child(bar.left_0().top_0())
-            .child(div().flex_1().min_w_0().opacity(1. - finding).children(name.filter(|_| finding < 1.)))
+            .child(div().flex_1().min_w_0().opacity((1. - finding * 2.).max(0.)).children(name.filter(|_| finding < 0.5)))
             .children(state.map(|state| state.opacity(frame.shut * (1. - finding))))
             .children(bars);
         let hint = !self.list.chats.is_empty() && open < 1.;

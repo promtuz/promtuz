@@ -6,6 +6,7 @@ mod calendar;
 mod composer;
 mod find;
 mod message;
+mod picks;
 mod stage;
 
 use std::cell::RefCell;
@@ -83,6 +84,7 @@ use crate::message::now;
 pub use crate::message::one_line;
 pub use crate::message::preview;
 pub use crate::message::said_by;
+use crate::picks::Picks;
 use crate::stage::From;
 use crate::stage::LINE;
 use crate::stage::Row;
@@ -150,6 +152,7 @@ pub struct Conversation {
     /// In which message, from where to where.
     selected:  Option<(String, usize, usize)>,
     selecting: bool,
+    picks:     Picks,
     /// The link that is pressed.
     pressed:   Option<String>,
     /// Lights up after it was jumped to, and when that was.
@@ -227,6 +230,7 @@ impl Conversation {
             find: None,
             selected: None,
             selecting: false,
+            picks: Picks::new(),
             pressed: None,
             lit: None,
             menu: None,
@@ -252,6 +256,8 @@ impl Conversation {
     pub fn keep(&mut self, cx: &mut Context<Self>) -> Kept {
         self.stop_typing(cx);
         self.left = true;
+        self.selecting = false;
+        self.picks.let_go();
         self.window.fresh = None;
         let place = self.place.take().or_else(|| self.stage.place_now());
         let (about, before) = (self.composer.about.clone(), self.composer.before.clone());
@@ -398,6 +404,7 @@ impl Conversation {
             self.stage.resume(&id, hang);
         }
         self.window = window;
+        self.renew_picks();
         self.unread = unread;
         self.closed = closed;
         self.name = name;
@@ -472,6 +479,10 @@ impl Conversation {
             "pagedown" => self.stage.glide(-page),
             "end" => self.go_down(cx),
             "escape" => self.cancel(cx),
+            "up" if self.picks.on() => self.stage.glide(48.),
+            "down" if self.picks.on() => self.stage.glide(-48.),
+            "enter" if self.picks.on() => {},
+            "backspace" | "delete" if self.picks.on() && self.focus.is_focused(window) => self.delete_picks(window, cx),
             "up" if !event.keystroke.modifiers.modified() && self.composer.field.focus_handle(cx).is_focused(window) => {
                 if self.composer.field.read(cx).text().is_empty() {
                     self.edit_last(window, cx);
@@ -526,13 +537,19 @@ impl Conversation {
         if self.left {
             return;
         }
-        self.focus(window, cx);
-        window.prevent_default();
         self.composer.field.update(cx, |field, cx| field.deselect(cx));
         (self.selected, self.pressed) = (None, None);
         cx.notify();
+        if self.press_pick(event, window, cx) {
+            return;
+        }
+        self.focus(window, cx);
+        window.prevent_default();
         match self.hit(event.position, window) {
-            Some(Hit::Quote(id)) => self.jump(id, cx),
+            Some(Hit::Quote(id)) => {
+                self.picks.let_go();
+                self.jump(id, cx);
+            },
             Some(Hit::Text { id, index, link }) => {
                 let text = self.text(&id);
                 let word = text.split_word_bound_indices().find(|(start, word)| (*start..start + word.len()).contains(&index));
@@ -556,7 +573,7 @@ impl Conversation {
 
     /// A link opens when it is let go of where it was pressed, with nothing selected on the way.
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Frame, cx: &mut Context<Self>) {
-        self.selecting = false;
+        self.let_go();
         let still = self.selected.as_ref().is_some_and(|(_, from, to)| from == to);
         if let (Some(pressed), Some(Hit::Text { link: Some(link), .. }), true) = (self.pressed.take(), self.hit(event.position, window), still)
             && pressed == link
@@ -565,8 +582,21 @@ impl Conversation {
         }
     }
 
-    fn drag(&mut self, event: &MouseMoveEvent, window: &Frame, cx: &mut Context<Self>) {
-        self.selecting &= event.dragging();
+    fn let_go(&mut self) {
+        self.selecting = false;
+        self.picks.let_go();
+        if self.picks.on() {
+            self.selected = None;
+        }
+    }
+
+    fn drag(&mut self, event: &MouseMoveEvent, window: &mut Frame, cx: &mut Context<Self>) {
+        if !event.dragging() {
+            self.let_go();
+        }
+        if self.drag_pick(event.position, window, cx) {
+            return;
+        }
         let at = self.local(event.position, window);
         let Some((id, _, head)) = self.selected.as_mut().filter(|_| self.selecting) else { return };
         let row = self.stage.placed.iter().find_map(|(i, y)| Some((self.stage.rows.get(*i)?, *y)).filter(|(row, _)| row.message.id == *id));
@@ -584,12 +614,15 @@ impl Conversation {
 
     /// The selected part of a message.
     fn part(&self, id: &str) -> Range<usize> {
-        let part = self.selected.as_ref().filter(|(of, ..)| of == id).map(|(_, a, b)| *a.min(b)..*a.max(b));
+        let part = self.selected.as_ref().filter(|(of, ..)| of == id && !self.picks.on()).map(|(_, a, b)| *a.min(b)..*a.max(b));
         // The message may have been edited since.
         part.filter(|part| self.text(id).get(part.clone()).is_some()).unwrap_or_default()
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
+        if self.picks.on() {
+            return self.copy_picks(cx);
+        }
         let Some((id, ..)) = &self.selected else { return };
         let part = self.part(id);
         if !part.is_empty() {
@@ -632,6 +665,8 @@ impl Conversation {
         let column = (self.size.0 - 2. * SIDES).clamp(1., COLUMN);
         self.column = column;
         let mut moving = self.composer.step(column, self.closed.is_some(), dt, window, cx);
+        let finding = self.covered();
+        moving |= self.pull(dt, window, cx) | self.picks.step(dt);
         moving |= self.stage.place((column, self.height()), self.composer.space(), dt, window);
         moving |= self.loaded && self.came.step(1., dt);
         let far = self.loaded && !(self.stage.at_end() && self.window.at_end());
@@ -641,10 +676,9 @@ impl Conversation {
         self.lit.take_if(|(_, at)| now - *at > LIT);
         self.burst.take_if(|(_, _, at)| now - *at > actions::BURST);
         moving |= self.lit.is_some() | self.burst.is_some();
-        let finding = self.finding();
         self.find.take_if(|find| !find.step(&mut moving, dt));
         // The header was drawn before this.
-        moving |= finding != self.finding();
+        moving |= finding != self.covered();
         let held = self.menu.as_ref().is_some_and(|(_, menu)| menu.upgrade().is_some());
         moving |= self.held.step(held as u8 as f32, dt);
         let scrolling = self.scrolled.is_some_and(|at| now - at < Duration::from_millis(1200));
@@ -667,6 +701,8 @@ impl Conversation {
         let (Some(laid), message) = (&row.laid, &row.message) else { return vec![] };
         let come = row.come.get().clamp(0., 1.);
         let mut bounds = row.bounds(y);
+        let room = if message.ours || message.kind == Kind::Event { 0. } else { self.picks.shown() * picks::ROOM };
+        bounds.origin.x += px(room);
         // The light goes out at the end.
         let lit = self.lit.as_ref().filter(|(id, _)| *id == message.id).zip(self.drawn);
         let lit = lit.map_or(0., |((_, at), now)| 1. - ((now - *at).as_secs_f32() / LIT.as_secs_f32() * 2. - 1.).clamp(0., 1.));
@@ -707,6 +743,7 @@ impl Conversation {
             .id(SharedString::from(message.id.clone()))
             .role(Role::ListItem)
             .aria_label(said.join(", "))
+            .when(self.picks.on(), |bubble| bubble.aria_selected(self.picks.mark(&message.id) > 0.5))
             .absolute()
             .left(bounds.left())
             .top(bounds.top())
@@ -725,10 +762,11 @@ impl Conversation {
                 ),
             );
         let bubble = bubble.children(self.chips(row, cx));
-        let mut parts = vec![bubble.into_any_element()];
+        let mut parts = self.pick_box(row, bounds, come);
+        parts.push(bubble.into_any_element());
         if let Some(from) = message.from.as_ref().filter(|_| !row.joined.1) {
             let top = bounds.bottom() - px(PICTURE);
-            let picture = div().absolute().left_0().top(top).opacity(come).child(avatar(&from.name, &from.key, px(PICTURE)));
+            let picture = div().absolute().left(px(room)).top(top).opacity(come).child(avatar(&from.name, &from.key, px(PICTURE)));
             parts.push(picture.into_any_element());
         }
         let mut top = y + 10.;
@@ -837,8 +875,12 @@ impl Render for Conversation {
             cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));
         }
         self.step(window, cx);
+        if self.closed.is_none() && !self.left && !self.picks.on() && self.focus.is_focused(window) {
+            cx.defer_in(window, |this, window, cx| this.focus(window, cx));
+        }
         let theme = Theme::of(window);
         let cursor = match self.hit(window.mouse_position(), window) {
+            _ if self.picks.on() => CursorStyle::PointingHand,
             _ if self.selecting => CursorStyle::IBeam,
             Some(Hit::Text { link: Some(_), .. } | Hit::Quote(_)) => CursorStyle::PointingHand,
             Some(Hit::Text { .. }) => CursorStyle::IBeam,
@@ -852,10 +894,14 @@ impl Render for Conversation {
             div().absolute().top_0().left(px(self.left())).w(px(self.column)).h_full().children(rows)
         });
         let this = cx.entity();
-        let dragging = self.selecting.then(|| {
+        let dragging = (self.selecting || self.picks.is_pressed()).then(|| {
             canvas(|_, _, _| (), move |_, _, window, _| {
-                window.on_mouse_event(move |event: &MouseMoveEvent, _, window, cx| {
-                    this.update(cx, |this, cx| this.drag(event, window, cx));
+                let up = this.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| up.update(cx, |this, _| this.let_go()));
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase.bubble() {
+                        this.update(cx, |this, cx| this.drag(event, window, cx));
+                    }
                 });
             })
             .absolute()
@@ -876,6 +922,14 @@ impl Render for Conversation {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .child(rows.opacity(self.came.get().clamp(0., 1.)).children(self.floating_day(cx)))
             .children(dragging);
+        // What is typed while messages are picked is still written.
+        let typed = self.field().filter(|_| self.picks.on()).cloned().map(|field| {
+            let focus = self.focus.clone();
+            canvas(|_, _, _| (), move |bounds, _, window, cx| {
+                window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, field), cx);
+            })
+            .absolute()
+        });
         div()
             .size_full()
             .relative()
@@ -889,5 +943,6 @@ impl Render for Conversation {
             .child(messages)
             .child(self.write_bar(theme, cx))
             .child(flying)
+            .children(typed)
     }
 }

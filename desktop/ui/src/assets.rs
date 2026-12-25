@@ -26,6 +26,7 @@ icons! {
     BOOKMARK_FILLED = "filled/i_bookmark.svg",
     BROOM = "outlined/oi_broom.svg",
     CHECK = "outlined/oi_check.svg",
+    CHECK_CIRCLE = "outlined/oi_check_circle.svg",
     CHEVRON_DOWN = "outlined/morph/oi_chevron_down.svg",
     CHEVRON_LEFT = "outlined/morph/oi_chevron_left.svg",
     CHEVRON_RIGHT = "outlined/morph/oi_chevron_right.svg",

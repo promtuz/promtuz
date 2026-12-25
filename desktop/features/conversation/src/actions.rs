@@ -10,6 +10,7 @@ use ui::mix;
 
 use super::*;
 use crate::bubble::CHIP;
+use crate::picks::can_forward;
 
 /// How long a given reaction flies.
 pub const BURST: Duration = Duration::from_millis(900);
@@ -50,6 +51,9 @@ impl Conversation {
         // The one that is pressed keeps the keyboard.
         window.prevent_default();
         cx.stop_propagation();
+        if self.picks.on() {
+            return self.picks_menu(event.position, window, cx);
+        }
         let this = cx.weak_entity();
         let act = |act: Act| {
             let (this, id) = (this.clone(), message.id.clone());
@@ -84,33 +88,56 @@ impl Conversation {
         if self.closed.is_none() && message.editable() {
             choices.push(Choice::new("Edit", act(Box::new(|this, message, window, cx| this.begin(this.about(true, &message), window, cx)))).icon(icon::EDIT));
         }
-        if message.kind != Kind::Call {
-            choices.push(Choice::new("Forward", act(Box::new(|this, message, _, cx| {
-                let about = this.about(false, &message);
-                let name = if message.ours { "You".into() } else { about.name };
-                cx.emit(Event::Forward(message.items.clone(), format!("{name}: {}", about.text).into()));
-            }))).icon(icon::FORWARD));
+        if can_forward(&message) {
+            choices.push(Choice::new("Forward", act(Box::new(|this, message, _, cx| this.forward(vec![message], cx)))).icon(icon::FORWARD));
         }
-        choices.push(Choice::new("Delete", act(Box::new(Self::ask_delete))).icon(icon::TRASH).danger());
+        choices.push(Choice::new("Select", act(Box::new(|this, message, window, cx| this.pick(&message, window, cx)))).icon(icon::CHECK_CIRCLE));
+        choices.push(Choice::new("Delete", act(Box::new(|this, message, window, cx| this.ask_delete(vec![message], window, cx)))).icon(icon::TRASH).danger());
         let menu = cx.new(|cx| Popup::menu(event.position, choices, window, cx));
         self.menu = Some((message.id.clone(), menu.downgrade()));
         cx.emit(Event::Open(menu));
     }
 
-    fn ask_delete(&mut self, message: Rc<Message>, window: &mut Frame, cx: &mut Context<Self>) {
-        let (chat, items) = (self.chat.clone(), message.items.clone());
-        // Who can't write can't tell the others either.
-        let all = message.ours && self.closed.is_none();
-        // In Saved Messages there are no others.
-        let (title, text) = match (items.len(), all && message.sent.is_some()) {
-            (0 | 1, true) => ("Delete message?".into(), "It will be deleted for everyone in this chat."),
-            (0 | 1, false) => ("Delete message?".into(), "It will be removed from your devices."),
-            (n, true) => (format!("Delete {n} photos?"), "They will be deleted for everyone in this chat."),
-            (n, false) => (format!("Delete {n} photos?"), "They will be removed from your devices."),
+    pub(crate) fn forward(&self, mut messages: Vec<Rc<Message>>, cx: &mut Context<Self>) {
+        messages.retain(|it| can_forward(it));
+        if messages.is_empty() {
+            return;
+        }
+        let subject = match &messages[..] {
+            [message] => {
+                let about = self.about(false, message);
+                let name = if message.ours { "You".into() } else { about.name };
+                format!("{name}: {}", about.text)
+            },
+            _ => format!("{} messages", messages.len()),
         };
+        cx.emit(Event::Forward(messages.iter().flat_map(|it| it.items.clone()).collect(), subject.into()));
+    }
+
+    pub(crate) fn ask_delete(&mut self, messages: Vec<Rc<Message>>, window: &mut Frame, cx: &mut Context<Self>) {
+        let (chat, this) = (self.chat.clone(), cx.weak_entity());
+        // Who can't write can't tell the others either.
+        let open = self.closed.is_none();
+        let one = matches!(&messages[..], [one] if one.items.len() < 2);
+        let title = match &messages[..] {
+            _ if one => "Delete message?".into(),
+            [one] => format!("Delete {} photos?", one.items.len()),
+            all => format!("Delete {} messages?", all.len()),
+        };
+        // In Saved Messages there are no others, and nobody has what failed.
+        let everyone = messages.iter().filter(|it| open && it.ours && it.sent.is_some_and(|sent| sent != Sent::Failed)).count();
+        let text = match everyone {
+            0 if one => "It will be removed from your devices.",
+            0 => "They will be removed from your devices.",
+            _ if one => "It will be deleted for everyone in this chat.",
+            n if n == messages.len() => "They will be deleted for everyone in this chat.",
+            _ => "Yours will be deleted for everyone in this chat, the others only from your devices.",
+        };
+        let items: Vec<_> = messages.iter().flat_map(|it| it.items.iter().map(|item| (item.clone(), open && it.ours))).collect();
         let delete = Choice::new("Delete", move |_, cx| {
+            this.update(cx, |this, cx| this.end_picks(cx)).ok();
             cx.background_spawn(async move {
-                for item in items {
+                for (item, all) in items {
                     messaging::delete_message(chat.clone(), item, all).ok();
                 }
             })
@@ -167,9 +194,9 @@ impl Conversation {
                 .child(div().relative().text_size(ui::half(14. * shown)).child(it.emoji.clone()))
                 .children(count)
                 .tooltip(move |_, cx| cx.new(|_| Tooltip(who.clone().into())).into())
-                .on_mouse_down(MouseButton::Left, composer::stay);
+                .when(!self.picks.on(), |chip| chip.on_mouse_down(MouseButton::Left, composer::stay));
             let (message, emoji) = (message.clone(), it.emoji.clone());
-            let chip = chip.when(self.closed.is_none() && !row.leaving, |chip| {
+            let chip = chip.when(self.closed.is_none() && !row.leaving && !self.picks.on(), |chip| {
                 chip.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.react(&message, emoji.clone(), cx)))
             });
             parts.push(chip.into_any_element());

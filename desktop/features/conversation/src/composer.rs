@@ -199,6 +199,9 @@ impl Conversation {
 
     /// Escape.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.end_picks(cx) {
+            return;
+        }
         if self.composer.about.is_some() {
             self.end_about(cx);
         } else if !self.close_find(cx) {
