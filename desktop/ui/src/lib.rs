@@ -34,6 +34,7 @@ pub use button::button;
 pub use cut::cut;
 pub use emoji::EmojiPicker;
 pub use emoji::Picked;
+pub use emoji::RECENT;
 pub use faces::Faces;
 pub use motion::Motion;
 pub use motion::frame_time;

@@ -175,7 +175,6 @@ impl LinkScreen {
     fn form(&self, restoring: bool, page: Leaving, centred: bool, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
         let field = self.create.name.clone();
         let focus = field.focus_handle(cx);
-        let hint = field.read(cx).text().is_empty().then(|| div().absolute().left(px(15.)).text_color(theme.muted).child("Your name"));
         let name = div()
             .id("your-name")
             .relative()
@@ -187,7 +186,6 @@ impl LinkScreen {
                 let edge = if focus.is_focused(window) { theme.accent } else { theme.divider };
                 (theme.card, edge)
             }))
-            .children(hint)
             .child(div().relative().flex_1().min_w_0().child(field.clone()))
             .on_click(move |_, window, cx| field.focus_handle(cx).focus(window, cx));
         let create = button(if restoring { "Continue" } else { "Create account" }, true, &self.create.focus[1], theme);

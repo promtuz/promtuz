@@ -49,16 +49,24 @@ impl Focusable for Nickname {
 impl ChatsScreen {
     pub(crate) fn ask_nickname(&mut self, chat: ConversationRecord, window: &mut Window, cx: &mut Context<Self>) {
         let Some(peer) = chat.peer else { return };
-        let old = profile::person_profile(peer.clone()).map(|it| it.nickname).unwrap_or_default();
-        let view = cx.new(|cx| Nickname::new(old, window, cx));
-        cx.subscribe_in(&view, window, move |this, _, Save(name), window, cx| {
-            let (peer, name) = (peer.clone(), name.clone());
-            this.run(async move { profile::set_contact_nickname(peer, name) }, window, cx);
+        let who = peer.clone();
+        let old = cx.background_executor().spawn(async { profile::person_profile(who).map(|it| it.nickname).unwrap_or_default() });
+        cx.spawn_in(window, async move |this, cx| {
+            let old = old.await;
+            this.update_in(cx, |this, window, cx| {
+                let view = cx.new(|cx| Nickname::new(old, window, cx));
+                cx.subscribe_in(&view, window, move |this, _, Save(name), window, cx| {
+                    let (peer, name) = (peer.clone(), name.clone());
+                    this.run(async move { profile::set_contact_nickname(peer, name) }, window, cx);
+                })
+                .detach();
+                this.close_popup(window, cx);
+                let popup = cx.new(|cx| Popup::view(None, view, window, cx));
+                this.open(popup, cx);
+            })
+            .ok();
         })
         .detach();
-        self.close_popup(window, cx);
-        let popup = cx.new(|cx| Popup::view(None, view, window, cx));
-        self.open(popup, cx);
     }
 }
 
@@ -93,8 +101,6 @@ impl Render for Nickname {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window);
         let (page, edge) = (if theme.card == theme.page { theme.grouped_page } else { theme.page }, theme.divider);
-        let empty = self.field.read(cx).text().is_empty();
-        let hint = empty.then(|| div().absolute().text_color(theme.muted).child("Nickname"));
         let field = div()
             .relative()
             .mt(px(12.))
@@ -103,7 +109,7 @@ impl Render for Nickname {
             .flex()
             .items_center()
             .child(surface(15., move |_, _| (page, edge)))
-            .child(div().relative().flex_1().min_w_0().children(hint).child(self.field.clone()));
+            .child(div().relative().flex_1().min_w_0().child(self.field.clone()));
         let [cancel, save] = &self.buttons;
         let cancel = button("Cancel", false, cancel, theme).flex_1().on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)));
         let save = button("Save", true, save, theme).flex_1().on_click(cx.listener(|this, _, _, cx| this.save(cx)));

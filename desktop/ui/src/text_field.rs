@@ -625,6 +625,9 @@ impl Render for TextField {
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(FieldEvent::Cancel)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(Self::wheel))
+            .when(self.is_single() && self.text.is_empty(), |field| {
+                field.child(div().absolute().text_color(Theme::of(window).muted).child(self.label.clone()))
+            })
             .child(
                 canvas(|_, _, _| (), move |bounds, _, window, cx| {
                     let focus = field.read(cx).focus.clone();

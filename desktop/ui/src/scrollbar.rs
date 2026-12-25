@@ -71,7 +71,7 @@ pub fn scrollbar(id: &'static str, scroll: &ScrollHandle, window: &mut Window, c
             }
             (if cx.should_auto_hide_scrollbars() { left.max(0.) } else { 1. }, bar.grabbed.is_some())
         });
-        if bar.read(cx).moved.is_some() && !over {
+        if shown > 0. && !over && !held && cx.should_auto_hide_scrollbars() {
             window.request_animation_frame();
         }
         if shown == 0. {
@@ -86,7 +86,11 @@ pub fn scrollbar(id: &'static str, scroll: &ScrollHandle, window: &mut Window, c
             let (bar, hitbox) = (bar.clone(), hitbox.clone());
             move |_: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) != over {
-                    bar.update(cx, |_, cx| cx.notify());
+                    bar.update(cx, |bar, cx| {
+                        // It rested under the pointer without being drawn.
+                        bar.moved = bar.moved.map(|_| cx.background_executor().now());
+                        cx.notify();
+                    });
                 }
             }
         });
@@ -112,7 +116,10 @@ pub fn scrollbar(id: &'static str, scroll: &ScrollHandle, window: &mut Window, c
                 let Some(held) = bar.read(cx).grabbed.filter(|_| phase == DispatchPhase::Capture) else { return };
                 cx.stop_propagation();
                 if !event.dragging() {
-                    return bar.update(cx, |bar, _| bar.grabbed = None);
+                    return bar.update(cx, |bar, cx| {
+                        bar.grabbed = None;
+                        cx.notify();
+                    });
                 }
                 let part = (event.position.y - held - track.top()) / (track.size.height - thumb.size.height);
                 scroll.set_offset(point(scroll.offset().x, -scroll.max_offset().y * part.clamp(0., 1.)));

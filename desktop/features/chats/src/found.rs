@@ -83,10 +83,16 @@ impl Found {
         self.hits.first().filter(|_| !self.stale).map(|hit| (hit.chat.id.clone(), hit.id.clone()))
     }
 
-    /// Only what is in chats that are still there to read.
+    /// Only what is in chats that are still there to read, as those are now.
     pub fn keep(&mut self, chats: &[Chat]) {
         let had = !self.hits.is_empty();
-        self.hits.retain(|hit| chats.iter().any(|chat| chat.id == hit.chat.id && !chat.locked));
+        self.hits.retain_mut(|hit| {
+            let chat = chats.iter().find(|chat| chat.id == hit.chat.id && !chat.locked);
+            chat.is_some_and(|chat| {
+                hit.chat = chat.clone();
+                true
+            })
+        });
         self.nothing |= had && self.hits.is_empty() && self.task.is_none();
     }
 

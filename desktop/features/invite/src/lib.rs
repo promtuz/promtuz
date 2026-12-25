@@ -109,7 +109,7 @@ impl Focusable for AddSomeone {
 
 impl AddSomeone {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| TextField::new("Their invite link", LINK_CHARS, window, cx));
+        let field = cx.new(|cx| TextField::new("Paste their link", LINK_CHARS, window, cx));
         cx.observe_in(&field, window, |this, _, window, cx| this.read(window, cx)).detach();
         cx.subscribe_in(&field, window, |this, field, event, window, cx| match event {
             FieldEvent::Submit if field.focus_handle(cx).is_focused(window) => this.go_on(window, cx),
@@ -378,7 +378,6 @@ impl AddSomeone {
 
     fn field(&self, theme: &'static Theme, cx: &mut Context<Self>) -> AnyElement {
         let (field, focus) = (self.field.clone(), self.field.focus_handle(cx));
-        let hint = field.read(cx).text().is_empty().then(|| div().absolute().left(px(15.)).text_color(theme.muted).child("Paste their link"));
         div()
             .id("their-link")
             .relative()
@@ -390,7 +389,6 @@ impl AddSomeone {
             .child(surface(16., move |_, window| {
                 (theme.card_high, mix(clear(theme.accent), theme.accent, focus.is_focused(window) as u8 as f32))
             }))
-            .children(hint)
             .child(div().relative().flex_1().min_w_0().child(field.clone()))
             .on_click(move |_, window, cx| field.focus_handle(cx).focus(window, cx))
             .into_any_element()

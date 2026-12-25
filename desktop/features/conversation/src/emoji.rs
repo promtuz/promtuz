@@ -8,7 +8,6 @@ use super::*;
 
 /// The last ones used, parted by spaces.
 const RECENT: &str = "emoji_recent";
-const KEPT: usize = 32;
 
 impl Conversation {
     pub(crate) fn pick_emoji(
@@ -24,10 +23,14 @@ impl Conversation {
                 }
                 let picker = cx.new(|cx| EmojiPicker::new(recent.split(' '), window, cx));
                 cx.subscribe_in(&picker, window, move |this, picker, picked, window, cx| {
+                    // It takes clicks until it has faded out.
+                    if this.left || this.closed.is_some() {
+                        return;
+                    }
                     let Picked(emoji) = *picked;
                     then(this, emoji, cx);
                     let old = recent.split(' ').filter(|it| *it != emoji && !it.is_empty());
-                    recent = std::iter::once(emoji).chain(old).take(KEPT).collect::<Vec<_>>().join(" ");
+                    recent = std::iter::once(emoji).chain(old).take(ui::RECENT).collect::<Vec<_>>().join(" ");
                     let recent = recent.clone();
                     cx.background_spawn(async move { app_prefs::set(RECENT, &recent) }).detach();
                     // Writing took the keyboard.

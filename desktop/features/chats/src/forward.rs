@@ -338,11 +338,10 @@ impl Forward {
             }))
     }
 
-    fn field(&self, field: &Entity<TextField>, hint: &'static str, theme: &Theme, window: &Window, cx: &App) -> gpui::Div {
+    fn field(&self, field: &Entity<TextField>, theme: &Theme, window: &Window, cx: &App) -> gpui::Div {
         let (page, accent) = (if theme.card == theme.page { theme.grouped_page } else { theme.page }, theme.accent);
         let focus = field.focus_handle(cx);
         let ring = focused(&focus, window);
-        let empty = field.read(cx).text().is_empty();
         div()
             .relative()
             .h(px(36.))
@@ -357,7 +356,6 @@ impl Forward {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .when(empty, |it| it.child(div().absolute().text_color(theme.muted).child(hint)))
                     .child(field.clone()),
             )
     }
@@ -445,7 +443,7 @@ impl Render for Forward {
                 .flex()
                 .gap(px(8.))
                 .opacity(bar)
-                .child(self.field(&self.comment, "Add a comment", theme, window, cx).flex_1().min_w_0())
+                .child(self.field(&self.comment, theme, window, cx).flex_1().min_w_0())
                 .child(self.button(theme, cx))
         });
         div()
@@ -468,7 +466,7 @@ impl Render for Forward {
                     .pt(px(8.))
                     .child(title)
                     .child(div().truncate().text_size(px(13.)).text_color(under.1).child(under.0))
-                    .child(self.field(&self.field, "Search", theme, window, cx).mt(px(8.))),
+                    .child(self.field(&self.field, theme, window, cx).mt(px(8.))),
             )
             .child(
                 div()

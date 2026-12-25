@@ -256,13 +256,11 @@ impl Conversation {
             _ if find.hits.is_empty() => count,
             _ => count.child(number).child(format!("\u{a0}of {}{more}", find.hits.len())),
         };
-        let hint = div().absolute().text_color(theme.muted).child("Search this chat");
         let text = div()
             .relative()
             .flex_1()
             .min_w(px(70.))
             .overflow_hidden()
-            .when(find.query.is_empty(), |text| text.child(hint))
             .child(find.field.clone());
         div()
             .absolute()

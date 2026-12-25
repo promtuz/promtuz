@@ -39,7 +39,7 @@ const CELL: f32 = 38.;
 const ACROSS: usize = 9;
 const TALL: f32 = 6.5 * CELL;
 /// How many of the last ones are offered first.
-const RECENT: usize = 2 * ACROSS;
+pub const RECENT: usize = 2 * ACROSS;
 /// Older systems can't draw newer ones.
 const NEWEST: UnicodeVersion = UnicodeVersion::new(15, 1);
 
@@ -85,8 +85,9 @@ impl Focusable for EmojiPicker {
 
 /// Whether each word begins one in a name of it.
 fn is_called(emoji: &Emoji, query: &str) -> bool {
-    let names = || std::iter::once(emoji.name()).chain(emoji.shortcodes()).flat_map(|name| name.split(|c: char| !c.is_alphanumeric() && c != '+'));
-    query.split_whitespace().all(|word| names().any(|name| name.to_lowercase().starts_with(word)))
+    let words = |text| str::split(text, |c: char| !c.is_alphanumeric() && c != '+');
+    let names = || std::iter::once(emoji.name()).chain(emoji.shortcodes()).flat_map(words);
+    words(query).all(|word| names().any(|name| name.to_lowercase().starts_with(word)))
 }
 
 impl EmojiPicker {
@@ -223,7 +224,9 @@ impl EmojiPicker {
         let first = (-self.scroll.0.borrow().base_handle.offset().y / px(CELL) + 0.5) as usize;
         let titles = self.lines.iter().enumerate().filter_map(|(i, line)| if let Line::Title(title) = line { Some((i, *title)) } else { None });
         let titles: Vec<_> = titles.collect();
-        let now = titles.iter().rfind(|(i, _)| *i <= first).map(|(i, _)| *i);
+        // The last ones may be too few to reach the top.
+        let end = self.scroll.is_scrolled_to_end() == Some(true);
+        let now = titles.iter().rfind(|(i, _)| end || *i <= first).map(|(i, _)| *i);
         let tab = |(line, title): (usize, &'static str)| {
             let (on, high) = (now == Some(line), theme.card_high);
             let cover = GROUPS.iter().find(|(_, name, _)| *name == title).map(|(.., cover)| *cover);
@@ -261,7 +264,6 @@ impl Render for EmojiPicker {
         let theme = Theme::of(window);
         let (page, edge) = (if theme.card == theme.page { theme.grouped_page } else { theme.page }, theme.divider);
         let empty = self.query.as_ref().is_none_or(String::is_empty);
-        let hint = self.field.read(cx).text().is_empty().then(|| div().absolute().text_color(theme.muted).child("Search emoji"));
         let search = div()
             .relative()
             .h(px(36.))
@@ -269,7 +271,7 @@ impl Render for EmojiPicker {
             .flex()
             .items_center()
             .child(surface(14., move |_, _| (page, edge)))
-            .child(div().relative().flex_1().min_w_0().children(hint).child(self.field.clone()));
+            .child(div().relative().flex_1().min_w_0().child(self.field.clone()));
         let nothing = self.shown.is_empty().then(|| div().absolute().top(px(90.)).w_full().text_center().text_color(theme.muted).child("Nothing found"));
         let lines = uniform_list("emoji", self.lines.len(), cx.processor(move |this, range: Range<usize>, _, cx| {
             range.map(|i| this.line(i, theme, cx)).collect::<Vec<_>>()
@@ -280,7 +282,7 @@ impl Render for EmojiPicker {
             .role(Role::Dialog)
             .aria_label("Emoji")
             .relative()
-            .w(px(CELL * ACROSS as f32))
+            .w(px(CELL * ACROSS as f32 + 6.))
             .capture_action(cx.listener(|this, _: &Left, _, cx| {
                 cx.stop_propagation();
                 this.go(-1, 0, cx);
@@ -293,7 +295,7 @@ impl Render for EmojiPicker {
             .on_action(cx.listener(|this, _: &crate::Up, _, cx| this.go(0, -1, cx)))
             .on_action(cx.listener(|this, _: &crate::Down, _, cx| this.go(0, 1, cx)))
             .child(search)
-            .child(div().relative().mt(px(4.)).h(px(TALL)).child(lines.size_full().track_scroll(&self.scroll)).children(nothing).child(bar))
+            .child(div().relative().mt(px(4.)).h(px(TALL)).child(lines.size_full().track_scroll(&self.scroll)).children(nothing).child(div().absolute().top_0().bottom_0().right(px(-6.)).child(bar)))
             .child(div().mt(px(6.)).h(px(32.)).children(empty.then(|| self.tabs(theme, cx))))
     }
 }
@@ -307,6 +309,8 @@ mod tests {
         let found = |query| emojis::iter().filter(|it| is_called(it, query)).map(Emoji::as_str).collect::<Vec<_>>();
         assert!(found("thumb up").contains(&"👍"));
         assert!(found("tada").contains(&"🎉"));
+        assert!(found("t-shirt").contains(&"👕"));
+        assert!(found(":heart_eyes:").contains(&"😍"));
         assert!(found("humb").is_empty());
         assert!(found("blood").contains(&"🅰️"));
     }

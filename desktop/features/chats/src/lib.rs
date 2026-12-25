@@ -827,9 +827,6 @@ impl ChatsScreen {
             .min_w_0()
             .opacity(1. - shut)
             .text_color(theme.text)
-            .when(self.query.is_empty(), |field| {
-                field.child(div().absolute().text_color(theme.muted).child("Search"))
-            })
             .child(self.field.clone());
         let inset = 11. + ((frame.side - 25. - 18.) / 2. - 11.) * shut;
         div()
