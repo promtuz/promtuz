@@ -220,7 +220,7 @@ impl Popup {
     }
 
     /// A row of emoji, if there are any, above the items.
-    fn items(&self, shown: f32, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn items(&self, shown: f32, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let item = |(i, choice): (usize, &Choice)| {
             let (over, picked) = (theme.card_high, self.picked == Some(i));
             let color = if choice.danger { theme.danger } else { theme.text };
@@ -265,7 +265,7 @@ impl Popup {
         row.map(IntoElement::into_any_element).into_iter().chain(rest.into_iter().map(|it| item(it).into_any_element())).collect()
     }
 
-    fn buttons(&self, focus: &[FocusHandle], theme: &Theme, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+    fn buttons(&self, focus: &[FocusHandle], theme: Theme, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
         let button = |((i, choice), focus): ((usize, &Choice), &FocusHandle)| {
             let (fill, over, accent) = (theme.card_high, theme.divider, theme.accent);
             let ring = focus.clone();

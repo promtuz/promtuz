@@ -13,6 +13,7 @@ use pz::transfer::store;
 use session::outbox;
 use session::outbox::Source;
 
+use ui::amount;
 use crate::message::Id;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -139,18 +140,6 @@ pub fn file_name(name: &str) -> String {
     let end = name.rfind('.').filter(|at| name.len() - at <= 16).unwrap_or(name.len());
     let start: String = name[..end].char_indices().take_while(|(at, c)| at + c.len_utf8() <= 180).map(|(_, c)| c).collect();
     if name.is_empty() { "File".into() } else { start + &name[end..] }
-}
-
-pub fn amount(bytes: u64) -> String {
-    let mut left = bytes as f64;
-    for unit in ["B", "KB", "MB", "GB"] {
-        if left < 999.5 || unit == "GB" {
-            let digits = (unit != "B" && left < 9.95) as usize;
-            return format!("{left:.digits$} {unit}");
-        }
-        left /= 1000.;
-    }
-    unreachable!()
 }
 
 pub fn clock(secs: u32) -> String {

@@ -186,7 +186,7 @@ impl EmojiPicker {
         self.point_at(to, cx);
     }
 
-    fn line(&self, i: usize, theme: &'static Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn line(&self, i: usize, theme: Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let row = match &self.lines[i] {
             Line::Title(title) => {
                 let title = div().px(px(6.)).pb(px(4.)).text_size(px(12.5)).text_color(theme.muted).child(*title);
@@ -220,7 +220,7 @@ impl EmojiPicker {
         div().h(px(CELL)).flex().children(cells).into_any_element()
     }
 
-    fn tabs(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn tabs(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let first = (-self.scroll.0.borrow().base_handle.offset().y / px(CELL) + 0.5) as usize;
         let titles = self.lines.iter().enumerate().filter_map(|(i, line)| if let Line::Title(title) = line { Some((i, *title)) } else { None });
         let titles: Vec<_> = titles.collect();

@@ -1,38 +1,148 @@
+use std::sync::RwLock;
+use std::time::Duration;
+
+use gpui::App;
+use gpui::Global;
 use gpui::Rgba;
+use gpui::Task;
 use gpui::Window;
 use gpui::WindowAppearance;
 
-/// The same roles and values as Android's `PromtuzColors`.
-pub struct Theme {
-    pub page: Rgba,
-    pub grouped_page: Rgba,
-    pub card: Rgba,
-    pub card_high: Rgba,
-    pub divider: Rgba,
-    pub text: Rgba,
-    pub muted: Rgba,
-    pub accent: Rgba,
-    pub accent_fill: Rgba,
-    pub switch_off: Rgba,
-    pub thumb_off: Rgba,
-    pub danger: Rgba,
-    pub success: Rgba,
-    pub warn: Rgba,
-    pub warn_bg: Rgba,
-    pub glass_edge: Rgba,
-    pub bubble_out: Rgba,
-    pub on_bubble_out: Rgba,
-    pub bubble_in: Rgba,
-    pub wallpaper: Rgba,
+use crate::mix;
+
+macro_rules! roles {
+    ($($role:ident,)*) => {
+        /// The same roles and values as Android's `PromtuzColors`.
+        #[derive(Clone, Copy, PartialEq)]
+        pub struct Theme {
+            pub(crate) scale: f32,
+            $(pub $role: Rgba,)*
+        }
+
+        impl Theme {
+            fn toward(&self, to: &Self, t: f32) -> Self {
+                Self { scale: to.scale, $($role: mix(self.$role, to.$role, t),)* }
+            }
+        }
+    };
 }
 
+roles! {
+    page,
+    grouped_page,
+    card,
+    card_high,
+    divider,
+    text,
+    muted,
+    accent,
+    accent_fill,
+    switch_off,
+    thumb_off,
+    danger,
+    success,
+    warn,
+    warn_bg,
+    glass_edge,
+    bubble_out,
+    on_bubble_out,
+    bubble_in,
+    wallpaper,
+}
+
+/// What the person chose.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Look {
+    /// Follows the system without one.
+    pub dark:  Option<bool>,
+    /// The app's own blue without one.
+    pub color: Option<Rgba>,
+    /// Of the text in chats.
+    pub scale: f32,
+}
+
+struct Shown {
+    look:   Look,
+    themes: [Theme; 2],
+    /// Between two themes.
+    now:    Option<Theme>,
+}
+
+static SHOWN: RwLock<Shown> =
+    RwLock::new(Shown { look: Look { dark: None, color: None, scale: 1. }, themes: [LIGHT, DARK], now: None });
+
+struct Fade(#[allow(dead_code)] Task<()>);
+
+impl Global for Fade {}
+
+const FADE: f32 = 0.25;
+
 impl Theme {
-    pub fn of(window: &Window) -> &'static Self {
-        match window.appearance() {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => &DARK,
-            WindowAppearance::Light | WindowAppearance::VibrantLight => &LIGHT,
-        }
+    pub fn of(window: &Window) -> Self {
+        let shown = SHOWN.read().unwrap();
+        let system = match window.appearance() {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => true,
+            WindowAppearance::Light | WindowAppearance::VibrantLight => false,
+        };
+        shown.now.unwrap_or(shown.themes[shown.look.dark.unwrap_or(system) as usize])
     }
+
+    /// The light or the dark one, whichever is used.
+    pub fn both() -> [Self; 2] {
+        SHOWN.read().unwrap().themes
+    }
+}
+
+impl Look {
+    pub fn get() -> Self {
+        SHOWN.read().unwrap().look
+    }
+
+    pub fn set(self, cx: &mut App) {
+        if cx.has_global::<Fade>() {
+            cx.remove_global::<Fade>();
+        }
+        let mut shown = SHOWN.write().unwrap();
+        if shown.look.color != self.color {
+            shown.themes = [LIGHT, DARK].map(|theme| self.color.map_or(theme, |color| theme.colored(color)));
+        }
+        // What is laid out for one theme is laid out again for another.
+        for theme in &mut shown.themes {
+            theme.scale = self.scale;
+        }
+        (shown.look, shown.now) = (self, None);
+    }
+
+    /// The colours of the old one turn into the new ones.
+    pub fn fade(self, window: &Window, cx: &mut App) {
+        let from = Theme::of(window);
+        self.set(cx);
+        let to = Theme::of(window);
+        cx.refresh_windows();
+        if cx.reduce_motion() {
+            return;
+        }
+        SHOWN.write().unwrap().now = Some(from);
+        let start = cx.background_executor().now();
+        let task = cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                let t = (cx.background_executor().now() - start).as_secs_f32() / FADE;
+                let now = (t < 1.).then(|| from.toward(&to, t * t * (3. - 2. * t)));
+                SHOWN.write().unwrap().now = now;
+                cx.update(|cx| cx.refresh_windows());
+                if now.is_none() {
+                    return;
+                }
+            }
+        });
+        cx.set_global(Fade(task));
+    }
+}
+
+/// How much larger than usual the text in chats is.
+pub fn text_scale() -> f32 {
+    Look::get().scale
 }
 
 const fn argb(hex: u32) -> Rgba {
@@ -40,7 +150,8 @@ const fn argb(hex: u32) -> Rgba {
     Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: a as f32 / 255.0 }
 }
 
-static DARK: Theme = Theme {
+const DARK: Theme = Theme {
+    scale: 1.,
     page: argb(0xFF101113),
     grouped_page: argb(0xFF101113),
     card: argb(0xFF1A1C1F),
@@ -63,7 +174,8 @@ static DARK: Theme = Theme {
     wallpaper: argb(0xFF101113),
 };
 
-static LIGHT: Theme = Theme {
+const LIGHT: Theme = Theme {
+    scale: 1.,
     page: argb(0xFFFFFFFF),
     grouped_page: argb(0xFFF1F2F4),
     card: argb(0xFFFFFFFF),

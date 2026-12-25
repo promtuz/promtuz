@@ -102,7 +102,7 @@ impl Calendar {
         self.go(self.at.checked_add(by.days()).ok(), cx);
     }
 
-    fn days(&self, month: Date, theme: &'static Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn days(&self, month: Date, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lead = lead(month, platform::first_weekday());
         let name = name(month);
         let day = |date: Date| {

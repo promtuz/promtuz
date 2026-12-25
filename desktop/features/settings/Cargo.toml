@@ -1,0 +1,15 @@
+[package]
+name = "settings"
+version.workspace = true
+edition = "2024"
+description = "Everything that can be set, and how this Promtuz is connected and protected"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+platform = { path = "../../platform" }
+session = { path = "../../session" }
+ui = { path = "../../ui" }
+
+gpui.workspace = true

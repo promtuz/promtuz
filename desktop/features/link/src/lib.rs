@@ -513,7 +513,7 @@ impl LinkScreen {
     }
 
     /// `hint` stands in for a sentence that isn't a warning, in the middle of a narrow window.
-    fn line(&self, theme: &Theme, hint: Option<&'static str>) -> impl IntoElement {
+    fn line(&self, theme: Theme, hint: Option<&'static str>) -> impl IntoElement {
         let turn = self.line.turn.get();
         let text = |(text, warn): &(SharedString, bool)| hint.filter(|_| !warn).map_or(text.clone(), Into::into);
         let line = |now: &(SharedString, bool), opacity: f32, down: f32| {
@@ -536,7 +536,7 @@ impl LinkScreen {
     }
 
     fn steps(
-        &self, left: f32, name: &SharedString, page: Leaving, theme: &Theme, cx: &mut Context<Self>,
+        &self, left: f32, name: &SharedString, page: Leaving, theme: Theme, cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tile = theme.card_high;
         let step = |number: &'static str| {
@@ -584,7 +584,7 @@ impl LinkScreen {
 
     /// Above the code when nothing fits beside it.
     fn heading(
-        &self, words: &'static str, hint: &'static str, bottom: f32, height: f32, page: Leaving, theme: &Theme,
+        &self, words: &'static str, hint: &'static str, bottom: f32, height: f32, page: Leaving, theme: Theme,
     ) -> impl IntoElement {
         let low = height < 620.;
         let below = div().mt(px(6.)).w_full().text_size(px(14.)).line_height(px(20.)).child(self.line(theme, Some(hint)));
@@ -601,7 +601,7 @@ impl LinkScreen {
     }
 
     fn name_below(
-        &self, top: f32, height: f32, name: &SharedString, page: Leaving, theme: &Theme, cx: &mut Context<Self>,
+        &self, top: f32, height: f32, name: &SharedString, page: Leaving, theme: Theme, cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
             .absolute()
@@ -614,7 +614,7 @@ impl LinkScreen {
     }
 
     /// The name, which turns into a field where it stands.
-    fn chip(&self, name: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn chip(&self, name: &SharedString, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let edit = self.edit.get().clamp(0., 1.);
         let glyph = |path, color| svg().path(path).size(px(18.)).flex_none().text_color(color);
         let (card, over, accent) = (theme.card, theme.card_high, theme.accent);
@@ -668,7 +668,7 @@ impl LinkScreen {
     }
 
     fn approve(
-        &self, top: f32, page: f32, theme: &'static Theme, cx: &mut Context<Self>,
+        &self, top: f32, page: f32, theme: Theme, cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let (account, _) = self.account.as_ref()?;
         let chats = self.chats.get().clamp(0., 1.);
@@ -755,7 +755,7 @@ fn title(text: impl Into<SharedString>, height: f32) -> impl IntoElement {
         .child(text)
 }
 
-fn shows_up_as(theme: &Theme) -> Div {
+fn shows_up_as(theme: Theme) -> Div {
     div().mb(px(6.)).text_size(px(13.)).line_height(px(18.)).text_color(theme.muted).child("Shows up as")
 }
 

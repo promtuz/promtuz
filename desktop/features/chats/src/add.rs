@@ -27,7 +27,7 @@ impl ChatsScreen {
         self.open(popup, cx);
     }
 
-    pub(crate) fn add_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn add_button(&self, theme: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let (over, edge, ring) = (theme.card_high, theme.accent, self.add[0].clone());
         div()
             .id("add")

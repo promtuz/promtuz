@@ -49,7 +49,7 @@ impl ChatsScreen {
     }
 
     /// `shown` of the way there.
-    pub(crate) fn back_button(&self, shown: f32, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn back_button(&self, shown: f32, theme: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let (over, edge, ring) = (theme.card_high, theme.accent, self.back.clone());
         div()
             .id("back")

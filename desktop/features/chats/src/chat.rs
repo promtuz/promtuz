@@ -2,8 +2,6 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 pub use conversation::Id;
 pub use conversation::Sent;
@@ -11,10 +9,7 @@ use conversation::is_from_someone;
 use conversation::one_line;
 use conversation::preview;
 use gpui::SharedString;
-use platform::DateStyle;
 use pz::api::messaging;
-use pz::api::portable::TimeBucket;
-use pz::api::portable::time_bucket;
 use pz::api::profile;
 use pz::data::contact::PAIR_STATUS_PAIRED;
 use pz::data::contact::PAIR_STATUS_PENDING;
@@ -157,17 +152,4 @@ fn declined(reason: Option<u8>) -> &'static str {
         Some(2) => "Couldn't connect. They declined",
         _ => "Couldn't connect",
     }
-}
-
-/// When a message came, as short as it stays clear.
-pub fn when(at: u64) -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64);
-    let style = match time_bucket(at * 1000, now, platform::offset_at(at as i64)) {
-        TimeBucket::Today => DateStyle::Clock,
-        TimeBucket::Yesterday => return "Yesterday".into(),
-        TimeBucket::ThisWeek => DateStyle::Weekday,
-        TimeBucket::ThisYear => DateStyle::Day,
-        TimeBucket::Older => DateStyle::Full,
-    };
-    platform::format_time(at as i64, style)
 }

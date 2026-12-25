@@ -353,7 +353,7 @@ impl Conversation {
     }
 
     /// How many are picked, and what can be done with them.
-    pub(crate) fn pick_bar(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn pick_bar(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let picks = &self.picks;
         let shown = picks.shown();
         let turn = picks.turn.get().clamp(0., 1.);

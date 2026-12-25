@@ -16,6 +16,7 @@ use gpui::px;
 use pz::api::messaging;
 use pz::data::conversation::KIND_DIRECT;
 use session::Presence;
+use session::ago;
 use ui::Motion;
 use ui::Theme;
 use ui::clear;
@@ -24,7 +25,6 @@ use ui::surface;
 use crate::ChatsScreen;
 use crate::chat::Chat;
 use crate::chat::Known;
-use crate::chat::when;
 
 type Person = Vec<u8>;
 
@@ -139,7 +139,7 @@ impl ChatsScreen {
         people.turn.step(1., dt) | hops
     }
 
-    pub(crate) fn name(&self, chat: &Chat, theme: &'static Theme) -> impl IntoElement + use<> {
+    pub(crate) fn name(&self, chat: &Chat, theme: Theme) -> impl IntoElement + use<> {
         let turn = self.people.turn.get().clamp(0., 1.);
         let (now, was) = &self.people.says;
         let under = |status: &Status| !status.text.is_empty() as u8 as f32;
@@ -183,45 +183,17 @@ impl ChatsScreen {
     }
 
     /// They hop one after another, then rest.
-    fn dots(&self, theme: &'static Theme) -> Div {
+    fn dots(&self, theme: Theme) -> Div {
         let dot = |i: usize| {
             let at = (self.people.beat - i as f32 * 0.13).rem_euclid(1.1) / 0.4;
             let up = if at < 1. && self.people.beat > 0. { (at * std::f32::consts::PI).sin() } else { 0. };
-            div().relative().top(px(1. - up * 3.)).size(px(3.5)).child(surface(1.75, |_, _| (theme.accent, clear(theme.accent))))
+            div().relative().top(px(1. - up * 3.)).size(px(3.5)).child(surface(1.75, move |_, _| (theme.accent, clear(theme.accent))))
         };
         div().flex().flex_none().items_center().gap(px(2.)).children((0..3).map(dot))
-    }
-}
-
-/// How long before `now`, both in milliseconds.
-fn ago(at: u64, now: u64) -> String {
-    let some = |count: u64, unit: &str| format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" });
-    match now.saturating_sub(at) / 60_000 {
-        0 => "just now".into(),
-        minutes @ 1..60 => some(minutes, "minute"),
-        minutes @ 60..1440 => some(minutes / 60, "hour"),
-        _ => match when(at / 1000) {
-            day if day == "Yesterday" => "yesterday".into(),
-            day => day,
-        },
     }
 }
 
 /// The other person of a direct chat gets a dot, a group only its size.
 pub fn members(kind: u8, others: usize) -> usize {
     if kind == KIND_DIRECT || others == 0 { 0 } else { others + 1 }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ago;
-
-    #[test]
-    fn last_seen_in_words() {
-        const MINUTE: u64 = 60_000;
-        let now = 1_800_000_000_000;
-        let words = [0, 1, 59, 60, 1439].map(|minutes| ago(now - minutes * MINUTE, now));
-        assert_eq!(words, ["just now", "1 minute ago", "59 minutes ago", "1 hour ago", "23 hours ago"]);
-        assert_eq!(ago(now + MINUTE, now), "just now", "their clock is ahead");
-    }
 }

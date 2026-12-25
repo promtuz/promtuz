@@ -6,6 +6,8 @@ mod photos;
 pub mod outbox;
 mod restore;
 mod secrets;
+pub mod settings;
+mod when;
 
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -28,6 +30,7 @@ use pz::api::messaging;
 use pz::data::app_prefs;
 use pz::events::connection::ConnectionState;
 use pz::platform::CallEvent;
+use pz::platform::CoreError;
 use pz::platform::CoreEvents;
 use pz::platform::MediaAlert;
 use pz::platform::MessageEvent;
@@ -39,6 +42,8 @@ pub use crate::photos::photo;
 pub use crate::photos::photo_of;
 pub use crate::restore::restore;
 use crate::secrets::Secrets;
+pub use crate::when::ago;
+pub use crate::when::when;
 
 /// Matches the bundle identifier and the Linux desktop entry's file name.
 pub const ID: &str = "com.promtuz.Desktop";
@@ -233,4 +238,15 @@ impl CoreEvents for Events {
     fn on_call_video_keyframe(&self) {}
     fn on_call_video_bitrate(&self, _: u32) {}
     fn on_media_alert(&self, _: MediaAlert) {}
+}
+
+/// On core's own runtime: some of it talks to the network. What to say if it failed.
+pub async fn run(act: impl Future<Output = Result<(), CoreError>> + Send + 'static) -> Option<String> {
+    // `None` is core stopping.
+    let Ok(Some(Err(error))) = pz::state::core().spawn(act).await else { return None };
+    eprintln!("core refused: {error}");
+    Some(match error {
+        CoreError::Refused { msg } => msg,
+        CoreError::Internal { .. } => "Try again in a moment.".into(),
+    })
 }

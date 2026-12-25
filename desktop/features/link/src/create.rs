@@ -167,12 +167,12 @@ impl LinkScreen {
         });
     }
 
-    pub(crate) fn way_here(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn way_here(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let link = text_button("Create an account", &self.create.focus[0], theme);
         beside("New to Promtuz?", theme).child(link.on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))))
     }
 
-    fn form(&self, restoring: bool, page: Leaving, centred: bool, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
+    fn form(&self, restoring: bool, page: Leaving, centred: bool, theme: Theme, cx: &mut Context<Self>) -> Div {
         let field = self.create.name.clone();
         let focus = field.focus_handle(cx);
         let name = div()
@@ -221,7 +221,7 @@ impl LinkScreen {
             .child(page.part(4, div().mt(px(24.)).child(ways)))
     }
 
-    pub(crate) fn form_beside(&self, left: f32, restoring: bool, page: Leaving, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn form_beside(&self, left: f32, restoring: bool, page: Leaving, theme: Theme, cx: &mut Context<Self>) -> Div {
         div()
             .absolute()
             .left(px(left))
@@ -235,14 +235,14 @@ impl LinkScreen {
             .child(div().mt(px(22.)).child(self.form(restoring, page, false, theme, cx)))
     }
 
-    pub(crate) fn form_below(&self, top: f32, restoring: bool, page: Leaving, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn form_below(&self, top: f32, restoring: bool, page: Leaving, theme: Theme, cx: &mut Context<Self>) -> Div {
         div().absolute().left_0().right_0().top(px(top + 16.)).flex().justify_center().child(self.form(restoring, page, true, theme, cx))
     }
 }
 
 impl LinkScreen {
     /// What a new account's owner should do first. Nothing for one who came back.
-    pub(crate) fn welcome(&self, theme: &'static Theme, cx: &mut Context<Self>) -> (Div, Option<Div>) {
+    pub(crate) fn welcome(&self, theme: Theme, cx: &mut Context<Self>) -> (Div, Option<Div>) {
         let words = div().w(px(COLUMN)).text_center().text_color(theme.muted);
         if self.create.restoring {
             if !self.linking.read(cx).failed {
@@ -269,11 +269,11 @@ pub fn place(window: Size<Pixels>, phrase: f32) -> (Point<f32>, f32) {
     (point(w / 2., h / 2. - 46. - 40. * phrase), side)
 }
 
-pub(crate) fn beside(words: &'static str, theme: &Theme) -> Div {
+pub(crate) fn beside(words: &'static str, theme: Theme) -> Div {
     div().flex().gap(px(5.)).text_size(px(14.)).line_height(px(20.)).text_color(theme.muted).child(words)
 }
 
-fn text_button(words: &'static str, focus: &FocusHandle, theme: &Theme) -> Stateful<Div> {
+fn text_button(words: &'static str, focus: &FocusHandle, theme: Theme) -> Stateful<Div> {
     let (ring, accent) = (focus.clone(), theme.accent);
     div()
         .id(words)

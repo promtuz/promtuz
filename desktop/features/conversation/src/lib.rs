@@ -225,6 +225,7 @@ pub struct Conversation {
     place:     Option<(String, f32)>,
     /// Another chat is open. This one only fades out.
     left:      bool,
+    pub covered: bool,
     unsent:    Unsent,
 }
 
@@ -308,6 +309,7 @@ impl Conversation {
             drawn: None,
             place: kept.place,
             left: false,
+            covered: false,
             unsent: kept.unsent,
         };
         this.work(todo, cx);
@@ -738,7 +740,7 @@ impl Conversation {
                 self.ask(ask);
             }
         }
-        if !window.is_window_active() || self.left {
+        if !window.is_window_active() || self.left || self.covered {
             return;
         }
         // Core goes by when they arrived, and one that took long isn't the lowest. At the end all are seen.
@@ -1037,8 +1039,8 @@ impl Render for Conversation {
             .size_full()
             .relative()
             .overflow_hidden()
-            .text_size(px(bubble::TEXT))
-            .line_height(px(bubble::LINE))
+            .text_size(px(bubble::font_size()))
+            .line_height(px(bubble::row_height()))
             .text_color(theme.text)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))

@@ -376,7 +376,7 @@ impl AddSomeone {
         div().id("plate").role(Role::Image).aria_label(label).size(px(side)).child(blocks.size_full())
     }
 
-    fn field(&self, theme: &'static Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn field(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let (field, focus) = (self.field.clone(), self.field.focus_handle(cx));
         div()
             .id("their-link")
@@ -394,7 +394,7 @@ impl AddSomeone {
             .into_any_element()
     }
 
-    fn buttons(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
+    fn buttons(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let left = |label: &'static str| button(label, false, &self.focus[0], theme).flex_1();
         let right = |label: &'static str| button(label, true, &self.focus[1], theme).flex_1();
         let back = listen(cx, Self::back);

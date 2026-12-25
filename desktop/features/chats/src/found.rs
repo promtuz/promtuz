@@ -25,6 +25,7 @@ use pz::data::conversation::KIND_DIRECT;
 use pz::data::conversation::KIND_GROUP;
 use pz::data::conversation::KIND_SELF;
 use pz::data::message::Message;
+use session::when;
 use ui::Motion;
 use ui::avatar;
 use ui::clear;
@@ -35,7 +36,6 @@ use crate::ChatsScreen;
 use crate::Frame;
 use crate::PICTURE;
 use crate::chat::Chat;
-use crate::chat::when;
 use crate::ease;
 use crate::list::ROW;
 

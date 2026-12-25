@@ -15,6 +15,7 @@ invite = { path = "../invite" }
 platform = { path = "../../platform" }
 pz = { package = "core", path = "../../../libcore" }
 recovery = { path = "../recovery" }
+settings = { path = "../settings" }
 session = { path = "../../session" }
 ui = { path = "../../ui" }
 

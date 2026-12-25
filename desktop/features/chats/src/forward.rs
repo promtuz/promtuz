@@ -278,7 +278,7 @@ impl Forward {
         }
     }
 
-    fn row(&self, row: Row, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn row(&self, row: Row, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (chat, side) = (row.chat, px(PICTURE));
         let mark = self.marks.get(&chat.id).map_or(0., Motion::get);
         let picture = if chat.saved { saved_avatar(side) } else { avatar(&chat.name, &chat.key, side) };
@@ -338,7 +338,7 @@ impl Forward {
             }))
     }
 
-    fn field(&self, field: &Entity<TextField>, theme: &Theme, window: &Window, cx: &App) -> gpui::Div {
+    fn field(&self, field: &Entity<TextField>, theme: Theme, window: &Window, cx: &App) -> gpui::Div {
         let (page, accent) = (if theme.card == theme.page { theme.grouped_page } else { theme.page }, theme.accent);
         let focus = field.focus_handle(cx);
         let ring = focused(&focus, window);
@@ -360,7 +360,7 @@ impl Forward {
             )
     }
 
-    fn button(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn button(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (blue, white): (Rgba, _) = (theme.accent_fill, rgb(0xFFFFFF));
         let count = self.picked.len();
         let count = (count > 1).then(|| {

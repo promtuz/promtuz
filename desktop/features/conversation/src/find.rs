@@ -111,7 +111,7 @@ impl Conversation {
     }
 
     /// What the header has at this width besides the name.
-    pub fn bar(&self, width: f32, theme: &'static Theme, window: &Frame, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn bar(&self, width: f32, theme: Theme, window: &Frame, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let picking = self.picks.shown();
         let find = (picking < 1.).then(|| div().absolute().size_full().opacity(1. - picking).child(self.find_bar(width, theme, window, cx)));
         div().absolute().size_full().children(find).children((picking > 0.).then(|| self.pick_bar(theme, cx)))
@@ -190,7 +190,7 @@ impl Conversation {
     }
 
     /// The magnifier in a header this wide, or what it has become.
-    fn find_bar(&self, width: f32, theme: &'static Theme, window: &Frame, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn find_bar(&self, width: f32, theme: Theme, window: &Frame, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let shown = self.finding();
         let within = |closed: f32, open: f32| px(closed + (open - closed) * shown);
         let focused = self.find.as_ref().is_some_and(|find| find.field.focus_handle(cx).is_focused(window));
@@ -246,7 +246,7 @@ impl Conversation {
     }
 
     /// The text, and which of the messages this is.
-    fn inside(&self, find: &Find, theme: &'static Theme) -> impl IntoElement + use<> {
+    fn inside(&self, find: &Find, theme: Theme) -> impl IntoElement + use<> {
         let turn = find.turn.get().clamp(0., 1.);
         let number = number(find.at + 1, find.was + 1, turn, find.hits.len().to_string().len() as f32 * 8.);
         let more = if find.hits.len() == MOST { "+" } else { "" };
@@ -282,7 +282,7 @@ impl Conversation {
 }
 
 /// In a header, so many places from its right. They come in one after the other.
-pub fn button(name: &'static str, icon: &'static str, place: f32, shown: f32, on: bool, theme: &'static Theme) -> gpui::Stateful<gpui::Div> {
+pub fn button(name: &'static str, icon: &'static str, place: f32, shown: f32, on: bool, theme: Theme) -> gpui::Stateful<gpui::Div> {
     let come = (shown * 1.6 - place * 0.2).clamp(0., 1.);
     let high = theme.card_high;
     div()

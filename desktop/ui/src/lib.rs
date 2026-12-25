@@ -1,6 +1,7 @@
 //! Theme and components for the desktop app. Knows nothing about libcore: components take plain
 //! values and callbacks.
 
+mod ask;
 mod assets;
 mod avatar;
 mod button;
@@ -8,6 +9,7 @@ mod cut;
 mod emoji;
 mod faces;
 mod motion;
+mod palette;
 mod paragraph;
 mod popup;
 mod qr;
@@ -21,6 +23,8 @@ use std::time::Duration;
 use gpui::App;
 use gpui::actions;
 
+pub use ask::Answer;
+pub use ask::Ask;
 pub use assets::Assets;
 pub use assets::LOGO;
 pub use assets::icon;
@@ -40,6 +44,8 @@ pub use motion::Motion;
 pub use motion::frame_time;
 pub use motion::half;
 pub use motion::mix;
+pub use palette::hue;
+pub use palette::hue_of;
 pub use paragraph::Paragraph;
 pub use popup::Choice;
 pub use popup::FULL;
@@ -60,7 +66,9 @@ pub use text_field::FieldEvent;
 pub use text_field::NewLine;
 pub use text_field::TextField;
 pub use text_field::Up;
+pub use theme::Look;
 pub use theme::Theme;
+pub use theme::text_scale;
 
 actions!(ui, [FocusNext, FocusPrevious]);
 
@@ -95,4 +103,17 @@ fn once_per_press(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// 3.2 MB
+pub fn amount(bytes: u64) -> String {
+    let mut left = bytes as f64;
+    for unit in ["B", "KB", "MB", "GB"] {
+        if left < 999.5 || unit == "GB" {
+            let digits = (unit != "B" && left < 9.95) as usize;
+            return format!("{left:.digits$} {unit}");
+        }
+        left /= 1000.;
+    }
+    unreachable!()
 }

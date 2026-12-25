@@ -21,10 +21,10 @@ use ui::mix;
 use super::*;
 use crate::attach::Attached;
 use crate::attach::STRIP;
-use crate::bubble::LINE;
 use crate::bubble::PAD;
-use crate::bubble::TEXT;
+use crate::bubble::font_size;
 use crate::bubble::line as stroke;
+use crate::bubble::row_height;
 use crate::message::UNTIL;
 
 /// Around the text, and below the box.
@@ -147,7 +147,7 @@ impl Composer {
 
     /// The box's height with what is below it.
     pub fn space(&self) -> f32 {
-        self.tall.as_ref().map_or(LINE + 2. * INSET.1, Motion::get) + self.lift() + BELOW + ABOVE
+        self.tall.as_ref().map_or(row_height() + 2. * INSET.1, Motion::get) + self.lift() + BELOW + ABOVE
     }
 
     /// The height of what is above the text.
@@ -157,8 +157,8 @@ impl Composer {
 
     pub fn step(&mut self, column: f32, closed: bool, request: bool, dt: f32, window: &Frame, cx: &Context<Conversation>) -> bool {
         let width = px(column - LEFT - INSET.0 - 2. * BUTTON - if self.has_photos() { BUTTON } else { 0. });
-        let rows = if closed { 1 } else { self.field.read(cx).rows_in(width, px(TEXT), window) };
-        let needs = if request { ASKS } else { rows as f32 * LINE + 2. * INSET.1 };
+        let rows = if closed { 1 } else { self.field.read(cx).rows_in(width, px(font_size()), window) };
+        let needs = if request { ASKS } else { rows as f32 * row_height() + 2. * INSET.1 };
         let mut moving = self.tall.get_or_insert_with(|| Motion::smooth(needs, 0.3)).step(needs, dt);
         moving |= self.full.step((self.has_items() || !self.text.trim().is_empty()) as u8 as f32, dt);
         moving |= self.strip.step(self.has_items() as u8 as f32, dt);
@@ -324,7 +324,7 @@ impl Conversation {
         cx.background_spawn(async move { messaging::set_activity(chat, bits) }).detach();
     }
 
-    pub(crate) fn write_bar(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn write_bar(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let composer = &self.composer;
         let space = composer.space();
         let (card, edge, why) = (theme.card, theme.divider, composer.why.get().clamp(0., 1.));
@@ -388,7 +388,7 @@ impl Conversation {
             .children((self.down.get() > 0.01).then(|| self.down_button(theme, cx)))
     }
 
-    fn request_answers(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
+    fn request_answers(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let answers = [("Block", Answer::Block), ("Delete", Answer::Delete), ("Accept", Answer::Accept)];
         let buttons = answers.into_iter().zip(&self.composer.answers).enumerate().map(|(i, ((label, answer), focus))| {
             button(label, i == 2, focus, theme)
@@ -415,7 +415,7 @@ impl Conversation {
     }
 
     /// Which message is answered or edited. A click goes to it.
-    fn banner(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn banner(&self, theme: Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let shown = self.composer.open.get();
         let about = self.composer.banner.as_ref().filter(|_| shown > 0.01)?;
         let id = about.id.clone();
@@ -469,7 +469,7 @@ impl Conversation {
     }
 
     /// In the corner, until the send button needs it.
-    fn smile_button(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn smile_button(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let high = theme.card_high;
         div()
             .id("emoji")
@@ -494,7 +494,7 @@ impl Conversation {
     }
 
     /// Grows out of the corner once there is something to send.
-    fn send_button(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn send_button(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let full = self.composer.full.get().max(0.);
         let side = BUTTON * (0.4 + 0.6 * full);
         let place = 4. + (BUTTON - side) / 2.;
@@ -521,7 +521,7 @@ impl Conversation {
             })
     }
 
-    fn plane(&self, theme: &'static Theme) -> Option<impl IntoElement> {
+    fn plane(&self, theme: Theme) -> Option<impl IntoElement> {
         let t = self.composer.launch.get();
         // It dips before it takes off.
         let (aside, up) = (46. * t * t - 14. * (t * std::f32::consts::PI).sin(), 74. * t * t - 4. * (t * std::f32::consts::PI).sin());
@@ -533,7 +533,7 @@ impl Conversation {
         (t < 0.99).then(|| div().absolute().right(px(place - aside)).bottom(px(place + up)).opacity(((1. - t) * 1.6).clamp(0., 1.)).child(plane))
     }
 
-    fn down_button(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn down_button(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.down.get();
         let (card, high, edge) = (theme.card, theme.card_high, theme.divider);
         let arrow = canvas(|_, _, _| (), move |bounds, _, window, _| {

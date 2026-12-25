@@ -16,7 +16,7 @@ use crate::mix;
 use crate::surface;
 
 /// A wide button. The `main` one of a page is blue.
-pub fn button(label: impl Into<SharedString>, main: bool, focus: &FocusHandle, theme: &'static Theme) -> Stateful<Div> {
+pub fn button(label: impl Into<SharedString>, main: bool, focus: &FocusHandle, theme: Theme) -> Stateful<Div> {
     let (label, ring) = (label.into(), focus.clone());
     let (fill, over, words) = match main {
         true => (theme.accent_fill, mix(theme.accent_fill, rgb(0xFFFFFF), 0.12), rgb(0xFFFFFF)),

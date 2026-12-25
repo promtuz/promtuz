@@ -13,6 +13,7 @@ members = [
     "desktop/features/link",
     "desktop/features/notices",
     "desktop/features/recovery",
+    "desktop/features/settings",
     "desktop/platform",
     "desktop/session",
     "desktop/ui",

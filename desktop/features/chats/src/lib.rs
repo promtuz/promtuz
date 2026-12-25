@@ -11,6 +11,7 @@ mod presence;
 mod remind;
 mod requests;
 mod row;
+mod set;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -21,6 +22,8 @@ use common::proto::client_rel::ACTIVITY_TYPING;
 use conversation::Conversation;
 use conversation::Event;
 use conversation::Kept;
+use gpui::App;
+use gpui::Bounds;
 use gpui::Context;
 use gpui::Div;
 use gpui::ElementInputHandler;
@@ -39,14 +42,17 @@ use gpui::Window;
 use gpui::actions;
 use gpui::canvas;
 use gpui::div;
+use gpui::point;
 use gpui::prelude::*;
 use gpui::px;
+use gpui::size;
 use gpui::svg;
 use pz::data::app_prefs;
 use pz::events::connection::ConnectionState;
 use session::Change;
 use session::Session;
 use session::backup::Backups;
+use settings::Settings;
 use ui::FieldEvent;
 use ui::Motion;
 use ui::Popup;
@@ -97,7 +103,7 @@ const CONNECTED: &str = "Chats";
 const REQUESTS: &str = "Message requests";
 const UPDATING: &str = "Updating";
 
-actions!(chats, [Find]);
+actions!(chats, [Find, OpenSettings]);
 
 pub struct ChatsScreen {
     account:  Option<Account>,
@@ -145,6 +151,8 @@ pub struct ChatsScreen {
     /// 1 while the requests are listed, and the button that leaves them.
     apart:    Motion,
     back:     FocusHandle,
+    /// Over everything while it is open.
+    settings: Option<Entity<Settings>>,
     /// Our own picture.
     own:      FocusHandle,
     /// The buttons that add someone: in the header and under an empty list.
@@ -162,7 +170,7 @@ struct Arrival {
 
 /// Where everything is in this frame.
 struct Frame {
-    theme: &'static Theme,
+    theme: Theme,
     side:  f32,
     /// 1 when the sidebar is only the strip.
     shut:  f32,
@@ -278,6 +286,7 @@ impl ChatsScreen {
             request: cx.focus_handle().tab_stop(true),
             apart: Motion::smooth(0., 0.35),
             back: cx.focus_handle().tab_stop(true),
+            settings: None,
             own: cx.focus_handle().tab_stop(true),
             add: [0; 2].map(|_| cx.focus_handle().tab_stop(true)),
             arrival: arrival.map(|(account, chats)| Arrival { account, chats, clock: 0. }),
@@ -439,8 +448,9 @@ impl ChatsScreen {
         self.write(window, cx);
     }
 
-    pub fn open_chat(&self) -> Option<&Id> {
-        self.list.selected.as_ref()
+    /// The chat that can be seen.
+    pub fn open_chat(&self, cx: &App) -> Option<&Id> {
+        self.list.selected.as_ref().filter(|_| self.settings.as_ref().is_none_or(|it| !it.read(cx).covers() && it.read(cx).is_closing()))
     }
 
     pub fn go_to(&mut self, id: Id, cx: &mut Context<Self>) {
@@ -466,6 +476,9 @@ impl ChatsScreen {
 
     /// The keyboard goes back to the chats, for a popup to return it there: what opened it may go.
     pub(crate) fn settle(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(settings) = self.settings.as_ref().filter(|it| !it.read(cx).is_closing()) {
+            return settings.update(cx, |settings, cx| settings.focus(window, cx));
+        }
         self.focus.focus(window, cx);
         self.write(window, cx);
     }
@@ -482,6 +495,9 @@ impl ChatsScreen {
     fn find_here(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
         if !self.popups.is_empty() {
             return;
+        }
+        if let Some(settings) = self.settings.as_ref().filter(|it| !it.read(cx).is_closing()) {
+            return settings.update(cx, |settings, cx| settings.search(window, cx));
         }
         match self.chat.as_ref().filter(|_| self.list.current().is_some_and(|chat| !chat.locked)) {
             Some(chat) => chat.update(cx, |chat, cx| chat.find(window, cx)),
@@ -511,6 +527,9 @@ impl ChatsScreen {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return;
+        }
         let keys = event.keystroke.modifiers;
         if keys.modified() {
             return;
@@ -625,6 +644,7 @@ impl ChatsScreen {
         if self.account.is_some() && let Some(id) = self.wanted.take_if(|id| self.list.chats.iter().any(|chat| chat.id == *id)) {
             cx.defer_in(window, |this, window, cx| {
                 this.close_popup(window, cx);
+                this.close_settings(window, cx);
                 this.select(id, window, cx);
                 this.end_search(window, cx);
                 this.write(window, cx);
@@ -668,6 +688,15 @@ impl Render for ChatsScreen {
         }
         let frame = self.step(width, window, cx);
         let theme = frame.theme;
+        let settings = self.settings.clone();
+        if let Some(settings) = &settings {
+            let own = Bounds::new(point(px(frame.side - 12. - OWN_PICTURE), px((HEADER - OWN_PICTURE) / 2.)), size(px(OWN_PICTURE), px(OWN_PICTURE)));
+            settings.update(cx, |settings, _| settings.from = (frame.side, (frame.shut <= 0. && !self.list.requests).then_some(own)));
+        }
+        // Nothing of it can be seen, nor counts as read.
+        if settings.as_ref().is_some_and(|settings| settings.read(cx).covers()) {
+            return page.on_action(cx.listener(Self::find_here)).on_action(cx.listener(Self::open_settings)).children(settings).children(self.popups.clone());
+        }
         let slid = frame.side * (frame.part(0., 0.6) - 1.);
         let sidebar = div()
             .absolute()
@@ -709,12 +738,14 @@ impl Render for ChatsScreen {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_action(cx.listener(Self::find_here))
+            .on_action(cx.listener(Self::open_settings))
             .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_edge(cx)))
             .child(self.pane(&frame, (width, height), window, cx))
             .child(sidebar)
             .when(resizable, |page| page.child(edge))
             .children(self.arrival(&frame))
+            .children(settings)
             .children(self.popups.clone())
             .child(typed.absolute())
     }
@@ -759,7 +790,7 @@ impl ChatsScreen {
     }
 
     /// The title turns into the next one.
-    fn title(&self, theme: &Theme) -> impl IntoElement + use<> {
+    fn title(&self, theme: Theme) -> impl IntoElement + use<> {
         let turn = self.turn.get().clamp(0., 1.);
         let line = |text: &'static str, shown: f32, up: f32| {
             div()

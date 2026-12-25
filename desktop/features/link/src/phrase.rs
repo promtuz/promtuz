@@ -264,7 +264,7 @@ impl LinkScreen {
         cx.notify();
     }
 
-    pub(crate) fn phrase(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn phrase(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let field = self.create.phrase.clone();
         let focus = field.focus_handle(cx);
         let hint = field.read(cx).text().is_empty().then(|| div().absolute().text_color(theme.muted).child("24 words, in order"));

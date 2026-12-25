@@ -38,8 +38,6 @@ use crate::message::Kind;
 use crate::message::Message;
 use crate::message::Sent;
 
-pub const TEXT: f32 = 14.;
-pub const LINE: f32 = 20.;
 pub const PAD: (f32, f32) = (12., 7.);
 /// The picture beside a group's messages, and the space it takes.
 pub const PICTURE: f32 = 30.;
@@ -59,7 +57,7 @@ pub const SHADE: Rgba = Rgba { r: 0., g: 0., b: 0., a: 0.5 };
 pub struct Laid {
     pub within: f32,
     pub named:  bool,
-    pub theme:  &'static Theme,
+    pub theme:  Theme,
     pub left:   f32,
     pub size:   (f32, f32),
     pub text:   Paragraph,
@@ -77,6 +75,15 @@ pub struct Laid {
     over:       bool,
     kind:       Kind,
     ours:       bool,
+}
+
+/// How large the text is, and how tall a line of it.
+pub fn font_size() -> f32 {
+    (28. * ui::text_scale()).round() / 2.
+}
+
+pub fn row_height() -> f32 {
+    (20. * ui::text_scale()).round()
 }
 
 fn run(len: usize, color: Rgba, weight: FontWeight, window: &Window) -> TextRun {
@@ -113,7 +120,7 @@ impl Laid {
             // As wide as it ever gets.
             let note = |state| wide(it.note(state), 12., FontWeight::NORMAL);
             let note = note(State::Coming(1.)).max(note(State::Held)) + if last { 12. + meta } else { 0. };
-            files = files.max(wide(it.name.to_string(), TEXT, FontWeight::MEDIUM).max(note) + FILE + 30.);
+            files = files.max(wide(it.name.to_string(), font_size(), FontWeight::MEDIUM).max(note) + FILE + 30.);
         }
         let files = files.clamp(200f32.min(widest), 340f32.min(widest));
         let (_, wide, _) = place(media, 0., !quiet, files, widest);
@@ -125,7 +132,7 @@ impl Laid {
             Kind::Emoji if count < 2 => (52., 62.),
             Kind::Emoji => (38., 46.),
             Kind::Event => (12., 16.),
-            _ => (TEXT, LINE),
+            _ => (font_size(), row_height()),
         };
         let weight = if matches!(kind, Kind::File | Kind::Call) { FontWeight::MEDIUM } else { FontWeight::NORMAL };
         let plain = |len| run(len, ink, weight, window);
@@ -152,7 +159,7 @@ impl Laid {
             return this;
         }
         if kind == Kind::Typing {
-            this.size = (54., LINE + 2. * PAD.1);
+            this.size = (54., row_height() + 2. * PAD.1);
             this.left = indent;
             return this;
         }

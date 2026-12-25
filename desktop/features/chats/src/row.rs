@@ -20,6 +20,7 @@ use gpui::prelude::*;
 use gpui::px;
 use gpui::rgb;
 use gpui::svg;
+use session::when;
 use ui::Theme;
 use ui::Tooltip;
 use ui::avatar;
@@ -34,7 +35,6 @@ use crate::Frame;
 use crate::PICTURE;
 use crate::chat::Sent;
 use crate::chat::Tone;
-use crate::chat::when;
 use crate::list::Live;
 use crate::list::ROW;
 use crate::list::Row;
@@ -214,7 +214,7 @@ impl ChatsScreen {
     }
 }
 
-pub(crate) fn badge(count: u32, muted: bool, size: f32, theme: &Theme) -> Div {
+pub(crate) fn badge(count: u32, muted: bool, size: f32, theme: Theme) -> Div {
     let (fill, text) = if muted { (theme.switch_off, theme.text) } else { (theme.accent_fill, rgb(0xFFFFFF)) };
     let label = if count > 99 { "99+".into() } else { count.to_string() };
     div()
@@ -234,7 +234,7 @@ pub(crate) fn badge(count: u32, muted: bool, size: f32, theme: &Theme) -> Div {
         .child(div().relative().child(label))
 }
 
-fn ticks(sent: Sent, theme: &Theme) -> AnyElement {
+fn ticks(sent: Sent, theme: Theme) -> AnyElement {
     let color = match sent {
         Sent::Waiting => return svg().path(icon::CLOCK).size(px(13.)).flex_none().text_color(theme.muted).into_any_element(),
         Sent::Failed => theme.danger,

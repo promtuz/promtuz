@@ -1,13 +1,11 @@
 //! The ways to the recovery phrase and the backup, and the card above the chats while either needs care.
 
 use backup::Backup;
-use gpui::App;
 use gpui::ClickEvent;
 use gpui::Stateful;
 use pz::api::messaging;
 use recovery::Phrase;
 use session::backup::Backups;
-use ui::Choice;
 
 use super::*;
 
@@ -60,7 +58,7 @@ impl ChatsScreen {
         self.open(popup, cx);
     }
 
-    fn open_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popup(window, cx);
         self.settle(window, cx);
         let main = self.account.as_ref().is_some_and(|account| account.main);
@@ -85,25 +83,7 @@ impl ChatsScreen {
         }
     }
 
-    fn account_menu(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_popup(window, cx);
-        self.settle(window, cx);
-        let this = cx.weak_entity();
-        let phrase = Choice::new("Recovery phrase", move |window, cx| {
-            this.update(cx, |this, cx| this.open_phrase(false, window, cx)).ok();
-        });
-        let this = cx.weak_entity();
-        let backup = Choice::new("Backup", move |window, cx| {
-            this.update(cx, |this, cx| this.open_backup(window, cx)).ok();
-        });
-        // Only the main device holds the phrase.
-        let phrase = self.account.as_ref().is_some_and(|account| account.main).then(|| phrase.icon(icon::LOCK));
-        let choices = phrase.into_iter().chain([backup.icon(icon::EXPORT)]).collect();
-        let menu = cx.new(|cx| Popup::menu(event.position(), choices, window, cx));
-        self.open(menu, cx);
-    }
-
-    pub(crate) fn own_picture(&self, account: &Account, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn own_picture(&self, account: &Account, theme: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let (ring, accent) = (self.own.clone(), theme.accent);
         let edge = canvas(|_, _, _| (), move |bounds, _, window, _| {
             let shape = ui::Squircle::new(bounds.extend(gpui::Edges::all(px(3.))), ui::avatar_radius(bounds.size.width) + px(3.));
@@ -115,11 +95,12 @@ impl ChatsScreen {
             .relative()
             .child(avatar(&account.name, &account.key, px(OWN_PICTURE)))
             .role(Role::Button)
-            .aria_label("Your account")
+            .aria_label("Your account and settings")
             .track_focus(&self.own)
+            .when(self.settings.is_some(), |it| it.opacity(0.))
             .cursor_pointer()
             .child(edge.absolute().top_0().left_0().size_full())
-            .on_click(cx.listener(Self::account_menu))
+            .on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx)))
     }
 
     pub(crate) fn reminder(&self, frame: &Frame, cx: &mut Context<Self>) -> Option<Div> {

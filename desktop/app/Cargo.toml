@@ -15,6 +15,7 @@ path = "src/main.rs"
 chats = { path = "../features/chats" }
 link = { path = "../features/link" }
 notices = { path = "../features/notices" }
+settings = { path = "../features/settings" }
 platform = { path = "../platform" }
 session = { path = "../session" }
 ui = { path = "../ui" }

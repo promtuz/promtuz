@@ -103,16 +103,9 @@ impl ChatsScreen {
         self.open(dialog, cx);
     }
 
-    /// Core's own runtime runs it: some of it talks to the network.
     pub(crate) fn run(&mut self, act: impl Future<Output = Done> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            // `None` is core stopping.
-            let Ok(Some(Err(error))) = pz::state::core().spawn(act).await else { return };
-            eprintln!("a chat's menu failed: {error}");
-            let text = match error {
-                CoreError::Refused { msg } => msg,
-                CoreError::Internal { .. } => "Try again in a moment.".into(),
-            };
+            let Some(text) = session::run(act).await else { return };
             this.update_in(cx, |this, window, cx| {
                 this.dialog("That didn't work", text, vec![Choice::new("OK", |_, _| ())], window, cx);
             })

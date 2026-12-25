@@ -1303,6 +1303,7 @@ dependencies = [
  "platform",
  "recovery",
  "session",
+ "settings",
  "ui",
 ]
 
@@ -2201,6 +2202,7 @@ dependencies = [
  "notices",
  "platform",
  "session",
+ "settings",
  "ui",
 ]
 
@@ -8610,6 +8612,16 @@ dependencies = [
  "rand 0.10.5",
  "rusqlite",
  "zeroize",
+]
+
+[[package]]
+name = "settings"
+version = "0.7.1"
+dependencies = [
+ "gpui",
+ "platform",
+ "session",
+ "ui",
 ]
 
 [[package]]

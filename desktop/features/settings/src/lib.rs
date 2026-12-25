@@ -1,0 +1,848 @@
+//! Everything that can be set, and how this Promtuz is connected and protected.
+
+mod art;
+mod except;
+mod kit;
+mod look;
+mod pages;
+mod storage;
+
+use std::time::Duration;
+use std::time::Instant;
+
+use gpui::Bounds;
+use gpui::Context;
+use gpui::Div;
+use gpui::Entity;
+use gpui::EventEmitter;
+use gpui::FocusHandle;
+use gpui::Focusable as _;
+use gpui::FontWeight;
+use gpui::KeyDownEvent;
+use gpui::Pixels;
+use gpui::Render;
+use gpui::Rgba;
+use gpui::Role;
+use gpui::ScrollHandle;
+use gpui::SharedString;
+use gpui::Stateful;
+use gpui::Task;
+use gpui::Window;
+use gpui::div;
+use gpui::prelude::*;
+use gpui::px;
+use session::Change;
+use session::Session;
+use session::backup::Backups;
+use session::settings::CoreError;
+use session::settings::Facts;
+use session::settings::Stored;
+use ui::Choice;
+use ui::FieldEvent;
+use ui::Motion;
+use ui::Popup;
+use ui::TextField;
+use ui::Theme;
+use ui::avatar;
+use ui::clear;
+use ui::focused;
+use ui::frame_time;
+use ui::icon;
+use ui::mix;
+use ui::scrollbar;
+use ui::surface;
+
+use crate::kit::focus;
+use crate::kit::symbol;
+pub use crate::look::start;
+
+const SIDE: f32 = 280.;
+/// Narrower windows show either the list or a page.
+const NARROW: f32 = 640.;
+/// The most a page is wide.
+const COLUMN: f32 = 780.;
+const TOP: f32 = 98.;
+const OWN_ROW: f32 = 52.;
+const ROW: f32 = 33.;
+const GROUP: f32 = 28.;
+const OWN_PICTURE: f32 = 38.;
+/// How often what core doesn't announce is read again: the relays and our devices.
+const AGAIN: Duration = Duration::from_secs(5);
+/// Between two reads, while core keeps changing things.
+const REST: Duration = Duration::from_millis(400);
+
+pub enum Event {
+    /// The keyboard is free again, and what is behind comes back.
+    Leave,
+    /// Nothing of it is left on the screen.
+    Gone,
+    Open(Entity<Popup>),
+    Phrase,
+    Backup,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Overview,
+    Devices,
+    Recovery,
+    Reaching,
+    Others,
+    Encryption,
+    Connections,
+    General,
+    Notifications,
+    Appearance,
+    Storage,
+    About,
+}
+
+use Page::*;
+
+const GROUPS: [(&str, &[Page]); 5] = [
+    ("You", &[Devices, Recovery]),
+    ("Privacy", &[Reaching, Others, Encryption]),
+    ("Network", &[Connections]),
+    ("This computer", &[General, Notifications, Appearance, Storage]),
+    ("", &[About]),
+];
+
+gpui::actions!(settings, [OpenAtLogin]);
+
+const FINDS: &[(&str, Page, &str)] = &[
+    ("Your Promtuz", Overview, "account overview"),
+    ("Name", Overview, "profile edit"),
+    ("About you", Overview, "bio profile edit"),
+    ("Devices", Devices, "phone computer linked main"),
+    ("Remove a device", Devices, "sign out unlink"),
+    ("Recovery phrase", Recovery, "words seed restore"),
+    ("Backup", Recovery, "copy restore icloud"),
+    ("Who can write to you", Reaching, "message requests strangers everyone contacts"),
+    ("Blocked people", Reaching, "unblock"),
+    ("Who sees your name", Others, "profile privacy"),
+    ("Who sees your photo", Others, "profile privacy picture"),
+    ("Who sees what's about you", Others, "bio profile privacy"),
+    #[cfg(not(target_os = "linux"))]
+    ("Limit screen capture", Others, "screenshots screen sharing recording"),
+    ("Encryption", Encryption, "quantum safe keys x-wing mls security"),
+    ("Your internet address", Connections, "ip direct p2p peer"),
+    ("Always go through a relay", Connections, "ip address privacy proxy"),
+    ("Relays", Connections, "server latency network ping"),
+    ("This computer's name", General, "device rename"),
+    ("Open at login", General, "start startup launch"),
+    ("Notifications", Notifications, "alerts"),
+    ("Chat notifications", Notifications, "alerts"),
+    ("Group notifications", Notifications, "alerts"),
+    ("Message request notifications", Notifications, "alerts"),
+    ("Names and messages in notifications", Notifications, "preview"),
+    ("Theme", Appearance, "dark light system mode"),
+    ("Dark theme", Appearance, "night mode"),
+    ("Color", Appearance, "accent colour tint"),
+    ("Text size", Appearance, "font bigger smaller"),
+    ("Storage", Storage, "space disk size"),
+    ("Clear photos and files", Storage, "delete media videos voice space"),
+    ("About Promtuz", About, "app"),
+    ("Version", About, "update"),
+    ("Source code", About, "github open"),
+    ("License", About, "agpl"),
+];
+
+impl Page {
+    fn look(self) -> (&'static str, &'static str) {
+        match self {
+            Overview => (icon::USERS, "Your Promtuz"),
+            Devices => (icon::DEVICES, "Devices"),
+            Recovery => (icon::KEY, "Recovery and backup"),
+            Reaching => (icon::REACH, "Reaching you"),
+            Others => (icon::EYE, "What others see"),
+            Encryption => (icon::ENCRYPTED, "Encryption"),
+            Connections => (icon::CONNECTIONS, "Connections"),
+            General => (icon::GEAR, "General"),
+            Notifications => (icon::BELL, "Notifications"),
+            Appearance => (icon::PALETTE, "Appearance"),
+            Storage => (icon::STORAGE, "Storage"),
+            About => (icon::CODE, "About and source code"),
+        }
+    }
+
+    fn all() -> impl Iterator<Item = Self> {
+        [Overview].into_iter().chain(GROUPS.iter().flat_map(|(_, pages)| pages.iter().copied()))
+    }
+
+    /// Of its row in the list, from the top, and its height.
+    fn place(self) -> (f32, f32) {
+        let mut y = OWN_ROW;
+        for (title, pages) in GROUPS {
+            y += if title.is_empty() { 11. } else { GROUP };
+            if let Some(at) = pages.iter().position(|page| *page == self) {
+                return (y + at as f32 * (ROW + 1.), ROW);
+            }
+            y += pages.len() as f32 * (ROW + 1.);
+        }
+        (0., OWN_ROW)
+    }
+}
+
+#[derive(Default)]
+struct Writes(Option<Task<()>>);
+
+impl gpui::Global for Writes {}
+
+pub struct Settings {
+    facts:    Option<Facts>,
+    /// The largest first, and `None` until it was added up.
+    stored:   Option<Vec<Stored>>,
+    weighing: bool,
+    weigh_again: bool,
+    storage_failed: bool,
+    reading:  Option<Task<()>>,
+    again:    bool,
+    /// Counts our own changes. What was read before the last one is out of date.
+    edits:    usize,
+    /// Changes core hasn't confirmed.
+    writing:  usize,
+    page:     Page,
+    /// The one before it, fading out, and 1 once it has.
+    last:     Option<Page>,
+    turn:     Motion,
+    /// In a narrow window, whether the page covers the list.
+    inside:   bool,
+    slide:    Motion,
+    scrolls:  [ScrollHandle; 2],
+    list:     ScrollHandle,
+    /// The top and height of the highlight in the list.
+    mark:     [Motion; 2],
+    field:    Entity<TextField>,
+    query:    SharedString,
+    focus:    FocusHandle,
+    /// The chats' sidebar and our picture in it, where this one grows from.
+    pub from: (f32, Option<Bounds<Pixels>>),
+    shown:    Motion,
+    closing:  bool,
+    /// 1 when everything goes through a relay.
+    detour:   Motion,
+    /// Seconds since the page's picture was set going.
+    clock:    f32,
+    /// Whether a colour of one's own is being picked.
+    mixing:   bool,
+    drawn:    Option<Instant>,
+}
+
+impl EventEmitter<Event> for Settings {}
+
+impl Settings {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| TextField::new("Search settings", 64, window, cx));
+        cx.observe(&field, |this, field, cx| {
+            this.query = field.read(cx).text().trim().to_lowercase().into();
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&field, window, |this, field, event, window, cx| match event {
+            // Losing the keyboard submits too.
+            FieldEvent::Submit if field.focus_handle(cx).is_focused(window) => {
+                if let Some((_, page, _)) = this.found().first() {
+                    this.go(*page, cx);
+                    this.end_search(window, cx);
+                }
+            },
+            FieldEvent::Submit | FieldEvent::Paste(_) => {},
+            FieldEvent::Cancel if this.query.is_empty() => this.focus.focus(window, cx),
+            FieldEvent::Cancel => this.end_search(window, cx),
+        })
+        .detach();
+        cx.subscribe(&Session::get(cx).clone(), |this, _, change, cx| {
+            if matches!(change, Change::Data(_)) {
+                this.read(cx);
+            }
+        })
+        .detach();
+        cx.observe(&Session::get(cx).clone(), |this, _, cx| this.read(cx)).detach();
+        cx.observe(&Backups::get(cx).clone(), |_, _, cx| cx.notify()).detach();
+        cx.spawn(async move |this, cx| {
+            while this.update(cx, Self::read).is_ok() {
+                cx.background_executor().timer(AGAIN).await;
+            }
+        })
+        .detach();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Self {
+            facts: None,
+            stored: None,
+            weighing: false,
+            weigh_again: false,
+            storage_failed: false,
+            reading: None,
+            again: false,
+            edits: 0,
+            writing: 0,
+            page: Overview,
+            last: None,
+            turn: Motion::smooth(1., 0.35),
+            inside: false,
+            slide: Motion::smooth(0., 0.4),
+            scrolls: [0; 2].map(|_| ScrollHandle::new()),
+            list: ScrollHandle::new(),
+            mark: [0., OWN_ROW].map(|it| Motion::snappy(it, 0.3)),
+            field,
+            query: SharedString::default(),
+            focus,
+            from: (SIDE, None),
+            shown: Motion::smooth(0., 0.45),
+            closing: false,
+            detour: Motion::smooth(0., 0.9),
+            clock: 0.,
+            mixing: false,
+            drawn: None,
+        }
+    }
+
+    /// Whether nothing behind it can be seen.
+    pub fn covers(&self) -> bool {
+        self.shown.get() >= 0.4
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.closing
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.closing, true) {
+            cx.emit(Event::Leave);
+            cx.notify();
+        }
+    }
+
+    /// Asked for again while it closes.
+    pub fn stay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.closing = false;
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+    }
+
+    pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.inside = false;
+        self.field.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| field.set_text(SharedString::default(), cx));
+        self.focus.focus(window, cx);
+    }
+
+    fn read(&mut self, cx: &mut Context<Self>) {
+        if self.reading.is_some() {
+            self.again = true;
+            return;
+        }
+        let edits = self.edits;
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let facts = cx.background_spawn(async { Facts::load() }).await;
+            this.update(cx, |this, cx| {
+                if this.writing == 0 && this.edits == edits {
+                    if this.facts.is_none() {
+                        this.detour.jump(facts.relay_only as u8 as f32);
+                    }
+                    this.facts = Some(facts);
+                    cx.notify();
+                }
+            })
+            .ok();
+            cx.background_executor().timer(REST).await;
+            this.update(cx, |this, cx| {
+                this.reading = None;
+                if std::mem::take(&mut this.again) {
+                    this.read(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Adds up what the chats keep here.
+    fn weigh(&mut self, cx: &mut Context<Self>) {
+        if self.weighing {
+            self.weigh_again = true;
+            return;
+        }
+        self.weighing = true;
+        self.storage_failed = false;
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async { session::settings::stored() }).await;
+            this.update(cx, |this, cx| {
+                this.weighing = false;
+                if std::mem::take(&mut this.weigh_again) {
+                    return this.weigh(cx);
+                }
+                this.storage_failed = result.is_err();
+                this.stored = result.ok();
+                cx.notify();
+            }).ok();
+        })
+        .detach();
+    }
+
+    /// `show` is how it looks once core has done it, which is shown at once.
+    fn change(
+        &mut self, show: impl FnOnce(&mut Facts), act: impl Future<Output = Result<(), CoreError>> + Send + 'static,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        self.facts.as_mut().map(show);
+        self.edits += 1;
+        self.writing += 1;
+        cx.notify();
+        let previous = cx.default_global::<Writes>().0.take();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let trouble = session::run(act).await;
+            this.update_in(cx, |this, window, cx| {
+                this.writing -= 1;
+                this.read(cx);
+                if this.page == Storage {
+                    this.weigh(cx);
+                }
+                if let Some(text) = trouble {
+                    this.dialog("That didn't work", text, vec![Choice::new("OK", |_, _| ())], window, cx);
+                }
+            })
+            .ok();
+        });
+        cx.default_global::<Writes>().0 = Some(task);
+    }
+
+    fn dialog(
+        &self, title: impl Into<SharedString>, text: impl Into<SharedString>, choices: Vec<Choice>, window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let popup = cx.new(|cx| Popup::dialog(title, text, choices, window, cx));
+        cx.emit(Event::Open(popup));
+    }
+
+    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.inside = true;
+        if self.page != page {
+            let turn = self.turn.get();
+            if turn > 0.25 {
+                self.last = Some(self.page);
+                self.turn.jump((1. - turn).max(0.) / 1.5);
+                self.scrolls.swap(0, 1);
+            }
+            self.page = page;
+            self.scrolls[0].set_offset(Default::default());
+            self.clock = 0.;
+            self.mixing = false;
+            if page == Storage {
+                self.weigh(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let by = match event.keystroke.key.as_str() {
+            "down" => 1,
+            "up" => -1,
+            "escape" => {
+                match self.inside && is_narrow(window) {
+                    true => self.inside = false,
+                    false => self.close(cx),
+                }
+                cx.notify();
+                return cx.stop_propagation();
+            },
+            _ => return,
+        };
+        let at = Page::all().position(|page| page == self.page).unwrap_or(0) as i32;
+        if let Some(page) = usize::try_from(at + by).ok().and_then(|at| Page::all().nth(at)) {
+            let inside = self.inside;
+            self.go(page, cx);
+            self.inside = inside;
+        }
+        cx.stop_propagation();
+    }
+
+    /// Settings with every word that was typed.
+    fn found(&self) -> Vec<(&'static str, Page, &'static str)> {
+        let has = |(title, page, more): &(&str, Page, &str)| {
+            let all = format!("{} {more} {}", title.to_lowercase(), page.look().1.to_lowercase());
+            self.query.split_whitespace().all(|word| all.contains(word))
+        };
+        if self.query.is_empty() { vec![] } else {
+            FINDS.iter().copied().filter(has).filter(|(title, _, _)| *title != "Open at login" || platform::opens_at_login().is_some()).collect()
+        }
+    }
+
+    /// Moves everything on to this frame.
+    fn step(&mut self, narrow: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let dt = frame_time(self.drawn, cx);
+        // Not before there is something to show.
+        let mut moving = (self.facts.is_some() || self.closing) && self.shown.step(!self.closing as u8 as f32, dt);
+        moving |= self.turn.step(1., dt);
+        if self.turn.get() >= 1. {
+            self.last = None;
+        }
+        moving |= self.slide.step((self.inside && narrow) as u8 as f32, dt);
+        let (top, tall) = self.page.place();
+        moving |= self.mark[0].step(top, dt) | self.mark[1].step(tall, dt);
+        let detour = self.facts.as_ref().is_some_and(|facts| facts.relay_only);
+        moving |= self.detour.step(detour as u8 as f32, dt);
+        if [Overview, Connections, Encryption].contains(&self.page) && self.clock < art::LONG {
+            self.clock = if cx.reduce_motion() { art::LONG } else { self.clock + dt };
+            moving = true;
+        }
+        self.drawn = moving.then(|| cx.background_executor().now());
+        if moving {
+            window.request_animation_frame();
+        }
+        if self.closing && self.shown.get() <= 0.001 {
+            cx.emit(Event::Gone);
+        }
+    }
+
+    /// A value the list shows beside a page's name.
+    fn value(&self, page: Page) -> SharedString {
+        let Some(facts) = &self.facts else { return SharedString::default() };
+        match page {
+            Devices if facts.devices.len() > 1 => facts.devices.len().to_string().into(),
+            Reaching => if facts.strangers { "Everyone" } else { "My contacts" }.into(),
+            Connections => match facts.relays.first().filter(|relay| relay.is_connected) {
+                Some(relay) => relay.last_latency.map_or(SharedString::default(), |ms| format!("{ms} ms").into()),
+                None => "Offline".into(),
+            },
+            Notifications => if facts.notices[0] { "On" } else { "Off" }.into(),
+            Appearance => match ui::Look::get().dark {
+                Some(true) => "Dark",
+                Some(false) => "Light",
+                None => "System",
+            }
+            .into(),
+            Storage => self.stored.as_ref().map_or(SharedString::default(), |all| ui::amount(storage::total(all)).into()),
+            _ => SharedString::default(),
+        }
+    }
+
+    fn line(&self, page: Page, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (path, label) = page.look();
+        let chosen = self.page == page;
+        let ring = focus(label, window, cx);
+        let (over, accent, edge) = (theme.card_high, theme.accent, ring.clone());
+        div()
+            .id(label)
+            .role(Role::Tab)
+            .aria_label(label)
+            .aria_selected(chosen)
+            .track_focus(&ring)
+            .relative()
+            .h(px(ROW))
+            .mb(px(1.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(11.))
+            .cursor_pointer()
+            .hover(|style| style)
+            .child(surface(12., move |hovered, window| {
+                let fill = Rgba { a: if hovered { 0.5 } else { 0. }, ..over };
+                (fill, mix(clear(accent), accent, focused(&edge, window)))
+            }))
+            .child(symbol(path, 18., if chosen { theme.text } else { theme.muted }))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text)
+                    .when(chosen, |it| it.font_weight(FontWeight::MEDIUM))
+                    .child(label),
+            )
+            .child(div().relative().flex_none().text_size(px(13.)).text_color(theme.muted).child(self.value(page)))
+            .on_click(cx.listener(move |this, _, _, cx| this.go(page, cx)))
+    }
+
+    fn own_row(&self, flying: bool, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let facts = self.facts.as_ref()?;
+        let ring = focus("Your Promtuz", window, cx);
+        let (accent, edge) = (theme.accent, ring.clone());
+        let words = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .child(div().truncate().text_size(px(14.5)).font_weight(FontWeight::MEDIUM).text_color(theme.text).child(facts.name.clone()))
+            .child(div().text_size(px(12.5)).line_height(px(17.)).text_color(theme.muted).child(if facts.main { "Main device" } else { "Linked device" }));
+        let picture = avatar(&facts.name, &facts.key, px(OWN_PICTURE)).when(flying, |it| it.opacity(0.));
+        Some(
+            div()
+                .id("Your Promtuz")
+                .role(Role::Tab)
+                .aria_label(format!("Your Promtuz, {}", facts.name))
+                .aria_selected(self.page == Overview)
+                .track_focus(&ring)
+                .relative()
+                .h(px(OWN_ROW))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(11.))
+                .cursor_pointer()
+                .child(surface(16., move |_, window| (clear(accent), mix(clear(accent), accent, focused(&edge, window)))))
+                .child(picture)
+                .child(words)
+                .on_click(cx.listener(|this, _, _, cx| this.go(Overview, cx))),
+        )
+    }
+
+    fn results(&self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let found = self.found();
+        if found.is_empty() {
+            return div().pt(px(40.)).text_center().text_color(theme.muted).child("Nothing found");
+        }
+        let rows = found.into_iter().enumerate().map(|(i, (title, page, _))| {
+            let (path, label) = page.look();
+            let ring = focus(&format!("{title} found"), window, cx);
+            let (over, accent, edge) = (theme.card_high, theme.accent, ring.clone());
+            // The first is where Enter goes.
+            let first = i == 0;
+            div()
+                .id(SharedString::from(format!("{title} found")))
+                .role(Role::Button)
+                .aria_label(format!("{title}, {label}"))
+                .track_focus(&ring)
+                .relative()
+                .h(px(48.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(11.))
+                .cursor_pointer()
+                .hover(|style| style)
+                .child(surface(14., move |hovered, window| {
+                    (if first || hovered { over } else { clear(over) }, mix(clear(accent), accent, focused(&edge, window)))
+                }))
+                .child(symbol(path, 18., theme.muted))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().text_color(theme.text).child(title))
+                        .child(div().text_size(px(12.5)).line_height(px(17.)).text_color(theme.muted).child(label)),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.go(page, cx);
+                    this.end_search(window, cx);
+                }))
+        });
+        let rows: Vec<_> = rows.collect();
+        div().children(rows)
+    }
+
+    fn sidebar(&self, wide: f32, flying: bool, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let handle = self.field.focus_handle(cx);
+        let (page, accent) = (if theme.card == theme.page { theme.grouped_page } else { theme.page }, theme.accent);
+        let search = {
+            let handle = handle.clone();
+            div()
+                .id("search settings")
+                .role(Role::Search)
+                .absolute()
+                .top(px(54.))
+                .left(px(12.))
+                .right(px(12.))
+                .h(px(36.))
+                .px(px(11.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .cursor_text()
+                .child(surface(14., move |_, window| (page, mix(clear(accent), accent, focused(&handle, window)))))
+                .child(symbol(icon::SEARCH, 18., theme.muted))
+                .child(div().relative().flex_1().min_w_0().text_color(theme.text).child(self.field.clone()))
+                .on_click(cx.listener(|this, _, window, cx| this.field.focus_handle(cx).focus(window, cx)))
+        };
+        let ring = focus("Done", window, cx);
+        let done = div()
+            .id("Done")
+            .role(Role::Button)
+            .aria_label("Done")
+            .track_focus(&ring)
+            .absolute()
+            .top(px(11.))
+            .right(px(8.))
+            .h(px(30.))
+            .px(px(9.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.accent)
+            .child(surface(11., move |_, window| (clear(accent), mix(clear(accent), accent, focused(&ring, window)))))
+            .child(div().relative().child("Done"))
+            .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+        let list = match self.query.is_empty() {
+            true => {
+                let fill = theme.card_high;
+                let [top, tall] = [0, 1].map(|i| self.mark[i].get());
+                let mark = div().absolute().top(px(top)).left_0().right_0().h(px(tall));
+                let mark = mark.child(surface(12. + 4. * (tall - ROW) / (OWN_ROW - ROW), move |_, _| (fill, clear(fill))));
+                let mut list = div().relative().child(mark).children(self.own_row(flying, theme, window, cx));
+                for (title, pages) in GROUPS {
+                    let label = div().px(px(12.)).pt(px(8.)).text_size(px(12.)).line_height(px(17.));
+                    let label = label.font_weight(FontWeight::MEDIUM).text_color(theme.muted);
+                    let label = label.h(px(if title.is_empty() { 11. } else { GROUP })).child(title);
+                    list = list.child(label).children(pages.iter().map(|&page| self.line(page, theme, window, cx)).collect::<Vec<_>>());
+                }
+                list
+            },
+            false => self.results(theme, window, cx),
+        };
+        let rows = div()
+            .id("settings list")
+            .role(Role::TabList)
+            .aria_label("Settings")
+            .absolute()
+            .top(px(TOP))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .px(px(12.))
+            .pb(px(12.))
+            .overflow_y_scroll()
+            .track_scroll(&self.list)
+            .child(list);
+        let bar = div().absolute().top(px(TOP)).left_0().right(px(4.)).bottom_0().child(scrollbar("settings list bar", &self.list, window, cx));
+        div().relative().w(px(wide)).h_full().child(rows).child(bar).child(search).child(done)
+    }
+
+    /// The page, and the one it replaces.
+    fn pane(&mut self, wide: f32, narrow: bool, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let turn = self.turn.get().clamp(0., 1.);
+        let column = COLUMN.min(wide - if narrow { 24. } else { 48. });
+        let mut pages = vec![];
+        let last = self.last.filter(|_| turn < 0.5).map(|page| (page, 1, 1. - turn * 2., 0.));
+        for (page, i, shown, down) in last.into_iter().chain([(self.page, 0, ((turn - 0.25) / 0.75).max(0.), (1. - turn) * 14.)]) {
+            let content = div().w(px(column)).pt(px(if narrow { 60. } else { 44. })).pb(px(40.)).relative().top(px(down));
+            let content = content.child(self.page(page, column, theme, window, cx));
+            pages.push(
+                div()
+                    .id(page.look().1)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scrolls[i])
+                    .opacity(shown)
+                    .child(content.flex_none()),
+            );
+        }
+        let bar = scrollbar("page bar", &self.scrolls[0], window, cx);
+        let pane = div().relative().size_full().children(pages);
+        let pane = pane.child(div().absolute().top_0().left_0().right(px(4.)).bottom_0().child(bar));
+        if !narrow {
+            return pane;
+        }
+        let back = focus("Back to settings", window, cx);
+        let (accent, over) = (theme.accent, theme.card_high);
+        let back = div()
+            .id("Back to settings")
+            .role(Role::Button)
+            .aria_label("Back to settings")
+            .track_focus(&back)
+            .relative()
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|style| style)
+            .child(surface(11., move |hovered, window| {
+                (if hovered { over } else { clear(over) }, mix(clear(accent), accent, focused(&back, window)))
+            }))
+            .child(symbol(icon::CHEVRON_LEFT, 20., theme.text))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.inside = false;
+                cx.notify();
+            }));
+        let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { 84. } else { 8. };
+        let bar = div().absolute().top_0().left_0().right_0().h(px(52.)).pl(px(left)).flex().items_center();
+        pane.child(bar.bg(theme.grouped_page).child(back))
+    }
+}
+
+fn is_narrow(window: &Window) -> bool {
+    f32::from(window.viewport_size().width) < NARROW
+}
+
+impl Render for Settings {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (width, narrow) = (f32::from(window.viewport_size().width), is_narrow(window));
+        self.step(narrow, window, cx);
+        // What had the keyboard is gone, and Escape has to go somewhere.
+        if !self.closing && window.focused(cx).is_none() {
+            cx.defer_in(window, |this, window, cx| this.focus(window, cx));
+        }
+        let theme = Theme::of(window);
+        let t = self.shown.get().clamp(0., 1.);
+        // What was there goes before this comes, or both would be read at once.
+        let (back, front) = ((t * 2.5).min(1.), ((t - 0.4) / 0.6).max(0.));
+        let wide = if narrow { width } else { SIDE };
+        let side = self.from.0 + (wide - self.from.0) * t;
+        let slide = if narrow { self.slide.get().clamp(0., 1.) } else { 1. };
+        let list = div()
+            .absolute()
+            .top_0()
+            .left(px(if narrow { -slide * width * 0.25 } else { 0. }))
+            .w(px(side))
+            .h_full()
+            .overflow_hidden()
+            .bg(theme.card)
+            .border_r_1()
+            .border_color(theme.divider)
+            .opacity(back);
+        let flying = t < 1. && self.from.1.is_some();
+        let list = list.when(!narrow || slide < 1., |list| list.child(self.sidebar(wide - 1., flying, theme, window, cx).opacity(front)));
+        let pane = (!narrow || slide > 0.).then(|| {
+            let left = if narrow { (1. - slide) * width } else { side };
+            let pane = div().absolute().top_0().left(px(left)).w(px(width - if narrow { 0. } else { side })).h_full();
+            pane.overflow_hidden().bg(theme.grouped_page).opacity(back).child(self.pane(width - if narrow { 0. } else { SIDE }, narrow, theme, window, cx).opacity(front))
+        });
+        let picture = self.from.1.filter(|_| flying && (!narrow || slide <= 0.)).zip(self.facts.as_ref()).map(|(from, facts)| {
+            let at = |from: Pixels, to: f32| from + (px(to) - from) * t;
+            let to = (22., TOP + (OWN_ROW - OWN_PICTURE) / 2.);
+            let picture = avatar(&facts.name, &facts.key, at(from.size.width, OWN_PICTURE));
+            div().absolute().left(at(from.left(), to.0)).top(at(from.top(), to.1)).child(picture)
+        });
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .when(!self.covers() || self.closing, |it| {
+                it.on_action(|_: &ui::FocusNext, _, _| ()).on_action(|_: &ui::FocusPrevious, _, _| ())
+            })
+            .child(list)
+            .children(pane)
+            .children(picture)
+            .when(self.closing, |it| it.child(div().absolute().inset_0().occlude()))
+    }
+}

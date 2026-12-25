@@ -191,7 +191,7 @@ impl Backup {
             _ if backups.is_busy() => ("Backing up…".into(), "A long history takes a moment.".into(), false),
             (Some(trouble), ..) => ("Couldn't back up".into(), trouble.into(), true),
             (_, Some(place), Some(made), Some(bytes)) => {
-                let text = format!("{} in {place}, kept up to date while Promtuz is open.", size(bytes));
+                let text = format!("{} in {place}, kept up to date while Promtuz is open.", ui::amount(bytes));
                 (when(made).into(), text.into(), false)
             },
             (_, Some(place), ..) => {
@@ -208,7 +208,7 @@ impl Backup {
         }
     }
 
-    fn row(&self, act: Do, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn row(&self, act: Do, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let ((label, icon), focus) = (act.look(), &self.focus[act as usize]);
         let ring = focus.clone();
         let (over, accent) = (theme.card_high, theme.accent);
@@ -289,14 +289,6 @@ fn pick(file: bool, cx: &App) -> impl Future<Output = Result<Option<PathBuf>, &'
     let options = PathPromptOptions { files: file, directories: !file, multiple: false, prompt: Some("Choose".into()) };
     let answer = cx.prompt_for_paths(options);
     async move { chosen(answer.await.map(|answer| answer.map(|paths| paths.and_then(|paths| paths.into_iter().next())))) }
-}
-
-fn size(bytes: u64) -> String {
-    match bytes as f64 / 1e6 {
-        mega if mega < 0.1 => format!("{} KB", (mega * 1e3).ceil()),
-        mega if mega < 100. => format!("{mega:.1} MB"),
-        mega => format!("{mega:.0} MB"),
-    }
 }
 
 fn when(made: SystemTime) -> String {

@@ -424,7 +424,7 @@ fn step(row: &mut Row, width: f32, dt: f32, window: &Window) -> bool {
     let theme = Theme::of(window);
     // Another width isn't something that happened to the message.
     let still = !row.leaving && row.laid.as_ref().is_some_and(|laid| laid.within != width);
-    let fits = |laid: &Rc<Laid>| laid.within == width && laid.named == named && std::ptr::eq(laid.theme, theme);
+    let fits = |laid: &Rc<Laid>| laid.within == width && laid.named == named && laid.theme == theme;
     if !row.laid.as_ref().is_some_and(fits) {
         row.laid = Some(Rc::new(Laid::new(&row.message, named, width, window)));
     }

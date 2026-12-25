@@ -22,6 +22,7 @@ use gpui::size;
 use notices::Notices;
 use session::Session;
 use session::backup::Backups;
+use settings::OpenAtLogin;
 use ui::Assets;
 use ui::FocusNext;
 use ui::FocusPrevious;
@@ -31,7 +32,7 @@ use crate::root::Root;
 
 const NAME: &str = "Promtuz";
 
-actions!(promtuz, [Quit, Hide, CloseWindow, Minimize, OpenAtLogin]);
+actions!(promtuz, [Quit, Hide, CloseWindow, Minimize]);
 
 pub fn run(dir: PathBuf) {
     let app = gpui_platform::application().with_assets(Assets);
@@ -39,6 +40,7 @@ pub fn run(dir: PathBuf) {
     app.on_reopen(open_window);
     app.run(|cx| {
         ui::init(cx);
+        settings::start(&dir, cx);
         cx.set_reduce_motion(platform::reduce_motion());
         cx.set_app_identity(session::ID, NAME);
         Session::start(dir, cx);
@@ -60,13 +62,14 @@ pub fn run(dir: PathBuf) {
         cx.on_action(|_: &FocusPrevious, cx| with_active_window(cx, Window::focus_prev));
         cx.bind_keys([shortcut("tab", FocusNext, cx), shortcut("shift-tab", FocusPrevious, cx)]);
         cx.bind_keys([shortcut("secondary-q", Quit, cx), shortcut("secondary-w", CloseWindow, cx)]);
-        cx.bind_keys([shortcut("secondary-f", chats::Find, cx)]);
+        cx.bind_keys([shortcut("secondary-f", chats::Find, cx), shortcut("secondary-,", chats::OpenSettings, cx)]);
         if cfg!(target_os = "macos") {
             cx.bind_keys([shortcut("cmd-h", Hide, cx), shortcut("cmd-m", Minimize, cx)]);
         }
         cx.on_action(|_: &OpenAtLogin, cx| {
             platform::open_at_login(platform::opens_at_login() == Some(false));
             set_menus(cx);
+            cx.refresh_windows();
         });
         set_menus(cx);
         if !platform::was_opened_at_login() && !std::env::args().any(|arg| arg == "--background") {
@@ -81,6 +84,8 @@ fn set_menus(cx: &mut App) {
         [MenuItem::action("Open at Login", OpenAtLogin).checked(on), MenuItem::separator()]
     });
     let end = [
+        MenuItem::action("Settings…", chats::OpenSettings),
+        MenuItem::separator(),
         MenuItem::action("Hide Promtuz", Hide),
         MenuItem::separator(),
         MenuItem::action("Quit Promtuz", Quit),
@@ -144,6 +149,7 @@ fn open_window(cx: &mut App) {
     cx.spawn(async move |cx| {
         let window = window.await;
         cx.update(|cx| {
+            platform::hide_new_window();
             cx.remove_global::<Opening>();
             if let Err(error) = window {
                 eprintln!("could not open a window: {error:#}");

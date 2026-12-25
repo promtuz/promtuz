@@ -8,6 +8,7 @@ use gpui::PathPromptOptions;
 use gpui::svg;
 use session::outbox::Quality;
 use session::outbox::Source;
+use ui::amount;
 use ui::Choice;
 use ui::Squircle;
 use ui::clear;
@@ -19,7 +20,6 @@ use crate::composer::BANNER;
 use crate::composer::BUTTON;
 use crate::media::Media;
 use crate::media::Sort;
-use crate::media::amount;
 use crate::media::file_name;
 
 /// The height of what is attached, above the text.
@@ -213,7 +213,7 @@ impl Conversation {
         .detach();
     }
 
-    pub(crate) fn clip_button(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn clip_button(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let high = theme.card_high;
         div()
             .id("attach")
@@ -235,7 +235,7 @@ impl Conversation {
     }
 
     /// What is attached, in a row that scrolls.
-    pub(crate) fn strip(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(crate) fn strip(&self, theme: Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let composer = &self.composer;
         let shown = composer.strip.get();
         if shown < 0.01 {
@@ -266,7 +266,7 @@ impl Conversation {
         Some(strip.child(row.child(tiles)))
     }
 
-    fn attached(&self, it: &Attached, theme: &'static Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn attached(&self, it: &Attached, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let come = it.come.get();
         let (media, id) = (&it.media, it.media.item.clone());
         let picture = self.pictures.get(&media.item);
@@ -331,7 +331,7 @@ impl Conversation {
     }
 
     /// Beside the send button. It lights up when photos go in high quality.
-    pub(crate) fn quality_button(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(crate) fn quality_button(&self, theme: Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let label = |quality| match quality {
             Quality::Standard => "Standard quality",
             Quality::High => "High quality",
@@ -387,7 +387,7 @@ impl Conversation {
     }
 
     /// Says that files can be let go of here.
-    pub(crate) fn drop_here(&self, theme: &'static Theme) -> Option<impl IntoElement> {
+    pub(crate) fn drop_here(&self, theme: Theme) -> Option<impl IntoElement> {
         let shown = self.drop.get();
         let seen = shown.clamp(0., 1.);
         let (accent, card) = (theme.accent, theme.card);

@@ -195,7 +195,7 @@ impl Phrase {
     }
 
     /// One word's place. Blocks stand in for the word until it shows.
-    fn word(&self, i: usize, high: f32, still: bool, theme: &'static Theme) -> impl IntoElement {
+    fn word(&self, i: usize, high: f32, still: bool, theme: Theme) -> impl IntoElement {
         let late = (i / COLUMNS + i % COLUMNS) as f32 * 0.03;
         let part = |clock: f32| if still { 1. } else { ((clock - late) / 0.25).clamp(0., 1.) };
         let shown = match self.state {
@@ -244,7 +244,7 @@ impl Phrase {
             )
     }
 
-    fn buttons(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
+    fn buttons(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
         let row = div().relative().flex().gap(px(8.));
         let show = match self.state {
             State::Shown => button("Hide", false, &self.focus[1], theme).on_click(cx.listener(|this, _, _, cx| this.hide(cx))),

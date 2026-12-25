@@ -106,7 +106,7 @@ impl Root {
     }
 
     fn look(&self, window: &Window, cx: &mut Context<Self>) {
-        let open = self.chats.as_ref().and_then(|chats| chats.read(cx).open_chat().cloned());
+        let open = self.chats.as_ref().and_then(|chats| chats.read(cx).open_chat(cx).cloned());
         Notices::get(cx).clone().update(cx, |notices, _| notices.look(window.is_window_active(), open));
     }
 
