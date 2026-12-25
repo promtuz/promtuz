@@ -162,7 +162,7 @@ impl Focusable for TextField {
 
 impl TextField {
     pub fn new(label: &'static str, max_chars: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
+        let focus = cx.focus_handle().tab_stop(true);
         // Switching to another app blurs too, and must not save half a name.
         cx.on_blur(&focus, window, |this: &mut Self, window, cx| {
             if window.is_window_active() && this.is_single() {

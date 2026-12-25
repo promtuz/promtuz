@@ -23,6 +23,8 @@ const DESKTOP: u8 = 2;
 const RETRY: Duration = Duration::from_secs(3);
 /// The app opens without the chats after this. They keep coming in behind it.
 const PATIENCE: Duration = Duration::from_secs(20);
+/// How long a new account is greeted.
+const WELCOME: Duration = Duration::from_millis(2600);
 /// For the screen to fade out.
 const LEAVE: Duration = Duration::from_millis(350);
 
@@ -34,6 +36,10 @@ pub enum Stage {
     /// Somebody scanned the code and their phone asks them to approve.
     Approve(Account),
     GettingChats(Account),
+    /// Someone new types their name.
+    Naming,
+    Making,
+    Made(Account),
 }
 
 #[derive(Clone, PartialEq)]
@@ -68,7 +74,7 @@ impl EventEmitter<Linked> for Linking {}
 impl Linking {
     pub fn new(name: SharedString, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this, _| {
-            if !matches!(this.stage, Stage::GettingChats(_)) {
+            if !matches!(this.stage, Stage::GettingChats(_) | Stage::Making | Stage::Made(_)) {
                 api::link::link_cancel();
             }
         })
@@ -105,6 +111,27 @@ impl Linking {
             run(name, &this, cx).await.ok();
         });
         cx.notify();
+    }
+
+    /// Puts the code away for someone who has no account yet.
+    pub fn start_new(&mut self, cx: &mut Context<Self>) {
+        api::link::link_cancel();
+        self.task = Task::ready(());
+        self.failed = false;
+        self.set(Stage::Naming, cx);
+    }
+
+    pub fn back_to_code(&mut self, cx: &mut Context<Self>) {
+        self.restart(cx);
+    }
+
+    pub fn create(&mut self, name: String, cx: &mut Context<Self>) {
+        self.set(Stage::Making, cx);
+        let computer = self.name.to_string();
+        self.task = cx.spawn(async move |this, cx| {
+            // Fails only once the screen is gone.
+            create(name, computer, &this, cx).await.ok();
+        });
     }
 
     fn set(&mut self, stage: Stage, cx: &mut Context<Self>) {
@@ -184,13 +211,45 @@ async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Res
             cx.notify();
         })?;
         work.timer(show).await;
-        this.update(cx, |this, cx| {
-            this.leaving = true;
-            cx.notify();
-        })?;
-        work.timer(LEAVE).await;
-        return this.update(cx, |_, cx| cx.emit(Linked));
+        return leave(this, cx).await;
     }
+}
+
+async fn create(name: String, computer: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Result<()> {
+    let work = cx.background_executor().clone();
+    let made = work.spawn(async move {
+        api::identity::enroll(name)?;
+        for device in api::link::own_devices() {
+            if let Err(error) = api::link::rename_device(device.id, computer.clone()).await {
+                eprintln!("this computer has no name on the account: {error}");
+            }
+        }
+        api::init::on_foreground();
+        anyhow::Ok(Account { name: api::profile::profile_name().into(), ipk: api::profile::profile_identity() })
+    });
+    match made.await {
+        Ok(account) => this.update(cx, |this, cx| this.set(Stage::Made(account), cx))?,
+        // The approval of a code can land just before the code is put away.
+        Err(_) if api::should_launch_app() => return this.update(cx, |_, cx| cx.emit(Linked)),
+        Err(error) => {
+            eprintln!("no new account: {error}");
+            return this.update(cx, |this, cx| {
+                this.failed = true;
+                this.set(Stage::Naming, cx)
+            });
+        },
+    }
+    work.timer(WELCOME).await;
+    leave(this, cx).await
+}
+
+async fn leave(this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Result<()> {
+    this.update(cx, |this, cx| {
+        this.leaving = true;
+        cx.notify();
+    })?;
+    cx.background_executor().timer(LEAVE).await;
+    this.update(cx, |_, cx| cx.emit(Linked))
 }
 
 fn recent_chats() -> Vec<Chat> {

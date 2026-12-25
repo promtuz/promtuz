@@ -84,9 +84,12 @@ fn filled(side: Pixels, paint: impl Fn(&Squircle, &mut Window) + 'static) -> Div
     )
 }
 
-fn avatar_letters(name: &str, side: Pixels) -> Div {
+pub fn initials(name: &str) -> String {
     let words = name.split_whitespace().take(2);
-    let letters: String = words.filter_map(|word| word.chars().next()).flat_map(char::to_uppercase).collect();
+    words.filter_map(|word| word.chars().next()).flat_map(char::to_uppercase).collect()
+}
+
+fn avatar_letters(name: &str, side: Pixels) -> Div {
     div()
         .relative()
         .size_full()
@@ -97,7 +100,7 @@ fn avatar_letters(name: &str, side: Pixels) -> Div {
         .font_weight(FontWeight::BOLD)
         .text_size(side / 2.6)
         .line_height(side)
-        .child(letters)
+        .child(initials(name))
 }
 
 fn fill_avatar(shape: &Squircle, key: &[u8], window: &mut Window) {

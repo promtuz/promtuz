@@ -3,6 +3,7 @@
 
 mod assets;
 mod avatar;
+mod button;
 mod cut;
 mod faces;
 mod motion;
@@ -25,7 +26,9 @@ pub use avatar::Portrait;
 pub use avatar::avatar;
 pub use avatar::avatar_color;
 pub use avatar::avatar_radius;
+pub use avatar::initials;
 pub use avatar::saved_avatar;
+pub use button::button;
 pub use cut::cut;
 pub use faces::Faces;
 pub use motion::Motion;
@@ -40,6 +43,7 @@ pub use popup::Tooltip;
 pub use qr::Face;
 pub use qr::Qr;
 pub use qr::noise;
+pub use qr::sign;
 pub use squircle::Squircle;
 pub use squircle::clear;
 pub use squircle::focused;

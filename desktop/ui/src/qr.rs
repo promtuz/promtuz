@@ -8,6 +8,7 @@ use gpui::Corners;
 use gpui::Pixels;
 use gpui::Rgba;
 use gpui::SpringConfig;
+use gpui::SvgRenderer;
 use gpui::Window;
 use gpui::fill;
 use gpui::point;
@@ -33,6 +34,8 @@ pub enum Face {
     Code(Vec<bool>),
     Offline,
     Tick,
+    /// What `sign` drew.
+    Sign(Vec<bool>),
     /// Every block grown together into one surface of this colour.
     Filled(Rgba),
 }
@@ -116,7 +119,7 @@ impl Qr {
             let (target, color) = shown.face.look(block, self.clock - shown.since, still);
             if block.face != shown.number {
                 block.face = shown.number;
-                if target == 1. && matches!(shown.face, Face::Code(_) | Face::Tick) {
+                if target == 1. && matches!(shown.face, Face::Code(_) | Face::Tick | Face::Sign(_)) {
                     block.speed += 4.;
                 }
             }
@@ -134,6 +137,7 @@ impl Qr {
             Face::Offline => rgb(0xB0B2B6),
             // The surface is rounder than the corners they sit in.
             Face::Filled(color) => Rgba { a: 0., ..color },
+            Face::Sign(_) => Rgba { a: 0., ..blue(N / 2, N / 2) },
             _ => blue(N / 2, N / 2),
         };
         self.finders = mix(self.finders, finders, ease);
@@ -199,6 +203,7 @@ impl Face {
             Self::Offline => from(16.5, 16.5) * 0.4,
             Self::Tick if tick(u, v) <= 0. => 0.1 + (u - 9.) / 15. * 0.28,
             Self::Tick => from(16.5, 16.5) * 0.16,
+            Self::Sign(_) => from(16.5, 16.5) * 0.2 + chance(5) * 0.06,
             Self::Filled(_) => from(15.5, 18.5) * 0.34,
         }
     }
@@ -212,6 +217,8 @@ impl Face {
         let around = |distance: f32| if distance < 1.2 { 0. } else { 0.3 };
         match self {
             Self::Filled(color) => (1., *color),
+            Self::Sign(dark) if dark.get(i).is_some_and(|dark| *dark) => (1., blue),
+            Self::Sign(_) => (0.2, faded(blue, 0.45)),
             _ if block.finder => (0., blue),
             Self::Shuffle => {
                 let turn = if still { 0 } else { (t / 1.1 + noise(i, 7)) as usize };
@@ -239,6 +246,33 @@ impl Face {
             },
         }
     }
+}
+
+/// Someone's initials in blocks, or a person without any. Slow the first time, when it reads the
+/// system's fonts.
+pub fn sign(initials: &str, svg: &SvgRenderer) -> Option<Vec<bool>> {
+    /// Pixels per block, for initials that aren't too wide.
+    const FINE: f32 = 2.6;
+    const WIDEST: f32 = 47.;
+    let body = if initials.is_empty() {
+        r#"<circle cx="120" cy="48" r="13"/><path d="M94 90a26 23 0 0 1 52 0z"/>"#.to_string()
+    } else {
+        let text = initials.replace('&', "&amp;").replace('<', "&lt;");
+        format!(r#"<text x="120" y="75" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="700" font-size="40">{text}</text>"#)
+    };
+    let drawing = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120">{body}</svg>"#);
+    let image = svg.render_single_frame(drawing.as_bytes(), 1.).ok()?;
+    let (wide, bytes) = (image.size(0).width.0 as usize, image.as_bytes(0)?);
+    let ink: Vec<_> = bytes.as_chunks::<4>().0.iter().enumerate().filter(|(_, it)| it[3] > 127).map(|(i, _)| (i % wide, i / wide)).collect();
+    let (left, right) = (ink.iter().map(|it| it.0).min()?, ink.iter().map(|it| it.0).max()?);
+    let (top, bottom) = (ink.iter().map(|it| it.1).min()?, ink.iter().map(|it| it.1).max()?);
+    let step = FINE.max((right - left) as f32 / WIDEST);
+    let inked = |x: usize, y: usize| {
+        let at = |i: usize, from: usize, to: usize| (from + to) as f32 / 2. + (i as f32 + 0.5 - N as f32 / 2.) * step;
+        let (x, y) = (at(x, left, right).round(), at(y, top, bottom).round());
+        x >= 0. && y >= 0. && x < wide as f32 && bytes.get((y as usize * wide + x as usize) * 4 + 3).is_some_and(|it| *it > 127)
+    };
+    Some((0..N * N).map(|i| inked(i % N, i / N)).collect())
 }
 
 fn is_finder(x: usize, y: usize) -> bool {
