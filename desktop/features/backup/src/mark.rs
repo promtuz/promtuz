@@ -67,11 +67,12 @@ impl Mark {
 
     pub fn paint(&self, at: Point<Pixels>, ink: Rgba, window: &mut Window) {
         let row = self.row() + 9.;
+        let swell = 0.3 * (self.fall * std::f32::consts::PI).sin();
         for (i, &lit) in self.lit.iter().enumerate() {
             let (x, y) = (i % N, i / N);
             // The quiet ones light up where the arrow passes, and end without an edge.
             let far = (x as f32 - MIDDLE).hypot(y as f32 - MIDDLE) / MIDDLE;
-            let wave = if self.fall > 0. { 0.3 * (-(y as f32 - row).powi(2) / 14.).exp() } else { 0. };
+            let wave = swell * (-(y as f32 - row).powi(2) / 14.).exp();
             let quiet = (0.22 + wave) * ((1.15 - far) * 2.5).clamp(0., 1.);
             let (side, a) = (1. + lit, lit.max(quiet));
             if a > 0.01 {

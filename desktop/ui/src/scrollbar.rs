@@ -60,8 +60,9 @@ pub fn scrollbar(id: &'static str, scroll: &ScrollHandle, window: &mut Window, c
     let paint = move |track: Bounds<Pixels>, thumb: Option<(Bounds<Pixels>, gpui::Hitbox)>, window: &mut Window, cx: &mut App| {
         let Some((thumb, hitbox)) = thumb else { return };
         let (now, at, over) = (cx.background_executor().now(), scroll.offset().y, hitbox.is_hovered(window));
-        let (shown, held) = bar.update(cx, |bar, cx| {
-            if bar.at != at || bar.grabbed.is_some() || over && bar.moved.is_some() {
+        let (shown, held, went) = bar.update(cx, |bar, cx| {
+            let went = bar.at != at;
+            if went || bar.grabbed.is_some() || over && bar.moved.is_some() {
                 (bar.at, bar.moved) = (at, Some(now));
             }
             let since = bar.moved.map_or(STAYS + GOES, |moved| now - moved);
@@ -69,9 +70,10 @@ pub fn scrollbar(id: &'static str, scroll: &ScrollHandle, window: &mut Window, c
             if left <= 0. {
                 bar.moved = None;
             }
-            (if cx.should_auto_hide_scrollbars() { left.max(0.) } else { 1. }, bar.grabbed.is_some())
+            (if cx.should_auto_hide_scrollbars() { left.max(0.) } else { 1. }, bar.grabbed.is_some(), went)
         });
-        if shown > 0. && !over && !held && cx.should_auto_hide_scrollbars() {
+        // Whoever shows where the list is hears of it a frame late.
+        if went || shown > 0. && !over && !held && cx.should_auto_hide_scrollbars() {
             window.request_animation_frame();
         }
         if shown == 0. {

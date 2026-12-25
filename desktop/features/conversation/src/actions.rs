@@ -2,8 +2,8 @@
 
 use anyhow::Context as _;
 use gpui::Bounds;
-use pz::api::messaging::MessageRecord;
 use pz::data::message::Message as Stored;
+use pz::data::message::STATUS_FAILED;
 use ui::Choice;
 use ui::Popup;
 use ui::icon;
@@ -75,7 +75,7 @@ impl Conversation {
             }
         };
         let mut choices = vec![];
-        // ponytail: files and forwarded ones need a call in core that sends the same message again.
+        // ponytail: a call in core that sends the same message again would take files and forwarded ones, and keep its id.
         let again = message.sent == Some(Sent::Failed) && message.origin.is_none() && matches!(message.kind, Kind::Text | Kind::Emoji);
         if self.closed.is_none() && message.kind != Kind::Call {
             choices.extend(QUICK.map(|emoji| {
@@ -181,15 +181,19 @@ impl Conversation {
     fn send_again(&mut self, message: &Message, window: &mut Frame, cx: &mut Context<Self>) {
         let (chat, id) = (self.chat.clone(), message.dispatch.clone());
         let sent = cx.background_spawn(async move {
-            let row = Stored::get_live(chat.as_slice().try_into()?, id.as_slice().try_into()?).context("It isn't there any more.")?;
-            let row = MessageRecord::from(row.inner);
+            let row = Stored::get_live(chat.as_slice().try_into()?, id.as_slice().try_into()?).context("It isn't there any more.")?.inner;
+            // A late receipt can still say that it arrived.
+            anyhow::ensure!(row.status == STATUS_FAILED, "This message has already been sent.");
             messaging::send_message(chat.clone(), row.content, row.reply_to)?;
             anyhow::Ok(messaging::delete_message(chat, id, false)?)
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Err(error) = sent.await {
-                this.update_in(cx, |this, window, cx| this.complain("Couldn't send", &error, window, cx)).ok();
-            }
+            let sent = sent.await;
+            this.update_in(cx, |this, window, cx| match sent {
+                Ok(()) => this.ask(Ask::End),
+                Err(error) => this.complain("Couldn't send", &error, window, cx),
+            })
+            .ok();
         })
         .detach();
     }
