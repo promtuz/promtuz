@@ -11,6 +11,8 @@ mod squircle;
 mod text_field;
 mod theme;
 
+use std::time::Duration;
+
 use gpui::App;
 use gpui::actions;
 
@@ -58,4 +60,26 @@ pub fn init(cx: &mut App) {
         eprintln!("the title font didn't load: {error:#}");
     }
     text_field::bind_keys(cx);
+    once_per_press(cx);
+}
+
+/// An Enter that moved the keyboard says nothing to where it went, however long it is held.
+fn once_per_press(cx: &mut App) {
+    let mut last = None;
+    cx.intercept_keystrokes(move |event, window, cx| {
+        if event.keystroke.key != "enter" {
+            last = None;
+            return;
+        }
+        let (now, at) = (cx.background_executor().now(), window.focused(cx));
+        match &mut last {
+            // ponytail: gpui doesn't say here whether a key is held, so this goes by the time between two.
+            Some((then, from)) if *from != at && now.saturating_duration_since(*then) < Duration::from_millis(600) => {
+                *then = now;
+                cx.stop_propagation();
+            },
+            last => *last = Some((now, at)),
+        }
+    })
+    .detach();
 }
