@@ -48,6 +48,7 @@ pub struct Notices {
     /// Chats to mark as read, up to the message the notice told.
     read:   Vec<(Id, Option<Id>)>,
     shown:  Option<Shown>,
+    previews: bool,
     wake:   Sender<()>,
 }
 
@@ -78,7 +79,7 @@ impl Notices {
                 }
             })
             .detach();
-            Self { active: false, open: None, clicked: None, read: vec![], shown: None, wake }
+            Self { active: false, open: None, clicked: None, read: vec![], shown: None, previews: true, wake }
         });
         cx.on_system_notification_response({
             let notices = notices.clone();
@@ -131,6 +132,7 @@ impl Notices {
         let read = std::mem::take(&mut self.read);
         let open = self.open.clone().filter(|_| self.active);
         let (active, was) = (self.active, self.shown.clone());
+        let had_previews = self.previews;
         Some(cx.spawn(async move |this, cx| {
             let look = async move {
                 for (chat, told) in read {
@@ -139,9 +141,9 @@ impl Notices {
                         None => messaging::mark_conversation_read(chat).ok(),
                     };
                 }
-                compare(was, active, open)
+                compare(was, active, open, had_previews)
             };
-            let (new, gone, shown) = cx.background_spawn(look).await;
+            let (new, gone, shown, previews) = cx.background_spawn(look).await;
             this.update(cx, |this, cx| {
                 for tag in &gone {
                     cx.dismiss_system_notification(tag).detach();
@@ -150,6 +152,7 @@ impl Notices {
                     cx.show_system_notification(notice);
                 }
                 this.shown = Some(shown);
+                this.previews = previews;
             })
             .ok();
         }))
@@ -157,13 +160,13 @@ impl Notices {
 }
 
 /// What to show, which to take away, and what is there after that.
-fn compare(was: Option<Shown>, active: bool, open: Option<Id>) -> (Vec<SystemNotification>, Vec<String>, Shown) {
+fn compare(was: Option<Shown>, active: bool, open: Option<Id>, had_previews: bool) -> (Vec<SystemNotification>, Vec<String>, Shown, bool) {
     let mut pending: HashMap<Id, Vec<String>> = HashMap::new();
     for (chat, message) in Message::all_pending_notifications() {
         pending.entry(chat.to_vec()).or_default().push(message);
     }
     if pending.is_empty() && was.as_ref().is_some_and(HashMap::is_empty) {
-        return Default::default();
+        return (vec![], vec![], Shown::new(), had_previews);
     }
     let on = |key: &str| app_prefs::get(key).is_none_or(|value| value != "false");
     let (all, groups, chats) = (on("notif_enabled"), on("notif_groups"), on("notif_chats"));
@@ -182,7 +185,12 @@ fn compare(was: Option<Shown>, active: bool, open: Option<Id>) -> (Vec<SystemNot
     let asks: Vec<_> = asks.filter(|chat| unread.contains_key(&chat.id) && open.as_ref() != Some(&chat.id)).collect();
     let mut gone = vec![];
     let waiting = records.iter().any(|chat| unread.contains_key(&chat.id) && !silent(chat));
+    let previews = on("notif_preview");
     shown.retain(|tag, message| {
+        if had_previews && !previews && tag != MANY {
+            gone.push(tag.clone());
+            return false;
+        }
         let id = hex::decode(tag).ok();
         let chat = records.iter().find(|chat| Some(&chat.id) == id.as_ref());
         let stays = match (chat, message) {
@@ -209,7 +217,6 @@ fn compare(was: Option<Shown>, active: bool, open: Option<Id>) -> (Vec<SystemNot
     let told: Vec<String> = pending.values().flatten().cloned().collect();
     let (new, _): (Vec<_>, Vec<_>) =
         records.iter().filter(|chat| pending.contains_key(&chat.id)).partition(|chat| !silent(chat));
-    let previews = on("notif_preview");
     let mut notices = vec![];
     if new.len() > MOST {
         if !active {
@@ -246,7 +253,7 @@ fn compare(was: Option<Shown>, active: bool, open: Option<Id>) -> (Vec<SystemNot
     if !told.is_empty() {
         Message::mark_notified(&told).ok();
     }
-    (notices, gone, shown)
+    (notices, gone, shown, previews)
 }
 
 /// `None` once it was deleted.
