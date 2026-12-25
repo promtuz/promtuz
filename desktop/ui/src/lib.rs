@@ -40,8 +40,11 @@ pub use squircle::clear;
 pub use squircle::focused;
 pub use squircle::surface;
 pub use text_field::Copy;
+pub use text_field::Down;
 pub use text_field::FieldEvent;
+pub use text_field::NewLine;
 pub use text_field::TextField;
+pub use text_field::Up;
 pub use theme::Theme;
 
 actions!(ui, [FocusNext, FocusPrevious]);

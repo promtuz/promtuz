@@ -28,6 +28,7 @@ use ui::avatar_color;
 use ui::clear;
 use ui::mix;
 
+use crate::find::found;
 use crate::message::Kind;
 use crate::message::Message;
 use crate::message::Sent;
@@ -202,6 +203,9 @@ pub struct Look {
     pub ticks:    [f32; 3],
     pub sent:     Option<Sent>,
     pub selected: Range<usize>,
+    /// The words a search looks for, and how strongly they are marked.
+    pub query:    SharedString,
+    pub mark:     f32,
     /// 1 right after it was jumped to.
     pub lit:      f32,
     /// How much it still looks like the text field it came from.
@@ -290,6 +294,15 @@ impl Look {
                     });
                 }
             });
+            let seen = laid.text.seen(origin + laid.at, window);
+            let next = |mark: &Range<usize>| found(&laid.text.text, &self.query, mark.end).filter(|mark| mark.start < seen.end);
+            // ponytail: finding each place walks its paragraph from the start, so no more than this.
+            let marks = std::iter::successors(next(&(0..seen.start)), next).take(300);
+            for mut part in marks.flat_map(|mark| laid.text.boxes(&mark)) {
+                part.origin += origin + laid.at;
+                let part = part.extend(gpui::Edges { left: px(1.5), right: px(1.5), ..Default::default() });
+                window.paint_quad(fill(part, Rgba { a: self.mark, ..theme.accent }).corner_radii(px(5.)));
+            }
             for mut part in laid.text.boxes(&self.selected) {
                 part.origin += origin + laid.at;
                 window.paint_quad(fill(part, Rgba { a: 0.3, ..theme.accent }));

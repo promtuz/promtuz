@@ -199,9 +199,10 @@ impl Conversation {
 
     /// Escape.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
-        match self.composer.about {
-            Some(_) => self.end_about(cx),
-            None => cx.emit(Event::Leave),
+        if self.composer.about.is_some() {
+            self.end_about(cx);
+        } else if !self.close_find(cx) {
+            cx.emit(Event::Leave);
         }
     }
 

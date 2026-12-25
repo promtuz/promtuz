@@ -31,6 +31,7 @@ use gpui::Role;
 use gpui::SharedString;
 use gpui::Task;
 use gpui::Window;
+use gpui::actions;
 use gpui::canvas;
 use gpui::div;
 use gpui::prelude::*;
@@ -84,6 +85,8 @@ const BLIP: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
 const CONNECTED: &str = "Chats";
 const UPDATING: &str = "Updating";
+
+actions!(chats, [Find]);
 
 pub struct ChatsScreen {
     account:  Option<Account>,
@@ -401,6 +404,30 @@ impl ChatsScreen {
         }
     }
 
+    /// In the open chat, or in all.
+    fn find_here(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.popups.is_empty() {
+            return;
+        }
+        match self.chat.as_ref().filter(|_| self.list.current().is_some_and(|chat| !chat.locked)) {
+            Some(chat) => chat.update(cx, |chat, cx| chat.find(window, cx)),
+            None => self.search_all(window, cx),
+        }
+    }
+
+    fn search_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The strip has no room for it.
+        if self.side.as_ref().is_some_and(|side| side.get() < SNAP) {
+            if f32::from(window.viewport_size().width) < NARROW {
+                self.close_chat(cx);
+            }
+            self.want = self.want.max(SIDE);
+            self.keep_side(cx);
+        }
+        self.field.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
     fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.field.update(cx, |field, cx| field.set_text(SharedString::default(), cx));
         // Unless a message is being written.
@@ -418,6 +445,9 @@ impl ChatsScreen {
             "down" => 1,
             "up" => -1,
             "escape" if self.list.selected.is_none() => return self.end_search(window, cx),
+            "escape" if self.chat.as_ref().is_some_and(|chat| chat.update(cx, |chat, cx| chat.close_find(cx))) => {
+                return cx.stop_propagation();
+            },
             "escape" => return self.close_chat(cx),
             "enter" => {
                 self.write(window, cx);
@@ -579,9 +609,10 @@ impl Render for ChatsScreen {
         page.when(self.dragging, |page| page.cursor_col_resize())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .on_action(cx.listener(Self::find_here))
             .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_edge(cx)))
-            .child(self.pane(&frame, (width, height), cx))
+            .child(self.pane(&frame, (width, height), window, cx))
             .child(sidebar)
             .when(resizable, |page| page.child(edge))
             .children(self.arrival(&frame))
@@ -713,17 +744,7 @@ impl ChatsScreen {
             .child(surface(14., move |_, _| (page, mix(clear(accent), accent, focus * (1. - shut)))))
             .child(svg().path(icon::SEARCH).size(px(18.)).flex_none().text_color(theme.muted))
             .when(shut < 1., |search| search.child(field))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if shut > 0.5 {
-                    if f32::from(window.viewport_size().width) < NARROW {
-                        this.close_chat(cx);
-                    }
-                    this.want = this.want.max(SIDE);
-                    this.keep_side(cx);
-                }
-                handle.focus(window, cx);
-                cx.notify();
-            }))
+            .on_click(cx.listener(|this, _, window, cx| this.search_all(window, cx)))
     }
 
     fn rows(&self, frame: &Frame, cx: &mut Context<Self>) -> impl IntoElement {
@@ -759,12 +780,12 @@ impl ChatsScreen {
     }
 
     /// The open chat, or what to do without one.
-    fn pane(&self, frame: &Frame, (width, height): (f32, f32), cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn pane(&self, frame: &Frame, (width, height): (f32, f32), window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = frame.theme;
         let shown = self.opened.get().clamp(0., 1.);
         let pane = div().absolute().top_0().bottom_0().right_0().left(px(frame.side)).overflow_hidden().opacity(frame.part(0.4, 0.3));
         let state = (frame.shut > 0. && self.title.0 != CONNECTED).then(|| {
-            div().relative().flex_none().text_color(theme.muted).opacity(frame.shut).child(self.title.0)
+            div().relative().flex_none().text_color(theme.muted).child(self.title.0)
         });
         let open = self.open.get().clamp(0., 1.);
         let bar = div().absolute().size_full().bg(theme.card).border_b_1().border_color(theme.divider).opacity(open);
@@ -773,19 +794,33 @@ impl ChatsScreen {
         let name = self.list.marked().filter(|_| open > 0.).map(|chat| {
             div().relative().top(px((1. - shown) * 6.)).opacity(shown).child(self.name(chat, theme))
         });
+        let finding = self.chat.as_ref().map_or(0., |chat| chat.read(cx).finding());
+        let gone = if self.chat.is_some() { 1. - shown } else { open };
+        let bars = self.last.iter().map(|it| (it, gone)).chain(self.chat.iter().map(|it| (it, open)));
+        let locked = self.list.marked().is_none_or(|chat| chat.locked);
+        let bars: Vec<_> = bars.filter_map(|(it, shown)| {
+            // Only one magnifier while a chat turns into the next.
+            let magnifier = !locked && (self.chat.is_none() || self.chat.as_ref() == Some(it));
+            let bar = (magnifier || it.read(cx).finding() > 0.).then(|| {
+                it.update(cx, |chat, cx| chat.find_bar(width - frame.side, theme, window, cx).into_any_element())
+            })?;
+            Some(div().id(("find", it.entity_id())).absolute().top_0().left_0().size_full().opacity(shown).child(bar))
+        }).collect();
         let header = div()
             .absolute()
             .top_0()
             .left_0()
             .right_0()
             .h(px(HEADER))
-            .px(px(16.))
+            .pl(px(16.))
+            .pr(px(52.))
             .flex()
             .items_center()
             .gap(px(10.))
             .child(bar.left_0().top_0())
-            .child(div().flex_1().min_w_0().children(name))
-            .children(state);
+            .child(div().flex_1().min_w_0().opacity(1. - finding).children(name.filter(|_| finding < 1.)))
+            .children(state.map(|state| state.opacity(frame.shut * (1. - finding))))
+            .children(bars);
         let hint = !self.list.chats.is_empty() && open < 1.;
         let hint = hint.then(|| div().opacity(1. - open).child("Choose a chat"));
         let middle = div().size_full().flex().items_center().justify_center().text_color(theme.muted).children(hint);
@@ -794,7 +829,6 @@ impl ChatsScreen {
             chat.update(cx, |chat, _| chat.size = (width - frame.side, height - HEADER));
             div().absolute().top(px(HEADER)).left_0().right_0().bottom_0().opacity(shown).child(chat.clone())
         };
-        let gone = if self.chat.is_some() { 1. - shown } else { open };
         let last = self.last.iter().map(|it| (it, gone));
         let chats: Vec<_> = last.chain(self.chat.iter().map(|it| (it, open))).map(|(it, shown)| chat(it, shown)).collect();
         pane.child(middle).child(wall).children(chats).child(header)

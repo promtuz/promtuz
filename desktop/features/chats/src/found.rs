@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
+use conversation::found;
 use conversation::said_by;
 use gpui::AnyElement;
 use gpui::AppContext as _;
@@ -241,19 +242,7 @@ fn hit(message: MessageRecord, chats: &HashMap<Vec<u8>, Chat>, query: &str) -> O
 fn cut(text: &str, query: &str) -> (String, Range<usize>) {
     let one = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let (text, query) = (one(text), one(query).to_lowercase());
-    let ends = |start: usize| {
-        let mut left = query.as_str();
-        for (i, c) in text[start..].char_indices() {
-            for c in c.to_lowercase() {
-                left = left.strip_prefix(c)?;
-                if left.is_empty() {
-                    return Some(start + i + text[start + i..].chars().next()?.len_utf8());
-                }
-            }
-        }
-        None
-    };
-    let found = text.char_indices().find_map(|(start, _)| Some(start..ends(start)?)).unwrap_or(0..0);
+    let found = found(&text, &query, 0).unwrap_or(0..0);
     let from = text[..found.start].char_indices().rev().nth(BEFORE).map_or(0, |(i, _)| i);
     // At the start of a word.
     let from = if from == 0 { 0 } else { text[from..found.start].find(' ').map_or(from, |space| from + space + 1) };

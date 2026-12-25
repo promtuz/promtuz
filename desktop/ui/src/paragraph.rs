@@ -132,6 +132,15 @@ impl Paragraph {
         self.rows.iter().enumerate().filter_map(part).collect()
     }
 
+    /// The part of the text that shows when it is painted here.
+    pub fn seen(&self, origin: Point<Pixels>, window: &Window) -> Range<usize> {
+        let mask = window.content_mask().bounds;
+        let row = |y: Pixels| (((y - origin.y) / self.row).max(0.) as usize).min(self.rows.len());
+        let rows = &self.rows[row(mask.top())..(row(mask.bottom()) + 1).min(self.rows.len())];
+        let start = rows.iter().map(|row| row.range.start).min();
+        start.unwrap_or(0)..rows.iter().map(|row| row.range.end).max().unwrap_or(0)
+    }
+
     pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
         let (mut at, seen) = (origin, window.content_mask().bounds);
         for line in &self.lines {

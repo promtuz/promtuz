@@ -3,6 +3,7 @@
 mod actions;
 mod bubble;
 mod composer;
+mod find;
 mod message;
 mod stage;
 
@@ -62,6 +63,8 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use crate::actions::About;
 use crate::bubble::Look;
 use crate::bubble::PICTURE;
+use crate::find::Find;
+pub use crate::find::found;
 use crate::message::Ask;
 pub use crate::message::Id;
 use crate::message::Kind;
@@ -125,6 +128,8 @@ pub struct Conversation {
     jobs:      Sender<Job>,
     /// A page is on its way.
     paging:    bool,
+    /// So is a message that was jumped to.
+    jumping:   bool,
     loaded:    bool,
     unread:    u32,
     closed:    Option<&'static str>,
@@ -134,6 +139,7 @@ pub struct Conversation {
     typing:    HashMap<Id, Task<()>>,
     composer:  composer::Composer,
     focus:     FocusHandle,
+    find:      Option<Find>,
     /// In which message, from where to where.
     selected:  Option<(String, usize, usize)>,
     selecting: bool,
@@ -200,6 +206,7 @@ impl Conversation {
             stage: Stage::default(),
             jobs,
             paging: false,
+            jumping: false,
             loaded: false,
             unread: 0,
             closed: None,
@@ -208,6 +215,7 @@ impl Conversation {
             typing: HashMap::new(),
             composer: composer::Composer::new(kept.draft, kept.about, kept.before, window, cx),
             focus: cx.focus_handle(),
+            find: None,
             selected: None,
             selecting: false,
             pressed: None,
@@ -255,7 +263,8 @@ impl Conversation {
 
     /// Whether the keyboard is somewhere in here.
     pub fn is_focused(&self, window: &Frame, cx: &Context<Self>) -> bool {
-        self.focus.is_focused(window) || self.composer.field.focus_handle(cx).is_focused(window)
+        let mut fields = [&self.composer.field].into_iter().chain(self.find.as_ref().map(|find| &find.field));
+        self.focus.is_focused(window) || fields.any(|field| field.focus_handle(cx).is_focused(window))
     }
 
     fn ask(&self, ask: Ask) {
@@ -365,6 +374,7 @@ impl Conversation {
             },
             // Of several pictures sent together only the first one has a row.
             Ask::To(id) => {
+                self.jumping = false;
                 let row = self.stage.rows.iter().rev().find(|row| row.message.id <= *id);
                 if let Some(id) = row.map(|row| row.message.id.clone()) {
                     self.jump(id, cx);
@@ -420,7 +430,10 @@ impl Conversation {
                 self.stage.show(&id, SHOWN, fly);
                 self.lit = Some((id, cx.background_executor().now()));
             },
-            false => self.ask(Ask::To(id)),
+            false => {
+                self.jumping = true;
+                self.ask(Ask::To(id));
+            },
         }
         cx.notify();
     }
@@ -618,6 +631,10 @@ impl Conversation {
         self.lit.take_if(|(_, at)| now - *at > LIT);
         self.burst.take_if(|(_, _, at)| now - *at > actions::BURST);
         moving |= self.lit.is_some() | self.burst.is_some();
+        let finding = self.finding();
+        self.find.take_if(|find| !find.step(&mut moving, dt));
+        // The header was drawn before this.
+        moving |= finding != self.finding();
         let held = self.menu.as_ref().is_some_and(|(_, menu)| menu.upgrade().is_some());
         moving |= self.held.step(held as u8 as f32, dt);
         let scrolling = self.scrolled.is_some_and(|at| now - at < Duration::from_millis(1200));
@@ -648,7 +665,10 @@ impl Conversation {
         if gone > 0. {
             bounds.size = gpui::size(px(laid.size.0), px(laid.size.1));
         }
+        let (query, mark) = self.mark(message);
         let look = Look {
+            query,
+            mark,
             laid: laid.clone(),
             near: [0, 1].map(|i: usize| row.near[i].get()),
             ticks: [0, 1, 2].map(|i: usize| row.ticks[i].get()),
