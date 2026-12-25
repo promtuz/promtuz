@@ -38,9 +38,9 @@ use crate::state::core;
 
 const MAGIC: &[u8; 4] = b"PZBK";
 /// A reshaped row needs a new version: postcard would decode an old blob into garbage.
-const VERSION: u8 = 5;
+pub const VERSION: u8 = 5;
 /// The last version without a key generation in its header; its blobs are generation 0.
-const UNNUMBERED: u8 = 4;
+pub const UNNUMBERED: u8 = 4;
 
 #[derive(Default, Serialize, Deserialize)]
 struct BackupPayload {
@@ -367,7 +367,7 @@ fn dump(db: &Stores) -> Result<(BackupPayload, Suffixes)> {
     // A restored device has no KeyPackage private keys, and a pre-backup refresh nonce
     // could ask peers for an already-consumed Welcome, so refresh state stays behind.
     // Sync bookkeeping belongs to this device; carried over it would stop the next one seeding.
-    prefs.retain(|(k, _)| k != "profile_bio" && !k.starts_with("group_refresh:") && !k.starts_with("sync_"));
+    prefs.retain(|(k, _)| k != "profile_bio" && !k.starts_with("group_refresh:") && !k.starts_with("sync_") && !k.starts_with("desktop_"));
     prefs.push(("profile_bio".into(), identity.bio));
     let payload = BackupPayload {
         name: identity.name,
@@ -688,6 +688,27 @@ pub(crate) fn merge_snapshot(blob: &[u8], from: Main) -> Result<()> {
     Ok(())
 }
 
+/// What a backup would bring back.
+pub struct Look {
+    pub chats:    usize,
+    pub messages: usize,
+    /// When the newest message was sent, 0 without any.
+    pub newest:   u64,
+}
+
+/// Leaves out Saved Messages, deleted messages and chats without any left.
+pub(crate) fn look(isk: &[u8; 32], blob: &[u8]) -> Result<Look> {
+    let (payload, _) = decode(&backup_key_at(isk, header(blob)?.0), blob)?;
+    let own: HashSet<_> =
+        payload.conversations.iter().filter(|c| c.kind == crate::data::conversation::KIND_SELF).map(|c| c.id).collect();
+    let messages = || payload.messages.iter().filter(|m| m.system == 0 && !m.deleted && !own.contains(&m.conversation_id));
+    Ok(Look {
+        chats:    messages().map(|m| m.conversation_id).collect::<HashSet<_>>().len(),
+        messages: messages().count(),
+        newest:   messages().map(|m| m.timestamp).max().unwrap_or(0),
+    })
+}
+
 #[derive(uniffi::Record)]
 pub struct BackupMergeReport {
     pub version:           u8,
@@ -710,7 +731,7 @@ pub struct BackupMergeReport {
 }
 
 /// `replace` lets the blob's profile, contacts and reactions replace live ones. Without it no live
-/// row is replaced and our profile is untouched, as whoever holds the isk can edit the blob.
+/// row is replaced and our profile only gets a bio and picture if it had neither, as whoever holds the isk can edit the blob.
 pub fn import(blob: &[u8], replace: bool) -> Result<BackupMergeReport> {
     let key = key_for(blob)?;
     let report = import_into(&core().db, &key, blob, replace);
@@ -851,11 +872,15 @@ fn import_as(
     drop(conn);
 
     let identity = db.identity().lock();
-    if replace {
+    let current: Option<(String, bool)> =
+        one(&identity, "SELECT name, bio = '' AND avatar IS NULL FROM identity WHERE id = 0", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    // A profile with nothing in it but a name takes the rest from the backup.
+    let bare = current.filter(|(_, bare)| *bare && main.is_none()).map(|(name, _)| name);
+    if replace || bare.is_some() {
         let bio = payload.prefs.iter().find(|(k, _)| k == "profile_bio");
         crate::data::identity::set_details_tx(
             &identity,
-            &payload.name,
+            bare.as_ref().filter(|_| !replace).unwrap_or(&payload.name),
             bio.map_or("", |(_, v)| v.as_str()),
         )?;
         // The picture can fail its own gate, and the restore must not fail over it.

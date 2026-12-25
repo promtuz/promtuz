@@ -7,6 +7,7 @@ use bip39::Mnemonic;
 use common::types::bytes::fixed;
 use zeroize::Zeroizing;
 
+use crate::data::backup::Look;
 use crate::data::identity::Identity;
 
 pub fn phrase() -> Result<Vec<String>> {
@@ -47,6 +48,11 @@ pub fn is_word(word: &str) -> bool {
 
 pub fn is_phrase(words: &[String]) -> bool {
     isk_from_phrase(words).is_ok()
+}
+
+/// Opens a backup with the phrase, before anything is restored.
+pub fn look(words: &[String], blob: &[u8]) -> Result<Look> {
+    crate::data::backup::look(&*isk_from_phrase(words)?, blob)
 }
 
 pub fn restore_from_phrase(words: &[String], name: &str) -> Result<()> {
