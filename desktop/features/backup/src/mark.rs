@@ -1,94 +1,92 @@
-//! An arrow that drops into a tray, and a tick once the backup is there.
+//! In dots: an arrow that drops into a tray, and a tick once the backup is there.
 
-use gpui::LineCap;
-use gpui::LineJoin;
-use gpui::PathBuilder;
-use gpui::PathStyle;
+use gpui::Bounds;
 use gpui::Pixels;
 use gpui::Point;
 use gpui::Rgba;
-use gpui::StrokeOptions;
 use gpui::Window;
+use gpui::fill;
 use gpui::point;
 use gpui::px;
-use ui::Motion;
+use gpui::size;
+use ui::noise;
 
-/// Seconds an arrow takes.
-const DROP: f32 = 1.1;
+/// Dots each way, and from one to the next.
+const N: usize = 26;
+const PITCH: f32 = 3.;
+const MIDDLE: f32 = 12.5;
+pub const SIDE: f32 = N as f32 * PITCH;
+
+type Line = &'static [(f32, f32)];
+
+const TRAY: Line = &[(4.5, 15.), (4.5, 18.5), (6.5, 20.5), (18.5, 20.5), (20.5, 18.5), (20.5, 15.)];
+const ARROW: [Line; 2] = [&[(12.5, 4.), (12.5, 14.5)], &[(8., 10.), (12.5, 14.5), (17., 10.)]];
+const TICK: Line = &[(7., 9.), (12., 14.), (19., 7.)];
+
+/// Seconds an arrow takes, and how many rows the next one is behind.
+const DROP: f32 = 1.2;
+const BEHIND: f32 = 19.;
 
 pub struct Mark {
-    kept: Motion,
+    /// How lit each dot is.
+    lit:  Vec<f32>,
     /// How far the arrow is on its way down, 0 at rest.
     fall: f32,
 }
 
 impl Mark {
-    pub fn new(kept: bool) -> Self {
-        Self { kept: Motion::new(kept as u8 as f32, 130., 20.), fall: 0. }
+    pub fn new() -> Self {
+        Self { lit: vec![0.; N * N], fall: 0. }
+    }
+
+    fn row(&self) -> f32 {
+        (self.fall * self.fall * (3. - 2. * self.fall) * BEHIND).round()
     }
 
     /// The tick comes after the last arrow has landed.
     pub fn step(&mut self, kept: bool, busy: bool, dt: f32, still: bool) -> bool {
-        if still {
-            (self.kept, self.fall) = (Motion::new((kept && !busy) as u8 as f32, 130., 20.), 0.);
-            return false;
+        self.fall += if busy || self.fall > 0. { dt / DROP } else { 0. };
+        if self.fall >= 1. || still {
+            self.fall = if busy && !still { self.fall % 1. } else { 0. };
         }
-        let falls = busy || self.fall > 0.;
-        let moving = self.kept.step((kept && !falls) as u8 as f32, dt);
-        if falls && self.kept.get() < 0.05 {
-            let next = self.fall + dt / DROP;
-            self.fall = if next < 1. { next } else if busy { next - 1. } else { 0. };
+        let falls = self.fall > 0.;
+        let row = self.row();
+        let mut moving = falls || busy && !still;
+        for (i, lit) in self.lit.iter_mut().enumerate() {
+            let (x, y) = ((i % N) as f32, (i / N) as f32);
+            // What has fallen into the tray is gone.
+            let arrow = |down: f32| y < 19. && ARROW.iter().any(|line| is_on(line, x, y - down));
+            let on = is_on(TRAY, x, y) || if kept && !falls { is_on(TICK, x, y) } else { arrow(row) || falls && arrow(row - BEHIND) };
+            let to = on as u8 as f32;
+            let most = if still { 1. } else { dt * if falls { 16. } else { 2.5 + 9. * noise(i, 0) } };
+            *lit += (to - *lit).clamp(-most, most);
+            moving |= *lit != to;
         }
-        moving || falls
+        moving
     }
 
-    /// From its corner, `side` wide.
-    pub fn paint(&self, at: Point<Pixels>, side: f32, ink: Rgba, window: &mut Window) {
-        let unit = side / 24.;
-        let kept = self.kept.get().clamp(0., 1.);
-        let mut line = |points: &[(f32, f32)], part: f32, ink: Rgba| {
-            let round = StrokeOptions { line_width: 1.9 * unit, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
-            let mut path = PathBuilder::default().with_style(PathStyle::Stroke(round));
-            path.add_polygon(&first(points, part).into_iter().map(|(x, y)| at + point(px(x * unit), px(y * unit))).collect::<Vec<_>>(), false);
-            if part > 0.01 && let Ok(path) = path.build() {
-                window.paint_path(path, ink);
-            }
-        };
-        let corner = |x: f32, turn: f32| (0..=8).map(move |i| {
-            let angle = (turn - i as f32 / 8.) * std::f32::consts::FRAC_PI_2;
-            (x + 3.5 * angle.cos(), 16.5 + 3.5 * angle.sin())
-        });
-        let tray: Vec<_> = [(3.5, 14.5)].into_iter().chain(corner(7., 2.)).chain(corner(17., 1.)).chain([(20.5, 14.5)]).collect();
-        line(&tray, 1., ink);
-
-        // The next one comes in from above as this one goes.
-        for turn in [0., 1.] {
-            let fall = self.fall - turn;
-            let down = if self.fall == 0. { 0. } else { fall.signum() * fall.abs().powi(2) * 9. };
-            let there = (1. - fall.abs() * 1.6).clamp(0., 1.) * (1. - kept * 2.5).max(0.);
-            let ink = Rgba { a: ink.a * there, ..ink };
-            if there > 0. {
-                let y = down + kept * 5.;
-                line(&[(12., 3. + y), (12., 14. + y)], 1., ink);
-                line(&[(7.5, 9.5 + y), (12., 14. + y), (16.5, 9.5 + y)], 1., ink);
+    pub fn paint(&self, at: Point<Pixels>, ink: Rgba, window: &mut Window) {
+        let row = self.row() + 9.;
+        for (i, &lit) in self.lit.iter().enumerate() {
+            let (x, y) = (i % N, i / N);
+            // The quiet ones light up where the arrow passes, and end without an edge.
+            let far = (x as f32 - MIDDLE).hypot(y as f32 - MIDDLE) / MIDDLE;
+            let wave = if self.fall > 0. { 0.3 * (-(y as f32 - row).powi(2) / 14.).exp() } else { 0. };
+            let quiet = (0.22 + wave) * ((1.15 - far) * 2.5).clamp(0., 1.);
+            let (side, a) = (1. + lit, lit.max(quiet));
+            if a > 0.01 {
+                let middle = at + point(px((x as f32 + 0.5) * PITCH), px((y as f32 + 0.5) * PITCH));
+                window.paint_quad(fill(Bounds::centered_at(middle, size(px(side), px(side))), Rgba { a: ink.a * a, ..ink }));
             }
         }
-        line(&[(7., 9.), (10.7, 12.7), (17.5, 5.)], (kept * 1.7 - 0.7).max(0.), ink);
     }
 }
 
-/// The first `part` of a line through these points.
-fn first(points: &[(f32, f32)], part: f32) -> Vec<(f32, f32)> {
-    let long = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0).hypot(b.1 - a.1);
-    let mut left = part * points.windows(2).map(|it| long(it[0], it[1])).sum::<f32>();
-    let mut path = vec![points[0]];
-    for it in points.windows(2) {
-        let t = (left / long(it[0], it[1]).max(f32::EPSILON)).min(1.);
-        path.push((it[0].0 + (it[1].0 - it[0].0) * t, it[0].1 + (it[1].1 - it[0].1) * t));
-        left -= long(it[0], it[1]);
-        if left <= 0. {
-            break;
-        }
-    }
-    path
+fn is_on(line: Line, x: f32, y: f32) -> bool {
+    line.windows(2).any(|ends| {
+        let ((ax, ay), (bx, by)) = (ends[0], ends[1]);
+        let (dx, dy) = (bx - ax, by - ay);
+        let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
+        (x - ax - t * dx).hypot(y - ay - t * dy) < 0.8
+    })
 }

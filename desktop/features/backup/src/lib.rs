@@ -44,7 +44,6 @@ use ui::surface;
 use crate::mark::Mark;
 
 const OWN: usize = 7;
-const PLATE: f32 = 64.;
 const KEY: &str = "Only your recovery phrase opens a backup. Without it, nobody can.";
 
 pub struct Backup {
@@ -108,7 +107,7 @@ impl Backup {
         })
         .detach();
         Self {
-            mark: Mark::new(false),
+            mark: Mark::new(),
             cloud: platform::cloud_folder(),
             main,
             drawn: None,
@@ -344,9 +343,8 @@ impl Render for Backup {
             window.request_animation_frame();
         }
         let view = cx.entity();
-        let (back, ink) = (theme.card_high, if wrong { theme.danger } else { theme.text });
-        let mark = canvas(|_, _, _| (), move |bounds, _, window, cx| view.read(cx).mark.paint(bounds.origin, bounds.size.width.into(), ink, window));
-        let plate = div().relative().size(px(PLATE)).flex_none().p(px(15.)).child(surface(21., move |_, _| (back, clear(back)))).child(mark.size_full());
+        let ink = if wrong { theme.danger } else { theme.text };
+        let mark = canvas(|_, _, _| (), move |bounds, _, window, cx| view.read(cx).mark.paint(bounds.origin, ink, window));
         let mut shown = vec![];
         let mut main = |act: Do, label: SharedString, main: bool, cx: &mut Context<Self>| {
             shown.push(act);
@@ -389,7 +387,7 @@ impl Render for Backup {
                     .flex()
                     .items_center()
                     .gap(px(16.))
-                    .child(plate)
+                    .child(mark.size(px(mark::SIDE)).flex_none())
                     .child(
                         div()
                             .flex_1()
