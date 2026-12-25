@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use anyhow::Result;
+use gpui::AppContext as _;
 use gpui::AsyncApp;
 use gpui::Context;
 use gpui::EventEmitter;
@@ -15,6 +16,7 @@ use qrcodegen::QrCode;
 use qrcodegen::QrCodeEcc;
 use qrcodegen::QrSegment;
 use qrcodegen::Version;
+use ui::Faces;
 use ui::Qr;
 
 const DESKTOP: u8 = 2;
@@ -131,7 +133,14 @@ async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Res
 
         let shown = cx.background_executor().now();
         let account = match api::link::link_await_main().await {
-            Ok(main) => Account { name: main.name.into(), ipk: main.ipk },
+            Ok(main) => {
+                let avatar = main.avatar;
+                let photo = cx.background_spawn(async move { session::photo(&avatar?) }).await;
+                if let Some(photo) = photo {
+                    cx.update(|cx| Faces::give(main.ipk.clone(), photo, cx));
+                }
+                Account { name: main.name.into(), ipk: main.ipk }
+            },
             Err(error) => {
                 eprintln!("the link code ended: {error}");
                 // Codes last minutes. One that ends at once was turned down.

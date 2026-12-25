@@ -3,6 +3,8 @@
 
 mod assets;
 mod avatar;
+mod cut;
+mod faces;
 mod motion;
 mod paragraph;
 mod popup;
@@ -22,10 +24,10 @@ pub use assets::icon;
 pub use avatar::Portrait;
 pub use avatar::avatar;
 pub use avatar::avatar_color;
-pub use avatar::avatar_letters;
 pub use avatar::avatar_radius;
-pub use avatar::fill_avatar;
 pub use avatar::saved_avatar;
+pub use cut::cut;
+pub use faces::Faces;
 pub use motion::Motion;
 pub use motion::frame_time;
 pub use motion::half;

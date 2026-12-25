@@ -1,5 +1,6 @@
 //! The picture of a person or a group.
 
+use gpui::App;
 use gpui::Bounds;
 use gpui::Div;
 use gpui::FontWeight;
@@ -17,6 +18,7 @@ use gpui::svg;
 
 use crate::Squircle;
 use crate::Theme;
+use crate::faces::face;
 use crate::icon;
 use crate::mix;
 
@@ -29,13 +31,40 @@ pub struct Portrait {
     pub bounds: Bounds<Pixels>,
 }
 
+/// How many times a picture's side is its radius.
+pub(crate) const ROUND: f32 = 2.875;
+
 pub fn avatar_radius(side: Pixels) -> Pixels {
-    side / 2.875
+    side / ROUND
 }
 
 pub fn avatar(name: &str, key: &[u8], side: Pixels) -> Div {
-    let key = key.to_vec();
-    filled(side, move |shape, window| fill_avatar(shape, &key, 1., window)).child(avatar_letters(name, side))
+    div().relative().flex_none().size(side).child(Face { name: name.to_string().into(), key: key.to_vec(), side })
+}
+
+#[derive(IntoElement)]
+struct Face {
+    name: SharedString,
+    key:  Vec<u8>,
+    side: Pixels,
+}
+
+impl RenderOnce for Face {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { name, key, side } = self;
+        let photo = face(&key, f32::from(side) * window.scale_factor(), window, cx);
+        let covered = photo.as_ref().is_some_and(|(_, shown)| *shown >= 1.);
+        let letters = (!covered).then(|| {
+            filled(side, move |shape, window| fill_avatar(shape, &key, window)).child(avatar_letters(&name, side))
+        });
+        let photo = photo.map(|(image, shown)| {
+            let paint = move |bounds, _, window: &mut Window, _: &mut App| {
+                window.paint_image(bounds, bounds, Default::default(), image, 0, false).ok();
+            };
+            canvas(|_, _, _| (), paint).absolute().top_0().left_0().size_full().opacity(shown)
+        });
+        div().absolute().top_0().left_0().size_full().children(letters).children(photo)
+    }
 }
 
 /// The picture of Saved Messages.
@@ -55,7 +84,7 @@ fn filled(side: Pixels, paint: impl Fn(&Squircle, &mut Window) + 'static) -> Div
     )
 }
 
-pub fn avatar_letters(name: &str, side: Pixels) -> Div {
+fn avatar_letters(name: &str, side: Pixels) -> Div {
     let words = name.split_whitespace().take(2);
     let letters: String = words.filter_map(|word| word.chars().next()).flat_map(char::to_uppercase).collect();
     div()
@@ -71,16 +100,14 @@ pub fn avatar_letters(name: &str, side: Pixels) -> Div {
         .child(letters)
 }
 
-pub fn fill_avatar(shape: &Squircle, key: &[u8], opacity: f32, window: &mut Window) {
-    let shown = |color| Rgba { a: opacity, ..color };
+fn fill_avatar(shape: &Squircle, key: &[u8], window: &mut Window) {
     let color = avatar_color(key);
     let light = mix(color, rgb(0xFFFFFF), 0.12);
-    let (light, color) = (linear_color_stop(shown(light), 0.), linear_color_stop(shown(color), 1.));
+    let (light, color) = (linear_color_stop(light, 0.), linear_color_stop(color, 1.));
     shape.fill(linear_gradient(135., light, color), window);
 }
 
 /// The colour Android gives the same account.
-// ponytail: letters only. The account's own picture is AVIF and shows once 3.1 can decode it.
 pub fn avatar_color(key: &[u8]) -> Rgba {
     const PALETTE: [u32; 8] =
         [0xB74459, 0x9A5527, 0x387A51, 0x237A80, 0x376FB0, 0x7355AC, 0xA24882, 0x546A83];

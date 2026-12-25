@@ -9,4 +9,5 @@ publish = false
 
 [dependencies]
 gpui.workspace = true
+image = { version = "0.25.10", default-features = false }
 unicode-segmentation = "1.13.3"

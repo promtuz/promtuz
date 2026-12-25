@@ -42,10 +42,8 @@ use ui::TextField;
 use ui::Theme;
 use ui::avatar;
 use ui::avatar_color;
-use ui::avatar_letters;
 use ui::avatar_radius;
 use ui::clear;
-use ui::fill_avatar;
 use ui::focused;
 use ui::icon;
 use ui::mix;
@@ -321,12 +319,14 @@ impl Render for LinkScreen {
         let handed = self.linking.read(cx).leaving;
         let at = |a: f32, b: f32| a + (b - a) * page;
         let center = point(at(from.x, to.x), at(from.y, to.y));
+        let width = px(at(side, AVATAR));
+        let corner = px(side * 0.12);
         let plate = Plate {
             bounds: Bounds::centered_at(
                 point(px(center.x), px(center.y)),
-                size(px(at(side, AVATAR)), px(at(side, AVATAR))),
+                size(width, width),
             ),
-            radius: px(at(side * 0.12, avatar_radius(px(AVATAR)).into())),
+            radius: corner + (avatar_radius(width) - corner) * self.picture.get().clamp(0., 1.),
             side,
         };
 
@@ -385,7 +385,9 @@ impl LinkScreen {
             Stage::Approve(_) | Stage::GettingChats(_) => "Picture of the account that scanned the code",
         };
         let picture = self.account.as_ref().filter(|_| self.picture.get() > 0.002).map(|(account, _)| {
-            avatar_letters(&account.name, bounds.size.width).opacity(self.picture.get().clamp(0., 1.))
+            let side = bounds.size.width;
+            let whole = div().absolute().top_0().left_0().opacity(self.picture.get().clamp(0., 1.));
+            whole.child(avatar(&account.name, &account.ipk, side))
         });
         div()
             .id("code")
@@ -419,9 +421,6 @@ impl LinkScreen {
             let grown = 1. + (cover - 1.) * self.cover.get();
             let module = module * grown * (f32::from(bounds.size.width) / plate.side);
             self.qr.paint(&shape, px(module), window);
-        }
-        if let Some((account, _)) = self.account.as_ref().filter(|_| self.picture.get() > 0.002) {
-            fill_avatar(&shape, &account.ipk, self.picture.get().clamp(0., 1.), window);
         }
     }
 

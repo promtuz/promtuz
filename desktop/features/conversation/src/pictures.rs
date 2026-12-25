@@ -8,23 +8,15 @@ use std::time::Instant;
 
 use anyhow::Context as _;
 use anyhow::Result;
-use anyhow::bail;
 use gpui::App;
 use gpui::AppContext as _;
 use gpui::AsyncApp;
 use gpui::Context;
-use gpui::Bounds;
 use gpui::RenderImage;
 use gpui::Task;
 use gpui::WeakEntity;
 use gpui::Window;
-use gpui::point;
-use gpui::px;
-use gpui::size;
-use image::DynamicImage;
-use image::Frame;
 use image::RgbaImage;
-use image::imageops::FilterType;
 use pz::api::media::AvifDecoder;
 use pz::api::media::get_message_media;
 use pz::media::image::DecodedStill;
@@ -32,7 +24,6 @@ use pz::media::image::decode_avif_sdr;
 use pz::media::image::decode_sdr_still;
 use session::outbox;
 use ui::Motion;
-use ui::Squircle;
 
 use crate::media::Media;
 use crate::media::Sort;
@@ -306,7 +297,7 @@ fn draw(item: &Id, want: &Want, reel: Option<Reel>, still: bool) -> Result<Drawn
             reel.bytes
         },
         (_, Source::Thumb(bytes)) => bytes.to_vec(),
-        (_, Source::Local(source)) => return Ok((shape(source.pixels(want.size.0.max(want.size.1) * 3)?, want)?, None, None)),
+        (_, Source::Local(source)) => return Ok((cut(source.pixels(want.size.0.max(want.size.1) * 3)?, want)?, None, None)),
         (_, Source::Message(chat)) => get_message_media(chat.clone(), item.clone())?.and_then(|it| it.blob).context("no picture")?,
         (_, Source::File(file)) => {
             let mut bytes = Small(vec![]);
@@ -316,7 +307,7 @@ fn draw(item: &Id, want: &Want, reel: Option<Reel>, still: bool) -> Result<Drawn
     };
     let moves = !still && is_avif(&bytes) && pz::api::media::inspect_avif(bytes.clone())?.is_some_and(|it| it.animated);
     if !moves {
-        return Ok((shape(pixels(&bytes)?, want)?, None, None));
+        return Ok((cut(pixels(&bytes)?, want)?, None, None));
     }
     let reel = Reel { decoder: AvifDecoder::open(bytes.clone())?, bytes };
     let (image, wait) = next(&reel, want)?.context("no frames")?;
@@ -335,43 +326,10 @@ fn next(reel: &Reel, want: &Want) -> Result<Option<(RenderImage, Duration)>> {
     let Some(frame) = reel.decoder.next_sdr_frame()? else { return Ok(None) };
     let wait = Duration::from_millis(frame.duration_ms.clamp(20, 10_000).into());
     let still = DecodedStill { rgba: frame.pixels, width: frame.width, height: frame.height };
-    Ok(Some((shape(still, want)?, wait)))
+    Ok(Some((cut(still, want)?, wait)))
 }
 
-/// What every graphics card takes.
-const WIDEST: f32 = 8192.;
-
-/// Fills the wanted size, and cuts the corners off. Without corners all of it is kept.
-fn shape(still: DecodedStill, want: &Want) -> Result<RenderImage> {
-    let (wide, tall) = (still.width, still.height);
-    let Some(all) = RgbaImage::from_raw(wide, tall, still.rgba).filter(|_| wide > 0 && tall > 0) else { bail!("no pixels") };
-    let (w, h) = (want.size.0.max(1), want.size.1.max(1));
-    let whole = want.radii == [0.; 4];
-    let (across, down) = (wide as f32 / w as f32, tall as f32 / h as f32);
-    let scale = if whole { across.max(down) } else { across.min(down) };
-    let cut = |all: u32, side: u32| ((side as f32 * scale).round() as u32).clamp(1, all);
-    let (cw, ch) = (cut(wide, w), cut(tall, h));
-    // A tiny one that is stretched should look soft, not blocky.
-    let filter = if scale < 0.5 { FilterType::Gaussian } else { FilterType::Triangle };
-    // Through `DynamicImage` this is quick in debug builds too.
-    let part = DynamicImage::from(all).crop_imm((wide - cw) / 2, (tall - ch) / 2, cw, ch);
-    // One that is smaller and keeps its corners is scaled up while it is painted.
-    let (w, h) = if whole {
-        let less = scale.max(1.).max(cw.max(ch) as f32 / WIDEST);
-        [cw, ch].map(|side| ((side as f32 / less).round() as u32).max(1)).into()
-    } else {
-        (w, h)
-    };
-    let mut image = if (w, h) == (cw, ch) { part } else { part.resize_exact(w, h, filter) }.into_rgba8();
-    let edge = Squircle::uneven(Bounds::new(point(px(0.), px(0.)), size(px(w as f32), px(h as f32))), want.radii);
-    let near = want.radii.iter().fold(0., |a: f32, b| a.max(*b)) * 1.7;
-    for (x, y, pixel) in image.enumerate_pixels_mut() {
-        pixel.0.swap(0, 2);
-        let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-        if near > 0. && fx.min(w as f32 - fx) <= near && fy.min(h as f32 - fy) <= near {
-            let inside = (edge.depth(point(px(fx), px(fy))) + 0.5).clamp(0., 1.);
-            pixel.0[3] = (pixel.0[3] as f32 * inside) as u8;
-        }
-    }
-    Ok(RenderImage::new([Frame::new(image)]))
+fn cut(still: DecodedStill, want: &Want) -> Result<RenderImage> {
+    let all = RgbaImage::from_raw(still.width, still.height, still.rgba).context("no pixels")?;
+    ui::cut(all, want.size, want.radii).context("no pixels")
 }

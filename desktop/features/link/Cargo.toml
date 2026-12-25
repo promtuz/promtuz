@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 platform = { path = "../../platform" }
 pz = { package = "core", path = "../../../libcore" }
+session = { path = "../../session" }
 ui = { path = "../../ui" }
 
 anyhow.workspace = true

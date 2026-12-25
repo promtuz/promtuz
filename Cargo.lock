@@ -5456,6 +5456,7 @@ dependencies = [
  "gpui",
  "platform",
  "qrcodegen",
+ "session",
  "ui",
 ]
 
@@ -9709,6 +9710,7 @@ name = "ui"
 version = "0.7.1"
 dependencies = [
  "gpui",
+ "image",
  "unicode-segmentation",
 ]
 

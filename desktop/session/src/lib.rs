@@ -1,6 +1,7 @@
 //! Starts libcore and carries its events, which arrive on core's threads, to the UI thread.
 
 mod folder;
+mod photos;
 pub mod outbox;
 mod secrets;
 
@@ -30,6 +31,8 @@ pub use pz::platform::Presence;
 use pz::presence::presence_is_active;
 
 pub use crate::folder::claim;
+pub use crate::photos::photo;
+pub use crate::photos::photo_of;
 use crate::secrets::Secrets;
 
 /// Matches the bundle identifier and the Linux desktop entry's file name.

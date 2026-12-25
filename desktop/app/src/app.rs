@@ -25,6 +25,7 @@ use ui::Assets;
 use ui::FocusNext;
 use ui::FocusPrevious;
 
+use crate::faces;
 use crate::root::Root;
 
 const NAME: &str = "Promtuz";
@@ -41,6 +42,7 @@ pub fn run(dir: PathBuf) {
         cx.set_app_identity(session::ID, NAME);
         Session::start(dir, cx);
         Notices::start(cx);
+        faces::start(cx);
         cx.observe(&Notices::get(cx).clone(), |notices, cx| {
             if notices.read(cx).clicked.is_some() {
                 open_window(cx);
