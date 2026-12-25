@@ -93,6 +93,10 @@ impl Conversation {
         if can_forward(&message) {
             choices.push(Choice::new("Forward", act(Box::new(|this, message, _, cx| this.forward(vec![message], cx)))).icon(icon::FORWARD));
         }
+        // Saved Messages have no `sent`.
+        if message.kind != Kind::Call && message.sent.is_some_and(|sent| !matches!(sent, Sent::Waiting | Sent::Failed)) {
+            choices.push(Choice::new("Info", act(Box::new(|this, message, window, cx| this.info(&message, window, cx)))).icon(icon::INFO));
+        }
         choices.push(Choice::new("Select", act(Box::new(|this, message, window, cx| this.pick(&message, window, cx)))).icon(icon::CHECK_CIRCLE));
         choices.push(Choice::new("Delete", act(Box::new(|this, message, window, cx| this.ask_delete(vec![message], window, cx)))).icon(icon::TRASH).danger());
         let menu = cx.new(|cx| Popup::menu(event.position, choices, window, cx));

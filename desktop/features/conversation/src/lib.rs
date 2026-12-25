@@ -6,6 +6,7 @@ mod bubble;
 mod calendar;
 mod composer;
 mod find;
+mod info;
 mod media;
 mod message;
 mod picks;

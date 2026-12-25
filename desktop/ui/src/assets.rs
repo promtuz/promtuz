@@ -40,6 +40,7 @@ icons! {
     EXTERNAL_LINK = "outlined/oi_external_link.svg",
     FILE = "outlined/oi_file_attachment.svg",
     FORWARD = "outlined/oi_forward.svg",
+    INFO = "outlined/oi_info.svg",
     LAPTOP = "outlined/oi_laptop.svg",
     LINK = "outlined/oi_link.svg",
     LOCK = "outlined/oi_lock.svg",
