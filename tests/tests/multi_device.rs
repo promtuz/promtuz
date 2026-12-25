@@ -337,3 +337,28 @@ fn devices_see_each_others_status() {
         Ok(())
     })
 }
+
+/// A phone that never changed its devices still holds its very first list, which must not tie with
+/// the restored one. Three accounts, since a tie goes either way by chance.
+#[test]
+fn a_restore_signs_the_old_phone_out() {
+    Network::start().unwrap().run(|net| {
+        for i in 0..3 {
+            let mut phone = net.device(&format!("phone{i}"))?;
+            phone.enroll("Alice")?;
+            let words = phone.call(serde_json::json!({ "cmd": "phrase" }))?;
+            let mut mac = net.device(&format!("mac{i}"))?;
+            mac.call(serde_json::json!({ "cmd": "restore", "words": words, "name": "Alice" }))?;
+            eventually(WAIT, "the phone signed out", || {
+                Ok((phone.call(serde_json::json!({ "cmd": "removed" }))? == true).then_some(()))
+            })?;
+            eventually(WAIT, "the restored device connected", || {
+                Ok((mac.call(serde_json::json!({ "cmd": "connection" }))? == "Connected").then_some(()))
+            })?;
+            let devices = mac.devices()?;
+            assert_eq!(devices.len(), 1);
+            assert_eq!(devices[0]["id"], 2, "a new place, not the phone's");
+        }
+        Ok(())
+    })
+}

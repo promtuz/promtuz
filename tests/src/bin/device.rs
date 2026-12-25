@@ -134,6 +134,11 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             api::identity::enroll(arg(cmd, "name")?.to_owned())?;
             Value::Null
         },
+        "phrase" => json!(api::recovery::export_recovery_phrase()?),
+        "restore" => {
+            api::recovery::restore_from_phrase(serde_json::from_value(cmd["words"].clone())?, arg(cmd, "name")?.to_owned())?;
+            Value::Null
+        },
         "me" => json!(pz::data::identity::Identity::local_ipk().map(hex::encode)),
         "connection" => json!(events.connection.lock().unwrap().as_ref().map(|s| format!("{s:?}"))),
         "kp_ready" => json!(api::identity::kp_publish_ready()),

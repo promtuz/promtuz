@@ -128,7 +128,8 @@ fn mint_main_device() -> Result<DeviceAuth> {
     let sealed = store.seal(device.as_bytes().to_vec()).map_err(|e| anyhow!("seal failed: {e}"))?;
     let list = sign_list(DeviceList {
         ipk:       auth.ipk,
-        version:   previous.as_ref().map_or(1, |l| l.version + 1),
+        // A restore's first list is older than any the relays may have, so theirs is adopted first.
+        version:   previous.as_ref().map_or(!restoring() as u64, |l| l.version + 1),
         devices:   vec![DeviceEntry {
             device_id: id,
             device_pk: auth.device_pk,
