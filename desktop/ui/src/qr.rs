@@ -274,7 +274,7 @@ pub fn sign(initials: &str, svg: &SvgRenderer) -> Option<Vec<f32>> {
     /// A block is looked at this many times each way, for smooth edges.
     const PARTS: usize = 4;
     let body = if initials.is_empty() {
-        r#"<circle cx="120" cy="48" r="13"/><path d="M94 90a26 23 0 0 1 52 0z"/>"#.to_string()
+        r#"<circle cx="120" cy="48" r="13"/><path d="M94 90a26 22 0 0 1 52 0z"/>"#.to_string()
     } else {
         let text = initials.replace('&', "&amp;").replace('<', "&lt;");
         format!(r#"<text x="120" y="75" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="700" font-size="40">{text}</text>"#)
