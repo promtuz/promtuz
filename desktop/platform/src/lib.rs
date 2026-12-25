@@ -22,3 +22,11 @@ pub enum DateStyle {
     /// March 2025
     Month,
 }
+
+/// What the system says about who is at the computer.
+pub enum Owner {
+    Confirmed,
+    Cancelled,
+    NoPassword,
+    Unavailable,
+}

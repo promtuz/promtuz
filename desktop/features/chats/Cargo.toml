@@ -12,6 +12,7 @@ conversation = { path = "../conversation" }
 common = { path = "../../../common" }
 platform = { path = "../../platform" }
 pz = { package = "core", path = "../../../libcore" }
+recovery = { path = "../recovery" }
 session = { path = "../../session" }
 ui = { path = "../../ui" }
 

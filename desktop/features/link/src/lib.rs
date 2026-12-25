@@ -137,7 +137,7 @@ impl LinkScreen {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&linking, |_, _, _: &Linked, cx| cx.emit(Linked)).detach();
+        cx.subscribe(&linking, |_, _, linked: &Linked, cx| cx.emit(*linked)).detach();
         let field = cx.new(|cx| TextField::new("Name of this computer", NAME_CHARS, window, cx));
         cx.subscribe_in(&field, window, |this, _, event, window, cx| {
             this.finish_editing(matches!(event, FieldEvent::Submit), window, cx);
@@ -646,7 +646,7 @@ impl LinkScreen {
     }
 
     fn approve(
-        &self, top: f32, page: f32, theme: &Theme, cx: &mut Context<Self>,
+        &self, top: f32, page: f32, theme: &'static Theme, cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let (account, _) = self.account.as_ref()?;
         let chats = self.chats.get().clamp(0., 1.);
@@ -711,6 +711,10 @@ impl LinkScreen {
                     let hint = div().text_color(theme.muted).child("Tap Link there to finish.");
                     page.child(part(2, div().mt(px(6.)).child(hint.opacity(left))))
                         .child(part(3, div().mt(px(28.)).child(div().opacity(left).child(cancel))))
+                })
+                .when(made, |page| {
+                    let [words, buttons] = self.welcome(theme, cx);
+                    page.child(part(2, div().mt(px(6.)).child(words))).child(part(3, div().mt(px(24.)).child(buttons)))
                 }),
         )
     }

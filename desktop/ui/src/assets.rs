@@ -42,6 +42,7 @@ icons! {
     FORWARD = "outlined/oi_forward.svg",
     LAPTOP = "outlined/oi_laptop.svg",
     LINK = "outlined/oi_link.svg",
+    LOCK = "outlined/oi_lock.svg",
     MESSAGE_CHECK = "outlined/oi_message_check.svg",
     PAPERCLIP = "outlined/oi_paperclip.svg",
     PIN = "outlined/oi_pin.svg",

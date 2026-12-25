@@ -3,14 +3,19 @@ use std::ffi::c_char;
 use std::ffi::c_void;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::UNIX_EPOCH;
 
 use anyhow::Result;
 use anyhow::bail;
+use async_channel::Sender;
 use gpui::App;
+use gpui::AppContext as _;
 use gpui::Task;
 
 use crate::DateStyle;
+use crate::Owner;
 
 unsafe extern "C" {
     fn setxattr(path: *const c_char, name: *const c_char, value: *const c_void, size: usize, position: u32, options: i32) -> i32;
@@ -22,6 +27,9 @@ unsafe extern "C" {
     fn format_date(seconds: i64, template: *const u8, len: usize, out: *mut u8, capacity: usize) -> isize;
     fn utc_offset(seconds: i64) -> i32;
     fn week_start() -> i32;
+    fn ask_owner(reason: *const u8, len: usize, context: *mut c_void, done: extern "C" fn(*mut c_void, i32)) -> *mut c_void;
+    fn stop_asking(question: *mut c_void);
+    fn hide_windows(hidden: bool);
     fn photo(input: *const u8, len: usize, size: *mut u32, out: *mut u8) -> bool;
 }
 
@@ -139,4 +147,46 @@ fn call(f: Enclave, input: &[u8]) -> Result<Option<Vec<u8>>> {
     }
     out.truncate(len as usize);
     Ok((len > 0).then_some(out))
+}
+
+/// Asks for Touch ID or the password of this Mac. The system's window says "Promtuz is trying to `reason`".
+/// Dropping the task takes the question back.
+pub fn confirm_owner(reason: &str, cx: &App) -> Task<Owner> {
+    extern "C" fn done(context: *mut c_void, answer: i32) {
+        // SAFETY: the box made below, and this runs once.
+        let tx = unsafe { Box::from_raw(context.cast::<Sender<i32>>()) };
+        tx.try_send(answer).ok();
+    }
+    struct Question(*mut c_void);
+    // SAFETY: only `drop` uses it, and an `LAContext` may be stopped from any thread.
+    unsafe impl Send for Question {}
+    impl Drop for Question {
+        fn drop(&mut self) {
+            // SAFETY: from `ask_owner`, and given back once.
+            unsafe { stop_asking(self.0) };
+        }
+    }
+    let (tx, rx) = async_channel::bounded(1);
+    // SAFETY: `reason` is copied during the call.
+    let question = Question(unsafe { ask_owner(reason.as_ptr(), reason.len(), Box::into_raw(Box::new(tx)).cast(), done) });
+    cx.background_spawn(async move {
+        let _question = question;
+        match rx.recv().await {
+            Ok(0) => Owner::Confirmed,
+            Ok(1) => Owner::Cancelled,
+            Ok(2) => Owner::NoPassword,
+            _ => Owner::Unavailable,
+        }
+    })
+}
+
+/// Asks the system to leave this app's windows out of screenshots and shared screens, until
+/// everything that hid them shows them again. Only from the main thread.
+pub fn hide_from_capture(hidden: bool) {
+    static HOLDERS: AtomicUsize = AtomicUsize::new(0);
+    let others = if hidden { HOLDERS.fetch_add(1, Ordering::Relaxed) } else { HOLDERS.fetch_sub(1, Ordering::Relaxed) - 1 };
+    if others == 0 {
+        // SAFETY: takes no memory.
+        unsafe { hide_windows(hidden) };
+    }
 }

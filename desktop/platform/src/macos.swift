@@ -2,6 +2,7 @@ import AppKit
 import CryptoKit
 import Foundation
 import ImageIO
+import LocalAuthentication
 
 // Sealed layout: enclave key size (2 bytes), enclave key, sender public key (64), ChaChaPoly box.
 // The enclave key is itself encrypted by the enclave and works on this Mac only.
@@ -136,4 +137,36 @@ public func photo(
     else { return false }
     context.draw(image, in: CGRect(x: 0, y: 0, width: wide, height: tall))
     return true
+}
+
+/// Answers 0 for the owner, 1 when they said no, 2 on a Mac without a password, 3 when it can't tell.
+/// The question returned stays until `stop_asking`.
+@_cdecl("ask_owner")
+public func askOwner(
+    _ reason: UnsafePointer<UInt8>, _ len: Int, _ context: UnsafeMutableRawPointer,
+    _ done: @escaping @convention(c) (UnsafeMutableRawPointer, Int32) -> Void
+) -> UnsafeMutableRawPointer {
+    let reason = String(decoding: UnsafeBufferPointer(start: reason, count: len), as: UTF8.self)
+    let asking = LAContext()
+    asking.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { confirmed, error in
+        switch (error as? LAError)?.code {
+        case _ where confirmed: done(context, 0)
+        case .userCancel, .appCancel, .systemCancel: done(context, 1)
+        case .passcodeNotSet: done(context, 2)
+        default: done(context, 3)
+        }
+    }
+    return Unmanaged.passRetained(asking).toOpaque()
+}
+
+@_cdecl("stop_asking")
+public func stopAsking(_ asking: UnsafeMutableRawPointer) {
+    Unmanaged<LAContext>.fromOpaque(asking).takeRetainedValue().invalidate()
+}
+
+@_cdecl("hide_windows")
+public func hideWindows(_ hidden: Bool) {
+    MainActor.assumeIsolated {
+        for window in NSApplication.shared.windows { window.sharingType = hidden ? .none : .readOnly }
+    }
 }

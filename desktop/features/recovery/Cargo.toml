@@ -1,0 +1,15 @@
+[package]
+name = "recovery"
+version.workspace = true
+edition = "2024"
+description = "The words that bring an account back"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+platform = { path = "../../platform" }
+pz = { package = "core", path = "../../../libcore" }
+ui = { path = "../../ui" }
+
+gpui.workspace = true

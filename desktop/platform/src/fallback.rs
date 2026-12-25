@@ -8,6 +8,7 @@ use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 
 use crate::DateStyle;
+use crate::Owner;
 
 // ponytail: the key store alone guards the key here. Windows gets its TPM through CNG and Linux its
 // TPM2 before either is released.
@@ -84,3 +85,11 @@ pub fn save_key(name: &str, key: &[u8], cx: &App) -> Task<Result<bool>> {
     let saved = cx.write_credentials(name, "master key", key);
     cx.background_executor().spawn(async move { saved.await.map(|()| true) })
 }
+
+// ponytail: nobody is confirmed here, so nothing guarded shows. Windows Hello and polkit ask before
+// either is released.
+pub fn confirm_owner(_: &str, _: &App) -> Task<Owner> {
+    Task::ready(Owner::Unavailable)
+}
+
+pub fn hide_from_capture(_: bool) {}

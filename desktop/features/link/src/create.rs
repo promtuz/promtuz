@@ -12,6 +12,10 @@ const LINK: &str = "Link this computer";
 pub const LINE: &str = "It lives on this Mac. No phone number needed.";
 #[cfg(not(target_os = "macos"))]
 pub const LINE: &str = "It lives on this computer. No phone number needed.";
+#[cfg(target_os = "macos")]
+const SAVE: &str = "Save your recovery phrase now. It's the only way back in if you lose this Mac.";
+#[cfg(not(target_os = "macos"))]
+const SAVE: &str = "Save your recovery phrase now. It's the only way back in if you lose this computer.";
 
 /// The page's own state.
 pub struct Create {
@@ -164,6 +168,21 @@ impl LinkScreen {
 
     pub(crate) fn form_below(&self, top: f32, page: Leaving, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
         div().absolute().left_0().right_0().top(px(top + 16.)).flex().justify_center().child(self.form(page, true, theme, cx))
+    }
+}
+
+impl LinkScreen {
+    /// What a new account's owner should do first.
+    pub(crate) fn welcome(&self, theme: &'static Theme, cx: &mut Context<Self>) -> [Div; 2] {
+        let go = |phrase: bool| {
+            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| this.linking.update(cx, |linking, cx| linking.go_on(phrase, cx)))
+        };
+        let later = button("Later", false, &self.create.focus[2], theme).on_click(go(false));
+        let show = button("Show the phrase", true, &self.create.focus[1], theme).on_click(go(true));
+        [
+            div().w(px(COLUMN)).text_center().text_color(theme.muted).child(SAVE),
+            div().w(px(COLUMN)).flex().gap(px(8.)).child(later.flex_1()).child(show.flex_1()),
+        ]
     }
 }
 

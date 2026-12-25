@@ -21,6 +21,7 @@ use pz::data::contact::PAIR_STATUS_PENDING;
 use pz::data::contact::PAIR_STATUS_REJECTED;
 use pz::data::conversation::KIND_DIRECT;
 use pz::data::conversation::KIND_SELF;
+use pz::data::device;
 
 use crate::presence::members;
 
@@ -58,6 +59,8 @@ pub struct Chat {
 pub struct Account {
     pub name: SharedString,
     pub key:  Vec<u8>,
+    /// Made or brought back here, so this computer has the recovery phrase.
+    pub main: bool,
 }
 
 /// Our contacts.
@@ -70,7 +73,7 @@ pub struct Known {
 /// Blocks, a few hundred milliseconds with thousands of chats. Core puts them in order.
 // ponytail: core runs several queries per chat here. One query for the whole list if it ever shows.
 pub fn load() -> (Account, Vec<Chat>, Known) {
-    let account = Account { name: profile::profile_name().into(), key: profile::profile_identity() };
+    let account = Account { name: profile::profile_name().into(), key: profile::profile_identity(), main: device::is_main() };
     let mut newest: HashMap<_, _> =
         messaging::get_conversations().into_iter().map(|m| (m.conversation_id.clone(), m)).collect();
     let unread: HashMap<_, _> =

@@ -23,8 +23,6 @@ const DESKTOP: u8 = 2;
 const RETRY: Duration = Duration::from_secs(3);
 /// The app opens without the chats after this. They keep coming in behind it.
 const PATIENCE: Duration = Duration::from_secs(20);
-/// How long a new account is greeted.
-const WELCOME: Duration = Duration::from_millis(2600);
 /// For the screen to fade out.
 const LEAVE: Duration = Duration::from_millis(350);
 
@@ -56,7 +54,11 @@ pub struct Chat {
 }
 
 /// This computer now holds the account.
-pub struct Linked;
+#[derive(Clone, Copy)]
+pub struct Linked {
+    /// Its owner wants to see the recovery phrase next.
+    pub phrase: bool,
+}
 
 pub struct Linking {
     pub stage:  Stage,
@@ -134,6 +136,16 @@ impl Linking {
         });
     }
 
+    /// From the welcome to the chats.
+    pub fn go_on(&mut self, phrase: bool, cx: &mut Context<Self>) {
+        if matches!(self.stage, Stage::Made(_)) && !self.leaving {
+            self.task = cx.spawn(async move |this, cx| {
+                // Fails only once the screen is gone.
+                leave(phrase, &this, cx).await.ok();
+            });
+        }
+    }
+
     fn set(&mut self, stage: Stage, cx: &mut Context<Self>) {
         self.stage = stage;
         cx.notify();
@@ -144,7 +156,7 @@ async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Res
     loop {
         // An approval can land just as the person cancels.
         if api::should_launch_app() {
-            return this.update(cx, |_, cx| cx.emit(Linked));
+            return this.update(cx, |_, cx| cx.emit(Linked { phrase: false }));
         }
         let code = match api::link::link_offer(name.clone(), DESKTOP).await {
             Ok(code) => code,
@@ -211,7 +223,7 @@ async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Res
             cx.notify();
         })?;
         work.timer(show).await;
-        return leave(this, cx).await;
+        return leave(false, this, cx).await;
     }
 }
 
@@ -219,6 +231,7 @@ async fn create(name: String, computer: String, this: &WeakEntity<Linking>, cx: 
     let work = cx.background_executor().clone();
     let made = work.spawn(async move {
         api::identity::enroll(name)?;
+        recovery::set_due();
         for device in api::link::own_devices() {
             if let Err(error) = api::link::rename_device(device.id, computer.clone()).await {
                 eprintln!("this computer has no name on the account: {error}");
@@ -230,7 +243,7 @@ async fn create(name: String, computer: String, this: &WeakEntity<Linking>, cx: 
     match made.await {
         Ok(account) => this.update(cx, |this, cx| this.set(Stage::Made(account), cx))?,
         // The approval of a code can land just before the code is put away.
-        Err(_) if api::should_launch_app() => return this.update(cx, |_, cx| cx.emit(Linked)),
+        Err(_) if api::should_launch_app() => return this.update(cx, |_, cx| cx.emit(Linked { phrase: false })),
         Err(error) => {
             eprintln!("no new account: {error}");
             return this.update(cx, |this, cx| {
@@ -239,17 +252,18 @@ async fn create(name: String, computer: String, this: &WeakEntity<Linking>, cx: 
             });
         },
     }
-    work.timer(WELCOME).await;
-    leave(this, cx).await
+    Ok(())
 }
 
-async fn leave(this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Result<()> {
+async fn leave(phrase: bool, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Result<()> {
     this.update(cx, |this, cx| {
         this.leaving = true;
         cx.notify();
     })?;
-    cx.background_executor().timer(LEAVE).await;
-    this.update(cx, |_, cx| cx.emit(Linked))
+    if !cx.update(|cx| cx.reduce_motion()) {
+        cx.background_executor().timer(LEAVE).await;
+    }
+    this.update(cx, |_, cx| cx.emit(Linked { phrase }))
 }
 
 fn recent_chats() -> Vec<Chat> {

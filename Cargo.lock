@@ -1288,6 +1288,7 @@ dependencies = [
  "core",
  "gpui",
  "platform",
+ "recovery",
  "session",
  "ui",
 ]
@@ -5456,6 +5457,7 @@ dependencies = [
  "gpui",
  "platform",
  "qrcodegen",
+ "recovery",
  "session",
  "ui",
 ]
@@ -7083,6 +7085,7 @@ name = "platform"
 version = "0.7.1"
 dependencies = [
  "anyhow",
+ "async-channel",
  "gpui",
  "jiff 1.1.1",
 ]
@@ -7803,6 +7806,16 @@ dependencies = [
  "once_cell",
  "smallvec",
  "yoke",
+]
+
+[[package]]
+name = "recovery"
+version = "0.7.1"
+dependencies = [
+ "core",
+ "gpui",
+ "platform",
+ "ui",
 ]
 
 [[package]]

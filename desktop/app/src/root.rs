@@ -70,15 +70,15 @@ impl Root {
                 let arrival = Some((account.clone(), chats.clone()));
                 root.chats = Some(cx.new(|cx| ChatsScreen::new(arrival, window, cx)));
                 root.watch(window, cx);
-                if cx.reduce_motion() {
-                    root.link = None;
-                }
                 cx.notify();
             })
             .detach();
-            cx.subscribe_in(&link, window, |root, _, _: &Linked, window, cx| {
+            cx.subscribe_in(&link, window, |root, _, event: &Linked, window, cx| {
                 root.link = None;
                 root.follow(Session::get(cx).clone(), window, cx);
+                if let Some(chats) = root.chats.as_ref().filter(|_| event.phrase) {
+                    chats.update(cx, |chats, cx| chats.open_phrase(true, window, cx));
+                }
             })
             .detach();
             self.link = Some(link);

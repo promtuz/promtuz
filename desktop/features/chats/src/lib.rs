@@ -6,6 +6,7 @@ mod forward;
 mod found;
 mod list;
 mod presence;
+mod remind;
 mod row;
 
 use std::collections::HashMap;
@@ -62,6 +63,7 @@ use crate::found::Found;
 use crate::list::List;
 use crate::list::ROW;
 use crate::presence::People;
+use crate::remind::REMINDER;
 
 const HEADER: f32 = 52.;
 const LIST_TOP: f32 = 98.;
@@ -120,6 +122,13 @@ pub struct ChatsScreen {
     opened:   Motion,
     /// 1 while a chat is open.
     open:     Motion,
+    /// The recovery phrase isn't written down.
+    due:      bool,
+    /// 1 while the card says so.
+    remind:   Motion,
+    reminder: FocusHandle,
+    /// Our own picture.
+    own:      FocusHandle,
     arrival:  Option<Arrival>,
     drawn:    Option<Instant>,
 }
@@ -139,6 +148,8 @@ struct Frame {
     shut:  f32,
     /// Seconds since the chats came in, endless when nothing arrives.
     clock: f32,
+    /// Where the list starts.
+    top:   f32,
 }
 
 impl Frame {
@@ -233,6 +244,10 @@ impl ChatsScreen {
             wanted: None,
             opened: Motion::new(1., 320., 34.),
             open: Motion::new(0., 420., 38.),
+            due: false,
+            remind: Motion::new(0., 260., 27.),
+            reminder: cx.focus_handle().tab_stop(true),
+            own: cx.focus_handle().tab_stop(true),
             arrival: arrival.map(|(account, chats)| Arrival { account, chats, clock: 0. }),
             drawn: None,
         };
@@ -244,7 +259,12 @@ impl ChatsScreen {
     /// Reads the chats after every change. While core keeps changing them this mostly rests.
     fn keep_reading(&self, changes: Receiver<()>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let side = cx.background_spawn(async { app_prefs::get(SIDE_PREF)?.parse::<f32>().ok() }).await;
+            let (side, due) = cx
+                .background_spawn(async {
+                    (app_prefs::get(SIDE_PREF).and_then(|side| side.parse::<f32>().ok()), recovery::is_due())
+                })
+                .await;
+            this.update(cx, |this, _| this.due = due).ok();
             if let Some(side) = side.filter(|side| side.is_finite()) {
                 this.update(cx, |this, _| this.want = side).ok();
             }
@@ -399,6 +419,12 @@ impl ChatsScreen {
         }
     }
 
+    /// The keyboard goes back to the chats, for a popup to return it there: what opened it may go.
+    pub(crate) fn settle(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        self.write(window, cx);
+    }
+
     fn close_chat(&mut self, cx: &mut Context<Self>) {
         if self.list.selected.is_some() {
             self.leave(cx);
@@ -452,7 +478,8 @@ impl ChatsScreen {
                 return cx.stop_propagation();
             },
             "escape" => return self.close_chat(cx),
-            "enter" => {
+            // Any other button takes it itself.
+            "enter" if self.focus.is_focused(window) => {
                 self.write(window, cx);
                 return cx.stop_propagation();
             },
@@ -519,6 +546,11 @@ impl ChatsScreen {
             Some(side) => side.jump(want),
             None => self.side = Some(Motion::new(want, 260., 27.)),
         }
+        moving |= self.remind.step(self.due as u8 as f32, dt);
+        let side = self.side.as_ref().map_or(want, Motion::get);
+        let shut = 1. - ease((side - 100.) / 120.);
+        let top = LIST_TOP + REMINDER * self.remind.get() * (1. - shut);
+        self.list.height = (f32::from(window.viewport_size().height) - top).max(ROW);
         self.list.below = self.found.height();
         moving |= self.list.step(dt) | self.found.step(self.list.rows.len(), dt);
         moving |= self.turn.step(1., dt);
@@ -553,13 +585,15 @@ impl ChatsScreen {
         if moving {
             window.request_animation_frame();
         }
-        let side = self.side.as_ref().map_or(want, Motion::get);
-        let shut = 1. - ease((side - 100.) / 120.);
-        // The strip hides the field. Left alone, losing it would count as pressing Enter.
+        // The strip hides these.
+        if shut >= 1. && [&self.own, &self.reminder].iter().any(|it| it.is_focused(window)) {
+            cx.defer_in(window, |this, window, cx| this.settle(window, cx));
+        }
+        // And the field. Left alone, losing it would count as pressing Enter.
         if want == STRIP && shut >= 1. && (!self.query.is_empty() || self.field.focus_handle(cx).is_focused(window)) {
             cx.defer_in(window, Self::end_search);
         }
-        Frame { theme: Theme::of(window), side, shut, clock }
+        Frame { theme: Theme::of(window), side, shut, clock, top }
     }
 }
 
@@ -572,7 +606,6 @@ impl Render for ChatsScreen {
             let left = self.arrival.iter().flat_map(|arrival| arrival.chats.iter().chain([&arrival.account]));
             return page.children(left.map(|it| portrait(it, 0., (0., 0.), 0.)));
         }
-        self.list.height = (height - LIST_TOP).max(ROW);
         let frame = self.step(width, window, cx);
         let theme = frame.theme;
         let slid = frame.side * (frame.part(0., 0.6) - 1.);
@@ -586,8 +619,9 @@ impl Render for ChatsScreen {
             .bg(theme.card)
             .border_r_1()
             .border_color(theme.divider)
-            .child(self.header(&frame, window))
+            .child(self.header(&frame, window, cx))
             .child(self.search(&frame, window, cx))
+            .children(self.reminder(&frame, cx))
             .child(self.rows(&frame, cx));
         let edge = div()
             .id("edge")
@@ -649,7 +683,7 @@ impl ChatsScreen {
             match place.filter(|&place| (place as f32) * ROW < self.list.height) {
                 Some(place) => {
                     let t = frame.part(row::delay(place), 0.6);
-                    let to = (frame.picture_left(), LIST_TOP + place as f32 * ROW + 10.);
+                    let to = (frame.picture_left(), frame.top + place as f32 * ROW + 10.);
                     flying.extend((t < 1.).then(|| portrait(it, t, to, PICTURE)));
                 },
                 None => flying.push(portrait(it, 0., (0., 0.), 0.).opacity(1. - frame.part(0., 0.3))),
@@ -690,10 +724,10 @@ impl ChatsScreen {
             .when(turn < 1., |title| title.child(line(self.title.1, 1. - turn, turn * -8.)))
     }
 
-    fn header(&self, frame: &Frame, window: &Window) -> impl IntoElement {
+    fn header(&self, frame: &Frame, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let buttons = cfg!(target_os = "macos") && !window.is_fullscreen();
         let shown = 1. - (frame.shut * 1.6).min(1.);
-        let own = self.account.as_ref().filter(|_| frame.part(0., 0.6) >= 1.);
+        let own = self.account.as_ref().filter(|_| shown > 0. && frame.part(0., 0.6) >= 1.);
         div()
             .absolute()
             .top_0()
@@ -708,7 +742,7 @@ impl ChatsScreen {
             .opacity(shown)
             // Left out once invisible: a screen reader would still read it.
             .when(shown > 0., |header| header.child(div().flex_1().min_w_0().opacity(frame.part(0.45, 0.25)).child(self.title(frame.theme))))
-            .children(own.map(|account| avatar(&account.name, &account.key, px(OWN_PICTURE))))
+            .children(own.map(|account| self.own_picture(account, frame.theme, cx)))
     }
 
     fn search(&self, frame: &Frame, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -768,7 +802,7 @@ impl ChatsScreen {
             .role(Role::ListBox)
             .aria_label("Chats")
             .absolute()
-            .top(px(LIST_TOP))
+            .top(px(frame.top))
             .left_0()
             .right_0()
             .bottom_0()
