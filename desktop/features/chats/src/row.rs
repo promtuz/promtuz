@@ -47,8 +47,11 @@ pub fn delay(place: usize) -> f32 {
 impl ChatsScreen {
     pub(crate) fn row(&self, row: Row, frame: &Frame, cx: &mut Context<Self>) -> AnyElement {
         let (theme, chat) = (frame.theme, row.chat);
-        let typing = self.is_typing(&chat.id) && !chat.locked;
-        let (line, tone) = if typing { ("typing…".into(), Tone::Accent) } else { (chat.line.clone(), chat.tone) };
+        let typing = self.typing_line(chat);
+        let (line, tone) = match &typing {
+            Some(typing) => (format!("{typing}…").into(), Tone::Accent),
+            None => (chat.line.clone(), chat.tone),
+        };
         let time = when(chat.at);
         let live = |of: fn(&Live) -> f32, rest: f32| row.live.map_or(rest, of);
         let fresh = live(|live| live.line.get(), 1.).clamp(0., 1.);
@@ -98,7 +101,7 @@ impl ChatsScreen {
                     .child(chat.name.clone()),
             )
             .children(chat.muted.then(|| small(icon::VOLUME_OFF_FILLED)))
-            .children(chat.sent.filter(|_| !typing).map(|sent| ticks(sent, theme)))
+            .children(chat.sent.filter(|_| typing.is_none()).map(|sent| ticks(sent, theme)))
             .child(
                 div()
                     .flex_none()
@@ -136,6 +139,7 @@ impl ChatsScreen {
             .child(second);
 
         let corner = (frame.shut * 2. - 1.).clamp(0., 1.);
+        let corner_shown = corner * badge.min(1.);
         let corner = (corner > 0. && badge > 0.).then(|| {
             div()
                 .absolute()
@@ -147,6 +151,22 @@ impl ChatsScreen {
                 .child(self::badge(count, chat.muted, badge, theme))
         });
 
+        let ring = if selected { over } else { card };
+        // The strip's unread badge takes its place.
+        let here = live(|live| live.here.get(), chat.here as u8 as f32).max(0.) * come;
+        let here = here * (1. - corner_shown);
+        let dot = (here > 0. && !flying).then(|| {
+            let (side, success) = (14. * here, theme.success);
+            div()
+                .absolute()
+                .left(px(frame.picture_left() + PICTURE - 5. - side / 2.))
+                .top(px(49. - side / 2.))
+                .size(px(side))
+                .p(px(2.5 * here))
+                .child(surface(side / 2., move |_, _| (ring, clear(ring))))
+                .child(div().relative().size_full().child(surface(4.5 * here, move |_, _| (success, clear(success)))))
+        });
+
         // Its random half. The other one is mostly the time it was made.
         let random = chat.id.iter().rev().take(8).fold(0, |id, byte| id << 8 | *byte as u64);
         let unread = if chat.unread > 0 { format!(", {} unread", chat.unread) } else { String::new() };
@@ -154,7 +174,7 @@ impl ChatsScreen {
         div()
             .id(ElementId::NamedInteger("chat".into(), random))
             .role(Role::ListBoxOption)
-            .aria_label(format!("{}, {line}, {time}{unread}", chat.name))
+            .aria_label(format!("{}{}, {line}, {time}{unread}", chat.name, if chat.here { ", online" } else { "" }))
             .aria_selected(selected)
             .absolute()
             .top(px(row.y))
@@ -165,6 +185,7 @@ impl ChatsScreen {
             .child(div().absolute().left(px(8.)).right(px(8.)).h_full().child(back))
             .child(picture)
             .when(shown > 0., |row| row.child(text))
+            .children(dot)
             .children(corner)
             // Repaints when the pointer comes and goes.
             .hover(|style| style)

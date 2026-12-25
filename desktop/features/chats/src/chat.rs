@@ -15,10 +15,13 @@ use pz::api::messaging;
 use pz::api::portable::TimeBucket;
 use pz::api::portable::time_bucket;
 use pz::api::profile;
+use pz::data::contact::PAIR_STATUS_PAIRED;
 use pz::data::contact::PAIR_STATUS_PENDING;
 use pz::data::contact::PAIR_STATUS_REJECTED;
 use pz::data::conversation::KIND_DIRECT;
 use pz::data::conversation::KIND_SELF;
+
+use crate::presence::members;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tone {
@@ -43,6 +46,10 @@ pub struct Chat {
     pub pinned: bool,
     pub muted:  bool,
     pub locked: bool,
+    /// Of a group, with us.
+    pub members: usize,
+    /// The other person has the app open.
+    pub here:   bool,
 }
 
 #[derive(PartialEq)]
@@ -51,9 +58,16 @@ pub struct Account {
     pub key:  Vec<u8>,
 }
 
+/// Our contacts.
+pub struct Known {
+    pub names: HashMap<Vec<u8>, SharedString>,
+    /// Whose presence to ask for, those of the newest chats first.
+    pub ask:   Vec<Vec<u8>>,
+}
+
 /// Blocks, a few hundred milliseconds with thousands of chats. Core puts them in order.
 // ponytail: core runs several queries per chat here. One query for the whole list if it ever shows.
-pub fn load() -> (Account, Vec<Chat>) {
+pub fn load() -> (Account, Vec<Chat>, Known) {
     let account = Account { name: profile::profile_name().into(), key: profile::profile_identity() };
     let mut newest: HashMap<_, _> =
         messaging::get_conversations().into_iter().map(|m| (m.conversation_id.clone(), m)).collect();
@@ -93,10 +107,15 @@ pub fn load() -> (Account, Vec<Chat>) {
             pinned: chat.pinned,
             muted: chat.muted,
             locked: chat.locked,
+            members: members(chat.kind, chat.others.len()),
+            here: false,
             id: chat.id,
         })
     });
-    (account, chats.collect())
+    let chats: Vec<_> = chats.collect();
+    let paired = |key: &&Vec<u8>| contacts.get(*key).is_some_and(|contact| contact.status == PAIR_STATUS_PAIRED);
+    let ask = chats.iter().map(|chat| &chat.key).chain(contacts.keys()).filter(paired).cloned().collect();
+    (account, chats, Known { ask, names: contacts.into_values().map(|c| (c.ipk, c.name.into())).collect() })
 }
 
 fn declined(reason: Option<u8>) -> &'static str {

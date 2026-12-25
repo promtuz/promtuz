@@ -36,15 +36,16 @@ pub struct Live {
     pub shown: Motion,
     pub line:  Motion,
     pub badge: Motion,
+    pub here:  Motion,
     /// Keeps the badge's number while it shrinks away.
     pub count: u32,
 }
 
 impl Live {
-    fn new(unread: u32) -> Self {
+    fn new(chat: &Chat) -> Self {
         let one = |stiffness, damping| Motion::new(1., stiffness, damping);
-        let badge = Motion::new((unread > 0) as u8 as f32, 420., 22.);
-        Self { moved: Motion::new(0., 260., 27.), shown: one(200., 28.), line: one(320., 34.), badge, count: unread }
+        let pop = |shown: bool| Motion::new(shown as u8 as f32, 420., 22.);
+        Self { moved: Motion::new(0., 260., 27.), shown: one(200., 28.), line: one(320., 34.), badge: pop(chat.unread > 0), here: pop(chat.here), count: chat.unread }
     }
 }
 
@@ -110,7 +111,7 @@ impl List {
         for (place, &i) in old_rows.iter().enumerate() {
             let y = place as f32 * ROW - top;
             if shows(y) && !now.contains_key(&old[i].id) {
-                self.gone.push((old[i].clone(), y + new_top, Live::new(old[i].unread)));
+                self.gone.push((old[i].clone(), y + new_top, Live::new(&old[i])));
             }
         }
         self.live.retain(|id, _| now.contains_key(id));
@@ -119,7 +120,7 @@ impl List {
             let y = place as f32 * ROW - new_top;
             let Some(&(was_at, before)) = was.get(&chat.id) else {
                 if shows(y) && !old.is_empty() {
-                    self.live.entry(chat.id.clone()).or_insert_with(|| Live::new(chat.unread)).shown.jump(0.);
+                    self.live.entry(chat.id.clone()).or_insert_with(|| Live::new(chat)).shown.jump(0.);
                 }
                 continue;
             };
@@ -128,7 +129,7 @@ impl List {
             if !changed || !shows(y) && !shows(from) {
                 continue;
             }
-            let live = self.live.entry(chat.id.clone()).or_insert_with(|| Live::new(before.unread));
+            let live = self.live.entry(chat.id.clone()).or_insert_with(|| Live::new(before));
             if from != y {
                 live.moved.shift(from - y);
                 // One from far away comes in at the edge.
@@ -158,18 +159,28 @@ impl List {
         if self.live.is_empty() {
             return gliding;
         }
-        let chats: HashMap<_, _> = self.chats.iter().map(|chat| (&chat.id, chat.unread)).collect();
+        let chats: HashMap<_, _> = self.chats.iter().map(|chat| (&chat.id, chat)).collect();
         self.live.retain(|id, live| {
-            let unread = chats.get(id).is_some_and(|unread| *unread > 0) as u8 as f32;
-            live.moved.step(0., dt) | live.shown.step(1., dt) | live.line.step(1., dt) | live.badge.step(unread, dt)
+            let chat = chats.get(id);
+            let unread = chat.is_some_and(|chat| chat.unread > 0) as u8 as f32;
+            let here = chat.is_some_and(|chat| chat.here) as u8 as f32;
+            let row = live.moved.step(0., dt) | live.shown.step(1., dt) | live.line.step(1., dt);
+            row | live.badge.step(unread, dt) | live.here.step(here, dt)
         });
         gliding || !self.live.is_empty()
+    }
+
+    pub fn set_here(&mut self, person: &[u8], here: bool) {
+        for chat in self.chats.iter_mut().filter(|chat| chat.key == person && chat.here != here && !chat.locked) {
+            self.live.entry(chat.id.clone()).or_insert_with(|| Live::new(chat));
+            chat.here = here;
+        }
     }
 
     /// Its line turned into another.
     pub fn renew_line(&mut self, id: &Id) {
         if let Some(chat) = self.chats.iter().find(|chat| chat.id == *id) {
-            self.live.entry(id.clone()).or_insert_with(|| Live::new(chat.unread)).line.jump(0.);
+            self.live.entry(id.clone()).or_insert_with(|| Live::new(chat)).line.jump(0.);
         }
     }
 
@@ -184,12 +195,17 @@ impl List {
         Row { chat, place, y: place as f32 * ROW + live.map_or(0., |live| live.moved.get()), live }
     }
 
+    /// It may be on its way in or out of view.
+    fn is_moving(&self, place: usize) -> bool {
+        self.live.get(&self.chats[self.rows[place]].id).is_some_and(|live| live.moved.get() != 0.)
+    }
+
     /// The rows to draw, those on their way up last.
     pub fn visible(&self) -> Vec<Row<'_>> {
         let first = (self.top() / ROW) as usize;
         let last = ((self.top() + self.height) / ROW).ceil() as usize;
         let mut rows: Vec<_> = (0..self.rows.len())
-            .filter(|&place| (first..last).contains(&place) || self.live.contains_key(&self.chats[self.rows[place]].id))
+            .filter(|&place| (first..last).contains(&place) || self.is_moving(place))
             .map(|place| self.row(place))
             .collect();
         rows.sort_by_key(Row::rises);
@@ -263,6 +279,8 @@ mod tests {
             pinned: false,
             muted: false,
             locked: false,
+            members: 0,
+            here: false,
         }
     }
 

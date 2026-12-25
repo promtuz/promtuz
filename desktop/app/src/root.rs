@@ -1,9 +1,12 @@
 //! The main window's root view.
 
+use std::time::Duration;
+
 use chats::ChatsScreen;
 use gpui::Context;
 use gpui::Entity;
 use gpui::Render;
+use gpui::Task;
 use gpui::Window;
 use gpui::div;
 use gpui::img;
@@ -17,9 +20,14 @@ use session::Session;
 use ui::LOGO;
 use ui::Theme;
 
+/// Looking something up in another window isn't leaving.
+const AWAY: Duration = Duration::from_secs(60);
+
 pub struct Root {
     link:  Option<Entity<LinkScreen>>,
     chats: Option<Entity<ChatsScreen>>,
+    /// Until we count as away.
+    away:  Option<Task<()>>,
 }
 
 impl Root {
@@ -27,15 +35,17 @@ impl Root {
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         cx.observe_in(&Session::get(cx).clone(), window, Self::follow).detach();
         cx.observe_window_activation(window, |root, window, cx| {
-            if window.is_window_active() {
-                Session::foreground(cx);
-            }
+            root.used(window, cx);
             root.look(window, cx);
         })
         .detach();
         cx.observe_in(&Notices::get(cx).clone(), window, |root, _, window, cx| root.go(window, cx)).detach();
-        cx.on_release(|_, cx| Notices::get(cx).clone().update(cx, |notices, _| notices.look(false, None))).detach();
-        let mut root = Self { link: None, chats: None };
+        cx.on_release(|_, cx| {
+            Notices::get(cx).clone().update(cx, |notices, _| notices.look(false, None));
+            Session::in_use(false, cx);
+        })
+        .detach();
+        let mut root = Self { link: None, chats: None, away: None };
         root.follow(Session::get(cx).clone(), window, cx);
         root
     }
@@ -43,6 +53,9 @@ impl Root {
     fn follow(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
         if self.link.is_some() || !matches!(session.read(cx), Session::Running(_)) {
             return cx.notify();
+        }
+        if self.chats.is_none() {
+            self.used(window, cx);
         }
         if Session::has_account() {
             if self.chats.is_none() {
@@ -78,6 +91,18 @@ impl Root {
             cx.observe_in(chats, window, |root, _, window, cx| root.look(window, cx)).detach();
         }
         self.go(window, cx);
+    }
+
+    fn used(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.away = (!window.is_window_active()).then(|| {
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(AWAY).await;
+                cx.update(|cx| Session::in_use(false, cx));
+            })
+        });
+        if self.away.is_none() {
+            Session::in_use(true, cx);
+        }
     }
 
     fn look(&self, window: &Window, cx: &mut Context<Self>) {

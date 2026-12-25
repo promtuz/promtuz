@@ -180,7 +180,7 @@ impl Conversation {
             Change::Data(tables) if tables.iter().any(|table| table != "partials") => this.ask(Ask::Again),
             Change::Data(_) => {},
             Change::Activity { chat, person, bits } if *chat == this.chat => this.activity(person, *bits, cx),
-            Change::Activity { .. } => {},
+            Change::Activity { .. } | Change::Presence { .. } => {},
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {

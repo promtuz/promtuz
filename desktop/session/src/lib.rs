@@ -19,12 +19,14 @@ use gpui::EventEmitter;
 use gpui::Global;
 use gpui::SharedString;
 use pz::api::init;
+use pz::api::messaging;
 use pz::events::connection::ConnectionState;
 use pz::platform::CallEvent;
 use pz::platform::CoreEvents;
 use pz::platform::MediaAlert;
 use pz::platform::MessageEvent;
-use pz::platform::Presence;
+pub use pz::platform::Presence;
+use pz::presence::presence_is_active;
 
 pub use crate::folder::claim;
 use crate::secrets::Secrets;
@@ -44,6 +46,7 @@ pub enum Change {
     Data(Vec<String>),
     /// What a person is doing in a chat right now, as `ACTIVITY_*` bits.
     Activity { chat: Vec<u8>, person: Vec<u8>, bits: u16 },
+    Presence { person: Vec<u8>, state: Presence },
 }
 
 impl EventEmitter<Change> for Session {}
@@ -115,10 +118,16 @@ impl Session {
         pz::api::should_launch_app()
     }
 
-    /// The app came to the front, so core reconnects now instead of at its next try.
-    pub fn foreground(cx: &App) {
+    /// Whether someone is using the app. Others see it, core reconnects at once for it, and only
+    /// then links to our other devices stay up.
+    pub fn in_use(used: bool, cx: &App) {
         if Self::running(cx) {
-            init::on_foreground();
+            if used {
+                init::on_foreground();
+            }
+            if presence_is_active() != used {
+                messaging::set_presence(!used);
+            }
         }
     }
 
@@ -170,7 +179,9 @@ impl CoreEvents for Events {
     fn on_activity(&self, chat: Vec<u8>, person: Vec<u8>, bits: u16) {
         self.0.try_send(Event::Change(Change::Activity { chat, person, bits })).ok();
     }
-    fn on_presence(&self, _: Vec<u8>, _: Presence) {}
+    fn on_presence(&self, person: Vec<u8>, state: Presence) {
+        self.0.try_send(Event::Change(Change::Presence { person, state })).ok();
+    }
     fn on_reaction(&self, _: Vec<u8>, _: Vec<u8>, _: Vec<u8>, _: String, _: bool) {}
     fn on_db_changed(&self, tables: Vec<String>) {
         self.0.try_send(Event::Change(Change::Data(tables))).ok();

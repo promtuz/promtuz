@@ -3,6 +3,7 @@
 mod actions;
 mod chat;
 mod list;
+mod presence;
 mod row;
 
 use std::collections::HashMap;
@@ -56,6 +57,7 @@ use crate::chat::Chat;
 use crate::chat::Id;
 use crate::list::List;
 use crate::list::ROW;
+use crate::presence::People;
 
 const HEADER: f32 = 52.;
 const LIST_TOP: f32 = 98.;
@@ -79,12 +81,14 @@ const TYPING: Duration = Duration::from_secs(6);
 const BLIP: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
 const CONNECTED: &str = "Chats";
+const UPDATING: &str = "Updating";
 
 pub struct ChatsScreen {
     account:  Option<Account>,
     list:     List,
     /// By chat and person.
     typing:   HashMap<(Id, Vec<u8>), Task<()>>,
+    people:   People,
     /// The title, and the one it is replacing.
     title:    (&'static str, &'static str),
     turn:     Motion,
@@ -160,6 +164,7 @@ impl ChatsScreen {
             },
             Change::Data(_) => {},
             Change::Activity { chat, person, bits } => this.activity(chat, person, *bits, cx),
+            Change::Presence { person, state } => this.presence(person, state, cx),
         })
         .detach();
         cx.observe(&session, |this, _, cx| this.follow_connection(cx)).detach();
@@ -200,6 +205,7 @@ impl ChatsScreen {
             account: None,
             list: List::new(),
             typing: HashMap::new(),
+            people: People::new(),
             title: (CONNECTED, CONNECTED),
             turn: Motion::new(1., 240., 30.),
             field,
@@ -233,13 +239,14 @@ impl ChatsScreen {
             }
             while changes.recv().await.is_ok() {
                 let start = Instant::now();
-                let (account, chats) = cx.background_spawn(async { chat::load() }).await;
+                let (account, chats, known) = cx.background_spawn(async { chat::load() }).await;
                 let rest = (start.elapsed() * 3).max(Duration::from_millis(60));
                 let shown = this.update(cx, |this, cx| {
                     if this.account.as_ref() != Some(&account) {
                         this.account = Some(account);
                         cx.notify();
                     }
+                    this.know(known);
                     this.show(chats, cx);
                 });
                 if shown.is_err() {
@@ -251,7 +258,10 @@ impl ChatsScreen {
         .detach();
     }
 
-    fn show(&mut self, chats: Vec<Chat>, cx: &mut Context<Self>) {
+    fn show(&mut self, mut chats: Vec<Chat>, cx: &mut Context<Self>) {
+        for chat in &mut chats {
+            chat.here = !chat.locked && self.people.is_here(&chat.key);
+        }
         if chats == self.list.chats {
             return;
         }
@@ -267,7 +277,7 @@ impl ChatsScreen {
     }
 
     fn activity(&mut self, chat: &Id, person: &[u8], bits: u16, cx: &mut Context<Self>) {
-        let was = self.is_typing(chat);
+        let was = self.typing.len();
         let key = (chat.clone(), person.to_vec());
         if bits & ACTIVITY_TYPING == 0 {
             self.typing.remove(&key);
@@ -279,20 +289,16 @@ impl ChatsScreen {
             });
             self.typing.insert(key, task);
         }
-        if was != self.is_typing(chat) {
+        if was != self.typing.len() {
             self.list.renew_line(chat);
             cx.notify();
         }
     }
 
-    fn is_typing(&self, chat: &Id) -> bool {
-        self.typing.keys().any(|(id, _)| id == chat)
-    }
-
     fn follow_connection(&mut self, cx: &mut Context<Self>) {
         let title = |cx: &Context<Self>| match Session::get(cx).read(cx) {
             Session::Running(ConnectionState::Connected) => CONNECTED,
-            Session::Running(ConnectionState::Syncing) => "Updating",
+            Session::Running(ConnectionState::Syncing) => UPDATING,
             Session::Running(ConnectionState::Resolving | ConnectionState::Connecting | ConnectionState::Handshaking) => {
                 "Connecting"
             },
@@ -312,6 +318,10 @@ impl ChatsScreen {
         if self.title.0 != title {
             self.title = (title, self.title.0);
             self.turn.jump(0.);
+            cx.notify();
+        }
+        if title != CONNECTED && title != UPDATING {
+            self.lose_sight();
             cx.notify();
         }
     }
@@ -452,6 +462,7 @@ impl ChatsScreen {
         }
         moving |= self.list.step(dt);
         moving |= self.turn.step(1., dt);
+        moving |= self.step_status(self.opened.get() <= 0., dt);
         moving |= self.opened.step(1., dt);
         moving |= self.open.step(open as u8 as f32, dt);
         // Nothing can be typed in a chat that was left.
@@ -733,18 +744,7 @@ impl ChatsScreen {
         // Another chat's name comes in anew. Closing takes the name along with the bar.
         let shown = if self.list.selected.is_some() { shown } else { open };
         let name = self.list.marked().filter(|_| open > 0.).map(|chat| {
-            div()
-                .id("name")
-                .role(Role::Heading)
-                .aria_label(chat.name.clone())
-                .relative()
-                .top(px((1. - shown) * 6.))
-                .opacity(shown)
-                .truncate()
-                .text_size(px(15.))
-                .text_color(theme.text)
-                .font_weight(FontWeight::MEDIUM)
-                .child(chat.name.clone())
+            div().relative().top(px((1. - shown) * 6.)).opacity(shown).child(self.name(chat, theme))
         });
         let header = div()
             .absolute()
