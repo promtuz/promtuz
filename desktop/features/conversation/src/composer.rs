@@ -7,14 +7,18 @@ use gpui::App;
 use gpui::Bounds;
 use gpui::Div;
 use gpui::MouseButton;
+use gpui::ScrollHandle;
 use gpui::canvas;
 use gpui::size;
 use gpui::svg;
+use session::outbox::Quality;
 use ui::clear;
 use ui::icon;
 use ui::mix;
 
 use super::*;
+use crate::attach::Attached;
+use crate::attach::STRIP;
 use crate::bubble::LINE;
 use crate::bubble::PAD;
 use crate::bubble::TEXT;
@@ -22,14 +26,16 @@ use crate::bubble::line as stroke;
 
 /// Around the text, and below the box.
 const INSET: (f32, f32) = (14., 10.);
+/// Where the text begins, after the paperclip.
+const LEFT: f32 = 44.;
 const BELOW: f32 = 12.;
 pub const ABOVE: f32 = 8.;
 const ROWS: usize = 9;
-const BUTTON: f32 = 32.;
+pub const BUTTON: f32 = 32.;
 /// Everything the text field may hold.
 pub const MOST: usize = 16_000;
 /// What is above the text while a message is answered or edited.
-const BANNER: f32 = 44.;
+pub const BANNER: f32 = 44.;
 /// Core forgets that we type unless it is told again.
 const REMIND: Duration = Duration::from_secs(4);
 
@@ -52,10 +58,15 @@ pub struct Composer {
     pub about:  Option<About>,
     /// The last one, while its banner closes.
     banner:     Option<About>,
-    open:       Motion,
+    pub open:   Motion,
     /// What was written before a message was edited, and which one it answers.
     pub before: (SharedString, Option<About>),
     idle:       Option<Task<()>>,
+    /// What goes along, above the text.
+    pub attached: Vec<Attached>,
+    pub quality:  Quality,
+    pub scroll:   ScrollHandle,
+    pub strip:    Motion,
 }
 
 impl Composer {
@@ -81,9 +92,10 @@ impl Composer {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&field, |this, _, event, cx| match event {
+        cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
             FieldEvent::Submit => this.send(cx),
             FieldEvent::Cancel => this.cancel(cx),
+            FieldEvent::Paste(item) => this.paste(item, window, cx),
         })
         .detach();
         Self {
@@ -101,6 +113,10 @@ impl Composer {
             about,
             before,
             idle: None,
+            attached: vec![],
+            quality: Quality::Standard,
+            scroll: ScrollHandle::new(),
+            strip: Motion::new(0., 380., 34.),
         }
     }
 
@@ -109,17 +125,18 @@ impl Composer {
         self.tall.as_ref().map_or(LINE + 2. * INSET.1, Motion::get) + self.lift() + BELOW + ABOVE
     }
 
-    /// The banner's height.
+    /// The height of what is above the text.
     fn lift(&self) -> f32 {
-        self.open.get() * BANNER
+        self.open.get() * BANNER + self.strip.get() * STRIP
     }
 
     pub fn step(&mut self, column: f32, closed: bool, dt: f32, window: &Frame, cx: &Context<Conversation>) -> bool {
-        let width = px(column - 2. * INSET.0 - BUTTON);
+        let width = px(column - LEFT - INSET.0 - BUTTON);
         let rows = if closed { 1 } else { self.field.read(cx).rows_in(width, px(TEXT), window) };
         let needs = rows as f32 * LINE + 2. * INSET.1;
         let mut moving = self.tall.get_or_insert_with(|| Motion::new(needs, 420., 38.)).step(needs, dt);
-        moving |= self.full.step(!self.text.trim().is_empty() as u8 as f32, dt);
+        moving |= self.full.step((self.has_items() || !self.text.trim().is_empty()) as u8 as f32, dt);
+        moving |= self.strip.step(self.has_items() as u8 as f32, dt);
         moving |= self.open.step(self.about.is_some() as u8 as f32, dt);
         moving |= self.why.step(self.failed as u8 as f32, dt);
         moving | self.shake.step(0., dt)
@@ -129,13 +146,13 @@ impl Composer {
 impl Conversation {
     fn send(&mut self, cx: &mut Context<Self>) {
         let text = self.composer.text.clone();
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && !self.composer.has_items() {
             return;
         }
         let about = self.composer.about.clone();
         if let Some(edited) = about.as_ref().filter(|about| about.edit) {
-            if text.trim() != edited.text.trim() {
-                self.jobs.try_send(Job::Send(text, about.clone(), None)).ok();
+            if text.trim() != edited.text.trim() && !text.trim().is_empty() {
+                self.jobs.try_send(Job::Send((text, about.clone(), vec![]), None)).ok();
             }
             self.stop_typing(cx);
             return self.end_about(cx);
@@ -144,9 +161,11 @@ impl Conversation {
         let space = self.composer.space();
         let lift = self.composer.lift();
         let top = self.size.1 - space + ABOVE + lift;
-        let corner = point(px(INSET.0 - PAD.0), px(top + INSET.1 - PAD.1));
-        let wide = size(px(self.column - BUTTON), px(space - lift - ABOVE - BELOW - 2. * (INSET.1 - PAD.1)));
-        self.jobs.try_send(Job::Send(text, about, Some(From { bounds: Bounds::new(corner, wide), field: true }))).ok();
+        let corner = point(px(LEFT - PAD.0), px(top + INSET.1 - PAD.1));
+        let wide = size(px(self.column - BUTTON - LEFT + INSET.0), px(space - lift - ABOVE - BELOW - 2. * (INSET.1 - PAD.1)));
+        let items = self.composer.items();
+        self.composer.attached.clear();
+        self.jobs.try_send(Job::Send((text, about, items), Some(From { bounds: Bounds::new(corner, wide), field: true }))).ok();
         self.stop_typing(cx);
         self.put(SharedString::default(), cx);
         self.composer.about = None;
@@ -177,7 +196,7 @@ impl Conversation {
     }
 
     /// What was written before an edit comes back.
-    fn end_about(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn end_about(&mut self, cx: &mut Context<Self>) {
         if self.composer.about.take().is_some_and(|about| about.edit) {
             let (text, about) = std::mem::take(&mut self.composer.before);
             self.put(text, cx);
@@ -220,7 +239,8 @@ impl Conversation {
     }
 
     /// Gives back what couldn't be sent, above what was written since.
-    pub(crate) fn give_back(&mut self, text: SharedString, about: Option<About>, cx: &mut Context<Self>) {
+    pub(crate) fn give_back(&mut self, (text, about, items): Draft, cx: &mut Context<Self>) {
+        self.put_items(items, cx);
         let edits = |about: &Option<About>| about.as_ref().is_some_and(|about| about.edit);
         let above = |old: &str| SharedString::from([&*text, old].join("\n").trim_end().to_string());
         if edits(&self.composer.about) {
@@ -279,11 +299,12 @@ impl Conversation {
             Some(why) => bar.child(div().relative().size_full().flex().items_center().justify_center().text_color(theme.muted).child(why)),
             None => {
                 // It waits until what was written has left.
-                let hint = 1. - composer.full.get().clamp(0., 1.);
-                let hint = div().absolute().text_color(theme.muted).opacity(hint).child("Message");
+                let caption = composer.has_items();
+                let hint = if caption { composer.strip.get() } else { 1. - composer.full.get() }.clamp(0., 1.);
+                let hint = div().absolute().text_color(theme.muted).opacity(hint).child(if caption { "Add a caption" } else { "Message" });
                 let field = div()
                     .absolute()
-                    .left(px(INSET.0))
+                    .left(px(LEFT))
                     .right(px(INSET.0 + BUTTON))
                     .top(px(INSET.1 + composer.lift()))
                     .bottom(px(INSET.1))
@@ -298,7 +319,9 @@ impl Conversation {
                         cx.stop_propagation();
                     }))
                     .children(self.banner(theme, cx))
+                    .children(self.strip(theme, cx))
                     .child(field)
+                    .child(self.clip_button(theme, cx))
                     .child(self.send_button(theme, cx))
             },
         };
@@ -375,7 +398,7 @@ impl Conversation {
             .child(close)
             .on_mouse_down(MouseButton::Left, stay)
             .on_click(cx.listener(move |this, _, _, cx| this.jump(id.clone(), cx)));
-        Some(div().absolute().top_0().left_0().right_0().h(px(self.composer.lift() + 4.)).overflow_hidden().child(banner))
+        Some(div().absolute().top_0().left_0().right_0().h(px(shown * BANNER + 4.)).overflow_hidden().child(banner))
     }
 
     /// Grows out of the corner once there is something to send.

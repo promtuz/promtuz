@@ -10,6 +10,8 @@ use gpui::px;
 use gpui::size;
 use pz::api::media::MediaRecord;
 use pz::transfer::store;
+use session::outbox;
+use session::outbox::Source;
 
 use crate::message::Id;
 
@@ -22,8 +24,8 @@ pub enum Sort {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum State {
-    /// Its sender is still getting it ready.
-    Preparing,
+    /// Its sender is still getting it ready, and how much of it is, when that is us.
+    Preparing(f32),
     Away,
     Connecting,
     /// Until its sender is online.
@@ -49,6 +51,8 @@ pub struct Media {
     /// A small picture of it.
     pub thumb: Option<Arc<[u8]>>,
     pub state: State,
+    /// Ours, before core has it.
+    pub local: Option<Source>,
 }
 
 /// Around the pictures in a bubble, and between those of an album.
@@ -66,13 +70,14 @@ impl Media {
         let sort = match it.kind {
             1 => Sort::Photo,
             2 if it.mime.starts_with("image/") && pictured => Sort::Photo,
-            2 if it.mime.starts_with("video/") => Sort::Video,
+            2 if it.mime.starts_with("video/") && pictured => Sort::Video,
             2 => Sort::File,
             _ => return None,
         };
+        let out = it.file_id.is_none().then(|| outbox::get(&it.dispatch_id)).flatten();
         let state = match it.transfer_state {
             _ if it.kind == 1 => State::Here,
-            _ if it.file_id.is_none() => State::Preparing,
+            _ if it.file_id.is_none() => State::Preparing(out.as_ref().map_or(0., |out| out.part)),
             store::DONE if it.local_path.is_some() => State::Here,
             store::ACTIVE => State::Coming(it.transfer_have as f32 / it.transfer_total.max(1) as f32),
             store::FAILED => State::Failed,
@@ -93,6 +98,7 @@ impl Media {
             secs: it.duration_ms / 1000,
             thumb: it.thumb.map(Into::into),
             state,
+            local: out.map(|out| out.source),
         })
     }
 
@@ -113,11 +119,12 @@ impl Media {
     pub fn note(&self, state: State) -> String {
         let all = amount(self.bytes);
         match state {
-            State::Preparing => "Getting ready".into(),
+            State::Failed if self.file.is_none() => "Couldn’t send".into(),
+            State::Preparing(0.) => "Getting ready".into(),
             State::Connecting => "Connecting".into(),
             State::Held => "Waiting for the sender".into(),
             State::Failed => "Couldn’t download".into(),
-            State::Coming(part) => format!("{} of {all}", amount((self.bytes as f64 * part as f64) as u64)),
+            State::Coming(part) | State::Preparing(part) => format!("{} of {all}", amount((self.bytes as f64 * part as f64) as u64)),
             State::Away | State::Here => all,
         }
     }

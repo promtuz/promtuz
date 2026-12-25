@@ -43,6 +43,7 @@ icons! {
     LAPTOP = "outlined/oi_laptop.svg",
     LINK = "outlined/oi_link.svg",
     MESSAGE_CHECK = "outlined/oi_message_check.svg",
+    PAPERCLIP = "outlined/oi_paperclip.svg",
     PIN = "outlined/oi_pin.svg",
     PIN_FILLED = "filled/i_pin.svg",
     REPLY = "outlined/oi_reply.svg",

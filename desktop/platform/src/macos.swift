@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import ImageIO
 
 // Sealed layout: enclave key size (2 bytes), enclave key, sender public key (64), ChaChaPoly box.
 // The enclave key is itself encrypted by the enclave and works on this Mac only.
@@ -104,4 +105,35 @@ public func utcOffset(_ seconds: Int64) -> Int32 {
 @_cdecl("week_start")
 public func weekStart() -> Int32 {
     Int32(Calendar.autoupdatingCurrent.firstWeekday - 1)
+}
+
+/// A picture this Mac can read, upright and drawn into `size`. Without `out` it only says its size.
+@_cdecl("photo")
+public func photo(
+    _ input: UnsafeMutableRawPointer, _ len: Int, _ size: UnsafeMutablePointer<UInt32>, _ out: UnsafeMutablePointer<UInt8>?
+) -> Bool {
+    let data = Data(bytesNoCopy: input, count: len, deallocator: .none)
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+    let index = CGImageSourceGetPrimaryImageIndex(source)
+    guard let out else {
+        guard let about = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+            let wide = about[kCGImagePropertyPixelWidth] as? UInt32, let tall = about[kCGImagePropertyPixelHeight] as? UInt32
+        else { return false }
+        let turned = (about[kCGImagePropertyOrientation] as? UInt32 ?? 1) > 4
+        (size[0], size[1]) = turned ? (tall, wide) : (wide, tall)
+        return true
+    }
+    let (wide, tall) = (Int(size[0]), Int(size[1]))
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: max(wide, tall),
+    ]
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary),
+        let space = CGColorSpace(name: CGColorSpace.sRGB),
+        let context = CGContext(
+            data: out, width: wide, height: tall, bitsPerComponent: 8, bytesPerRow: wide * 4, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return false }
+    context.draw(image, in: CGRect(x: 0, y: 0, width: wide, height: tall))
+    return true
 }

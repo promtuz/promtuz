@@ -25,6 +25,7 @@ use ui::icon;
 use ui::surface;
 
 use crate::Conversation;
+use crate::attach;
 use crate::bubble::SHADE;
 use crate::message::Id;
 use crate::media::Media;
@@ -65,6 +66,18 @@ impl Conversation {
                 }
             }
         }
+        let mut comes = false;
+        for it in &mut self.composer.attached {
+            let side = (attach::TILE * scale).round() as u32;
+            comes = it.come.step(!it.gone as u8 as f32, dt) && !it.gone;
+            moving |= comes | it.gone;
+            moving |= self.pictures.show(&self.chat, &it.media, ((side, side), [attach::ROUND * scale; 4]), dt, this.clone(), cx);
+        }
+        // The newest one stays in view while it makes room for itself.
+        if comes {
+            self.composer.scroll.scroll_to_item(self.composer.attached.len() - 1);
+        }
+        self.composer.attached.retain(|it| !it.gone || it.come.get() > 0.01);
         self.pictures.end(window);
         moving
     }
@@ -97,13 +110,13 @@ impl Conversation {
                     base.flex().items_center().gap(px(10.)).child(self.file_box(media, state, picture, tint)).child(words)
                 },
             };
-            let wait = matches!(state, State::Held | State::Failed | State::Preparing) && media.is_picture();
+            let wait = matches!(state, State::Held | State::Failed | State::Preparing(_)) && media.is_picture();
             let base = base.when(wait, |base| {
                 let why: SharedString = media.note(state).into();
                 base.tooltip(move |_, cx| cx.new(|_| Tooltip(why.clone())).into())
             });
             let (media, busy) = (media.clone(), row.leaving || self.picks.on());
-            let base = base.when(!busy && !matches!(state, State::Preparing | State::Connecting | State::Coming(_)), |base| {
+            let base = base.when(!busy && !matches!(state, State::Preparing(_) | State::Connecting | State::Coming(_)), |base| {
                 base.on_click(cx.listener(move |this, _, window, cx| this.open_media(&media, window, cx)))
             });
             Some(base.into_any_element())
@@ -173,7 +186,7 @@ impl Conversation {
     }
 
     /// What it is, or what has to happen first.
-    fn file_box(&self, media: &Media, state: State, picture: &Picture, tint: Rgba) -> Div {
+    pub(crate) fn file_box(&self, media: &Media, state: State, picture: &Picture, tint: Rgba) -> Div {
         let away = picture.away.get().clamp(0., 1.);
         let kind = media.name.rsplit_once('.').map(|(_, end)| end.to_uppercase()).filter(|it| (1..=4).contains(&it.chars().count()));
         let what = match kind {
@@ -187,7 +200,11 @@ impl Conversation {
     /// How much is here goes around it. The arrow falls while there is no answer yet.
     fn badge(&self, state: State, picture: &Picture, ink: Rgba, back: Rgba) -> Div {
         let far = picture.far.get().clamp(0., 1.);
-        let path = if state == State::Held { icon::CLOCK } else { icon::DOWNLOAD };
+        let path = match state {
+            State::Held => icon::CLOCK,
+            State::Preparing(_) => icon::EXPORT,
+            _ => icon::DOWNLOAD,
+        };
         let fall = if state == State::Connecting { (self.clock * 1.1).fract() } else { 0.5 };
         let ease = ((fall - 0.5) * 2.).powi(3);
         let arrow = svg().path(path).size(px(21.)).text_color(Rgba { a: ink.a * (1. - ease.abs()), ..ink });

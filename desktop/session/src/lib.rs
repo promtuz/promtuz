@@ -1,6 +1,7 @@
 //! Starts libcore and carries its events, which arrive on core's threads, to the UI thread.
 
 mod folder;
+pub mod outbox;
 mod secrets;
 
 use std::panic::AssertUnwindSafe;
@@ -159,6 +160,7 @@ async fn start_core(dir: PathBuf, tx: Sender<Event>, cx: &mut AsyncApp) -> Resul
                 init::on_network_changed();
             }
         });
+        outbox::resume();
         match watch {
             Ok(handle) => std::mem::forget(handle),
             Err(error) => eprintln!("network changes won't be noticed: {error}"),

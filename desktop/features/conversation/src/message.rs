@@ -35,6 +35,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::composer;
 use crate::media::Media;
+use crate::media::State;
 use crate::media::file_name;
 
 pub type Id = Vec<u8>;
@@ -386,7 +387,10 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
         let origin = origin.map(|from| if from.trim().is_empty() { "Forwarded".into() } else { format!("Forwarded from {}", one_line(&from)).into() });
         let event = !matches!(row.system, SYSTEM_NONE | SYSTEM_CALL);
         let spoken = held.first().map(said).unwrap_or_default();
-        let media: Vec<Media> = held.into_iter().filter_map(Media::of).collect();
+        let mut media: Vec<Media> = held.into_iter().filter_map(Media::of).collect();
+        if sent == Some(Sent::Failed) {
+            media.iter_mut().filter(|it| matches!(it.state, State::Preparing(_))).for_each(|it| it.state = State::Failed);
+        }
         let mut text = match () {
             _ if event => event_line(&row, &me),
             _ if row.system == SYSTEM_CALL => "Call".into(),

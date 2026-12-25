@@ -43,6 +43,15 @@ pub fn reduce_motion() -> bool {
     false
 }
 
+// ponytail: an iPhone's photos go as files; Windows can read them with its imaging component.
+pub fn photo_size(_: &[u8]) -> Option<(u32, u32)> {
+    None
+}
+
+pub fn photo_pixels(_: &[u8], _: u32) -> Option<(Vec<u8>, u32, u32)> {
+    None
+}
+
 // ponytail: English and 24 hours. Windows and the Linux desktops each know the person's own formats.
 pub fn format_time(seconds: i64, style: DateStyle) -> String {
     let format = match style {

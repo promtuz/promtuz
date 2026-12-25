@@ -1,0 +1,333 @@
+//! Photos and files on their way into a message: picked, dropped or pasted.
+
+use std::path::Path;
+
+use gpui::ClipboardEntry;
+use gpui::ImageFormat;
+use gpui::PathPromptOptions;
+use gpui::svg;
+use session::outbox::Quality;
+use session::outbox::Source;
+use ui::Choice;
+use ui::Squircle;
+use ui::clear;
+use ui::icon;
+use ui::mix;
+
+use super::*;
+use crate::composer::BANNER;
+use crate::composer::BUTTON;
+use crate::media::Media;
+use crate::media::Sort;
+use crate::media::amount;
+use crate::media::file_name;
+
+/// The height of what is attached, above the text.
+pub const STRIP: f32 = 78.;
+pub const TILE: f32 = 60.;
+pub const ROUND: f32 = 14.;
+/// How wide a file is, with its name.
+const FILE: f32 = 176.;
+const GAP: f32 = 8.;
+
+pub struct Attached {
+    item:      Item,
+    pub media: Media,
+    pub come:  Motion,
+    pub gone:  bool,
+}
+
+impl composer::Composer {
+    pub fn has_items(&self) -> bool {
+        self.attached.iter().any(|it| !it.gone)
+    }
+
+    /// What is attached, to be sent as it was chosen.
+    pub fn items(&self) -> Vec<Item> {
+        let here = self.attached.iter().filter(|it| !it.gone);
+        here.map(|it| Item { quality: self.quality, ..it.item.clone() }).collect()
+    }
+}
+
+impl Conversation {
+    pub(crate) fn put_items(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
+        for item in items {
+            self.composer.quality = item.quality;
+            let (wide, tall) = item.size.unwrap_or_default();
+            let media = Media {
+                item: rand::random::<[u8; 16]>().to_vec(),
+                file: None,
+                sort: if item.size.is_some() { Sort::Photo } else { Sort::File },
+                name: file_name(&item.name).into(),
+                mime: item.mime.clone(),
+                bytes: item.bytes,
+                size: (wide as f32, tall as f32),
+                secs: 0,
+                thumb: None,
+                state: State::Here,
+                local: Some(item.source.clone()),
+            };
+            self.composer.attached.push(Attached { item, media, come: Motion::new(0., 420., 26.), gone: false });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn attach_paths(&mut self, paths: &[PathBuf], window: &mut Frame, cx: &mut Context<Self>) {
+        let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        self.attach(paths.iter().map(|path| (Source::Path(path.clone()), name(path))).collect(), window, cx);
+    }
+
+    /// They come in one after the other, as they were looked at.
+    fn attach(&mut self, sources: Vec<(Source, String)>, window: &mut Frame, cx: &mut Context<Self>) {
+        self.dropping = false;
+        if self.closed.is_some() || self.left {
+            return;
+        }
+        self.end_picks(cx);
+        if self.composer.about.as_ref().is_some_and(|about| about.edit) {
+            self.end_about(cx);
+        }
+        if !self.composer.has_items() {
+            self.composer.quality = Quality::Standard;
+        }
+        self.focus(window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let mut failed = None;
+            for (source, name) in sources {
+                let looked = cx.background_spawn(async move { Item::new(source, name) }).await;
+                let put = this.update(cx, |this, cx| match looked {
+                    Ok(item) if !this.left => {
+                        this.put_items(vec![Item { quality: this.composer.quality, ..item }], cx);
+                    },
+                    Ok(_) => {},
+                    Err(error) => failed = failed.take().or(Some(error)),
+                });
+                if put.is_err() {
+                    return;
+                }
+            }
+            if let Some(error) = failed {
+                this.update_in(cx, |this, window, cx| this.complain("Couldn’t attach everything", &error, window, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn paste(&mut self, item: &ClipboardItem, window: &mut Frame, cx: &mut Context<Self>) {
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::ExternalPaths(paths) => self.attach_paths(paths.paths(), window, cx),
+                ClipboardEntry::Image(image) => {
+                    let end = match image.format {
+                        ImageFormat::Jpeg => "jpg",
+                        ImageFormat::Webp => "webp",
+                        ImageFormat::Gif => "gif",
+                        ImageFormat::Svg => "svg",
+                        ImageFormat::Bmp => "bmp",
+                        ImageFormat::Tiff => "tiff",
+                        _ => "png",
+                    };
+                    self.attach(vec![(Source::Bytes(image.bytes.clone().into()), format!("Pasted.{end}"))], window, cx);
+                },
+                ClipboardEntry::String(_) => {},
+            }
+        }
+    }
+
+    fn choose_files(&mut self, window: &mut Frame, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen.await;
+            this.update_in(cx, |this, window, cx| match chosen {
+                Ok(Ok(Some(paths))) => this.attach_paths(&paths, window, cx),
+                Ok(Err(error)) => this.complain("Couldn’t open your files", &error, window, cx),
+                _ => {},
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn clip_button(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let high = theme.card_high;
+        div()
+            .id("attach")
+            .role(Role::Button)
+            .aria_label("Attach photos or files")
+            .absolute()
+            .left(px(4.))
+            .bottom(px(4.))
+            .size(px(BUTTON))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|style| style)
+            .child(surface(BUTTON / 2.6, move |over, _| (if over { high } else { clear(high) }, clear(high))))
+            .child(div().relative().child(svg().path(icon::PAPERCLIP).size(px(19.)).text_color(theme.muted)))
+            .on_mouse_down(MouseButton::Left, stay)
+            .on_click(cx.listener(|this, _, window, cx| this.choose_files(window, cx)))
+    }
+
+    /// What is attached, in a row that scrolls, and in which quality photos go.
+    pub(crate) fn strip(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let composer = &self.composer;
+        let shown = composer.strip.get();
+        if shown < 0.01 {
+            return None;
+        }
+        let tiles: Vec<_> = composer.attached.iter().map(|it| self.attached(it, theme, cx)).collect();
+        let tiles = div()
+            .id("attached")
+            .role(Role::List)
+            .aria_label("Attached")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .overflow_x_scroll()
+            .track_scroll(&composer.scroll)
+            .children(tiles);
+        let photos = composer.attached.iter().any(|it| !it.gone && it.media.sort == Sort::Photo);
+        let quality = photos.then(|| self.quality_button(theme, cx));
+        let strip = div()
+            .absolute()
+            .top(px(composer.open.get() * BANNER))
+            .left_0()
+            .right_0()
+            .h(px(STRIP * shown))
+            .overflow_hidden()
+            .opacity(shown.clamp(0., 1.));
+        let row = div().absolute().bottom_0().left(px(10.)).right(px(10.)).h(px(STRIP)).pt(px(6.)).flex().items_center().gap(px(GAP));
+        Some(strip.child(row.child(tiles).children(quality)))
+    }
+
+    fn attached(&self, it: &Attached, theme: &'static Theme, cx: &mut Context<Self>) -> AnyElement {
+        let come = it.come.get();
+        let (media, id) = (&it.media, it.media.item.clone());
+        let picture = self.pictures.get(&media.item);
+        let wide = if media.is_picture() { TILE } else { FILE };
+        let inside = match (media.is_picture(), picture) {
+            (true, picture) => {
+                let image = picture.and_then(|it| Some((it.image.clone()?, it.shown.get().clamp(0., 1.))));
+                div().children(image.map(|(image, shown)| {
+                    let image = canvas(|_, _, _| (), move |bounds: Bounds<_>, _, window, _| {
+                        window.paint_image(bounds, bounds, Default::default(), image.clone(), 0, false).ok();
+                    });
+                    div().absolute().size_full().opacity(shown).child(image.size_full())
+                }))
+            },
+            (false, None) => div(),
+            (false, Some(picture)) => {
+                let name = div().text_ellipsis_middle().overflow_hidden().whitespace_nowrap().text_size(px(12.5)).line_height(px(17.)).child(media.name.clone());
+                let size = div().text_size(px(11.5)).line_height(px(15.)).text_color(theme.muted).child(amount(media.bytes));
+                let words = div().flex_1().min_w_0().pr(px(18.)).child(name).child(size);
+                div().flex().items_center().gap(px(8.)).pl(px(8.)).child(self.file_box(media, State::Here, picture, theme.accent)).child(words)
+            },
+        };
+        let cross = canvas(|_, _, _| (), move |bounds, _, window, _| {
+            let at = bounds.center() - point(px(4.), px(4.));
+            bubble::line(&[(0.5, 0.5), (7.5, 7.5)], 1., at, gpui::rgb(0xFFFFFF), window);
+            bubble::line(&[(7.5, 0.5), (0.5, 7.5)], 1., at, gpui::rgb(0xFFFFFF), window);
+        });
+        let remove = div()
+            .id("remove")
+            .role(Role::Button)
+            .aria_label(format!("Remove {}", media.name))
+            .absolute()
+            .top(px(4.))
+            .right(px(4.))
+            .size(px(20.))
+            .cursor_pointer()
+            .hover(|style| style)
+            .child(surface(7., |over, _| (if over { gpui::rgb(0x3A3C40) } else { bubble::SHADE }, clear(bubble::SHADE))))
+            .child(cross.absolute().size_full())
+            .on_mouse_down(MouseButton::Left, stay)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.composer.attached.iter_mut().filter(|it| it.media.item == id).for_each(|it| it.gone = true);
+                cx.notify();
+            }));
+        let back = theme.card_high;
+        let tile = inside.absolute().top(px((1. - come) * 24.)).left_0().w(px(wide)).h(px(TILE));
+        let tile = tile.child(remove);
+        // It makes room before it is there.
+        div()
+            .id(SharedString::from(hex::encode(&media.item)))
+            .role(Role::ListItem)
+            .aria_label(format!("{}, {}", media.name, amount(media.bytes)))
+            .relative()
+            .flex_none()
+            .w(px((wide + GAP) * come.max(0.)))
+            .h(px(TILE))
+            .opacity(come.clamp(0., 1.))
+            .child(div().absolute().top(px((1. - come) * 24.)).left_0().w(px(wide)).h(px(TILE)).child(surface(ROUND, move |_, _| (back, clear(back)))))
+            .child(tile)
+            .into_any_element()
+    }
+
+    fn quality_button(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = |quality| match quality {
+            Quality::Standard => "Standard quality",
+            Quality::High => "High quality",
+            Quality::File => "Send as files",
+        };
+        let (rest, over) = (theme.card_high, mix(theme.card_high, theme.text, 0.08));
+        let short = ["Standard", "HD", "As files"][self.composer.quality as usize];
+        div()
+            .id("quality")
+            .role(Role::Button)
+            .aria_label(label(self.composer.quality))
+            .relative()
+            .flex_none()
+            .px(px(11.))
+            .py(px(6.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .cursor_pointer()
+            .hover(|style| style)
+            .child(surface(10., move |hovered, _| (if hovered { over } else { rest }, clear(rest))))
+            .child(div().relative().child(short))
+            .on_mouse_down(MouseButton::Left, stay)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let choices = [Quality::Standard, Quality::High, Quality::File].map(|quality| {
+                    let weak = cx.weak_entity();
+                    let choice = Choice::new(label(quality), move |_, cx| {
+                        weak.update(cx, |this, cx| {
+                            this.composer.quality = quality;
+                            cx.notify();
+                        })
+                        .ok();
+                    });
+                    if quality == this.composer.quality { choice.icon(icon::CHECK) } else { choice }
+                });
+                let menu = cx.new(|cx| Popup::menu(event.position(), choices.into(), window, cx));
+                cx.emit(Event::Open(menu));
+            }))
+    }
+
+    /// Says that files can be let go of here.
+    pub(crate) fn drop_here(&self, theme: &'static Theme) -> Option<impl IntoElement> {
+        let shown = self.drop.get();
+        let seen = shown.clamp(0., 1.);
+        let (accent, card) = (theme.accent, theme.card);
+        (shown > 0.01).then(|| {
+            let frame = canvas(|_, _, _| (), move |bounds, _, window, _| {
+                let frame = Squircle::new(bounds.inset(px(10. + (1. - shown) * 26.)), px(24.));
+                frame.fill(Rgba { a: 0.1, ..accent }, window);
+                frame.trace(px(2.5), seen, accent, window);
+            });
+            let clip = svg().path(icon::PAPERCLIP).size(px(22.)).text_color(accent);
+            let label = div()
+                .relative()
+                .top(px((1. - shown) * 30.))
+                .px(px(18.))
+                .py(px(12.))
+                .child(surface(18., move |_, _| (card, clear(card))))
+                .child(div().relative().flex().items_center().gap(px(10.)).child(clip).child("Drop to attach"));
+            let page = div().absolute().size_full().opacity(seen).bg(Rgba { a: 0.55, ..theme.wallpaper });
+            page.child(frame.absolute().size_full()).child(div().absolute().size_full().flex().items_center().justify_center().child(label))
+        })
+    }
+}

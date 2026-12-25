@@ -161,14 +161,14 @@ impl Forward {
                     this.field.update(cx, |field, cx| field.set_text(SharedString::default(), cx));
                 }
             },
-            FieldEvent::Submit => {},
+            FieldEvent::Submit | FieldEvent::Paste(_) => {},
             FieldEvent::Cancel if this.query.is_empty() => cx.emit(DismissEvent),
             FieldEvent::Cancel => this.field.update(cx, |field, cx| field.set_text(SharedString::default(), cx)),
         })
         .detach();
         cx.subscribe_in(&comment, window, |this, comment, event, window, cx| match event {
             FieldEvent::Submit if comment.focus_handle(cx).is_focused(window) => this.send(cx),
-            FieldEvent::Submit => {},
+            FieldEvent::Submit | FieldEvent::Paste(_) => {},
             FieldEvent::Cancel => cx.emit(DismissEvent),
         })
         .detach();

@@ -54,7 +54,7 @@ impl Conversation {
             cx.observe(&field, |this, field, cx| this.look(field.read(cx).text().clone(), cx)).detach();
             cx.subscribe_in(&field, window, |this, field, event, window, cx| match event {
                 FieldEvent::Submit if field.focus_handle(cx).is_focused(window) => this.next(false, cx),
-                FieldEvent::Submit => {},
+                FieldEvent::Submit | FieldEvent::Paste(_) => {},
                 FieldEvent::Cancel => this.end_find(window, cx),
             })
             .detach();

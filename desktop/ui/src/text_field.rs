@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use gpui::App;
 use gpui::Bounds;
+use gpui::ClipboardEntry;
 use gpui::ClipboardItem;
 use gpui::Context;
 use gpui::CursorStyle;
@@ -112,6 +113,8 @@ pub enum FieldEvent {
     Submit,
     /// Escape.
     Cancel,
+    /// Pictures or files, for a field of many rows.
+    Paste(ClipboardItem),
 }
 
 pub struct TextField {
@@ -596,7 +599,10 @@ impl Render for TextField {
                 f.replace(f.selection(), "", cx);
             }))
             .on_action(cx.listener(|f, _: &Paste, _, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let Some(item) = cx.read_from_clipboard() else { return };
+                if !f.is_single() && item.entries().iter().any(|it| !matches!(it, ClipboardEntry::String(_))) {
+                    cx.emit(FieldEvent::Paste(item));
+                } else if let Some(text) = item.text() {
                     f.replace(f.selection(), &text, cx);
                 }
             }))

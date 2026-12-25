@@ -22,6 +22,7 @@ unsafe extern "C" {
     fn format_date(seconds: i64, template: *const u8, len: usize, out: *mut u8, capacity: usize) -> isize;
     fn utc_offset(seconds: i64) -> i32;
     fn week_start() -> i32;
+    fn photo(input: *const u8, len: usize, size: *mut u32, out: *mut u8) -> bool;
 }
 
 /// The system checks what comes from others before it opens it. Not every disk can keep this.
@@ -32,6 +33,32 @@ pub fn mark_from_outside(path: &Path) {
         // SAFETY: both names end with a zero, and the mark is read only during the call.
         unsafe { setxattr(path.as_ptr(), c"com.apple.quarantine".as_ptr(), mark.as_ptr().cast(), mark.len(), 0, 0) };
     }
+}
+
+/// The size of a picture that only the system can read, like an iPhone's. Never for one that others
+/// sent: its decoders run inside this app.
+pub fn photo_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut size = [0; 2];
+    // SAFETY: reads `len` bytes and writes two numbers.
+    let known = unsafe { photo(bytes.as_ptr(), bytes.len(), size.as_mut_ptr(), std::ptr::null_mut()) };
+    (known && size.iter().all(|side| (1..=30_000).contains(side))).then_some((size[0], size[1]))
+}
+
+/// Its pixels as RGBA, no longer than `edge` on any side.
+pub fn photo_pixels(bytes: &[u8], edge: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let (wide, tall) = photo_size(bytes)?;
+    let scale = (edge.min(16_384) as f64 / wide.max(tall) as f64).min(1.);
+    let mut size = [wide, tall].map(|side| ((side as f64 * scale).round() as u32).max(1));
+    let mut out = vec![0; size[0] as usize * size[1] as usize * 4];
+    // SAFETY: writes `size` pixels of four bytes, which is what `out` holds.
+    if !unsafe { photo(bytes.as_ptr(), bytes.len(), size.as_mut_ptr(), out.as_mut_ptr()) } {
+        return None;
+    }
+    for pixel in out.as_chunks_mut::<4>().0.iter_mut().filter(|pixel| !matches!(pixel[3], 0 | 255)) {
+        let all = pixel[3] as u32;
+        pixel[..3].iter_mut().for_each(|it| *it = (*it as u32 * 255 / all).min(255) as u8);
+    }
+    Some((out, size[0], size[1]))
 }
 
 /// Seals to this Mac's Secure Enclave. `None` on a Mac without one.

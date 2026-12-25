@@ -29,6 +29,7 @@ use pz::api::media::get_message_media;
 use pz::media::image::DecodedStill;
 use pz::media::image::decode_avif_sdr;
 use pz::media::image::decode_sdr_still;
+use session::outbox;
 use ui::Motion;
 use ui::Squircle;
 
@@ -50,6 +51,7 @@ enum Source {
     Message(Id),
     File([u8; 32]),
     Thumb(Arc<[u8]>),
+    Local(outbox::Source),
 }
 
 /// What to draw: from where, how large in pixels, with which corners.
@@ -113,8 +115,13 @@ impl Pictures {
     /// Returns whether something still moves.
     pub fn show<T: Shows>(&mut self, chat: &Id, media: &Media, (size, radii): ((u32, u32), [f32; 4]), dt: f32, this: WeakEntity<T>, cx: &mut App) -> bool {
         let state = self.state(media, cx);
-        let part = if let State::Coming(part) = state { part } else { (state == State::Here) as u8 as f32 };
-        let away = !matches!(state, State::Here | State::Preparing) as u8 as f32;
+        let part = if let State::Coming(part) | State::Preparing(part) = state { part } else { (state == State::Here) as u8 as f32 };
+        let away = match state {
+            State::Here => false,
+            State::Preparing(part) => part > 0. && media.sort == Sort::File,
+            _ => media.file.is_some(),
+        };
+        let away = away as u8 as f32;
         let picture = self.all.entry(media.item.clone()).or_insert_with(|| Picture {
             want: None,
             image: None,
@@ -137,6 +144,7 @@ impl Pictures {
         }
         let source = match (media.sort, media.file) {
             (Sort::File, _) => return moving,
+            (Sort::Photo, _) if let Some(source) = &media.local => Source::Local(source.clone()),
             (Sort::Photo, Some(file)) if media.state == State::Here && media.bytes <= LARGEST => Source::File(file),
             (Sort::Photo, None) if media.state == State::Here => Source::Message(chat.clone()),
             _ => match &media.thumb {
@@ -261,6 +269,7 @@ fn draw(item: &Id, want: &Want, reel: Option<Reel>, still: bool) -> Result<Drawn
             reel.bytes
         },
         (_, Source::Thumb(bytes)) => bytes.to_vec(),
+        (_, Source::Local(source)) => return Ok((shape(source.pixels(want.size.0.max(want.size.1) * 3)?, want)?, None, None)),
         (_, Source::Message(chat)) => get_message_media(chat.clone(), item.clone())?.and_then(|it| it.blob).context("no picture")?,
         (_, Source::File(file)) => {
             let mut bytes = Small(vec![]);

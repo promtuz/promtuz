@@ -205,7 +205,7 @@ impl ChatsScreen {
                     this.open_at(chat, id, window, cx);
                 }
             },
-            FieldEvent::Submit => {},
+            FieldEvent::Submit | FieldEvent::Paste(_) => {},
             FieldEvent::Cancel => this.end_search(window, cx),
         })
         .detach();

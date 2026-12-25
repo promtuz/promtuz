@@ -1,6 +1,7 @@
 //! An open chat.
 
 mod actions;
+mod attach;
 mod bubble;
 mod calendar;
 mod composer;
@@ -32,8 +33,10 @@ use gpui::ClickEvent;
 use gpui::ClipboardItem;
 use gpui::Context;
 use gpui::CursorStyle;
+use gpui::DragMoveEvent;
 use gpui::Entity;
 use gpui::EventEmitter;
+use gpui::ExternalPaths;
 use gpui::FocusHandle;
 use gpui::Focusable as _;
 use gpui::KeyDownEvent;
@@ -60,6 +63,8 @@ use gpui::px;
 use pz::api::messaging;
 use session::Change;
 use session::Session;
+use session::outbox;
+use session::outbox::Item;
 use ui::FieldEvent;
 use ui::Motion;
 use ui::Popup;
@@ -125,16 +130,19 @@ pub struct Kept {
     before: (SharedString, Option<About>),
     window: Window,
     place:  Option<(String, f32)>,
+    items:  Vec<Item>,
     /// What couldn't be sent after it was left.
     unsent: Unsent,
 }
 
-type Unsent = Rc<RefCell<Vec<(SharedString, Option<About>)>>>;
+/// Its text, what it is about, and what is attached.
+type Draft = (SharedString, Option<About>, Vec<Item>);
+type Unsent = Rc<RefCell<Vec<Draft>>>;
 
 enum Job {
     Show(Ask),
     /// From where it flies. An edit doesn't.
-    Send(SharedString, Option<About>, Option<From>),
+    Send(Draft, Option<From>),
 }
 
 pub struct Conversation {
@@ -168,6 +176,9 @@ pub struct Conversation {
     saving:    HashSet<Id>,
     /// The photo that is open over the window, whose place here stays empty.
     viewing:   Option<Id>,
+    /// Files are held over it, and how far it shows that.
+    dropping:  bool,
+    drop:      Motion,
     /// The link that is pressed.
     pressed:   Option<String>,
     /// Lights up after it was jumped to, and when that was.
@@ -213,7 +224,7 @@ impl Conversation {
         let again = kept.place.is_some();
         jobs.try_send(Job::Show(if again { Ask::Again } else { Ask::Open(0) })).ok();
         cx.subscribe(&Session::get(cx).clone(), |this, _, change, cx| match change {
-            Change::Data(tables) if tables.iter().any(|table| table != "partials") => this.ask(Ask::Again),
+            Change::Data(tables) if tables.iter().any(|table| table != "partials" && table != "staging") => this.ask(Ask::Again),
             Change::Data(_) if this.waits() => this.ask(Ask::Again),
             Change::Data(_) => {},
             Change::Activity { chat, person, bits } if *chat == this.chat => this.activity(person, *bits, cx),
@@ -230,7 +241,7 @@ impl Conversation {
         })
         .detach();
         cx.on_release(|this, cx| this.pictures.clear(cx)).detach();
-        let this = Self {
+        let mut this = Self {
             chat,
             size: (0., 0.),
             window: kept.window,
@@ -254,6 +265,8 @@ impl Conversation {
             saved: HashMap::new(),
             saving: HashSet::new(),
             viewing: None,
+            dropping: false,
+            drop: Motion::new(0., 380., 26.),
             pressed: None,
             lit: None,
             menu: None,
@@ -272,6 +285,7 @@ impl Conversation {
             unsent: kept.unsent,
         };
         this.work(todo, cx);
+        this.put_items(kept.items, cx);
         this
     }
 
@@ -284,7 +298,7 @@ impl Conversation {
         self.window.fresh = None;
         let place = self.place.take().or_else(|| self.stage.place_now());
         let (about, before) = (self.composer.about.clone(), self.composer.before.clone());
-        Kept { draft: self.composer.field.read(cx).text().clone(), about, before, window: self.window.clone(), place, unsent: self.unsent.clone() }
+        Kept { draft: self.composer.field.read(cx).text().clone(), about, before, window: self.window.clone(), place, items: self.composer.items(), unsent: self.unsent.clone() }
     }
 
     /// The keyboard goes to the text field.
@@ -334,21 +348,24 @@ impl Conversation {
                 let start = Instant::now();
                 let (mut ask, sent) = match job {
                     Job::Show(ask) => (ask, None),
-                    Job::Send(text, about, from) => {
+                    Job::Send((text, about, items), from) => {
                         let (chat, words) = (chat.clone(), text.trim().to_string());
                         let to = about.as_ref().map(|about| about.dispatch.clone());
+                        let all = items.len();
                         let sent = cx.background_spawn(async move {
                             match (from.is_some(), to) {
-                                (false, Some(id)) => messaging::edit_message(chat, id, words),
-                                (_, to) => messaging::send_message(chat, words, to),
+                                (_, to) if all > 0 => outbox::send(&chat, items, &words, to),
+                                (false, Some(id)) => messaging::edit_message(chat, id, words).map_err(|_| vec![]),
+                                (_, to) => messaging::send_message(chat, words, to).map_err(|_| vec![]),
                             }
                         });
                         let sent = sent.await;
-                        if sent.is_err() {
-                            let mut back = Some((text, about));
+                        if let Err(rest) = sent.clone() {
+                            // The first ones took the text with them.
+                            let mut back = Some(if rest.len() == all { (text, about, rest) } else { (SharedString::default(), None, rest) });
                             this.update(cx, |this, cx| {
-                                if let Some((text, about)) = back.take_if(|_| !this.left) {
-                                    this.give_back(text, about, cx);
+                                if let Some(back) = back.take_if(|_| !this.left) {
+                                    this.give_back(back, cx);
                                 }
                             })
                             .ok();
@@ -403,8 +420,8 @@ impl Conversation {
         }
         // From before this chat was left, or from right after it was opened again.
         if !self.left {
-            for (text, about) in self.unsent.take().into_iter().rev() {
-                self.give_back(text, about, cx);
+            for draft in self.unsent.take().into_iter().rev() {
+                self.give_back(draft, cx);
             }
         }
         let height = self.height();
@@ -702,6 +719,7 @@ impl Conversation {
         moving |= self.stage.place((column, self.height()), self.composer.space(), dt, window);
         moving |= self.see(dt, window, cx);
         moving |= self.loaded && self.came.step(1., dt);
+        moving |= self.drop.step((self.dropping && cx.has_active_drag()) as u8 as f32, dt);
         let far = self.loaded && !(self.stage.at_end() && self.window.at_end());
         let far = far && (self.stage.hang > 60. || !self.stage.at_last() || !self.window.at_end());
         moving |= self.down.step(far as u8 as f32, dt);
@@ -972,9 +990,15 @@ impl Render for Conversation {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_action(cx.listener(|this, _: &ui::Copy, _, cx| this.copy(cx)))
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                this.dropping = this.closed.is_none() && event.bounds.contains(&event.event.position);
+                cx.notify();
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.attach_paths(paths.paths(), window, cx)))
             .child(messages)
             .child(self.write_bar(theme, cx))
             .child(flying)
+            .children(self.drop_here(theme))
             .children(typed)
     }
 }

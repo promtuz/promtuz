@@ -141,7 +141,9 @@ impl Conversation {
             this.update(cx, |this, cx| this.end_picks(cx)).ok();
             cx.background_spawn(async move {
                 for (item, all) in items {
-                    messaging::delete_message(chat.clone(), item, all).ok();
+                    if !session::outbox::cancel(&chat, &item) {
+                        messaging::delete_message(chat.clone(), item, all).ok();
+                    }
                 }
             })
             .detach();

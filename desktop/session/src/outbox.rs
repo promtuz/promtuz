@@ -1,0 +1,335 @@
+//! Gets photos and files ready to send after their messages were saved, a few at a time.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Cursor;
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::time::Duration;
+
+use anyhow::Context as _;
+use anyhow::Result;
+use anyhow::bail;
+use anyhow::ensure;
+use async_channel::Sender;
+use image::ImageDecoder as _;
+use image::ImageReader;
+use image::metadata::Orientation;
+use pz::api::media::DecodedImageFrameRecord;
+use pz::api::media::ImageFrameRequestRecord;
+use pz::api::media::ImageProbeRecord;
+use pz::api::media::MediaImport;
+use pz::api::media::MediaSourceAdapter;
+use pz::api::media::VideoFrameRequestRecord;
+use pz::api::media::VideoProbeRecord;
+use pz::api::media::VideoRenderReportRecord;
+use pz::api::media::VideoRenderRequestRecord;
+use pz::api::media::inspect_avif;
+use pz::api::privacy::private_conversation_ids;
+use pz::api::staging::PreparingRecord;
+use pz::api::staging::begin_preparing;
+use pz::api::staging::cancel_preparing;
+use pz::api::staging::discard_staged;
+use pz::api::staging::fail_preparing;
+use pz::api::staging::finish_preparing;
+use pz::api::staging::resumable_preparing;
+use pz::api::staging::staged_items;
+use pz::media::image::DecodedStill;
+use pz::media::image::decode_avif_sdr;
+use pz::media::image::decode_sdr_still;
+use pz::platform::CoreError;
+
+type Id = Vec<u8>;
+
+const LANES: usize = 3;
+/// How many go into one message.
+const ALBUM: usize = 10;
+/// What core takes as a photo. Larger ones go as files.
+const LARGEST: u64 = 100 << 20;
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Source {
+    Path(PathBuf),
+    /// Pasted. It is never written to disk unsealed, so it doesn't outlive the app.
+    Bytes(Arc<[u8]>),
+}
+
+/// As core counts them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Quality {
+    Standard,
+    High,
+    File,
+}
+
+#[derive(Clone)]
+pub struct Item {
+    pub source:  Source,
+    pub name:    String,
+    pub mime:    String,
+    pub bytes:   u64,
+    /// `None` when it isn't a photo.
+    pub size:    Option<(u32, u32)>,
+    pub quality: Quality,
+}
+
+/// One that is being prepared.
+#[derive(Clone)]
+pub struct Out {
+    pub source: Source,
+    /// How much of a file was read.
+    pub part:   f32,
+}
+
+struct Job {
+    chat: Id,
+    id:   Id,
+    item: Item,
+}
+
+static OUT: Mutex<Option<HashMap<Id, Out>>> = Mutex::new(None);
+static QUEUE: LazyLock<Sender<Job>> = LazyLock::new(|| {
+    let (queue, todo) = async_channel::unbounded();
+    for _ in 0..LANES {
+        let todo = todo.clone();
+        std::thread::spawn(move || {
+            while let Ok(job) = todo.recv_blocking() {
+                run(job);
+            }
+        });
+    }
+    queue
+});
+
+fn out() -> MutexGuard<'static, Option<HashMap<Id, Out>>> {
+    let mut out = OUT.lock().unwrap_or_else(|it| it.into_inner());
+    out.get_or_insert_default();
+    out
+}
+
+/// Ours that isn't ready yet, or couldn't be made ready.
+pub fn get(id: &Id) -> Option<Out> {
+    out().as_ref()?.get(id).cloned()
+}
+
+impl Source {
+    fn read(&self) -> Result<Arc<[u8]>> {
+        match self {
+            Self::Bytes(bytes) => Ok(bytes.clone()),
+            Self::Path(path) => {
+                let mut bytes = vec![];
+                File::open(path)?.take(LARGEST + 1).read_to_end(&mut bytes)?;
+                ensure!(bytes.len() as u64 <= LARGEST, "This photo is too large");
+                Ok(bytes.into())
+            },
+        }
+    }
+
+    /// Only for the person's own pictures: the system may help to read them.
+    pub fn pixels(&self, edge: u32) -> Result<DecodedStill> {
+        let bytes = self.read()?;
+        if let Ok(still) = decode_avif_sdr(&bytes, edge).or_else(|_| decode_sdr_still(&bytes)) {
+            return Ok(still);
+        }
+        let (rgba, width, height) = platform::photo_pixels(&bytes, edge).context("This photo can’t be read")?;
+        Ok(DecodedStill { rgba, width, height })
+    }
+}
+
+/// Upright.
+fn size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if let Ok(Some(it)) = inspect_avif(bytes.to_vec()) {
+        return Some((it.width, it.height));
+    }
+    let known = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok().map(|mut it| {
+        let (wide, tall) = it.dimensions();
+        use Orientation::*;
+        let turned = matches!(it.orientation(), Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH));
+        if turned { (tall, wide) } else { (wide, tall) }
+    });
+    known.or_else(|| platform::photo_size(bytes))
+}
+
+impl Item {
+    /// Looks at it, which takes a moment for a large one.
+    pub fn new(source: Source, name: String) -> Result<Self> {
+        let bytes = match &source {
+            Source::Bytes(bytes) => bytes.len() as u64,
+            Source::Path(path) => {
+                let about = path.metadata()?;
+                ensure!(!about.is_dir(), "Folders can’t be sent. Compress it first.");
+                ensure!(about.is_file(), "This isn’t a file.");
+                File::open(path)?;
+                about.len()
+            },
+        };
+        ensure!(bytes > 0, "This file is empty.");
+        let mime = mime_guess::from_path(&name).first_or_octet_stream().essence_str().to_string();
+        let photo = mime.starts_with("image/") && bytes <= LARGEST;
+        let size = if photo { size(&source.read()?) } else { None };
+        Ok(Self { source, name, mime, bytes, size, quality: Quality::Standard })
+    }
+}
+
+/// Saves them as messages and starts on them. Gives back those that couldn't be saved.
+pub fn send(chat: &Id, mut items: Vec<Item>, words: &str, reply: Option<Id>) -> Result<(), Vec<Item>> {
+    let hidden = private_conversation_ids().is_ok_and(|it| it.contains(chat));
+    let mut words = words.to_string();
+    let mut reply = reply;
+    while !items.is_empty() {
+        let some = &items[..items.len().min(ALBUM)];
+        let records = some.iter().map(|it| {
+            let (width, height) = it.size.unwrap_or_default();
+            let source = match &it.source {
+                Source::Path(path) if !hidden => path.to_str().map(Into::into),
+                _ => None,
+            };
+            let (mime, name) = (it.mime.clone(), it.name.clone());
+            PreparingRecord { mime, name, size: it.bytes, width, height, duration_ms: 0, source, quality: it.quality as u8, thumb: None }
+        });
+        let Ok(ids) = begin_preparing(chat.clone(), records.collect(), std::mem::take(&mut words), reply.take()) else { return Err(items) };
+        for (id, item) in ids.into_iter().zip(items.drain(..items.len().min(ALBUM))) {
+            queue(Job { chat: chat.clone(), id, item });
+        }
+    }
+    Ok(())
+}
+
+fn queue(job: Job) {
+    out().get_or_insert_default().insert(job.id.clone(), Out { source: job.item.source.clone(), part: 0. });
+    QUEUE.try_send(job).ok();
+}
+
+/// Goes on with what the app was closed over. Once, before anything is sent.
+pub(crate) fn resume() {
+    for it in resumable_preparing() {
+        let quality = [Quality::Standard, Quality::High, Quality::File][it.quality.min(2) as usize];
+        let item = Item { source: Source::Path(it.source.into()), name: it.name, mime: it.mime, bytes: 0, size: None, quality };
+        queue(Job { chat: it.conversation_id, id: it.dispatch_id, item });
+    }
+}
+
+/// Whether it was still here to be taken back, which removes its message.
+pub fn cancel(chat: &Id, id: &Id) -> bool {
+    out().as_mut().is_some_and(|out| out.remove(id).is_some()) && cancel_preparing(chat.clone(), id.clone()).is_ok()
+}
+
+fn run(job: Job) {
+    if get(&job.id).is_none() {
+        return;
+    }
+    // A picture that breaks a decoder must not stop the ones after it.
+    let ready = catch_unwind(AssertUnwindSafe(|| prepare(&job))).unwrap_or_else(|_| bail!("Couldn’t prepare this"));
+    match ready.and_then(|staged| Ok(finish_preparing(job.chat.clone(), job.id.clone(), staged)?)) {
+        Ok(_) => drop(out().as_mut().and_then(|out| out.remove(&job.id))),
+        // It still shows what it was.
+        Err(error) => drop(fail_preparing(job.chat, job.id, error.to_string())),
+    }
+}
+
+fn prepare(Job { chat, id, item }: &Job) -> Result<u64> {
+    let source = Arc::new(Reader::open(&item.source)?);
+    let hidden = private_conversation_ids()?.contains(chat);
+    let import = if hidden { MediaImport::from_private_source(source, chat.clone())? } else { MediaImport::from_source(source)? };
+    if item.quality != Quality::File && item.mime.starts_with("image/") && import.media_kind() == 1 {
+        return Ok(import.begin_chat_image(item.quality == Quality::High)?.stage()?.id);
+    }
+    let staged = import.stage_attachment(item.name.clone(), item.mime.clone(), None)?;
+    loop {
+        let it = staged_items().into_iter().find(|it| it.id == staged).context("This file is no longer there")?;
+        match (it.state, out().as_mut().and_then(|out| out.get_mut(id))) {
+            (1, _) => return Ok(staged),
+            (0, Some(out)) => out.part = (it.progress as f64 / it.size.max(1) as f64) as f32,
+            _ => {
+                discard_staged(staged);
+                bail!(it.error.unwrap_or("Couldn’t read this file".into()));
+            },
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Lets core read a source.
+struct Reader {
+    source: Source,
+    file:   Option<Mutex<File>>,
+}
+
+impl Reader {
+    fn open(source: &Source) -> Result<Self> {
+        let file = if let Source::Path(path) = source { Some(Mutex::new(File::open(path)?)) } else { None };
+        Ok(Self { source: source.clone(), file })
+    }
+}
+
+fn refuse<T>(msg: &str) -> Result<T, CoreError> {
+    Err(CoreError::Refused { msg: msg.into() })
+}
+
+// ponytail: videos go untouched and without a poster until desktop plays them (6.5 in CLIENT_TREE).
+impl MediaSourceAdapter for Reader {
+    fn length(&self) -> Result<Option<u64>, CoreError> {
+        Ok(Some(match (&self.source, &self.file) {
+            (_, Some(file)) => file.lock().unwrap().metadata().map_err(anyhow::Error::from)?.len(),
+            (Source::Bytes(bytes), _) => bytes.len() as u64,
+            _ => 0,
+        }))
+    }
+
+    fn read(&self, offset: u64, max_bytes: u32) -> Result<Vec<u8>, CoreError> {
+        let mut part = vec![];
+        let read = match (&self.source, &self.file) {
+            (_, Some(file)) => {
+                let mut file = file.lock().unwrap();
+                file.seek(SeekFrom::Start(offset)).and_then(|_| file.by_ref().take(max_bytes as u64).read_to_end(&mut part))
+            },
+            (Source::Bytes(bytes), _) => bytes.get(offset as usize..).unwrap_or_default().take(max_bytes as u64).read_to_end(&mut part),
+            _ => Ok(0),
+        };
+        read.map_err(anyhow::Error::from)?;
+        Ok(part)
+    }
+
+    /// Opened again, because a duplicate would share its place with the one above.
+    fn duplicate_fd(&self) -> Option<i32> {
+        #[cfg(unix)]
+        if let Source::Path(path) = &self.source {
+            return File::open(path).ok().map(std::os::fd::IntoRawFd::into_raw_fd);
+        }
+        None
+    }
+
+    fn inspect_image(&self) -> Result<ImageProbeRecord, CoreError> {
+        let (width, height) = size(&self.source.read()?).context("This photo can’t be read")?;
+        Ok(ImageProbeRecord { width, height, animated: false, source_is_hdr: false })
+    }
+
+    fn decode_image(&self, request: ImageFrameRequestRecord) -> Result<DecodedImageFrameRecord, CoreError> {
+        let DecodedStill { rgba, width, height } = self.source.pixels(request.max_edge)?;
+        Ok(DecodedImageFrameRecord { pixels: rgba, width, height, rgba16: false, source_is_hdr: false })
+    }
+
+    fn inspect_video(&self) -> Result<VideoProbeRecord, CoreError> {
+        refuse("Not a video")
+    }
+
+    fn open_video_frame(&self, _: VideoFrameRequestRecord) -> Result<DecodedImageFrameRecord, CoreError> {
+        refuse("Not a video")
+    }
+
+    fn render_video(&self, _: VideoRenderRequestRecord) -> Result<VideoRenderReportRecord, CoreError> {
+        refuse("Not a video")
+    }
+
+    fn cancel(&self) {}
+
+    fn release(&self) {}
+}
