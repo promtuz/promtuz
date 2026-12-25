@@ -65,12 +65,12 @@ impl Picks {
             sweep: None,
             last: false,
             marks: HashMap::new(),
-            shown: Motion::new(0., 340., 34.),
+            shown: Motion::smooth(0., 0.35),
             count: 0,
             was: 0,
-            turn: Motion::new(1., 420., 36.),
-            can: [0, 1].map(|_| Motion::new(1., 420., 38.)),
-            shake: Motion::new(0., 900., 14.),
+            turn: Motion::smooth(1., 0.3),
+            can: [0, 1].map(|_| Motion::smooth(1., 0.3)),
+            shake: Motion::shaky(0.),
         }
     }
 
@@ -103,7 +103,7 @@ impl Picks {
             self.turn.jump((self.shown.get() == 0.) as u8 as f32);
         }
         for id in self.chosen.keys().filter(|id| !self.marks.contains_key(*id)).cloned().collect::<Vec<_>>() {
-            self.marks.insert(id, Motion::new(0., 520., 24.));
+            self.marks.insert(id, Motion::bouncy(0., 0.3));
         }
         // The header was drawn before this.
         let mut moving = changed | self.shown.step(self.on() as u8 as f32, dt) | self.turn.step(1., dt) | self.shake.step(0., dt);

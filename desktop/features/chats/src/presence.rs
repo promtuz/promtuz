@@ -50,7 +50,7 @@ pub struct Status {
 impl People {
     pub fn new() -> Self {
         let (names, here) = Default::default();
-        Self { names, here, asked: None, says: Default::default(), turn: Motion::new(1., 260., 30.), beat: 0. }
+        Self { names, here, asked: None, says: Default::default(), turn: Motion::smooth(1., 0.4), beat: 0. }
     }
 
     pub fn is_here(&self, person: &Person) -> bool {

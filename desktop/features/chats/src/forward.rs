@@ -187,7 +187,7 @@ impl Forward {
             comment,
             picked: vec![],
             marks: HashMap::new(),
-            bar: Motion::new(0., 420., 36.),
+            bar: Motion::smooth(0., 0.3),
             busy: false,
             error: None,
             drawn: None,
@@ -203,7 +203,7 @@ impl Forward {
             Some(at) => drop(self.picked.remove(at)),
             None => self.picked.push(id.clone()),
         }
-        self.marks.entry(id).or_insert_with(|| Motion::new(0., 520., 24.));
+        self.marks.entry(id).or_insert_with(|| Motion::bouncy(0., 0.3));
         if self.picked.is_empty() {
             // The comment's place is going away.
             self.field.focus_handle(cx).focus(window, cx);

@@ -62,7 +62,7 @@ impl Calendar {
     pub fn new(at: u64, now: u64, chat: WeakEntity<Conversation>, cx: &mut Context<Self>) -> Self {
         let at = date(at);
         let month = at.first_of_month();
-        let turn = Motion::new(1., 380., 36.);
+        let turn = Motion::smooth(1., 0.3);
         Self { month, before: month, turn, at, today: date(now), chat, focus: cx.focus_handle(), drawn: None }
     }
 

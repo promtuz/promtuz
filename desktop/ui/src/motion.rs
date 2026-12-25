@@ -1,3 +1,4 @@
+use std::f32::consts::TAU;
 use std::time::Instant;
 
 use gpui::App;
@@ -14,9 +15,31 @@ pub struct Motion {
 }
 
 impl Motion {
-    pub fn new(value: f32, stiffness: f32, damping: f32) -> Self {
+    /// Apple's springs, by the names and numbers SwiftUI has for them.
+    fn spring(value: f32, seconds: f32, bounce: f32) -> Self {
+        let speed = TAU / seconds;
         let state = SpringState { position: value, velocity: 0. };
-        Self { spring: SpringConfig::new(stiffness, damping, 1.), state }
+        Self { spring: SpringConfig::new(speed * speed, 2. * (1. - bounce) * speed, 1.), state }
+    }
+
+    /// Never passes its target.
+    pub fn smooth(value: f32, seconds: f32) -> Self {
+        Self::spring(value, seconds, 0.)
+    }
+
+    /// Passes it by a hair, which feels quicker.
+    pub fn snappy(value: f32, seconds: f32) -> Self {
+        Self::spring(value, seconds, 0.15)
+    }
+
+    /// For small things that pop.
+    pub fn bouncy(value: f32, seconds: f32) -> Self {
+        Self::spring(value, seconds, 0.3)
+    }
+
+    /// Shakes its head when it is given a push.
+    pub fn shaky(value: f32) -> Self {
+        Self::spring(value, 0.2, 0.77)
     }
 
     pub fn get(&self) -> f32 {

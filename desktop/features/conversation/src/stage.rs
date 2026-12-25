@@ -74,17 +74,17 @@ impl Row {
             message,
             day: None,
             fresh: false,
-            line: Motion::new(0., 260., 29.),
+            line: Motion::smooth(0., 0.4),
             joined: (false, false),
             laid: None,
             tall: None,
-            head: Motion::new(0., 260., 29.),
-            size: [0, 1].map(|_| Motion::new(0., 300., 31.)),
-            come: Motion::new(come, 230., 27.),
+            head: Motion::smooth(0., 0.4),
+            size: [0, 1].map(|_| Motion::smooth(0., 0.35)),
+            come: Motion::smooth(come, 0.4),
             from: None,
             leaving: false,
-            near: [0, 1].map(|_| Motion::new(0., 420., 38.)),
-            ticks: ticks.map(|at| Motion::new(at, 170., 24.)),
+            near: [0, 1].map(|_| Motion::smooth(0., 0.3)),
+            ticks: ticks.map(|at| Motion::smooth(at, 0.5)),
             chips: vec![],
         }
     }
@@ -164,7 +164,7 @@ impl Stage {
             // One that was in view goes visibly, unless its page was let go of.
             if moved && seen.contains(&place) && row.message.id >= from {
                 // Slower than its place closes, so that one sees it fall apart.
-                rows.push(Row { leaving: true, come: Motion::new(row.come.get(), 70., 16.7), ..row });
+                rows.push(Row { leaving: true, come: Motion::smooth(row.come.get(), 0.75), ..row });
             }
         };
         for message in messages {
@@ -186,7 +186,7 @@ impl Stage {
                     let new = moved && had && message.id > oldest;
                     // Further down than what is read, it is simply there.
                     let mut row = Row::new(Rc::new(message), !(new && shows) as u8 as f32);
-                    row.tall = (new && shows).then(|| Motion::new(0., 260., 29.));
+                    row.tall = (new && shows).then(|| Motion::smooth(0., 0.4));
                     if new && row.message.ours {
                         row.from = sent;
                     } else if let Some((old, y)) = dots.take_if(|(old, _)| new && old.message.from == row.message.from && row.message.kind != Kind::Event) {
@@ -262,7 +262,7 @@ impl Stage {
         self.glide = fly.map(|height| {
             let seen = self.placed.iter().find(|(i, _)| *i == to).map(|(_, y)| below_top - y);
             let far = seen.unwrap_or(if to <= self.at { height } else { -height });
-            Motion::new(far, 170., 26.)
+            Motion::smooth(far, 0.5)
         });
         (self.at, self.show_at, self.to_end) = (to, Some(below_top), false);
     }
@@ -276,7 +276,7 @@ impl Stage {
 
     pub fn glide(&mut self, by: f32) {
         let left = self.glide.as_ref().map_or(0., Motion::get);
-        self.glide = Some(Motion::new(left + by, 170., 26.));
+        self.glide = Some(Motion::smooth(left + by, 0.5));
         (self.down, self.to_end) = (by < 0., false);
     }
 
@@ -288,7 +288,7 @@ impl Stage {
         // From far away only the last bit is flown.
         let far = far.min(height * 1.2);
         (self.at, self.hang) = (last, far);
-        self.glide = Some(Motion::new(-far, 170., 26.));
+        self.glide = Some(Motion::smooth(-far, 0.5));
         (self.down, self.to_end) = (true, true);
     }
 
@@ -434,7 +434,7 @@ fn step(row: &mut Row, width: f32, dt: f32, window: &Window) -> bool {
     let bubble = if row.leaving { 0. } else { size.1 };
     // One that was never seen is where it belongs at once.
     let first = row.tall.is_none() || row.size[0].get() == 0.;
-    let tall = row.tall.get_or_insert_with(|| Motion::new(needs, 260., 29.));
+    let tall = row.tall.get_or_insert_with(|| Motion::smooth(needs, 0.4));
     if still {
         tall.jump(needs);
     }
@@ -460,7 +460,7 @@ fn step(row: &mut Row, width: f32, dt: f32, window: &Window) -> bool {
     let mut had = std::mem::take(&mut row.chips);
     row.chips = row.message.given.iter().map(|it| {
         let at = had.iter().position(|(emoji, _)| *emoji == it.emoji);
-        at.map_or_else(|| (it.emoji.clone(), Motion::new(first as u8 as f32, 520., 20.)), |at| had.swap_remove(at))
+        at.map_or_else(|| (it.emoji.clone(), Motion::bouncy(first as u8 as f32, 0.3)), |at| had.swap_remove(at))
     }).collect();
     for (_, chip) in &mut row.chips {
         moving |= chip.step(1., dt);

@@ -67,7 +67,7 @@ impl Faces {
 
 impl Face {
     fn new(seen: Instant) -> Self {
-        Self { image: None, side: 0, shown: Motion::new(0., 160., 26.), drawn: None, seen, busy: false, stale: true }
+        Self { image: None, side: 0, shown: Motion::smooth(0., 0.5), drawn: None, seen, busy: false, stale: true }
     }
 }
 

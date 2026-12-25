@@ -188,7 +188,7 @@ impl TextField {
             undone: vec![],
             typed: None,
             column: None,
-            caret: [0, 1].map(|_| Motion::new(0., 1400., 70.)),
+            caret: [0, 1].map(|_| Motion::smooth(0., 0.15)),
             drawn: None,
         }
     }

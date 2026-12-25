@@ -58,7 +58,7 @@ pub struct Choice {
 
 impl Choice {
     pub fn new(label: &'static str, run: impl FnOnce(&mut Window, &mut App) + 'static) -> Self {
-        Self { icon: None, label, danger: false, emoji: None, grown: Motion::new(0., 600., 22.), run: Some(Box::new(run)) }
+        Self { icon: None, label, danger: false, emoji: None, grown: Motion::bouncy(0., 0.25), run: Some(Box::new(run)) }
     }
 
     pub fn icon(self, path: &'static str) -> Self {
@@ -87,8 +87,8 @@ enum Kind {
 
 type Leave = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// The spring of what covers everything: stiffness and damping.
-pub const FULL: (f32, f32) = (260., 30.);
+/// Seconds that what covers everything takes.
+pub const FULL: f32 = 0.4;
 
 /// Emits `DismissEvent` once it has faded out; drop it then.
 pub struct Popup {
@@ -137,7 +137,7 @@ impl Popup {
         let mut this = Self::view(None, view.clone(), window, cx);
         let of = view.downgrade();
         let leave = Rc::new(move |window: &mut Window, cx: &mut App| drop(of.update(cx, |view, cx| leave(view, window, cx))));
-        (this.kind, this.shown) = (Kind::Full(view.into(), leave), Motion::new(0., FULL.0, FULL.1));
+        (this.kind, this.shown) = (Kind::Full(view.into(), leave), Motion::smooth(0., FULL));
         this
     }
 
@@ -148,7 +148,7 @@ impl Popup {
             Kind::Dialog { focus, .. } if !focus.is_empty() => focus[0].focus(window, cx),
             _ => focus.focus(window, cx),
         }
-        Self { kind, choices, picked: None, focus, before, closing: false, shown: Motion::new(0., 700., 48.), drawn: None }
+        Self { kind, choices, picked: None, focus, before, closing: false, shown: Motion::smooth(0., 0.25), drawn: None }
     }
 
     /// Gives the keyboard back at once and fades out. Do this before opening another.

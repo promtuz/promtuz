@@ -80,7 +80,7 @@ struct Place {
 
 impl Place {
     fn new(at: f32) -> Self {
-        Self { now: Motion::new(at, 320., 34.), to: at }
+        Self { now: Motion::smooth(at, 0.35), to: at }
     }
 
     fn put(&mut self, at: f32) {
@@ -170,12 +170,12 @@ impl Conversation {
             Viewer {
                 chat,
                 id,
-                along: Motion::new(at as f32, 260., 31.),
+                along: Motion::smooth(at as f32, 0.4),
                 shots,
                 at,
                 pictures: Pictures::default(),
                 small,
-                open: Motion::new(0., FULL.0, FULL.1),
+                open: Motion::smooth(0., FULL),
                 closing: false,
                 zoom: Place::new(1.),
                 aside: [Place::new(0.), Place::new(0.)],

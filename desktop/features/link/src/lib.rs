@@ -160,15 +160,15 @@ impl LinkScreen {
             clock: 0.,
             drawn: None,
             account: None,
-            line: Line { now: line.clone(), was: line, turn: Motion::new(1., 160., 25.) },
-            page: Motion::new(0., 130., 20.),
-            cover: Motion::new(0., 120., 22.),
-            picture: Motion::new(0., 420., 41.),
-            chats: Motion::new(0., 60., 15.),
+            line: Line { now: line.clone(), was: line, turn: Motion::smooth(1., 0.5) },
+            page: Motion::smooth(0., 0.55),
+            cover: Motion::smooth(0., 0.55),
+            picture: Motion::smooth(0., 0.3),
+            chats: Motion::smooth(0., 0.8),
             loose: Loose::default(),
             landed: None,
-            gone: Motion::new(0., 300., 34.),
-            edit: Motion::new(0., 300., 30.),
+            gone: Motion::smooth(0., 0.35),
+            edit: Motion::snappy(0., 0.35),
             chip: None,
             create: Create::new(window, cx),
         }
@@ -282,7 +282,7 @@ impl LinkScreen {
         moving |= self.edit.step(on(self.editing), dt);
         moving |= self.create.shown.step(if new { 1. + on(self.create.restoring) } else { 0. }, dt);
         moving |= self.line.turn.step(1., dt);
-        moving |= self.chip.get_or_insert_with(|| Motion::new(chip_width, 300., 30.)).step(chip_width, dt);
+        moving |= self.chip.get_or_insert_with(|| Motion::snappy(chip_width, 0.35)).step(chip_width, dt);
         moving |= self.gone.step(on(gone), dt);
         let shown = if gone { 0. } else { ((self.page.get() - 0.6) / 0.35).clamp(0., 1.) };
         let around: Vec<_> = (0..count).map(|i| (chat_place(i, count, width), self.chat_age(i, still))).collect();

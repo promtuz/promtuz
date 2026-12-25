@@ -68,7 +68,7 @@ impl Create {
             name,
             focus: [0; 3].map(|_| cx.focus_handle().tab_stop(true)),
             restore: cx.focus_handle().tab_stop(true),
-            shown: Motion::new(0., 220., 27.),
+            shown: Motion::smooth(0., 0.4),
             empty: false,
             sign: None,
             initials: None,

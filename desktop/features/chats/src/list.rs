@@ -47,9 +47,8 @@ pub struct Live {
 
 impl Live {
     fn new(chat: &Chat) -> Self {
-        let one = |stiffness, damping| Motion::new(1., stiffness, damping);
-        let pop = |shown: bool| Motion::new(shown as u8 as f32, 420., 22.);
-        Self { moved: Motion::new(0., 260., 27.), shown: one(200., 28.), line: one(320., 34.), badge: pop(chat.unread > 0), here: pop(chat.here), count: chat.unread }
+        let pop = |shown: bool| Motion::bouncy(shown as u8 as f32, 0.3);
+        Self { moved: Motion::snappy(0., 0.4), shown: Motion::smooth(1., 0.45), line: Motion::smooth(1., 0.35), badge: pop(chat.unread > 0), here: pop(chat.here), count: chat.unread }
     }
 }
 
@@ -81,7 +80,7 @@ impl List {
             height: 0.,
             below: 0.,
             live: HashMap::new(),
-            glide: Motion::new(0., 420., 38.),
+            glide: Motion::smooth(0., 0.3),
         }
     }
 

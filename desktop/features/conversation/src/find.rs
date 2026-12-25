@@ -64,12 +64,12 @@ impl Conversation {
                 hits: vec![],
                 at: 0,
                 was: 0,
-                turn: Motion::new(1., 420., 36.),
+                turn: Motion::smooth(1., 0.3),
                 stale: false,
                 nothing: false,
                 task: None,
                 open: false,
-                shown: Motion::new(0., 340., 34.),
+                shown: Motion::smooth(0., 0.35),
             }
         });
         if !std::mem::replace(&mut find.open, true) {

@@ -78,7 +78,7 @@ impl Conversation {
                 state: State::Here,
                 local: Some(item.source.clone()),
             };
-            self.composer.attached.push(Attached { item, media, come: Motion::new(0., 420., 26.), gone: false });
+            self.composer.attached.push(Attached { item, media, come: Motion::bouncy(0., 0.3), gone: false });
         }
         cx.notify();
     }

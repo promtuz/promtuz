@@ -119,29 +119,29 @@ impl Composer {
             field,
             text: draft,
             failed: false,
-            why: Motion::new(0., 420., 34.),
+            why: Motion::snappy(0., 0.3),
             active: true,
             tall: None,
-            full: Motion::new(0., 520., 34.),
-            shake: Motion::new(0., 900., 14.),
+            full: Motion::snappy(0., 0.3),
+            shake: Motion::shaky(0.),
             told: None,
             banner: about.clone(),
-            open: Motion::new(about.is_some() as u8 as f32, 420., 38.),
+            open: Motion::smooth(about.is_some() as u8 as f32, 0.3),
             about,
             before,
             idle: None,
             attached: vec![],
             quality: Quality::Standard,
             scroll: ScrollHandle::new(),
-            strip: Motion::new(0., 380., 34.),
+            strip: Motion::smooth(0., 0.3),
             looking: 0,
             waits: false,
-            photos: Motion::new(0., 420., 34.),
-            high: Motion::new(0., 420., 34.),
-            as_files: Motion::new(0., 420., 34.),
-            asks: Motion::new(0., 420., 34.),
+            photos: Motion::snappy(0., 0.3),
+            high: Motion::snappy(0., 0.3),
+            as_files: Motion::snappy(0., 0.3),
+            asks: Motion::snappy(0., 0.3),
             answers: [0; 3].map(|_| cx.focus_handle().tab_stop(true)),
-            launch: Motion::new(1., 130., 22.),
+            launch: Motion::smooth(1., 0.55),
         }
     }
 
@@ -159,7 +159,7 @@ impl Composer {
         let width = px(column - LEFT - INSET.0 - 2. * BUTTON - if self.has_photos() { BUTTON } else { 0. });
         let rows = if closed { 1 } else { self.field.read(cx).rows_in(width, px(TEXT), window) };
         let needs = if request { ASKS } else { rows as f32 * LINE + 2. * INSET.1 };
-        let mut moving = self.tall.get_or_insert_with(|| Motion::new(needs, 420., 38.)).step(needs, dt);
+        let mut moving = self.tall.get_or_insert_with(|| Motion::smooth(needs, 0.3)).step(needs, dt);
         moving |= self.full.step((self.has_items() || !self.text.trim().is_empty()) as u8 as f32, dt);
         moving |= self.strip.step(self.has_items() as u8 as f32, dt);
         moving |= self.launch.step(1., dt);

@@ -30,7 +30,7 @@ pub struct Swipe {
 
 impl Default for Swipe {
     fn default() -> Self {
-        let (pull, ready) = (Motion::new(0., 420., 30.), Motion::new(0., 700., 24.));
+        let (pull, ready) = (Motion::bouncy(0., 0.3), Motion::bouncy(0., 0.25));
         Self { id: None, held: false, open: None, taken: false, last: Instant::now(), by: 0., pull, ready }
     }
 }

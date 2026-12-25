@@ -101,7 +101,7 @@ impl Found {
         if self.hits.is_empty() {
             self.top = None;
         }
-        let moving = self.top.get_or_insert_with(|| Motion::new(top, 260., 32.)).step(top, dt);
+        let moving = self.top.get_or_insert_with(|| Motion::smooth(top, 0.4)).step(top, dt);
         self.hits.iter_mut().filter(|hit| hit.age < 0.3).fold(moving, |_, hit| {
             hit.age += dt;
             true
