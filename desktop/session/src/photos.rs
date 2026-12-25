@@ -1,7 +1,6 @@
 use image::RgbaImage;
-use pz::api::media::inspect_avif;
 use pz::api::profile;
-use pz::media::image::decode_avif_sdr;
+use pz::media::image::decode_avatar;
 
 /// The photo of a person, by key, or of a group, by id. Blocks.
 pub fn photo_of(key: &[u8]) -> Option<RgbaImage> {
@@ -9,14 +8,7 @@ pub fn photo_of(key: &[u8]) -> Option<RgbaImage> {
     photo(&avif.ok()??)
 }
 
-/// Ours are 256. Others may send anything.
-const LARGEST: u32 = 1024;
-
 pub fn photo(avif: &[u8]) -> Option<RgbaImage> {
-    let info = inspect_avif(avif.to_vec()).ok()??;
-    if info.width.max(info.height).max(info.max_coded_edge) > LARGEST {
-        return None;
-    }
-    let still = decode_avif_sdr(avif, u32::MAX).ok()?;
+    let still = decode_avatar(avif).ok()?;
     RgbaImage::from_raw(still.width, still.height, still.rgba)
 }

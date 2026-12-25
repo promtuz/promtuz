@@ -436,6 +436,7 @@ pub async fn await_grant() -> Result<()> {
         bail!("lost the connection to your other device: {err}");
     }
     channel.close().await;
+    crate::data::peer_avatar::notify_changed();
     log::info!("DEVICES: linked as device {}", auth.device_id);
     core().spawn(crate::device_channel::tick());
     Ok(())

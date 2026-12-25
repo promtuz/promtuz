@@ -850,6 +850,15 @@ pub fn decode_avif_sdr(bytes: &[u8], max_edge: u32) -> Result<DecodedStill> {
     Ok(DecodedStill { rgba: resize_linear_srgb(&image, width, height).into_raw(), width, height })
 }
 
+/// A photo of a person or group, from anyone. The limit holds for the frame inside, whatever size the
+/// file claims.
+pub fn decode_avatar(bytes: &[u8]) -> Result<DecodedStill> {
+    let limits = promtuz_avif::DecodeLimits { max_pixels: 1024 * 1024, max_edge: 1024, ..avif_limits()? };
+    let decoder = promtuz_avif::Decoder::open(bytes, limits)
+        .map_err(|error| anyhow::anyhow!("AVIF decoder rejected the image: {error:?}"))?;
+    Ok(avif_still_to_sdr(decode_avif_decoder(decoder)?))
+}
+
 pub fn decode_avif_path(path: &Path) -> Result<DecodedAvif> {
     let mut source=crate::private_files::StorageFile::open(&path.to_string_lossy(),false)?;
     ensure!(source.len()<=super::policy::MAX_SOURCE_BYTES,"The image exceeds the import limit");
@@ -1195,5 +1204,17 @@ mod tests {
         assert_eq!(scaled.as_raw()[3], 128);
         assert!(scaled.as_raw()[2] >= 254);
         assert_eq!(&scaled.as_raw()[..2], &[0, 0]);
+    }
+
+    #[test]
+    fn an_avatar_that_lies_about_its_size_is_refused() {
+        let encode = |edge: u32| encode_sdr_avif(&vec![90; (edge * edge * 4) as usize], edge, edge, 40.).unwrap();
+        assert_eq!(decode_avatar(&encode(256)).unwrap().width, 256);
+
+        let mut large = encode(2048);
+        let at = large.windows(4).position(|it| it == b"ispe").unwrap() + 8;
+        large[at..at + 8].copy_from_slice(&[0, 0, 1, 0, 0, 0, 1, 0]);
+        assert_eq!(decode_avif(&large).unwrap().frame.width, 256);
+        assert!(decode_avatar(&large).is_err());
     }
 }
