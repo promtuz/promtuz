@@ -1,5 +1,6 @@
 //! What opens above a screen and takes the keyboard until it closes: a menu, a dialog.
 
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::AnyElement;
@@ -80,8 +81,10 @@ enum Kind {
     /// Has a keyboard focus of its own. In the middle without a place.
     View(Option<Point<Pixels>>, AnyView),
     /// Covers everything, and comes and goes with `FULL` in its own way.
-    Full(AnyView),
+    Full(AnyView, Leave),
 }
+
+type Leave = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The spring of what covers everything: stiffness and damping.
 pub const FULL: (f32, f32) = (260., 30.);
@@ -126,10 +129,14 @@ impl Popup {
         this
     }
 
-    /// Closes when the view emits `DismissEvent`, which is drawn until it has gone.
-    pub fn full<V: Render + Focusable + EventEmitter<DismissEvent>>(view: Entity<V>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Closes when the view emits `DismissEvent`, which is drawn until it has gone. `leave` tells it to go.
+    pub fn full<V: Render + Focusable + EventEmitter<DismissEvent>>(
+        view: Entity<V>, leave: fn(&mut V, &mut Window, &mut Context<V>), window: &mut Window, cx: &mut Context<Self>,
+    ) -> Self {
         let mut this = Self::view(None, view.clone(), window, cx);
-        (this.kind, this.shown) = (Kind::Full(view.into()), Motion::new(0., FULL.0, FULL.1));
+        let of = view.downgrade();
+        let leave = Rc::new(move |window: &mut Window, cx: &mut App| drop(of.update(cx, |view, cx| leave(view, window, cx))));
+        (this.kind, this.shown) = (Kind::Full(view.into(), leave), Motion::new(0., FULL.0, FULL.1));
         this
     }
 
@@ -148,6 +155,10 @@ impl Popup {
         if !std::mem::replace(&mut self.closing, true) {
             if let Some(before) = self.before.take() {
                 before.focus(window, cx);
+            }
+            if let Kind::Full(_, leave) = &self.kind {
+                let leave = leave.clone();
+                window.defer(cx, move |window, cx| leave(window, cx));
             }
             cx.notify();
         }
@@ -193,7 +204,7 @@ impl Popup {
         }
         // The screen behind has keys of its own. A letter that is stopped is never written.
         let writes = event.keystroke.key != "enter" && event.keystroke.key_char.is_some();
-        if !(writes && matches!(self.kind, Kind::View(..) | Kind::Full(_))) {
+        if !(writes && matches!(self.kind, Kind::View(..) | Kind::Full(..))) {
             cx.stop_propagation();
         }
         cx.notify();
@@ -318,7 +329,7 @@ impl Render for Popup {
             }
         }));
         let content = match &self.kind {
-            Kind::Full(view) => page.child(view.clone()),
+            Kind::Full(view, _) => page.child(view.clone()),
             Kind::Menu(_) | Kind::View(..) => {
                 let at = match self.kind {
                     Kind::Menu(at) => Some(at),

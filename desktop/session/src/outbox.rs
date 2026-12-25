@@ -54,6 +54,9 @@ const LANES: usize = 3;
 const ALBUM: usize = 10;
 /// What core takes as a photo. Larger ones go as files.
 const LARGEST: u64 = 100 << 20;
+const PIXELS: u64 = 32_000_000;
+/// As large as core makes one in high quality.
+const EDGE: u32 = 4096;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Source {
@@ -235,11 +238,27 @@ fn run(job: Job) {
     }
 }
 
+/// What core takes as a photo. `None` for one that can only go as a file.
+fn photo(source: &Source) -> Result<Option<Source>> {
+    if Reader::open(source)?.length()?.is_none_or(|bytes| bytes > LARGEST) {
+        return Ok(None);
+    }
+    let Some((wide, tall)) = size(&source.read()?) else { return Ok(None) };
+    if wide as u64 * tall as u64 <= PIXELS {
+        return Ok(Some(source.clone()));
+    }
+    let still = source.pixels(EDGE)?;
+    let mut png = Cursor::new(vec![]);
+    image::write_buffer_with_format(&mut png, &still.rgba, still.width, still.height, image::ExtendedColorType::Rgba8, image::ImageFormat::Png)?;
+    Ok(Some(Source::Bytes(png.into_inner().into())))
+}
+
 fn prepare(Job { chat, id, item }: &Job) -> Result<u64> {
-    let source = Arc::new(Reader::open(&item.source)?);
+    let photo = if item.quality != Quality::File && item.mime.starts_with("image/") { photo(&item.source)? } else { None };
+    let source = Arc::new(Reader::open(photo.as_ref().unwrap_or(&item.source))?);
     let hidden = private_conversation_ids()?.contains(chat);
     let import = if hidden { MediaImport::from_private_source(source, chat.clone())? } else { MediaImport::from_source(source)? };
-    if item.quality != Quality::File && item.mime.starts_with("image/") && import.media_kind() == 1 {
+    if photo.is_some() && import.media_kind() == 1 {
         return Ok(import.begin_chat_image(item.quality == Quality::High)?.stage()?.id);
     }
     let staged = import.stage_attachment(item.name.clone(), item.mime.clone(), None)?;

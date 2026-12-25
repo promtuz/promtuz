@@ -225,7 +225,10 @@ fn album(ratios: &[f32]) -> Vec<[f32; 4]> {
         cells
     };
     if ratios.len() > 10 {
-        let split: Vec<usize> = ratios.chunks(3).map(<[f32]>::len).collect();
+        let mut split: Vec<usize> = ratios.chunks(3).map(<[f32]>::len).collect();
+        if let [.., before, last @ 1] = &mut split[..] {
+            (*before, *last) = (2, 2);
+        }
         return rows(&split);
     }
     let mut splits = vec![vec![]];

@@ -114,6 +114,8 @@ pub struct Viewer {
     pull:     Place,
     /// Where the pointer went down, and where it was last.
     held:     Option<(Point<Pixels>, Point<Pixels>)>,
+    /// Whether the last click was on this picture too.
+    pressed:  bool,
     /// How far a swipe is, whether it has turned a page, and when it last moved.
     swipe:    (f32, bool, Instant),
     focus:    FocusHandle,
@@ -154,12 +156,13 @@ impl Conversation {
         let Some(at) = shots.iter().position(|shot| shot.media.item == *item) else { return };
         let (chat, id) = (cx.entity(), self.chat.clone());
         let small = self.pictures.get(item).and_then(|it| it.image.clone()).map(|image| (item.clone(), image));
-        self.viewing = Some(item.clone());
         let viewer = cx.new(|cx| {
-            cx.on_release(|this: &mut Viewer, cx| {
+            let me = cx.entity_id();
+            cx.on_release(move |this: &mut Viewer, cx| {
                 this.pictures.clear(cx);
                 this.chat.update(cx, |chat, cx| {
-                    chat.viewing = None;
+                    // Another one may be open already.
+                    chat.viewing.take_if(|(_, of)| *of == me);
                     cx.notify();
                 });
             })
@@ -179,12 +182,14 @@ impl Conversation {
                 sharp: false,
                 pull: Place::new(0.),
                 held: None,
+                pressed: false,
                 swipe: (0., false, Instant::now()),
                 focus: cx.focus_handle(),
                 drawn: None,
             }
         });
-        let popup = cx.new(|cx| Popup::full(viewer, window, cx));
+        self.viewing = Some((item.clone(), viewer.entity_id()));
+        let popup = cx.new(|cx| Popup::full(viewer, Viewer::close, window, cx));
         cx.emit(Event::Open(popup));
     }
 }
@@ -224,9 +229,10 @@ impl Viewer {
         self.zoom.put(1.);
         self.pull.to = 0.;
         self.aside.iter_mut().for_each(|it| it.put(0.));
-        let item = self.shots[at].media.item.clone();
+        self.pressed = false;
+        let viewing = Some((self.shots[at].media.item.clone(), cx.entity_id()));
         self.chat.update(cx, |chat, cx| {
-            chat.viewing = Some(item);
+            chat.viewing = viewing;
             cx.notify();
         });
         cx.notify();
@@ -283,7 +289,7 @@ impl Viewer {
             ScrollDelta::Pixels(by) => {
                 let now = cx.background_executor().now();
                 // One swipe turns one page, however long it runs on.
-                if now.saturating_duration_since(self.swipe.2) > Duration::from_millis(180) {
+                if now.saturating_duration_since(self.swipe.2) > Duration::from_millis(180) || event.touch_phase == TouchPhase::Started {
                     self.swipe = (0., false, now);
                 }
                 self.swipe.0 += f32::from(by.x);
@@ -314,7 +320,8 @@ impl Viewer {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Frame, cx: &mut Context<Self>) {
         self.held = Some((event.position, event.position));
-        if event.click_count == 2 && self.now(window.viewport_size()).contains(&event.position) {
+        let again = std::mem::replace(&mut self.pressed, true);
+        if again && event.click_count == 2 && self.now(window.viewport_size()).contains(&event.position) {
             let zoom = if self.zoom.to > 1. { 1. } else { 2.5 };
             self.zoom_to(zoom, event.position, false, window.viewport_size());
         }
@@ -329,6 +336,17 @@ impl Viewer {
             false => self.pull.put(self.pull.to + f32::from(by.y)),
         }
         cx.notify();
+    }
+
+    /// Outside of the window, or over a button.
+    fn mouse_up_out(&mut self, _: &MouseUpEvent, window: &mut Frame, cx: &mut Context<Self>) {
+        if self.held.take().is_some() {
+            if self.pull.to.abs() > 90. {
+                return self.close(window, cx);
+            }
+            self.pull.to = 0.;
+            cx.notify();
+        }
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Frame, cx: &mut Context<Self>) {
@@ -394,6 +412,18 @@ impl Viewer {
             moving |= self.pictures.show(&self.id, &self.shots[i].media, ((side.width, side.height), [0.; 4]), dt, cx.weak_entity(), cx);
         }
         self.pictures.end(window);
+        // What a message says about its shape may be wrong.
+        for shot in &mut self.shots {
+            let Some(image) = self.pictures.get(&shot.media.item).and_then(|it| it.image.as_ref()) else { continue };
+            let (is, said) = (image.size(0).map(|side| i32::from(side) as f32), &mut shot.media.size);
+            let ratio = is.width / is.height;
+            // A thin one is rounded too much to tell.
+            if is.width.min(is.height) > 20. && (ratio / (said.0 / said.1) - 1.).abs() > 0.05 {
+                let long = said.0.max(said.1);
+                *said = if ratio > 1. { (long, long / ratio) } else { (long * ratio, long) };
+                moving = true;
+            }
+        }
         self.drawn = moving.then(|| cx.background_executor().now());
         if moving {
             window.request_animation_frame();
@@ -526,6 +556,7 @@ impl Render for Viewer {
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
                     .on_mouse_move(cx.listener(Self::mouse_move))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up_out))
             })
             .children(pictures)
             .child(chrome)

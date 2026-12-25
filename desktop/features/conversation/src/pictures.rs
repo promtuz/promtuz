@@ -12,6 +12,7 @@ use anyhow::bail;
 use gpui::App;
 use gpui::AppContext as _;
 use gpui::AsyncApp;
+use gpui::Context;
 use gpui::Bounds;
 use gpui::RenderImage;
 use gpui::Task;
@@ -74,6 +75,11 @@ pub struct Picture {
     pub away:  Motion,
     asked:     Option<Instant>,
     seen:      u64,
+    /// When its image came, and whether more follow.
+    came:      u64,
+    moves:     bool,
+    /// Being read for the first time as this.
+    busy:      bool,
     work:      Option<Task<()>>,
 }
 
@@ -104,7 +110,7 @@ impl Pictures {
     pub fn pass(&mut self, from: &Id, to: &Id) {
         if let Some(mut it) = self.all.remove(from) {
             it.want = None;
-            it.work = None;
+            (it.work, it.busy) = (None, false);
             it.shown.jump(1.);
             self.all.insert(to.clone(), it);
         }
@@ -141,12 +147,15 @@ impl Pictures {
             away: Motion::new(away, 420., 30.),
             asked: None,
             seen: 0,
+            came: 0,
+            moves: false,
+            busy: false,
             work: None,
         });
         picture.seen = self.turn;
         let mut moving = picture.far.step(part, dt) | (state == State::Connecting && !cx.reduce_motion());
         // The ring closes before it goes.
-        let goes = away == 0. && picture.far.get() < 0.97;
+        let goes = away == 0. && part >= 1. && picture.far.get() < 0.97;
         moving |= goes | picture.away.step(if goes { picture.away.get() } else { away }, dt);
         moving |= picture.image.is_some() && picture.shown.step(1., dt);
         if let Some(old) = picture.old.take_if(|_| picture.shown.get() >= 1.) {
@@ -163,8 +172,10 @@ impl Pictures {
             },
         };
         let want = Want { source, size, radii };
-        if picture.want.as_ref() != Some(&want) {
-            let fresh = picture.want.as_ref().is_none_or(|had| had.source != want.source);
+        let fresh = picture.want.as_ref().is_none_or(|had| had.source != want.source);
+        // Another size waits for the one that is being read.
+        if picture.want.as_ref() != Some(&want) && (fresh || !picture.busy) {
+            picture.busy = true;
             picture.want = Some(want.clone());
             picture.work = Some(read(media.item.clone(), want, media.thumb.clone(), fresh, this, cx));
         }
@@ -176,6 +187,10 @@ impl Pictures {
         let turn = self.turn;
         let took = |it: &Arc<RenderImage>| it.as_bytes(0).map_or(0, <[u8]>::len);
         self.all.retain(|_, it| it.seen == turn || it.image.is_some());
+        // Nobody sees these move.
+        for it in self.all.values_mut().filter(|it| it.seen != turn && it.moves) {
+            (it.want, it.work, it.moves, it.busy) = (None, None, false, false);
+        }
         let mut all: usize = self.all.values().filter_map(|it| it.image.as_ref()).map(took).sum();
         let mut rest: Vec<_> = self.all.iter().filter(|(_, it)| it.seen != turn).map(|(id, it)| (it.seen, id.clone())).collect();
         rest.sort();
@@ -200,8 +215,9 @@ impl Pictures {
     }
 
     /// `fresh` for another picture, not the same one in another size or its next frame.
-    fn put(&mut self, item: &Id, image: RenderImage, fresh: bool, cx: &mut App) {
+    fn put(&mut self, item: &Id, image: RenderImage, fresh: bool, moves: bool, cx: &mut App) {
         let Some(it) = self.all.get_mut(item) else { return };
+        (it.came, it.moves, it.busy) = (self.turn, moves, false);
         let before = it.image.replace(Arc::new(image));
         let gone = if fresh {
             it.shown.jump(0.);
@@ -238,16 +254,27 @@ fn read<T: Shows>(item: Id, want: Want, thumb: Option<Arc<[u8]>>, mut fresh: boo
                         (want.source, reel) = (source, None);
                         continue;
                     },
-                    None => return,
+                    None => {
+                        let failed = |this: &mut T, _: &mut Context<T>| this.pictures().all.get_mut(&item).map(|it| it.busy = false);
+                        return drop(this.update(cx, failed));
+                    },
                 },
             };
             let put = this.update(cx, |this, cx| {
-                this.pictures().put(&item, image, fresh, cx);
+                this.pictures().put(&item, image, fresh, wait.is_some(), cx);
                 cx.notify();
             });
             let Some(wait) = wait.filter(|_| put.is_ok()) else { return };
             (reel, fresh) = (next, false);
             cx.background_executor().timer(wait).await;
+            // Behind other windows none of them was drawn.
+            let unseen = |this: &mut T, _: &mut Context<T>| {
+                let pictures = this.pictures();
+                pictures.all.get(&item).is_some_and(|it| it.came == pictures.turn)
+            };
+            while this.update(cx, unseen).unwrap_or(false) {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+            }
         }
     })
 }
@@ -311,12 +338,17 @@ fn next(reel: &Reel, want: &Want) -> Result<Option<(RenderImage, Duration)>> {
     Ok(Some((shape(still, want)?, wait)))
 }
 
-/// Fills the wanted size, and cuts the corners off.
+/// What every graphics card takes.
+const WIDEST: f32 = 8192.;
+
+/// Fills the wanted size, and cuts the corners off. Without corners all of it is kept.
 fn shape(still: DecodedStill, want: &Want) -> Result<RenderImage> {
     let (wide, tall) = (still.width, still.height);
     let Some(all) = RgbaImage::from_raw(wide, tall, still.rgba).filter(|_| wide > 0 && tall > 0) else { bail!("no pixels") };
     let (w, h) = (want.size.0.max(1), want.size.1.max(1));
-    let scale = (wide as f32 / w as f32).min(tall as f32 / h as f32);
+    let whole = want.radii == [0.; 4];
+    let (across, down) = (wide as f32 / w as f32, tall as f32 / h as f32);
+    let scale = if whole { across.max(down) } else { across.min(down) };
     let cut = |all: u32, side: u32| ((side as f32 * scale).round() as u32).clamp(1, all);
     let (cw, ch) = (cut(wide, w), cut(tall, h));
     // A tiny one that is stretched should look soft, not blocky.
@@ -324,7 +356,12 @@ fn shape(still: DecodedStill, want: &Want) -> Result<RenderImage> {
     // Through `DynamicImage` this is quick in debug builds too.
     let part = DynamicImage::from(all).crop_imm((wide - cw) / 2, (tall - ch) / 2, cw, ch);
     // One that is smaller and keeps its corners is scaled up while it is painted.
-    let (w, h) = if scale < 1. && want.radii == [0.; 4] { (cw, ch) } else { (w, h) };
+    let (w, h) = if whole {
+        let less = scale.max(1.).max(cw.max(ch) as f32 / WIDEST);
+        [cw, ch].map(|side| ((side as f32 / less).round() as u32).max(1)).into()
+    } else {
+        (w, h)
+    };
     let mut image = if (w, h) == (cw, ch) { part } else { part.resize_exact(w, h, filter) }.into_rgba8();
     let edge = Squircle::uneven(Bounds::new(point(px(0.), px(0.)), size(px(w as f32), px(h as f32))), want.radii);
     let near = want.radii.iter().fold(0., |a: f32, b| a.max(*b)) * 1.7;

@@ -67,6 +67,9 @@ pub struct Composer {
     pub quality:  Quality,
     pub scroll:   ScrollHandle,
     pub strip:    Motion,
+    /// How many times files are still being looked at, and whether they are sent right after.
+    pub looking:  usize,
+    pub waits:    bool,
     /// Whether photos are there, go in high quality, or as files.
     pub photos:   Motion,
     pub high:     Motion,
@@ -123,6 +126,8 @@ impl Composer {
             quality: Quality::Standard,
             scroll: ScrollHandle::new(),
             strip: Motion::new(0., 380., 34.),
+            looking: 0,
+            waits: false,
             photos: Motion::new(0., 420., 34.),
             high: Motion::new(0., 420., 34.),
             as_files: Motion::new(0., 420., 34.),
@@ -158,7 +163,7 @@ impl Composer {
 }
 
 impl Conversation {
-    fn send(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn send(&mut self, cx: &mut Context<Self>) {
         let text = self.composer.text.clone();
         if text.trim().is_empty() && !self.composer.has_items() {
             return;
@@ -170,6 +175,10 @@ impl Conversation {
             }
             self.stop_typing(cx);
             return self.end_about(cx);
+        }
+        if self.composer.looking > 0 {
+            self.composer.waits = true;
+            return;
         }
         // Where the message starts its flight.
         let space = self.composer.space();

@@ -68,12 +68,16 @@ impl Conversation {
                 }
             }
         }
-        let mut comes = false;
+        let (mut comes, mut left) = (false, f32::from(self.composer.scroll.offset().x));
         for it in &mut self.composer.attached {
             let side = (attach::TILE * scale).round() as u32;
             comes = it.come.step(!it.gone as u8 as f32, dt) && !it.gone;
             moving |= comes | it.gone;
-            moving |= self.pictures.show(&self.chat, &it.media, ((side, side), [attach::ROUND * scale; 4]), dt, this.clone(), cx);
+            let wide = if it.media.is_picture() { attach::TILE } else { attach::FILE };
+            if left + wide > -attach::TILE && left < self.column + attach::TILE {
+                moving |= self.pictures.show(&self.chat, &it.media, ((side, side), [attach::ROUND * scale; 4]), dt, this.clone(), cx);
+            }
+            left += (wide + attach::GAP) * it.come.get();
         }
         // The newest one stays in view while it makes room for itself.
         if comes {
@@ -103,7 +107,7 @@ impl Conversation {
                 .top(bounds.top())
                 .w(bounds.size.width)
                 .h(bounds.size.height)
-                .opacity(if self.viewing.as_ref() == Some(&media.item) { 0. } else { there });
+                .opacity(if self.viewing.as_ref().is_some_and(|(item, _)| *item == media.item) { 0. } else { there });
             let base = match media.is_picture() {
                 true => base.children(self.picture(media, state, tile, picture, tint)),
                 false => {

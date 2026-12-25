@@ -27,8 +27,8 @@ pub const STRIP: f32 = 78.;
 pub const TILE: f32 = 60.;
 pub const ROUND: f32 = 14.;
 /// How wide a file is, with its name.
-const FILE: f32 = 176.;
-const GAP: f32 = 8.;
+pub const FILE: f32 = 176.;
+pub const GAP: f32 = 8.;
 
 pub struct Attached {
     item:      Item,
@@ -132,24 +132,38 @@ impl Conversation {
             self.composer.quality = Quality::Standard;
         }
         self.focus(window, cx);
+        self.composer.looking += 1;
+        let unsent = self.unsent.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let mut failed = None;
+            let (mut failed, mut late) = (None, vec![]);
             for (source, name) in sources {
                 let looked = cx.background_spawn(async move { Item::new(source, name) }).await;
-                let put = this.update(cx, |this, cx| match looked {
-                    Ok(item) if !this.left => {
-                        this.put_items(vec![Item { quality: this.composer.quality, ..item }], cx);
-                    },
-                    Ok(_) => {},
-                    Err(error) => failed = failed.take().or(Some(error)),
-                });
-                if put.is_err() {
-                    return;
+                match looked {
+                    Ok(item) => late.push(item),
+                    Err(error) => failed = failed.or(Some(error)),
                 }
+                this.update(cx, |this, cx| {
+                    if !this.left {
+                        let quality = this.composer.quality;
+                        this.put_items(late.drain(..).map(|it| Item { quality, ..it }).collect(), cx);
+                    }
+                })
+                .ok();
             }
-            if let Some(error) = failed {
-                this.update_in(cx, |this, window, cx| this.complain("Couldn’t attach everything", &error, window, cx)).ok();
+            // The chat was left meanwhile. They are there when it is opened again.
+            if !late.is_empty() {
+                unsent.borrow_mut().push((SharedString::default(), None, late));
             }
+            this.update_in(cx, |this, window, cx| {
+                this.composer.looking -= 1;
+                if let Some(error) = failed {
+                    this.composer.waits = false;
+                    this.complain("Couldn’t attach everything", &error, window, cx);
+                } else if this.composer.looking == 0 && std::mem::take(&mut this.composer.waits) && !this.left {
+                    this.send(cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }

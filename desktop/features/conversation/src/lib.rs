@@ -36,6 +36,7 @@ use gpui::Context;
 use gpui::CursorStyle;
 use gpui::DragMoveEvent;
 use gpui::Entity;
+use gpui::EntityId;
 use gpui::EventEmitter;
 use gpui::ExternalPaths;
 use gpui::FocusHandle;
@@ -177,7 +178,8 @@ pub struct Conversation {
     saved:     HashMap<Id, PathBuf>,
     saving:    HashSet<Id>,
     /// The photo that is open over the window, whose place here stays empty.
-    viewing:   Option<Id>,
+    /// The photo that is open, and in which viewer.
+    viewing:   Option<(Id, EntityId)>,
     /// Where photos fly from that were just sent.
     flights:   Vec<(Id, Bounds<Pixels>)>,
     swipe:     Swipe,
@@ -428,7 +430,11 @@ impl Conversation {
         // From before this chat was left, or from right after it was opened again.
         if !self.left {
             for draft in self.unsent.take().into_iter().rev() {
-                self.give_back(draft, cx);
+                match draft {
+                    // Nothing went wrong with these.
+                    (text, None, items) if text.is_empty() => self.put_items(items, cx),
+                    draft => self.give_back(draft, cx),
+                }
             }
         }
         let height = self.height();

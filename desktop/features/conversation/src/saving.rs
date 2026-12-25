@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use anyhow::Context as _;
 use anyhow::Result;
+use anyhow::bail;
 use anyhow::ensure;
 use gpui::ClipboardItem;
 use gpui::Context;
@@ -82,11 +83,25 @@ impl Conversation {
         let work = cx.background_spawn(async move {
             let folder = dirs::download_dir().or_else(dirs::home_dir).context("There is no Downloads folder")?;
             let save = |it: &Media| {
-                let path = free(&folder, &name_of(it))?;
-                write(&path, false, |out| pour(&chat, it, out))?;
-                Ok((it.item.clone(), path))
+                for _ in 0..5 {
+                    let path = free(&folder, &name_of(it))?;
+                    match write(&path, false, |out| pour(&chat, it, out)) {
+                        Ok(()) => return Ok((it.item.clone(), path)),
+                        // Another one took the name meanwhile.
+                        Err(_) if path.symlink_metadata().is_ok() => {},
+                        Err(error) => return Err(error),
+                    }
+                }
+                bail!("There are too many files with this name")
             };
-            new.iter().map(save).collect::<Result<Vec<_>>>()
+            let (mut done, mut failed) = (vec![], None);
+            for it in &new {
+                match save(it) {
+                    Ok(it) => done.push(it),
+                    Err(error) => failed = failed.or(Some(error)),
+                }
+            }
+            Ok::<_, anyhow::Error>((done, failed))
         });
         cx.spawn_in(window, async move |this, cx| {
             let done = work.await;
@@ -94,8 +109,10 @@ impl Conversation {
                 this.saving.retain(|it| !items.contains(it));
                 cx.notify();
                 match done {
-                    Ok(done) => {
-                        if let Some((_, path)) = done.last() {
+                    Ok((done, failed)) => {
+                        if let Some(error) = failed {
+                            this.complain("Couldn’t save everything", &error, window, cx);
+                        } else if let Some((_, path)) = done.last() {
                             cx.reveal_path(path);
                         }
                         this.saved.extend(done);
