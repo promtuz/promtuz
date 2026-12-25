@@ -1,6 +1,9 @@
 //! What can be done with a message: react, answer, copy, edit, delete.
 
+use anyhow::Context as _;
 use gpui::Bounds;
+use pz::api::messaging::MessageRecord;
+use pz::data::message::Message as Stored;
 use ui::Choice;
 use ui::Popup;
 use ui::icon;
@@ -72,6 +75,8 @@ impl Conversation {
             }
         };
         let mut choices = vec![];
+        // ponytail: files and forwarded ones need a call in core that sends the same message again.
+        let again = message.sent == Some(Sent::Failed) && message.origin.is_none() && matches!(message.kind, Kind::Text | Kind::Emoji);
         if self.closed.is_none() && message.kind != Kind::Call {
             choices.extend(QUICK.map(|emoji| {
                 let given = message.given.iter().any(|it| it.mine && it.emoji == emoji);
@@ -87,6 +92,9 @@ impl Conversation {
                     }
                 });
             }))).icon(icon::PLUS).emoji(false));
+            if again {
+                choices.push(Choice::new("Send again", act(Box::new(|this, message, window, cx| this.send_again(&message, window, cx)))).icon(icon::REFRESH));
+            }
             choices.push(Choice::new("Reply", act(Box::new(|this, message, window, cx| this.begin(this.about(false, &message), window, cx)))).icon(icon::REPLY));
         }
         if message.says_something() {
@@ -168,6 +176,22 @@ impl Conversation {
         let choices = vec![Choice::new("Cancel", |_, _| {}), delete.danger()];
         let dialog = cx.new(|cx| Popup::dialog(title, text, choices, window, cx));
         cx.emit(Event::Open(dialog));
+    }
+
+    fn send_again(&mut self, message: &Message, window: &mut Frame, cx: &mut Context<Self>) {
+        let (chat, id) = (self.chat.clone(), message.dispatch.clone());
+        let sent = cx.background_spawn(async move {
+            let row = Stored::get_live(chat.as_slice().try_into()?, id.as_slice().try_into()?).context("It isn't there any more.")?;
+            let row = MessageRecord::from(row.inner);
+            messaging::send_message(chat.clone(), row.content, row.reply_to)?;
+            anyhow::Ok(messaging::delete_message(chat, id, false)?)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Err(error) = sent.await {
+                this.update_in(cx, |this, window, cx| this.complain("Couldn't send", &error, window, cx)).ok();
+            }
+        })
+        .detach();
     }
 
     fn react(&mut self, message: &Message, emoji: SharedString, cx: &mut Context<Self>) {

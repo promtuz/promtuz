@@ -49,6 +49,7 @@ icons! {
     PIN = "outlined/oi_pin.svg",
     PIN_FILLED = "filled/i_pin.svg",
     PLUS = "outlined/morph/oi_plus.svg",
+    REFRESH = "outlined/oi_refresh.svg",
     REPLY = "outlined/oi_reply.svg",
     SEARCH = "outlined/oi_search.svg",
     SEND = "filled/i_send.svg",
