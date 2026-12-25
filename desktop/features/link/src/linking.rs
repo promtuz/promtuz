@@ -22,6 +22,8 @@ const WELCOME: Duration = Duration::from_millis(2600);
 const RETRY: Duration = Duration::from_secs(3);
 /// The app opens without the chats after this. They keep coming in behind it.
 const PATIENCE: Duration = Duration::from_secs(20);
+/// From the tick to the account's picture in its place.
+const UNTIL_CHATS: Duration = Duration::from_millis(1800);
 /// For the screen to fade out.
 const LEAVE: Duration = Duration::from_millis(350);
 
@@ -52,6 +54,12 @@ pub struct Chat {
     pub key:  Vec<u8>,
 }
 
+/// What brings an account back.
+pub struct Back {
+    pub words:  Vec<String>,
+    pub backup: Option<Vec<u8>>,
+}
+
 /// This computer now holds the account.
 #[derive(Clone, Copy)]
 pub struct Linked {
@@ -67,6 +75,8 @@ pub struct Linking {
     /// The most recent ones, once all have arrived.
     pub chats:  Vec<Chat>,
     pub leaving: bool,
+    /// A backup is on its way in.
+    pub bringing: bool,
     task:       Task<()>,
 }
 
@@ -80,7 +90,7 @@ impl Linking {
             }
         })
         .detach();
-        let mut this = Self { stage: Stage::GettingCode, failed: false, name, chats: vec![], leaving: false, task: Task::ready(()) };
+        let mut this = Self { stage: Stage::GettingCode, failed: false, name, chats: vec![], leaving: false, bringing: false, task: Task::ready(()) };
         this.restart(cx);
         this
     }
@@ -126,13 +136,14 @@ impl Linking {
         self.restart(cx);
     }
 
-    /// A new account, or the one these words bring back.
-    pub fn create(&mut self, name: String, words: Option<Vec<String>>, cx: &mut Context<Self>) {
+    pub fn create(&mut self, name: String, back: Option<Back>, cx: &mut Context<Self>) {
+        self.bringing = back.as_ref().is_some_and(|back| back.backup.is_some());
+        self.failed = false;
         self.set(Stage::Making, cx);
         let computer = self.name.to_string();
         self.task = cx.spawn(async move |this, cx| {
             // Fails only once the screen is gone.
-            create(name, words, computer, &this, cx).await.ok();
+            create(name, back, computer, &this, cx).await.ok();
         });
     }
 
@@ -228,30 +239,50 @@ async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Res
 }
 
 async fn create(
-    name: String, words: Option<Vec<String>>, computer: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp,
+    name: String, back: Option<Back>, computer: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp,
 ) -> Result<()> {
-    let restored = words.is_some();
+    let restored = back.is_some();
     let work = cx.background_executor().clone();
     let made = work.spawn(async move {
-        match words {
-            Some(words) => api::recovery::restore_from_phrase(words, name)?,
+        let mut chats = Some(vec![]);
+        match back {
+            Some(back) => chats = session::restore(back.words, name, &computer, back.backup)?.then(recent_chats),
             None => {
                 api::identity::enroll(name)?;
                 recovery::set_due();
+                session::name_device(&computer);
+                api::init::on_foreground();
             },
         }
-        session::name_device(&computer);
-        api::init::on_foreground();
-        anyhow::Ok(Account { name: api::profile::profile_name().into(), ipk: api::profile::profile_identity() })
+        let account = Account { name: api::profile::profile_name().into(), ipk: api::profile::profile_identity() };
+        anyhow::Ok((account, chats))
     });
     match made.await {
-        Ok(account) => this.update(cx, |this, cx| this.set(Stage::Made(account), cx))?,
+        Ok((account, Some(chats))) if !chats.is_empty() => {
+            let show = UNTIL_CHATS + crate::show_time(chats.len());
+            this.update(cx, |this, cx| {
+                this.chats = chats;
+                this.set(Stage::GettingChats(account), cx)
+            })?;
+            work.timer(show).await;
+            return leave(false, this, cx).await;
+        },
+        Ok((account, chats)) => {
+            let lost = chats.is_none();
+            this.update(cx, |this, cx| {
+                this.failed = lost;
+                this.set(Stage::Made(account), cx)
+            })?;
+            if lost {
+                return Ok(());
+            }
+        },
         // The approval of a code can land just before the code is put away.
         Err(_) if api::should_launch_app() => return this.update(cx, |_, cx| cx.emit(Linked { phrase: false })),
         Err(error) => {
             eprintln!("no new account: {error}");
             return this.update(cx, |this, cx| {
-                this.failed = true;
+                (this.failed, this.bringing) = (true, false);
                 this.set(Stage::Naming, cx)
             });
         },

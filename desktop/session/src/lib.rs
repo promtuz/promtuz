@@ -3,6 +3,7 @@
 mod folder;
 mod photos;
 pub mod outbox;
+mod restore;
 mod secrets;
 
 use std::panic::AssertUnwindSafe;
@@ -35,6 +36,7 @@ use pz::presence::presence_is_active;
 pub use crate::folder::claim;
 pub use crate::photos::photo;
 pub use crate::photos::photo_of;
+pub use crate::restore::restore;
 use crate::secrets::Secrets;
 
 /// Matches the bundle identifier and the Linux desktop entry's file name.
@@ -102,7 +104,7 @@ impl Session {
         .detach();
 
         cx.on_system_wake(|cx| {
-            if Self::running(cx) {
+            if Self::running(cx) && !restore::is_held() {
                 cx.background_spawn(async {
                     init::on_network_changed();
                     init::on_foreground();
@@ -135,7 +137,7 @@ impl Session {
     /// then links to our other devices stay up.
     pub fn in_use(used: bool, cx: &App) {
         if Self::running(cx) {
-            if used {
+            if used && !restore::is_held() {
                 init::on_foreground();
             }
             if presence_is_active() != used {
@@ -179,6 +181,7 @@ async fn start_core(dir: PathBuf, tx: Sender<Event>, cx: &mut AsyncApp) -> Resul
             db.identity();
             let version = env!("CARGO_PKG_VERSION");
             link::set_app_info(format!("Promtuz Desktop {version}"), platform::system());
+            restore::wait_for_chats();
             init::init(
                 Arc::new(secrets),
                 Arc::new(Events(tx)),
@@ -186,6 +189,11 @@ async fn start_core(dir: PathBuf, tx: Sender<Event>, cx: &mut AsyncApp) -> Resul
             )
         }))
         .map_err(|_| anyhow!("Your chats couldn't be opened"))??;
+        match std::panic::catch_unwind(restore::finish) {
+            Ok(Ok(())) => {},
+            Ok(Err(error)) => eprintln!("the backup isn't restored yet: {error:#}"),
+            Err(_) => eprintln!("the backup isn't restored yet"),
+        }
         let watch = netwatcher::watch_interfaces_with_callback(|update| {
             if !update.is_initial {
                 init::on_network_changed();

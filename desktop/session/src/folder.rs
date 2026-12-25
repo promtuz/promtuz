@@ -34,7 +34,7 @@ pub fn claim() -> Result<Option<PathBuf>> {
 }
 
 /// Development builds keep their own account.
-fn data_dir() -> Result<PathBuf> {
+pub(crate) fn data_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("PROMTUZ_DATA_DIR") {
         return Ok(dir.into());
     }

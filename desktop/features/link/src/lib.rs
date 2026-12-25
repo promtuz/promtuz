@@ -14,6 +14,7 @@ use gpui::Context;
 use gpui::Div;
 use gpui::Entity;
 use gpui::EventEmitter;
+use gpui::ExternalPaths;
 use gpui::Focusable as _;
 use gpui::FocusHandle;
 use gpui::FontWeight;
@@ -133,6 +134,9 @@ impl LinkScreen {
             if linking.read(cx).stage == Stage::Naming && window.focused(cx).is_none() {
                 this.create.name.focus_handle(cx).focus(window, cx);
             }
+            if matches!(linking.read(cx).stage, Stage::Made(_)) && linking.read(cx).failed && window.focused(cx).is_none() {
+                this.create.focus[1].focus(window, cx);
+            }
             if linking.read(cx).leaving {
                 this.hand_over(window.viewport_size(), cx);
             }
@@ -245,17 +249,19 @@ impl LinkScreen {
         self.qr.show(match (&linking.stage, &self.account) {
             (Stage::GettingCode, _) => Face::Shuffle,
             (Stage::Offline, _) => Face::Offline,
+            (Stage::Making, _) if linking.bringing => Face::Shuffle,
             (Stage::Naming | Stage::Making, _) => self.create.sign.clone().map_or(Face::Shuffle, Face::Sign),
             (Stage::Code(blocks), _) => Face::Code(blocks.clone()),
             (_, Some((account, _))) if filled => Face::Filled(avatar_color(&account.ipk)),
             _ => Face::Tick,
         });
-        let new = matches!(linking.stage, Stage::Naming | Stage::Making | Stage::Made(_));
+        let new = matches!(linking.stage, Stage::Naming | Stage::Making | Stage::Made(_)) || self.create.restoring;
         let (words, warn) = match (&linking.stage, linking.failed) {
             (Stage::Naming, _) if self.create.restoring && !self.create.wrong.is_empty() => (self.create.wrong.clone(), true),
             (Stage::Naming, _) if self.create.empty => ("Enter your name first.".into(), true),
+            (Stage::Naming, true) if self.create.restoring => ("That failed. Try again or change the name.".into(), true),
             (Stage::Naming, true) => ("That didn't work. Try another name.".into(), true),
-            _ if new && self.create.restoring => (phrase::LINE.into(), false),
+            _ if new && self.create.restoring => (self.restoring_line(linking).into(), false),
             _ if new => (create::LINE.into(), false),
             (Stage::Offline, _) => ("Can't reach the network. Trying again…".into(), true),
             (_, true) => ("That didn't finish. Scan the new code.".into(), true),
@@ -390,7 +396,7 @@ impl Render for LinkScreen {
                         .child(self.name_below(bottom, h, &name, page, theme, cx)),
                     (false, false) => words
                         .child(match at_page > 1.5 {
-                            true => self.heading(phrase::TITLE, phrase::LINE, top, h, page, theme),
+                            true => self.heading(phrase::TITLE, self.restoring_line(self.linking.read(cx)), top, h, page, theme),
                             false => self.heading(create::TITLE, create::LINE, top, h, page, theme),
                         })
                         .child(self.form_below(bottom, at_page > 1.5, page, theme, cx)),
@@ -398,6 +404,7 @@ impl Render for LinkScreen {
             })
             .when(!handed, |root| root.children(self.recent_chats(center, w, cx)))
             .when(page > 0.5, |root| root.children(self.approve(to.y + loose::NEAR.1 + 14., page, theme, cx)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_backup(paths.paths(), window, cx)))
             .children(self.create.popup.clone())
     }
 }
@@ -429,6 +436,7 @@ impl LinkScreen {
             Stage::GettingCode => "Getting a code".into(),
             Stage::Offline => "No code, the network can't be reached".into(),
             Stage::Code(_) => "Code to scan with your phone".into(),
+            Stage::GettingChats(_) if self.create.restoring => "Your picture".into(),
             Stage::Approve(_) | Stage::GettingChats(_) => "Picture of the account that scanned the code".into(),
             Stage::Naming if self.create.restoring => format!("{} of {} words", self.create.known, phrase::WORDS).into(),
             Stage::Naming | Stage::Making | Stage::Made(_) => "Your picture".into(),
@@ -679,7 +687,7 @@ impl LinkScreen {
             .w_full()
             .h(px(34.))
             .children(heading(if made { format!("{}, {}", if self.create.restoring { "Welcome back" } else { "Welcome" }, account.name.split_whitespace().next().unwrap_or_default()).into() } else { "Approve on your phone".into() }, 1. - chats * 2.))
-            .children(heading("Getting your chats".into(), chats * 2. - 1.));
+            .children(heading(if self.create.restoring { "Your chats are back" } else { "Getting your chats" }.into(), chats * 2. - 1.));
         let approving = matches!(self.linking.read(cx).stage, Stage::Approve(_));
         let (button, over, accent, focus) = (theme.card_high, theme.divider, theme.accent, self.cancel.clone());
         let cancel = div()

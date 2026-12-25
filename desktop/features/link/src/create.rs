@@ -1,5 +1,7 @@
 //! The page for someone without an account: their name, which the code's blocks spell.
 
+use std::path::PathBuf;
+
 use gpui::KeyDownEvent;
 
 use super::*;
@@ -45,6 +47,10 @@ pub struct Create {
     pub read:      SharedString,
     pub unseen:    Option<Unseen>,
     pub popup:     Option<Entity<Popup>>,
+    /// A backup file dropped on the window.
+    pub dropped:   Option<PathBuf>,
+    /// While a backup is being chosen or read.
+    pub opening:   Option<Task<()>>,
 }
 
 impl Create {
@@ -75,6 +81,8 @@ impl Create {
             read: SharedString::default(),
             unseen: None,
             popup: None,
+            dropped: None,
+            opening: None,
         }
     }
 }
@@ -108,24 +116,32 @@ impl LinkScreen {
     }
 
     pub(crate) fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.linking.read(cx).stage != Stage::Naming {
+        if self.linking.read(cx).stage != Stage::Naming || self.create.opening.is_some() {
             return;
         }
         if self.create.restoring && !self.is_whole(window, cx) {
             return;
         }
-        let name = self.create.name.read(cx).text().trim().to_string();
-        self.create.empty = name.is_empty();
-        if name.is_empty() {
-            self.create.name.focus_handle(cx).focus(window, cx);
-            return cx.notify();
-        }
+        // What was wrong with the last try.
+        self.create.wrong = SharedString::default();
+        self.linking.update(cx, |linking, _| linking.failed = false);
+        let Some(name) = self.typed_name(window, cx) else { return };
         if self.create.restoring {
-            return self.ask(name, window, cx);
+            return self.ask_backup(window, cx);
         }
         // What is typed from here on wouldn't count.
         window.blur(cx);
         self.linking.update(cx, |linking, cx| linking.create(name, None, cx));
+    }
+
+    pub(crate) fn typed_name(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let name = self.create.name.read(cx).text().trim().to_string();
+        self.create.empty = name.is_empty();
+        if name.is_empty() {
+            self.create.name.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+        (!name.is_empty()).then_some(name)
     }
 
     /// Draws the initials when they changed, or how much of the phrase is there.
@@ -174,7 +190,7 @@ impl LinkScreen {
             .children(hint)
             .child(div().relative().flex_1().min_w_0().child(field.clone()))
             .on_click(move |_, window, cx| field.focus_handle(cx).focus(window, cx));
-        let create = button(if restoring { "Restore account" } else { "Create account" }, true, &self.create.focus[1], theme);
+        let create = button(if restoring { "Continue" } else { "Create account" }, true, &self.create.focus[1], theme);
         let create = create.on_click(cx.listener(|this, _, window, cx| this.create(window, cx)));
         let line = || div().flex().when(centred, |line| line.justify_center());
         let ways = match restoring {
@@ -231,7 +247,12 @@ impl LinkScreen {
     pub(crate) fn welcome(&self, theme: &'static Theme, cx: &mut Context<Self>) -> (Div, Option<Div>) {
         let words = div().w(px(COLUMN)).text_center().text_color(theme.muted);
         if self.create.restoring {
-            return (words.child(phrase::BACK), None);
+            if !self.linking.read(cx).failed {
+                return (words.child(phrase::BACK), None);
+            }
+            let open = button("Open Promtuz", true, &self.create.focus[1], theme);
+            let open = open.on_click(cx.listener(|this, _, _, cx| this.linking.update(cx, |linking, cx| linking.go_on(false, cx))));
+            return (words.child(phrase::LOST), Some(div().w(px(COLUMN)).child(open)));
         }
         let go = |phrase: bool| {
             cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| this.linking.update(cx, |linking, cx| linking.go_on(phrase, cx)))
