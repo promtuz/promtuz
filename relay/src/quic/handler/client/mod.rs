@@ -228,7 +228,7 @@ impl Handler {
 
         // After the eviction above, so this IPK no longer reads as online.
         if removed {
-            events::presence::on_disconnect(&relay, &ipk.to_bytes(), &cancel).await;
+            events::presence::on_disconnect(&relay, &ipk.to_bytes(), device.device_id, &cancel).await;
         }
     }
 }

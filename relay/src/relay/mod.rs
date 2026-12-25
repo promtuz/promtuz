@@ -115,8 +115,8 @@ pub struct Relay {
     pub presence_leases: Arc<RwLock<HashMap<[u8; 32], common::proto::dht_p2p::PresenceLease>>>,
     pub presence_versions: RwLock<HashMap<[u8; 32], u64>>,
 
-    /// Foreground-active clients and when they asserted it; connection alone is not presence.
-    pub active_clients: RwLock<HashMap<[u8; 32], u64>>,
+    /// Foreground-active devices and when they asserted it; connection alone is not presence.
+    pub active_clients: RwLock<HashMap<[u8; 32], HashMap<DeviceId, u64>>>,
     // ponytail: stripes bound lock memory; split by owner if collisions limit throughput.
     presence_updates: [tokio::sync::Mutex<()>; 64],
     /// Devices waiting to be linked, by rendezvous id.
@@ -127,6 +127,24 @@ impl Relay {
     pub async fn presence_update(&self, owner: &[u8; 32]) -> tokio::sync::MutexGuard<'_, ()> {
         self.presence_updates[usize::from(owner[0]) % self.presence_updates.len()].lock().await
     }
+
+    /// Whether someone uses the app on any device.
+    pub fn is_active(&self, who: &[u8; 32], now: u64) -> bool {
+        let fresh = |at: &u64| now.saturating_sub(*at) < common::proto::dht_p2p::PRESENCE_LEASE_MAX_MS;
+        self.active_clients.read().get(who).is_some_and(|devices| devices.values().any(fresh))
+    }
+
+    /// Whether this device was active.
+    pub fn end_active(&self, who: &[u8; 32], device: DeviceId) -> bool {
+        let mut active = self.active_clients.write();
+        let Some(devices) = active.get_mut(who) else { return false };
+        let was = devices.remove(&device).is_some();
+        if devices.is_empty() {
+            active.remove(who);
+        }
+        was
+    }
+
     /// The peer ALPN serves a self-signed NodeKey cert that libcore pins against
     /// `RelayDescriptor.pubkey`; every other ALPN serves the CA-issued cert.
     pub fn bind(

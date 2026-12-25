@@ -113,9 +113,7 @@ pub(super) async fn handle_handshake(
                 CloseReason::Reconnecting.close(&existing);
             }
             // A replacement connection starts idle, including a background push wake.
-            // ponytail: activity is per identity, so this also idles a sibling that was active
-            // until its next assertion; key it by device if that shows.
-            relay.active_clients.write().remove(&ipk_bytes);
+            relay.end_active(&ipk_bytes, device.device_id);
         }
     }
     // A list that removed this device may have landed between the check and the insert.

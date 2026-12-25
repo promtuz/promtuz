@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use common::proto::Sender;
+use common::proto::device::DeviceId;
 use common::proto::client_rel::PresenceMode;
 use common::proto::client_rel::PresenceP;
 use common::proto::client_rel::PresenceState;
@@ -115,17 +116,7 @@ pub(super) async fn handle_subscribe(
     let snapshot: Vec<PresenceP> = {
         let online: HashSet<[u8; 32]> = {
             let clients = relay.clients.read();
-            let active = relay.active_clients.read();
-            authorized
-                .iter()
-                .copied()
-                .filter(|c| {
-                    clients.contains(c)
-                        && active.get(c).is_some_and(|at| {
-                            now.saturating_sub(*at) < common::proto::dht_p2p::PRESENCE_LEASE_MAX_MS
-                        })
-                })
-                .collect()
+            authorized.iter().copied().filter(|c| clients.contains(c) && relay.is_active(c, now)).collect()
         };
         contacts
             .iter()
@@ -147,11 +138,10 @@ pub(super) async fn handle_subscribe(
 
     // Connection alone is not presence: a background wake-drain re-subscribe reads Offline until
     // it asserts Active.
-    let state = match relay.active_clients.read().get(&me) {
-        Some(at) if now.saturating_sub(*at) < common::proto::dht_p2p::PRESENCE_LEASE_MAX_MS => {
-            PresenceState::Online
-        },
-        _ => PresenceState::Offline { last_seen: relay.store.get_last_seen(&me).unwrap_or(0) },
+    let state = if relay.is_active(&me, now) {
+        PresenceState::Online
+    } else {
+        PresenceState::Offline { last_seen: relay.store.get_last_seen(&me).unwrap_or(0) }
     };
     announce(relay, &contacts, &me, state, now_ms(), &ctx.cancel).await;
     Ok(true)
@@ -174,14 +164,14 @@ pub(super) async fn handle_set_presence(mode: PresenceMode, ctx: ClientCtxHandle
                 if !clients.get(&me, ctx.device.device_id).is_some_and(|conn| conn.stable_id() == ctx.conn.stable_id()) {
                     return Ok(false);
                 }
-                relay.active_clients.write().insert(me, now);
+                relay.active_clients.write().entry(me).or_default().insert(ctx.device.device_id, now);
             }
             PresenceState::Online
         },
         // Only a device that was foreground-Active counts as seen now. A background wake asserts
         // Idle without going Active, so it keeps its prior last-seen.
         PresenceMode::Idle => {
-            let was_active = relay.active_clients.write().remove(&me).is_some();
+            let was_active = relay.end_active(&me, ctx.device.device_id);
             let last_seen = if was_active {
                 relay.store.put_last_seen(&me, now)?;
                 relay.store.persist_barrier().wait().await?;
@@ -189,6 +179,10 @@ pub(super) async fn handle_set_presence(mode: PresenceMode, ctx: ClientCtxHandle
             } else {
                 relay.store.get_last_seen(&me).unwrap_or(0)
             };
+            // Someone who put the laptop away may still be on the phone.
+            if relay.is_active(&me, now) {
+                return Ok(true);
+            }
             PresenceState::Offline { last_seen }
         },
     };
@@ -200,13 +194,19 @@ pub(super) async fn handle_set_presence(mode: PresenceMode, ctx: ClientCtxHandle
     Ok(true)
 }
 
-pub(crate) async fn on_disconnect(relay: &RelayRef, me: &[u8; 32], cancel: &CancellationToken) {
+pub(crate) async fn on_disconnect(
+    relay: &RelayRef, me: &[u8; 32], device: DeviceId, cancel: &CancellationToken,
+) {
     let _update = relay.presence_update(me).await;
-    if relay.clients.read().contains(me) {
+    if relay.clients.read().get(me, device).is_some() {
         return;
     }
     let now = now_ms();
-    relay.active_clients.write().remove(me);
+    let was_active = relay.end_active(me, device);
+    let others = relay.clients.read().contains(me);
+    if others && (!was_active || relay.is_active(me, now)) {
+        return;
+    }
     // Abrupt transport loss gives a last observation, not the time the user left.
     let last_seen = relay.store.get_last_seen(me).unwrap_or(0);
 
@@ -214,6 +214,9 @@ pub(crate) async fn on_disconnect(relay: &RelayRef, me: &[u8; 32], cancel: &Canc
     let lease = relay.presence_leases.read().get(me).cloned();
     let state = PresenceState::Offline { last_seen };
     announce(relay, &my_contacts, me, state, now, cancel).await;
+    if others {
+        return;
+    }
 
     relay.presence_versions.write().remove(me);
     // A session that subscribed during the announce holds a newer lease.
@@ -353,23 +356,12 @@ fn stored_state(relay: &RelayRef, viewer: &[u8; 32], contact: &[u8; 32]) -> Pres
 
 /// A transport kept alive by a background process must not keep an old foreground claim alive.
 pub(crate) async fn expire_active(relay: &RelayRef, now: u64, cancel: &CancellationToken) {
-    let expired: Vec<_> = relay
-        .active_clients
-        .read()
-        .iter()
-        .filter(|(_, at)| now.saturating_sub(**at) >= common::proto::dht_p2p::PRESENCE_LEASE_MAX_MS)
-        .map(|(who, _)| *who)
-        .collect();
+    let everyone: Vec<_> = relay.active_clients.read().keys().copied().collect();
+    let expired = everyone.into_iter().filter(|who| !relay.is_active(who, now));
     for who in expired {
         let _update = relay.presence_update(&who).await;
-        {
-            let mut active = relay.active_clients.write();
-            if !active.get(&who).is_some_and(|at| {
-                now.saturating_sub(*at) >= common::proto::dht_p2p::PRESENCE_LEASE_MAX_MS
-            }) {
-                continue;
-            }
-            active.remove(&who);
+        if relay.is_active(&who, now) || relay.active_clients.write().remove(&who).is_none() {
+            continue;
         }
         let contacts = relay.presence_subs.read().get(&who).cloned().unwrap_or_default();
         let state =
@@ -512,6 +504,12 @@ mod tests {
         )
         .await;
         assert_eq!(observed(&viewer, a_id).await, PresenceState::Offline { last_seen });
+        accepted(&owner, CRelayPacket::SetPresenceDurable(PresenceMode::Active)).await;
+        assert_eq!(observed(&viewer, a_id).await, PresenceState::Online);
+        // Idle here says nothing while another of their devices is in use.
+        node.relay.active_clients.write().entry(a_id).or_default().insert(2, now_ms());
+        accepted(&owner, CRelayPacket::SetPresenceDurable(PresenceMode::Idle)).await;
+        assert!(node.relay.end_active(&a_id, 2));
         accepted(&owner, CRelayPacket::SetPresenceDurable(PresenceMode::Active)).await;
         assert_eq!(observed(&viewer, a_id).await, PresenceState::Online);
         let before_reconnect = node.relay.store.get_last_seen(&a_id).unwrap();
