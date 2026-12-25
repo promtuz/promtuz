@@ -6,6 +6,7 @@ mod chat;
 mod forward;
 mod found;
 mod list;
+mod nickname;
 mod presence;
 mod remind;
 mod requests;

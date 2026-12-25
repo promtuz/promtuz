@@ -56,6 +56,9 @@ impl ChatsScreen {
                 false => Choice::new("Mute", act(|id| messaging::set_conversation_muted(id, true))).icon(icon::VOLUME_OFF),
             });
         }
+        if self.people.names.contains_key(&chat.key) && !chat.locked && !chat.request {
+            choices.push(Choice::new("Nickname", ask(Self::ask_nickname)).icon(icon::EDIT));
+        }
         if !chat.locked && !chat.request {
             if chat.unread > 0 {
                 choices.push(Choice::new("Mark read", act(messaging::mark_conversation_read)).icon(icon::MESSAGE_CHECK));

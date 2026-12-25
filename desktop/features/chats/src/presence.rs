@@ -29,7 +29,7 @@ use crate::chat::when;
 type Person = Vec<u8>;
 
 pub struct People {
-    names: HashMap<Person, SharedString>,
+    pub names: HashMap<Person, SharedString>,
     here:  HashMap<Person, Presence>,
     /// Whom core was asked for. It asks the relay again after every reconnect.
     asked: Option<HashSet<Person>>,
