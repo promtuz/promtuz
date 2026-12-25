@@ -2,6 +2,7 @@
 
 mod actions;
 mod bubble;
+mod calendar;
 mod composer;
 mod find;
 mod message;
@@ -19,6 +20,7 @@ use async_channel::Sender;
 use common::proto::client_rel::ACTIVITY_TYPING;
 use gpui::AnyElement;
 use gpui::Bounds;
+use gpui::ClickEvent;
 use gpui::ClipboardItem;
 use gpui::Context;
 use gpui::CursorStyle;
@@ -63,6 +65,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use crate::actions::About;
 use crate::bubble::Look;
 use crate::bubble::PICTURE;
+use crate::calendar::Calendar;
 use crate::find::Find;
 pub use crate::find::found;
 use crate::message::Ask;
@@ -75,6 +78,7 @@ use crate::message::Window;
 use crate::message::day;
 pub use crate::message::is_from_someone;
 use crate::message::load;
+use crate::message::now;
 pub use crate::message::one_line;
 pub use crate::message::preview;
 pub use crate::message::said_by;
@@ -157,6 +161,8 @@ pub struct Conversation {
     /// The day that floats above while scrolling, and when that was.
     day:       Motion,
     scrolled:  Option<Instant>,
+    /// The pointer is on the day that floats, which stays for it.
+    aimed:     bool,
     came:      Motion,
     column:    f32,
     clock:     f32,
@@ -226,6 +232,7 @@ impl Conversation {
             down: Motion::new(0., 420., 34.),
             day: Motion::new(0., 260., 32.),
             scrolled: None,
+            aimed: false,
             came: Motion::new(0., 300., 34.),
             column: 0.,
             clock: 0.,
@@ -451,7 +458,7 @@ impl Conversation {
             ScrollDelta::Pixels(by) => self.stage.scroll(by.y.into()),
             ScrollDelta::Lines(by) => self.stage.glide(by.y * 48.),
         }
-        self.scrolled = Some(cx.background_executor().now());
+        (self.scrolled, self.aimed) = (Some(cx.background_executor().now()), false);
         cx.notify();
     }
 
@@ -469,7 +476,7 @@ impl Conversation {
             },
             _ => return,
         }
-        self.scrolled = Some(cx.background_executor().now());
+        (self.scrolled, self.aimed) = (Some(cx.background_executor().now()), false);
         cx.stop_propagation();
         cx.notify();
     }
@@ -638,7 +645,7 @@ impl Conversation {
         let held = self.menu.as_ref().is_some_and(|(_, menu)| menu.upgrade().is_some());
         moving |= self.held.step(held as u8 as f32, dt);
         let scrolling = self.scrolled.is_some_and(|at| now - at < Duration::from_millis(1200));
-        moving |= scrolling | self.day.step(scrolling as u8 as f32, dt);
+        moving |= scrolling | self.day.step((scrolling || self.aimed) as u8 as f32, dt);
         // The dots hop while they are in view.
         let dots = self.stage.placed.last().and_then(|(i, _)| self.stage.rows.get(*i)).is_some_and(|row| row.message.kind == Kind::Typing);
         if dots && self.composer.active && !cx.reduce_motion() {
@@ -725,7 +732,7 @@ impl Conversation {
         if let Some(day) = &row.day {
             // The floating one takes over at the top.
             let hidden = if top < 8. { self.day.get().clamp(0., 1.) } else { 0. };
-            parts.push(self.pill(day.clone(), top, come * (1. - hidden)));
+            parts.push(self.pill(("day", i), day.clone(), message.at, top, come * (1. - hidden), cx));
             top += LINE;
         }
         let line = row.line.get().clamp(0., 1.);
@@ -735,15 +742,47 @@ impl Conversation {
         parts
     }
 
-    fn pill(&self, text: SharedString, top: f32, shown: f32) -> AnyElement {
-        let pill = div().relative().px(px(11.)).py(px(4.)).text_size(px(12.)).line_height(px(16.)).child(
-            surface(12., |_, window| {
+    /// The day of a message. A click picks another one.
+    fn pill(&self, id: (&'static str, usize), text: SharedString, at: u64, top: f32, shown: f32, cx: &mut Context<Self>) -> AnyElement {
+        let pill = div().id(id).role(Role::Button).aria_label(format!("{text}, go to a day"));
+        let pill = pill
+            .cursor_pointer()
+            .hover(|style| style)
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                this.aimed = *over && id.0 == "floating day";
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, composer::stay)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| this.open_calendar(at, event.position(), window, cx)));
+        let pill = pill.relative().px(px(11.)).py(px(4.)).text_size(px(12.)).line_height(px(16.)).child(
+            surface(12., |over, window| {
                 let theme = Theme::of(window);
-                (Rgba { a: 0.92, ..theme.bubble_in }, Rgba { a: 0., ..theme.divider })
+                (Rgba { a: if over { 1. } else { 0.92 }, ..theme.bubble_in }, Rgba { a: over as u8 as f32, ..theme.divider })
             }),
         );
         let pill = pill.child(div().relative().child(text));
         div().absolute().top(px(top)).left_0().right_0().flex().justify_center().opacity(shown).child(pill).into_any_element()
+    }
+
+    /// To the first message from `at`, in Unix seconds, on.
+    fn go_to_day(&mut self, at: u64, cx: &mut Context<Self>) {
+        let chat = self.chat.clone();
+        let found = cx.background_spawn(async move { messaging::message_at_time(chat, at).ok().flatten() });
+        cx.spawn(async move |this, cx| {
+            if let Some(found) = found.await {
+                this.update(cx, |this, cx| this.jump(found.id, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn open_calendar(&mut self, at: u64, place: Point<Pixels>, window: &mut Frame, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let calendar = cx.new(|cx| Calendar::new(at, now(), this, cx));
+        let left = (place.x - px(calendar::WIDE / 2.)).min(window.viewport_size().width - px(calendar::WIDE));
+        let place = point(left, place.y + px(14.));
+        let popup = cx.new(|cx| Popup::view(Some(place), calendar, window, cx));
+        cx.emit(Event::Open(popup));
     }
 
     /// The line above the first unread message.
@@ -775,7 +814,7 @@ impl Conversation {
     }
 
     /// The day of what is at the top while it scrolls, pushed away by the next one.
-    fn floating_day(&self) -> Option<AnyElement> {
+    fn floating_day(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let shown = self.day.get().clamp(0., 1.);
         let (first, y) = *self.stage.placed.first().filter(|_| shown > 0.)?;
         let first = self.stage.rows.get(first)?;
@@ -784,7 +823,7 @@ impl Conversation {
         }
         let labels = self.stage.placed.iter().filter(|(i, _)| self.stage.rows.get(*i).is_some_and(|row| row.day.is_some()));
         let next = labels.map(|(_, y)| y + 10.).find(|y| *y >= 8.).unwrap_or(f32::INFINITY);
-        Some(self.pill(day(first.message.at), (next - 30.).min(8.), shown))
+        Some(self.pill(("floating day", 0), day(first.message.at), first.message.at, (next - 30.).min(8.), shown, cx))
     }
 }
 
@@ -832,7 +871,7 @@ impl Render for Conversation {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::open_menu))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .child(rows.opacity(self.came.get().clamp(0., 1.)).children(self.floating_day()))
+            .child(rows.opacity(self.came.get().clamp(0., 1.)).children(self.floating_day(cx)))
             .children(dragging);
         div()
             .size_full()

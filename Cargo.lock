@@ -1574,6 +1574,7 @@ dependencies = [
  "core",
  "gpui",
  "hex",
+ "jiff 1.1.1",
  "platform",
  "session",
  "ui",

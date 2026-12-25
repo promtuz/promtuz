@@ -27,6 +27,8 @@ icons! {
     BROOM = "outlined/oi_broom.svg",
     CHECK = "outlined/oi_check.svg",
     CHEVRON_DOWN = "outlined/morph/oi_chevron_down.svg",
+    CHEVRON_LEFT = "outlined/morph/oi_chevron_left.svg",
+    CHEVRON_RIGHT = "outlined/morph/oi_chevron_right.svg",
     CHEVRON_UP = "outlined/morph/oi_chevron_up.svg",
     CLOCK = "outlined/oi_clock.svg",
     CLOSE = "outlined/morph/oi_close.svg",

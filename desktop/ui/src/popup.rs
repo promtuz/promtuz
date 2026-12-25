@@ -3,14 +3,18 @@
 use std::time::Instant;
 
 use gpui::AnyElement;
+use gpui::AnyView;
 use gpui::App;
 use gpui::Context;
 use gpui::DismissEvent;
 use gpui::Div;
+use gpui::Entity;
 use gpui::EventEmitter;
 use gpui::FocusHandle;
+use gpui::Focusable;
 use gpui::FontWeight;
 use gpui::KeyDownEvent;
+use gpui::MouseDownEvent;
 use gpui::Pixels;
 use gpui::Point;
 use gpui::Render;
@@ -73,6 +77,8 @@ enum Kind {
     Menu(Point<Pixels>),
     /// `focus` is the buttons', in the order of the choices.
     Dialog { title: SharedString, text: SharedString, focus: Vec<FocusHandle> },
+    /// Has a keyboard focus of its own. In the middle without a place.
+    View(Option<Point<Pixels>>, AnyView),
 }
 
 /// Emits `DismissEvent` once it has faded out; drop it then.
@@ -103,6 +109,16 @@ impl Popup {
     ) -> Self {
         let focus = choices.iter().map(|_| cx.focus_handle()).collect();
         Self::new(Kind::Dialog { title: title.into(), text: text.into(), focus }, choices, window, cx)
+    }
+
+    /// Closes when the view emits `DismissEvent`.
+    pub fn view<V: Render + Focusable + EventEmitter<DismissEvent>>(
+        at: Option<Point<Pixels>>, view: Entity<V>, window: &mut Window, cx: &mut Context<Self>,
+    ) -> Self {
+        cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, window, cx| this.close(window, cx)).detach();
+        let this = Self::new(Kind::View(at, view.clone().into()), vec![], window, cx);
+        view.focus_handle(cx).focus(window, cx);
+        this
     }
 
     fn new(kind: Kind, choices: Vec<Choice>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -159,17 +175,21 @@ impl Popup {
                     self.choose(at, window, cx);
                 }
             },
-            "left" => self.next_button(count - 1, window, cx),
-            "right" => self.next_button(1, window, cx),
+            "left" => self.next_button(true, window, cx),
+            "right" => self.next_button(false, window, cx),
             _ => {},
         }
-        // The screen behind has keys of its own.
-        cx.stop_propagation();
+        // The screen behind has keys of its own. A letter that is stopped is never written.
+        let writes = event.keystroke.key != "enter" && event.keystroke.key_char.is_some();
+        if !(writes && matches!(self.kind, Kind::View(..))) {
+            cx.stop_propagation();
+        }
         cx.notify();
     }
 
-    fn next_button(&self, by: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn next_button(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Kind::Dialog { focus, .. } = &self.kind {
+            let by = if back { focus.len() - 1 } else { 1 };
             let at = focus.iter().position(|focus| focus.is_focused(window));
             focus[at.map_or(0, |at| (at + by) % focus.len())].focus(window, cx);
         }
@@ -271,22 +291,35 @@ impl Render for Popup {
             .line_height(px(20.))
             .text_color(theme.text)
             .on_key_down(cx.listener(Self::key))
-            .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.next_button(1, window, cx)))
+            .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.next_button(false, window, cx)))
             .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| {
-                this.next_button(this.choices.len() - 1, window, cx);
+                this.next_button(true, window, cx);
             }));
         // Clicks go through one that is on its way out.
         let page = if self.closing { page } else { page.occlude() };
-        let page = page.on_any_mouse_down(cx.listener(|this, _, window, cx| {
+        let page = page.on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
             // The page would take the keyboard that this gives back.
             window.prevent_default();
-            this.close(window, cx);
+            // Not by the second click of the two that opened it.
+            if event.click_count < 2 {
+                this.close(window, cx);
+            }
         }));
         let content = match &self.kind {
-            Kind::Menu(at) => {
+            Kind::Menu(_) | Kind::View(..) => {
+                let at = match self.kind {
+                    Kind::Menu(at) => Some(at),
+                    Kind::View(at, _) => at,
+                    _ => None,
+                };
+                let inside = match &self.kind {
+                    Kind::View(_, view) => vec![view.clone().into_any_element()],
+                    _ => self.items(shown, theme, cx),
+                };
+                let menu = matches!(self.kind, Kind::Menu(_));
                 let card = div()
                     .id("menu")
-                    .role(Role::Menu)
+                    .when(menu, |card| card.role(Role::Menu))
                     .relative()
                     .top(px((1. - shown) * -6.))
                     .opacity(shown)
@@ -294,8 +327,11 @@ impl Render for Popup {
                     .p(px(6.))
                     .occlude()
                     .child(surface(18., move |_, _| (card, edge)))
-                    .children(self.items(shown, theme, cx));
-                page.child(anchored().position(*at).child(card))
+                    .children(inside);
+                match at {
+                    Some(at) => page.child(anchored().position(at).child(card)),
+                    None => page.flex().items_center().justify_center().bg(black().opacity(0.36 * shown)).child(card),
+                }
             },
             Kind::Dialog { title, text, focus } => {
                 let card = div()

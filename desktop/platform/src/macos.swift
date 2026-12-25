@@ -100,3 +100,8 @@ public func formatDate(
 public func utcOffset(_ seconds: Int64) -> Int32 {
     Int32(TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: Double(seconds))))
 }
+
+@_cdecl("week_start")
+public func weekStart() -> Int32 {
+    Int32(Calendar.autoupdatingCurrent.firstWeekday - 1)
+}

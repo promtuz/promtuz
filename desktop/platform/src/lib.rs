@@ -19,4 +19,6 @@ pub enum DateStyle {
     Day,
     /// 3 Mar 2025
     Full,
+    /// March 2025
+    Month,
 }

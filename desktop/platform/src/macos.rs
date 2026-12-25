@@ -13,6 +13,7 @@ unsafe extern "C" {
     fn reduces_motion() -> bool;
     fn format_date(seconds: i64, template: *const u8, len: usize, out: *mut u8, capacity: usize) -> isize;
     fn utc_offset(seconds: i64) -> i32;
+    fn week_start() -> i32;
 }
 
 /// Seals to this Mac's Secure Enclave. `None` on a Mac without one.
@@ -57,6 +58,7 @@ pub fn format_time(seconds: i64, style: DateStyle) -> String {
         DateStyle::Weekday => "EEE",
         DateStyle::Day => "MMMd",
         DateStyle::Full => "yMMMd",
+        DateStyle::Month => "yMMMM",
     };
     // SAFETY: the Swift side only reads the template during the call.
     text(|out, capacity| unsafe { format_date(seconds, template.as_ptr(), template.len(), out, capacity) })
@@ -67,6 +69,12 @@ pub fn format_time(seconds: i64, style: DateStyle) -> String {
 pub fn offset_at(seconds: i64) -> i32 {
     // SAFETY: only reads the time zone.
     unsafe { utc_offset(seconds) }
+}
+
+/// The day this person's weeks start on, 0 for Sunday.
+pub fn first_weekday() -> i8 {
+    // SAFETY: only reads a system setting.
+    unsafe { week_start() as i8 }
 }
 
 /// `false` when a key is already saved under this name, which stays as it was.

@@ -39,6 +39,7 @@ pub fn format_time(seconds: i64, style: DateStyle) -> String {
         DateStyle::Weekday => "%a",
         DateStyle::Day => "%-d %b",
         DateStyle::Full => "%-d %b %Y",
+        DateStyle::Month => "%B %Y",
     };
     local(seconds).strftime(format).to_string()
 }
@@ -46,6 +47,11 @@ pub fn format_time(seconds: i64, style: DateStyle) -> String {
 /// Seconds east of UTC at that time.
 pub fn offset_at(seconds: i64) -> i32 {
     local(seconds).offset().seconds()
+}
+
+// ponytail: Monday for everyone, until their builds read the setting.
+pub fn first_weekday() -> i8 {
+    1
 }
 
 fn local(seconds: i64) -> ZonedDateTime {
