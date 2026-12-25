@@ -625,6 +625,20 @@ impl Message {
         .unwrap_or_default()
     }
 
+    /// Looks for `query` in the next few thousand messages older than `before`, in one chat or all,
+    /// and says where to go on. Searching everything at once would keep the database from everyone
+    /// else for seconds. Locked chats hold ciphertext, so they are left out.
+    pub fn search_some(
+        conversation_id: Option<&[u8; 16]>, query: &str, before: &str,
+    ) -> Result<(Vec<MessageRow>, Option<String>)> {
+        search_some(&core().db.messages().lock(), conversation_id, query, before, 5000)
+    }
+
+    /// The id of every `step`th message newer than this one, the newest first.
+    pub fn steps_to(conversation_id: &[u8; 16], id: &str, step: usize) -> Vec<String> {
+        steps_to(&core().db.messages().lock(), conversation_id, id, step).unwrap_or_default()
+    }
+
     /// Window depth of the first message at or after `timestamp`, else of the latest.
     /// Timestamp and id order differ after an offline drain, so pick by timestamp, count by id.
     pub fn position_at_time(
@@ -680,6 +694,42 @@ impl Message {
         )
         .unwrap_or_default()
     }
+}
+
+fn steps_to(conn: &rusqlite::Connection, conversation_id: &[u8; 16], id: &str, step: usize) -> rusqlite::Result<Vec<String>> {
+    all(
+        conn,
+        "SELECT id FROM (SELECT id, row_number() OVER (ORDER BY id DESC) AS n FROM messages
+         WHERE conversation_id = ?1 AND id > ?2) WHERE n % ?3 = 0 ORDER BY id DESC",
+        (conversation_id.as_slice(), id, step as i64),
+        |r| r.get(0),
+    )
+}
+
+fn search_some(
+    conn: &rusqlite::Connection, conversation_id: Option<&[u8; 16]>, query: &str, before: &str, many: usize,
+) -> Result<(Vec<MessageRow>, Option<String>)> {
+    let query = query.trim().to_lowercase();
+    let locked: Vec<[u8; 16]> =
+        all(conn, "SELECT conversation_id FROM private_conversations", [], |r| r.get(0))?;
+    let mut stmt = conn.prepare_cached(match conversation_id {
+        Some(_) => "SELECT * FROM messages WHERE conversation_id = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3",
+        None => "SELECT * FROM messages WHERE ?1 IS NULL AND id < ?2 ORDER BY id DESC LIMIT ?3",
+    })?;
+    let before = if before.is_empty() { "~" } else { before };
+    let mut rows = stmt.query((conversation_id, before, many))?;
+    let (mut found, mut seen, mut last) = (vec![], 0, None);
+    while let Some(row) = rows.next()? {
+        seen += 1;
+        if seen == many {
+            last = Some(row.get("id")?);
+        }
+        let skip = row.get("deleted")? || row.get::<_, u8>("system")? != 0 || locked.contains(&row.get("conversation_id")?);
+        if !skip && row.get_ref("content")?.as_str()?.to_lowercase().contains(&query) {
+            found.push(MessageRow::from_row(row)?);
+        }
+    }
+    Ok((found, last))
 }
 
 fn position_at_time(
@@ -806,6 +856,7 @@ mod tests {
     use super::*;
     use crate::data::conversation::Conversation;
     use crate::test_support::data::open;
+    use crate::test_support::data::ulid;
     use crate::test_support::data::with_failing_trigger;
 
     fn receive_delete(
@@ -815,6 +866,33 @@ mod tests {
         let (row, _) = Message::receive_delete_tx(&tx, conv, target, author)?;
         tx.commit()?;
         Ok(row)
+    }
+
+    #[test]
+    fn a_search_in_steps_finds_each_message_once() {
+        let conn = open(crate::db::messages::migrate);
+        for i in 0..25u8 {
+            let text = if i % 5 == 0 { "Über 100%" } else { "else" };
+            conn.execute(
+                "INSERT INTO messages (id, conversation_id, content, outgoing, timestamp, status, dispatch_id) VALUES (?1, ?2, ?3, 1, 0, 1, ?4)",
+                (ulid(i), [i % 2; 16], text, [i; 16]),
+            )
+            .unwrap();
+        }
+        conn.execute("UPDATE messages SET deleted = 1 WHERE id = ?1", [ulid(10)]).unwrap();
+        let find = |chat: Option<&[u8; 16]>, query: &str| {
+            let (mut ids, mut next) = (vec![], Some(String::new()));
+            while let Some(before) = next {
+                let (rows, on) = search_some(&conn, chat, query, &before, 4).unwrap();
+                ids.extend(rows.into_iter().map(|row| row.id.to_string()));
+                next = on;
+            }
+            ids
+        };
+        assert_eq!(find(None, " über 100% "), [20, 15, 5, 0].map(ulid));
+        assert_eq!(find(Some(&[1; 16]), "ÜBER"), [15, 5].map(ulid));
+        assert!(find(None, "_").is_empty());
+        assert_eq!(steps_to(&conn, &[1; 16], &ulid(3), 4).unwrap(), [17, 9].map(ulid));
     }
 
     /// A deletion can outrun its post, even across MLS catch-up.
