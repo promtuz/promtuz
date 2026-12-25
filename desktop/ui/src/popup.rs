@@ -79,7 +79,12 @@ enum Kind {
     Dialog { title: SharedString, text: SharedString, focus: Vec<FocusHandle> },
     /// Has a keyboard focus of its own. In the middle without a place.
     View(Option<Point<Pixels>>, AnyView),
+    /// Covers everything, and comes and goes with `FULL` in its own way.
+    Full(AnyView),
 }
+
+/// The spring of what covers everything: stiffness and damping.
+pub const FULL: (f32, f32) = (260., 30.);
 
 /// Emits `DismissEvent` once it has faded out; drop it then.
 pub struct Popup {
@@ -118,6 +123,13 @@ impl Popup {
         cx.subscribe_in(&view, window, |this, _, _: &DismissEvent, window, cx| this.close(window, cx)).detach();
         let this = Self::new(Kind::View(at, view.clone().into()), vec![], window, cx);
         view.focus_handle(cx).focus(window, cx);
+        this
+    }
+
+    /// Closes when the view emits `DismissEvent`, which is drawn until it has gone.
+    pub fn full<V: Render + Focusable + EventEmitter<DismissEvent>>(view: Entity<V>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::view(None, view.clone(), window, cx);
+        (this.kind, this.shown) = (Kind::Full(view.into()), Motion::new(0., FULL.0, FULL.1));
         this
     }
 
@@ -181,7 +193,7 @@ impl Popup {
         }
         // The screen behind has keys of its own. A letter that is stopped is never written.
         let writes = event.keystroke.key != "enter" && event.keystroke.key_char.is_some();
-        if !(writes && matches!(self.kind, Kind::View(..))) {
+        if !(writes && matches!(self.kind, Kind::View(..) | Kind::Full(_))) {
             cx.stop_propagation();
         }
         cx.notify();
@@ -306,6 +318,7 @@ impl Render for Popup {
             }
         }));
         let content = match &self.kind {
+            Kind::Full(view) => page.child(view.clone()),
             Kind::Menu(_) | Kind::View(..) => {
                 let at = match self.kind {
                     Kind::Menu(at) => Some(at),

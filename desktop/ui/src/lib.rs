@@ -32,6 +32,7 @@ pub use motion::half;
 pub use motion::mix;
 pub use paragraph::Paragraph;
 pub use popup::Choice;
+pub use popup::FULL;
 pub use popup::Popup;
 pub use popup::Tooltip;
 pub use qr::Face;

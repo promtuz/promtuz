@@ -5,12 +5,14 @@ use gpui::Bounds;
 use gpui::Context;
 use gpui::Div;
 use gpui::FontWeight;
+use gpui::Pixels;
 use gpui::Rgba;
 use gpui::Role;
 use gpui::SharedString;
 use gpui::Window as Frame;
 use gpui::canvas;
 use gpui::div;
+use gpui::point;
 use gpui::prelude::*;
 use gpui::px;
 use gpui::rgb;
@@ -24,6 +26,7 @@ use ui::surface;
 
 use crate::Conversation;
 use crate::bubble::SHADE;
+use crate::message::Id;
 use crate::media::Media;
 use crate::media::Sort;
 use crate::media::State;
@@ -84,7 +87,7 @@ impl Conversation {
                 .top(tile.bounds.top())
                 .w(tile.bounds.size.width)
                 .h(tile.bounds.size.height)
-                .opacity(there);
+                .opacity(if self.viewing.as_ref() == Some(&media.item) { 0. } else { there });
             let base = match media.is_picture() {
                 true => base.children(self.picture(media, state, tile, picture, tint)),
                 false => {
@@ -108,13 +111,26 @@ impl Conversation {
         tiles.collect()
     }
 
+    /// Where a picture is in the window.
+    pub(crate) fn place_of(&self, item: &Id, window: &Frame) -> Option<Bounds<Pixels>> {
+        let view = window.viewport_size();
+        let origin = point(view.width - px(self.size.0 - self.left()), view.height - px(self.size.1));
+        self.stage.placed.iter().find_map(|(i, y)| {
+            let row = self.stage.rows.get(*i).filter(|row| !row.leaving)?;
+            let at = row.message.media.iter().position(|it| it.item == *item)?;
+            let tile = row.laid.as_ref()?.tiles.get(at)?;
+            Some(tile.bounds + origin + row.bounds(*y).origin)
+        })
+    }
+
     fn open_media(&mut self, media: &Media, window: &mut Frame, cx: &mut Context<Self>) {
         match (media.file, media.state) {
             (Some(file), State::Away | State::Failed | State::Held) => {
                 self.pictures.ask(&media.item, cx);
                 cx.background_spawn(async move { download_attachment(file.to_vec()) }).detach_and_log_err(cx);
             },
-            (_, State::Here) if media.sort != Sort::Photo => self.save(vec![media.clone()], window, cx),
+            (_, State::Here) if media.sort == Sort::Photo => self.view_photo(&media.item, window, cx),
+            (_, State::Here) => self.save(vec![media.clone()], window, cx),
             _ => {},
         }
         cx.notify();

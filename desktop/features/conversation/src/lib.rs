@@ -12,6 +12,7 @@ mod pictures;
 mod saving;
 mod stage;
 mod tiles;
+mod viewer;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -165,6 +166,8 @@ pub struct Conversation {
     /// Where files went that were saved, and those on their way there.
     saved:     HashMap<Id, PathBuf>,
     saving:    HashSet<Id>,
+    /// The photo that is open over the window, whose place here stays empty.
+    viewing:   Option<Id>,
     /// The link that is pressed.
     pressed:   Option<String>,
     /// Lights up after it was jumped to, and when that was.
@@ -250,6 +253,7 @@ impl Conversation {
             pictures: Pictures::default(),
             saved: HashMap::new(),
             saving: HashSet::new(),
+            viewing: None,
             pressed: None,
             lit: None,
             menu: None,

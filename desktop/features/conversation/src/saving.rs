@@ -123,7 +123,7 @@ impl Conversation {
         .detach();
     }
 
-    fn copy_photo(&mut self, media: &Media, window: &mut Frame, cx: &mut Context<Self>) {
+    pub(crate) fn copy_photo(&mut self, media: &Media, window: &mut Frame, cx: &mut Context<Self>) {
         let (chat, media) = (self.chat.clone(), media.clone());
         let work: Task<Result<Vec<u8>>> = cx.background_spawn(async move {
             let mut bytes = vec![];
