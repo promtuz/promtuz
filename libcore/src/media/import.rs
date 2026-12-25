@@ -100,30 +100,33 @@ impl AnonymousFile {
     pub(crate) fn new()->Result<Self> {
         #[cfg(any(target_os="android",target_os="linux"))]
         {
-            use std::os::fd::{FromRawFd,AsRawFd};
+            use std::os::fd::FromRawFd;
             let name=c"promtuz-media";
             // SAFETY: the constant is NUL terminated; ownership transfers only for a valid fd.
             let fd=unsafe{libc::memfd_create(name.as_ptr(),libc::MFD_CLOEXEC)};
             if fd<0{return Err(std::io::Error::last_os_error().into())}
             let file=unsafe{std::fs::File::from_raw_fd(fd)};
-            let path=PathBuf::from(format!("/proc/self/fd/{}",file.as_raw_fd()));
-            Ok(Self{file,path})
+            Self::opened(file)
         }
         #[cfg(not(any(target_os="android",target_os="linux")))]
-        {
-            use std::os::fd::AsRawFd;
-            let file=tempfile::tempfile()?;
-            let path=PathBuf::from(format!("/dev/fd/{}",file.as_raw_fd()));
-            Ok(Self{file,path})
-        }
+        Self::opened(tempfile::tempfile()?)
     }
     /// Unlinked at once, so nothing outlives the handle.
     pub(crate) fn on_disk(directory:&Path)->Result<Self> {
-        use std::os::fd::AsRawFd;
         std::fs::create_dir_all(directory)?;
-        let file=tempfile::tempfile_in(directory)?;
-        let path=PathBuf::from(format!("/proc/self/fd/{}",file.as_raw_fd()));
+        Self::opened(tempfile::tempfile_in(directory)?)
+    }
+    #[cfg(unix)]
+    fn opened(file:std::fs::File)->Result<Self> {
+        use std::os::fd::AsRawFd;
+        let open=if cfg!(target_vendor="apple"){"/dev/fd"}else{"/proc/self/fd"};
+        let path=PathBuf::from(format!("{open}/{}",file.as_raw_fd()));
         Ok(Self{file,path})
+    }
+    // ponytail: Windows has no path to an open file. Give it a named one once it can encode video.
+    #[cfg(not(unix))]
+    fn opened(_:std::fs::File)->Result<Self> {
+        anyhow::bail!("video can't be encoded on this system yet")
     }
     pub(crate) fn path(&self)->&Path {&self.path}
     pub(crate) fn size(&self)->Result<u64>{Ok(self.file.metadata()?.len())}
