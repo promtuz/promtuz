@@ -33,6 +33,10 @@ pub struct MediaRow {
 }
 
 const PRIVATE_MEDIA_MIME: &str = "application/x-promtuz-private-media";
+/// Everything but the picture itself, which only a locked chat's row can't do without.
+pub(crate) const LIGHT: &str = "mm.conversation_id, mm.dispatch_id, mm.kind, mm.group_id, mm.mime, mm.name, mm.size,
+    mm.width, mm.height, mm.duration_ms, mm.thumb, mm.file_id, mm.sticker,
+    CASE WHEN mm.mime = 'application/x-promtuz-private-media' THEN mm.blob END AS blob";
 
 impl MediaRow {
     pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
@@ -475,9 +479,19 @@ pub(crate) fn attachment_offer_tx(
 
 pub fn groups_for(conv: &[u8; 16]) -> Result<std::collections::HashMap<Vec<u8>, Vec<u8>>> {
     let conn = core().db.messages().lock();
-    let rows = all(&conn, "SELECT * FROM message_media WHERE conversation_id=?1", [conv],
+    let sql = format!("SELECT {LIGHT} FROM message_media mm WHERE conversation_id=?1 AND (group_id IS NOT NULL OR mime=?2)");
+    let rows = all(&conn, &sql, rusqlite::params![conv, PRIVATE_MEDIA_MIME],
         |row| Ok((row.get::<_,Vec<u8>>("dispatch_id")?, MediaRow::from_row(row)?)))?;
     Ok(rows.into_iter().filter_map(|(did, row)| row.group_id.map(|group| (did, group))).collect())
+}
+
+/// What the messages from `from` up to `to` hold, by message id, without the pictures' bytes.
+pub fn between(conv: &[u8; 16], from: &str, to: &str) -> Result<Vec<([u8; 16], MediaRow)>> {
+    let sql = format!("SELECT {LIGHT} FROM message_media mm
+         JOIN messages m ON m.conversation_id = mm.conversation_id AND m.dispatch_id = mm.dispatch_id
+         WHERE m.conversation_id=?1 AND m.id BETWEEN ?2 AND ?3 ORDER BY m.id");
+    Ok(all(&core().db.messages().lock(), &sql, rusqlite::params![conv.as_slice(), from, to],
+        |row| Ok((row.get("dispatch_id")?, MediaRow::from_row(row)?)))?)
 }
 
 pub fn for_conversation(conv: &[u8; 16], limit: u32) -> Result<Vec<([u8; 16], MediaRow)>> {

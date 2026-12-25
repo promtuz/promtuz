@@ -1130,6 +1130,15 @@ pub fn get_media(conversation_id: Vec<u8>, limit: u32) -> Result<Vec<MediaRecord
     Ok(rows.into_iter().map(|(did, r)| media_record(conv,did, r, private)).collect())
 }
 
+/// For a page of messages, by message id. `blob` is empty: read it for what is in view.
+pub fn media_between(conversation_id: Vec<u8>, from: &str, to: &str) -> Result<Vec<MediaRecord>, CoreError> {
+    let conv = fixed::<16>(&conversation_id, "conversation id")?;
+    let _access = crate::privacy::require_access(&conv)?;
+    let private = crate::privacy::is_private(&conv);
+    let rows = crate::data::media::between(&conv, from, to)?;
+    Ok(rows.into_iter().map(|(did, r)| media_record(conv, did, r, private)).collect())
+}
+
 #[uniffi::export]
 pub fn get_message_media(
     conversation_id: Vec<u8>, dispatch_id: Vec<u8>,
@@ -1226,9 +1235,9 @@ pub fn shared_media(conversation_id: Vec<u8>) -> Result<Vec<SharedMediaItem>, Co
     let result = (|| -> anyhow::Result<_> {
         let rows = {
             let db = core().db.messages().lock();
-            let mut query = db.prepare("SELECT mm.*, m.timestamp AS message_timestamp, m.sender_ipk AS message_sender, m.outgoing AS message_outgoing
+            let mut query = db.prepare(&format!("SELECT {}, m.timestamp AS message_timestamp, m.sender_ipk AS message_sender, m.outgoing AS message_outgoing
                 FROM message_media mm JOIN messages m ON m.conversation_id=mm.conversation_id AND m.dispatch_id=mm.dispatch_id
-                WHERE m.conversation_id=?1 AND m.deleted=0 ORDER BY m.id DESC")?;
+                WHERE m.conversation_id=?1 AND m.deleted=0 ORDER BY m.id DESC", crate::data::media::LIGHT))?;
             query
                 .query_map([conv.as_slice()], |r| {
                     let media = crate::data::media::MediaRow::from_row(r)?;
