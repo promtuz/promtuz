@@ -6,6 +6,7 @@ use std::time::Instant;
 use gpui::AnyElement;
 use gpui::AnyView;
 use gpui::App;
+use gpui::ClickEvent;
 use gpui::Context;
 use gpui::DismissEvent;
 use gpui::Div;
@@ -282,7 +283,12 @@ impl Popup {
                     (if hovered { over } else { fill }, mix(clear(accent), accent, focused(&ring, window)))
                 }))
                 .child(div().relative().child(choice.label))
-                .on_click(cx.listener(move |this, _, window, cx| this.choose(i, window, cx)))
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    // Not by the second click of the two that opened it.
+                    if event.click_count() < 2 {
+                        this.choose(i, window, cx);
+                    }
+                }))
         };
         self.choices.iter().enumerate().zip(focus).map(button).collect()
     }
