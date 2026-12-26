@@ -1,9 +1,12 @@
 #!/bin/sh
-# Builds target/promtuz-windows-x86_64.zip, on Windows from Git Bash or on a Mac with cargo-xwin.
-# A Mac needs GPUI_SHADERS_DIR to name a folder with gpui_renderer_d3d11's .cso files, since only
-# Windows compiles them. A Windows build leaves them in target/windows-shaders.
+# Builds target/Promtuz-Setup-<version>.exe and target/promtuz-windows-x86_64.zip, on Windows from
+# Git Bash or on a Mac with cargo-xwin. The gpui 0.3.0 shaders are checked in under
+# desktop/pkg/windows/shaders; a Windows build compiles fresh ones into target/windows-shaders, and
+# GPUI_SHADERS_DIR can name another folder.
 set -e
 cd "$(dirname "$0")/../.."
+
+command -v makensis >/dev/null || { echo "makensis (NSIS) builds the installer" >&2; exit 1; }
 
 target=x86_64-pc-windows-msvc
 # Runs without Visual C++'s redistributable.
@@ -25,7 +28,8 @@ if [ "${OS:-}" = Windows_NT ]; then
     mkdir -p target/windows-shaders
     find $out/build -name '*.cso' -exec cp {} target/windows-shaders/ \;
 else
-    : "${GPUI_SHADERS_DIR:?names no folder with the shaders}"
+    : "${GPUI_SHADERS_DIR:=$PWD/desktop/pkg/windows/shaders}"
+    export GPUI_SHADERS_DIR
     llvm=${LLVM:-$(brew --prefix llvm)}/bin
     # OpenSSL's own build for this compiler needs Windows, the one for MinGW doesn't.
     source=$(cargo metadata --format-version 1 --filter-platform $target |
@@ -56,10 +60,23 @@ else
         cargo xwin rustc --release -p desktop --bin promtuz --target $target -- -C link-arg=$PWD/target/icon.res
 fi
 
+version=$(cargo pkgid -p desktop | sed 's/.*[#@]//')
+if [ "${OS:-}" = Windows_NT ]; then
+    abspath() { cygpath -w "$PWD/$1"; }
+else
+    abspath() { printf '%s\n' "$PWD/$1"; }
+fi
+rm -f "target/Promtuz-Setup-$version.exe"
+makensis -DVERSION="$version" -DEXE="$(abspath "$out/promtuz.exe")" \
+    -DICON="$(abspath desktop/pkg/windows/icon.ico)" \
+    -DOUTFILE="$(abspath "target/Promtuz-Setup-$version.exe")" \
+    desktop/pkg/windows/promtuz.nsi >/dev/null
+
 rm -f target/promtuz-windows-x86_64.zip
 if command -v zip >/dev/null; then
     zip -qj target/promtuz-windows-x86_64.zip $out/promtuz.exe
 else
     powershell -Command "Compress-Archive $out/promtuz.exe target/promtuz-windows-x86_64.zip"
 fi
+echo "target/Promtuz-Setup-$version.exe"
 echo "target/promtuz-windows-x86_64.zip"

@@ -19,10 +19,10 @@ Dependencies point down that list, and one feature never uses another.
 cargo run -p desktop           # plain binary
 ./desktop/pkg/bundle-mac.sh    # target/Promtuz.app at the repo root, with its icon and name
 ./desktop/pkg/build-linux.sh   # target/promtuz-linux-x86_64.tar.gz
-./desktop/pkg/build-windows.sh # target/promtuz-windows-x86_64.zip
+./desktop/pkg/build-windows.sh # target/Promtuz-Setup-<version>.exe and target/promtuz-windows-x86_64.zip
 ```
 
-The last two also run on a Mac, with `zig` and `cargo-zigbuild` for Linux, and `llvm` and `cargo-xwin` for Windows. Windows' shaders only compile on Windows: a build there leaves them in `target/windows-shaders`, and a Mac needs them in `GPUI_SHADERS_DIR`.
+The last two also run on a Mac, with `zig` and `cargo-zigbuild` for Linux, and `llvm`, `cargo-xwin` and `makensis` for Windows. Windows' shaders only compile on Windows: a build there leaves them in `target/windows-shaders`. The gpui 0.3.0 shaders are checked in at `desktop/pkg/windows/shaders`, and `GPUI_SHADERS_DIR` can name another folder.
 
 On macOS, GPUI's guide asks for Xcode. Windows needs the MSVC tools and SDK. Linux needs the development packages for Wayland, xkbcommon, XCB, Fontconfig and Vulkan. Off macOS the database encryption also builds OpenSSL, which needs Perl, and NASM on Windows. Only the Mac app has been run so far. See the [GPUI installation guide](https://gpui.rs/docs/installation/).
 
