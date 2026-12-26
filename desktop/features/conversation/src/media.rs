@@ -9,6 +9,7 @@ use gpui::point;
 use gpui::px;
 use gpui::size;
 use pz::api::media::MediaRecord;
+use pz::api::stickers::StickerRecord;
 use pz::transfer::store;
 use session::outbox;
 use session::outbox::Source;
@@ -21,6 +22,8 @@ pub enum Sort {
     Photo,
     Video,
     File,
+    Voice,
+    Sticker,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -49,8 +52,9 @@ pub struct Media {
     pub bytes: u64,
     pub size:  (f32, f32),
     pub secs:  u32,
-    /// A small picture of it.
+    /// A small picture of it, or how loud a voice message is from start to end.
     pub thumb: Option<Arc<[u8]>>,
+    pub sticker: Option<StickerRecord>,
     pub state: State,
     /// Ours, before core has it.
     pub local: Option<Source>,
@@ -63,6 +67,7 @@ const GAP: f32 = 2.;
 pub const FILE: f32 = 44.;
 const WIDEST: f32 = 400.;
 const TALLEST: f32 = 430.;
+const STICKER: f32 = 176.;
 
 impl Media {
     /// `None` for what has no look of its own yet.
@@ -73,11 +78,13 @@ impl Media {
             2 if it.mime.starts_with("image/") && pictured => Sort::Photo,
             2 if it.mime.starts_with("video/") && pictured => Sort::Video,
             2 => Sort::File,
+            3 => Sort::Voice,
+            4 if it.sticker.is_some() => Sort::Sticker,
             _ => return None,
         };
         let out = it.file_id.is_none().then(|| outbox::get(&it.dispatch_id)).flatten();
         let state = match it.transfer_state {
-            _ if it.kind == 1 => State::Here,
+            _ if it.kind != 2 => State::Here,
             _ if it.file_id.is_none() => State::Preparing(out.as_ref().map_or(0., |out| out.part)),
             store::DONE if it.local_path.is_some() => State::Here,
             store::ACTIVE => State::Coming(it.transfer_have as f32 / it.transfer_total.max(1) as f32),
@@ -87,6 +94,7 @@ impl Media {
             _ => State::Away,
         };
         // Anyone can send any numbers.
+        let (wide, tall) = it.sticker.as_ref().map_or((it.width, it.height), |it| (it.width, it.height));
         let side = |it: u32| if it == 0 { 1200. } else { it.min(20_000) as f32 };
         Some(Self {
             item: it.dispatch_id,
@@ -95,16 +103,17 @@ impl Media {
             name: file_name(&it.name).into(),
             mime: it.mime,
             bytes: it.size,
-            size: (side(it.width), side(it.height)),
-            secs: it.duration_ms / 1000,
+            size: (side(wide), side(tall)),
+            secs: if it.kind == 3 { it.duration_ms.div_ceil(1000) } else { it.duration_ms / 1000 },
             thumb: it.thumb.map(Into::into),
+            sticker: it.sticker,
             state,
             local: out.map(|out| out.source),
         })
     }
 
     pub fn is_picture(&self) -> bool {
-        self.sort != Sort::File
+        !matches!(self.sort, Sort::File | Sort::Voice)
     }
 
     /// In a word, where it isn't shown itself.
@@ -112,12 +121,17 @@ impl Media {
         match self.sort {
             Sort::Photo => "Photo",
             Sort::Video => "Video",
+            Sort::Voice => "Voice message",
+            Sort::Sticker => "Sticker",
             Sort::File => &self.name,
         }
     }
 
     /// The line below a file's name.
     pub fn note(&self, state: State) -> String {
+        if self.sort == Sort::Voice {
+            return clock(self.secs);
+        }
         let all = amount(self.bytes);
         match state {
             State::Failed if self.file.is_none() => "Couldn’t send".into(),
@@ -162,8 +176,13 @@ pub struct Tile {
 pub fn place(media: &[Media], top: f32, words: bool, files: f32, most: f32) -> (Vec<Tile>, f32, f32) {
     let ratios: Vec<f32> = media.iter().filter(|it| it.is_picture()).map(|it| it.size.0 / it.size.1).collect();
     let most = most.min(WIDEST) - 2. * EDGE;
+    let sticker = media.iter().any(|it| it.sort == Sort::Sticker);
     let (wide, cells) = match &ratios[..] {
         [] => (0., vec![]),
+        [ratio] if sticker => {
+            let ratio = ratio.clamp(0.3, 3.);
+            ((STICKER * ratio.min(1.)).min(most), vec![[0., 0., 1., 1. / ratio]])
+        },
         [ratio] => {
             let ratio = ratio.clamp(0.45, 2.6);
             let own = media.iter().find(|it| it.is_picture()).map_or(most, |it| it.size.0);
@@ -177,7 +196,7 @@ pub fn place(media: &[Media], top: f32, words: bool, files: f32, most: f32) -> (
     let mut cells = cells.into_iter().map(|[x, y, w, h]| {
         let (right, below) = (x + w > 0.999, y + h > tall - 0.001);
         let (left, above) = (x < 0.001, y < 0.001);
-        let round = |outer: bool| if outer { 13. } else { 4. };
+        let round = |outer: bool| if sticker { 0. } else if outer { 13. } else { 4. };
         let gap = |last: bool| if last { 0. } else { GAP };
         let bounds = Bounds::new(point(px(EDGE + x * wide), px(top + y * wide)), size(px(w * wide - gap(right)), px(h * wide - gap(below))));
         Tile { bounds, radii: [round(right && above), round(right && below), round(left && below), round(left && above)] }

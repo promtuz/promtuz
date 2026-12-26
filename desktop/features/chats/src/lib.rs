@@ -22,6 +22,8 @@ use common::proto::client_rel::ACTIVITY_TYPING;
 use conversation::Conversation;
 use conversation::Event;
 use conversation::Kept;
+use conversation::voice;
+use conversation::voice::Voice;
 use gpui::App;
 use gpui::Bounds;
 use gpui::Context;
@@ -136,6 +138,8 @@ pub struct ChatsScreen {
     opened:   Motion,
     /// 1 while a chat is open.
     open:     Motion,
+    /// The strip of a voice message that plays.
+    voice:    Motion,
     /// The recovery phrase isn't written down.
     due:      bool,
     /// What the card is about, also while it leaves.
@@ -277,6 +281,7 @@ impl ChatsScreen {
             wanted: None,
             opened: Motion::smooth(1., 0.35),
             open: Motion::smooth(0., 0.3),
+            voice: Motion::snappy(0., 0.3),
             due: false,
             need: Need::Phrase,
             remind: Motion::snappy(0., 0.4),
@@ -293,6 +298,8 @@ impl ChatsScreen {
             drawn: None,
         };
         cx.observe(&Backups::get(cx).clone(), |_, _, cx| cx.notify()).detach();
+        let voice = Voice::get(cx);
+        cx.observe(&voice, |_, _, cx| cx.notify()).detach();
         this.follow_connection(cx);
         this.keep_reading(changes, cx);
         this
@@ -635,6 +642,12 @@ impl ChatsScreen {
         moving |= self.step_status(self.opened.get() <= 0., dt);
         moving |= self.opened.step(1., dt);
         moving |= self.open.step(open as u8 as f32, dt);
+        let voice = Voice::get(cx);
+        // Without a chat there is nothing to stop it with.
+        if !open && voice.read(cx).is_open() {
+            cx.defer(move |cx| voice.update(cx, |voice, cx| voice.stop(cx)));
+        }
+        moving |= self.voice.step((open && Voice::get(cx).read(cx).is_open()) as u8 as f32, dt);
         // Nothing can be typed in a chat that was left.
         if self.last.as_ref().is_some_and(|last| last.update(cx, |last, cx| last.is_focused(window, cx))) {
             cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));
@@ -963,12 +976,16 @@ impl ChatsScreen {
         let hint = hint.then(|| div().opacity(1. - open).child("Choose a chat"));
         let middle = div().size_full().flex().items_center().justify_center().text_color(theme.muted).children(hint);
         let wall = div().absolute().top_0().left_0().size_full().bg(theme.wallpaper).opacity(open);
+        let heard = self.voice.get().clamp(0., 1.);
+        let top = HEADER + heard * voice::STRIP;
+        let strip = voice::strip(theme, cx).filter(|_| heard > 0.);
+        let strip = strip.map(|strip| div().absolute().top(px(top - voice::STRIP)).left_0().right_0().h(px(voice::STRIP)).child(strip));
         let mut chat = |chat: &Entity<Conversation>, shown: f32| {
-            chat.update(cx, |chat, _| chat.size = (width - frame.side, height - HEADER));
-            div().absolute().top(px(HEADER)).left_0().right_0().bottom_0().opacity(shown).child(chat.clone())
+            chat.update(cx, |chat, _| chat.size = (width - frame.side, height - top));
+            div().absolute().top(px(top)).left_0().right_0().bottom_0().opacity(shown).child(chat.clone())
         };
         let last = self.last.iter().map(|it| (it, gone));
         let chats: Vec<_> = last.chain(self.chat.iter().map(|it| (it, open))).map(|(it, shown)| chat(it, shown)).collect();
-        pane.child(middle).child(wall).children(chats).child(header)
+        pane.child(middle).child(wall).children(chats).children(strip).child(header)
     }
 }

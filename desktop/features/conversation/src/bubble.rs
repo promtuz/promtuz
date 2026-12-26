@@ -31,9 +31,11 @@ use ui::mix;
 use crate::find::found;
 use crate::media::EDGE;
 use crate::media::FILE;
+use crate::media::Sort;
 use crate::media::State;
 use crate::media::Tile;
 use crate::media::place;
+use crate::voice;
 use crate::message::Kind;
 use crate::message::Message;
 use crate::message::Sent;
@@ -115,6 +117,10 @@ impl Laid {
         let meta = f32::from(time(faint).size().width) + if message.sent.is_some() { TICKS } else { 0. };
         let mut files = 0f32;
         for (i, it) in media.iter().enumerate().filter(|(_, it)| !it.is_picture()) {
+            if it.sort == Sort::Voice {
+                files = files.max(voice::width(it.secs).max(110. + meta) + 20.);
+                continue;
+            }
             let wide = |text: String, font, weight| f32::from(words(text.into(), font, ink, weight, window).size().width);
             let last = quiet && i + 1 == media.len();
             // As wide as it ever gets.

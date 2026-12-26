@@ -19,6 +19,8 @@ use gpui::Window;
 use image::RgbaImage;
 use pz::api::media::AvifDecoder;
 use pz::api::media::get_message_media;
+use pz::api::stickers::StickerRecord;
+use pz::api::stickers::sticker_image;
 use pz::media::image::DecodedStill;
 use pz::media::image::decode_avif_sdr;
 use pz::media::image::decode_sdr_still;
@@ -34,8 +36,12 @@ use crate::message::Id;
 const ROOM: usize = 96 << 20;
 /// Larger ones are only shown small, and can be saved.
 const LARGEST: u64 = 64 << 20;
+/// Ours have half of it. Others can send anything.
+const STICKER: u32 = 1024;
 /// How long a click counts as an answer from core.
 const ASKED: Duration = Duration::from_secs(4);
+/// A sticker comes from the network.
+const AGAIN: Duration = Duration::from_secs(20);
 
 #[derive(Clone, PartialEq)]
 enum Source {
@@ -44,6 +50,7 @@ enum Source {
     File([u8; 32]),
     Thumb(Arc<[u8]>),
     Local(outbox::Source),
+    Sticker(StickerRecord),
 }
 
 /// What to draw: from where, how large in pixels, with which corners.
@@ -153,7 +160,11 @@ impl Pictures {
             cx.drop_image(old, None);
         }
         let source = match (media.sort, media.file) {
-            (Sort::File, _) => return moving,
+            (Sort::File | Sort::Voice, _) => return moving,
+            (Sort::Sticker, _) => match &media.sticker {
+                Some(sticker) => Source::Sticker(sticker.clone()),
+                None => return moving,
+            },
             (Sort::Photo, _) if let Some(source) = &media.local => Source::Local(source.clone()),
             (Sort::Photo, Some(file)) if media.state == State::Here && media.bytes <= LARGEST => Source::File(file),
             (Sort::Photo, None) if media.state == State::Here => Source::Message(chat.clone()),
@@ -236,13 +247,18 @@ fn read<T: Shows>(item: Id, want: Want, thumb: Option<Arc<[u8]>>, mut fresh: boo
         loop {
             let drawn = cx.background_spawn({
                 let (item, want) = (item.clone(), want.clone());
-                async move { draw(&item, &want, reel, still) }
+                async move { draw(&item, &want, reel, still).await }
             });
             let (image, next, wait) = match drawn.await {
                 Ok(drawn) => drawn,
                 Err(_) => match thumb.clone().map(Source::Thumb).filter(|it| *it != want.source) {
                     Some(source) => {
                         (want.source, reel) = (source, None);
+                        continue;
+                    },
+                    None if matches!(want.source, Source::Sticker(_)) => {
+                        reel = None;
+                        cx.background_executor().timer(AGAIN).await;
                         continue;
                     },
                     None => {
@@ -288,7 +304,7 @@ impl Write for Small {
 
 type Drawn = (RenderImage, Option<Reel>, Option<Duration>);
 
-fn draw(item: &Id, want: &Want, reel: Option<Reel>, still: bool) -> Result<Drawn> {
+async fn draw(item: &Id, want: &Want, reel: Option<Reel>, still: bool) -> Result<Drawn> {
     let bytes = match (reel, &want.source) {
         (Some(reel), _) => {
             if let Some(drawn) = next(&reel, want)? {
@@ -298,6 +314,12 @@ fn draw(item: &Id, want: &Want, reel: Option<Reel>, still: bool) -> Result<Drawn
         },
         (_, Source::Thumb(bytes)) => bytes.to_vec(),
         (_, Source::Local(source)) => return Ok((cut(source.pixels(want.size.0.max(want.size.1) * 3)?, want)?, None, None)),
+        (_, Source::Sticker(sticker)) => {
+            let bytes = sticker_image(sticker.clone()).await?;
+            let it = pz::api::media::inspect_avif(bytes.clone())?.context("no sticker")?;
+            anyhow::ensure!(it.width.max(it.height) <= STICKER, "too large for a sticker");
+            bytes
+        },
         (_, Source::Message(chat)) => get_message_media(chat.clone(), item.clone())?.and_then(|it| it.blob).context("no picture")?,
         (_, Source::File(file)) => {
             let mut bytes = Small(vec![]);

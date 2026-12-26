@@ -36,6 +36,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::composer;
 use crate::media::Media;
+use crate::media::Sort;
 use crate::media::State;
 use crate::media::file_name;
 
@@ -158,7 +159,7 @@ impl Message {
 
     /// Whether there are words to copy.
     pub fn says_something(&self) -> bool {
-        matches!(self.kind, Kind::Text | Kind::Emoji) || self.kind == Kind::Media && !self.text.is_empty()
+        matches!(self.kind, Kind::Text | Kind::Emoji | Kind::Media) && !self.text.is_empty()
     }
 
     /// Its words, or what it holds.
@@ -415,6 +416,7 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
         let kind = match () {
             _ if event => Kind::Event,
             _ if row.system == SYSTEM_CALL => Kind::Call,
+            _ if quote.is_none() && origin.is_none() && media.iter().any(|it| it.sort == Sort::Sticker) => Kind::Emoji,
             _ if !media.is_empty() => Kind::Media,
             _ if row.content.is_empty() => Kind::File,
             _ if quote.is_none() && origin.is_none() && is_emoji(&text) => Kind::Emoji,

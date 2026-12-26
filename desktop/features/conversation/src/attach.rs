@@ -74,6 +74,7 @@ impl Conversation {
                 bytes: item.bytes,
                 size: (wide as f32, tall as f32),
                 secs: 0,
+                sticker: None,
                 thumb: None,
                 state: State::Here,
                 local: Some(item.source.clone()),

@@ -40,6 +40,8 @@ use crate::pictures::Pictures;
 use crate::pictures::Shows;
 use crate::stage::Row;
 use crate::viewer::cover;
+use crate::voice;
+use crate::voice::Voice;
 
 /// The button on a picture, and the box beside a file's name.
 const BUTTON: f32 = 44.;
@@ -100,8 +102,8 @@ impl Conversation {
             let bounds = self.flown(row, &media.item, tile.bounds);
             let base = div()
                 .id(("tile", i))
-                .role(Role::Button)
-                .aria_label(format!("{}, {note}", media.word()))
+                .role(if media.sort == Sort::Sticker { Role::Image } else { Role::Button })
+                .aria_label(if media.sort == Sort::Sticker { "Sticker".into() } else { format!("{}, {note}", media.word()) })
                 .absolute()
                 .left(bounds.left())
                 .top(bounds.top())
@@ -109,6 +111,7 @@ impl Conversation {
                 .h(bounds.size.height)
                 .opacity(if self.viewing.as_ref().is_some_and(|(item, _)| *item == media.item) { 0. } else { there });
             let base = match media.is_picture() {
+                false if media.sort == Sort::Voice => base.child(self.voice(media, ink, tint, laid.theme.accent_fill, cx)),
                 true => base.children(self.picture(media, state, tile, picture, tint)),
                 false => {
                     let name = div().text_ellipsis_middle().overflow_hidden().whitespace_nowrap().font_weight(FontWeight::MEDIUM).text_color(ink);
@@ -123,7 +126,7 @@ impl Conversation {
                 base.tooltip(move |_, cx| cx.new(|_| Tooltip(why.clone())).into())
             });
             let (media, busy) = (media.clone(), row.leaving || self.picks.on());
-            let base = base.when(!busy && !matches!(state, State::Preparing(_) | State::Connecting | State::Coming(_)), |base| {
+            let base = base.when(!busy && media.sort != Sort::Sticker && !matches!(state, State::Preparing(_) | State::Connecting | State::Coming(_)), |base| {
                 base.on_click(cx.listener(move |this, _, window, cx| this.open_media(&media, window, cx)))
             });
             Some(base.into_any_element())
@@ -150,6 +153,13 @@ impl Conversation {
                 cx.background_spawn(async move { download_attachment(file.to_vec()) }).detach_and_log_err(cx);
             },
             (_, State::Here) if media.sort == Sort::Photo => self.view_photo(&media.item, window, cx),
+            (_, State::Here) if media.sort == Sort::Voice => {
+                let part = self.place_of(&media.item, window).and_then(|tile| voice::part_at(tile, window.mouse_position().x));
+                Voice::get(cx).update(cx, |voice, cx| match part.filter(|_| voice.is(&media.item)) {
+                    Some(part) => voice.seek(&media.item, part, cx),
+                    None => voice.toggle(&self.chat, &media.item, cx),
+                });
+            },
             (_, State::Here) => self.save(vec![media.clone()], window, cx),
             _ => {},
         }

@@ -17,6 +17,7 @@ mod stage;
 mod swipe;
 mod tiles;
 mod viewer;
+pub mod voice;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -187,6 +188,8 @@ pub struct Conversation {
     selecting: bool,
     picks:     Picks,
     pictures:  Pictures,
+    /// The play buttons that turn.
+    voices:    HashMap<Id, Motion>,
     /// Where files went that were saved, and those on their way there.
     saved:     HashMap<Id, PathBuf>,
     saving:    HashSet<Id>,
@@ -263,6 +266,8 @@ impl Conversation {
             cx.notify();
         })
         .detach();
+        let voice = voice::Voice::get(cx);
+        cx.observe(&voice, |_, _, cx| cx.notify()).detach();
         cx.on_release(|this, cx| this.pictures.clear(cx)).detach();
         let mut this = Self {
             chat,
@@ -286,6 +291,7 @@ impl Conversation {
             selecting: false,
             picks: Picks::new(),
             pictures: Pictures::default(),
+            voices: HashMap::new(),
             saved: HashMap::new(),
             saving: HashSet::new(),
             viewing: None,
@@ -765,7 +771,7 @@ impl Conversation {
         let finding = self.covered();
         moving |= self.pull(dt, window, cx) | self.picks.step(dt);
         moving |= self.stage.place((column, self.height()), self.composer.space(), dt, window);
-        moving |= self.see(dt, window, cx);
+        moving |= self.see(dt, window, cx) | self.turn_voices(dt, cx);
         moving |= self.loaded && self.came.step(1., dt);
         moving |= self.drop.step((self.dropping && cx.has_active_drag()) as u8 as f32, dt);
         let far = self.loaded && !(self.stage.at_end() && self.window.at_end());

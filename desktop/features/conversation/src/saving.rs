@@ -44,8 +44,8 @@ impl Conversation {
                 this.update(cx, |this, cx| act(this, media, window, cx)).ok();
             }
         };
-        let here: Vec<_> = all.iter().filter(|it| it.state == State::Here).cloned().collect();
-        let one = under.or(all.first().filter(|_| all.len() == 1)).filter(|it| it.state == State::Here).cloned();
+        let here: Vec<_> = all.iter().filter(|it| it.state == State::Here && it.sort != Sort::Sticker).cloned().collect();
+        let one = under.or(all.first().filter(|_| all.len() == 1)).filter(|it| it.state == State::Here && it.sort != Sort::Sticker).cloned();
         let mut choices = vec![];
         if let Some(one) = one {
             if one.sort == Sort::Photo {
@@ -176,6 +176,8 @@ fn name_of(media: &Media) -> String {
     match media.sort {
         Sort::Photo => format!("Photo.{}", end.unwrap_or("avif")),
         Sort::Video if media.name.starts_with("video.") => "Video.mp4".into(),
+        // Older Android phones record the other one.
+        Sort::Voice => if media.mime.contains("ogg") { "Voice message.ogg" } else { "Voice message.m4a" }.into(),
         _ => media.name.to_string(),
     }
 }

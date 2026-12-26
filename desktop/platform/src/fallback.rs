@@ -49,3 +49,26 @@ pub fn watch_network(_: extern "C" fn(bool)) {}
 pub fn watches_network() -> bool {
     false
 }
+
+// ponytail: Linux and Windows can't play yet; both need their own way out for sound.
+pub struct Sound {
+    pub secs: f32,
+}
+
+impl Sound {
+    pub fn open(_: &[u8]) -> Option<Self> {
+        None
+    }
+
+    pub fn play(&mut self, _: f32) -> bool {
+        false
+    }
+
+    pub fn pause(&mut self) {}
+
+    pub fn seek(&mut self, _: f32) {}
+
+    pub fn at(&self) -> Option<f32> {
+        None
+    }
+}

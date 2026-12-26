@@ -17,7 +17,7 @@ use crate::stickers::SourceImage;
 
 /// A sticker reference and its display dimensions. The token grants access
 /// to the pack; share it only as part of an intentional sticker send.
-#[derive(uniffi::Record, Clone, Debug)]
+#[derive(uniffi::Record, Clone, PartialEq, Debug)]
 pub struct StickerRecord {
     pub pack: Vec<u8>,
     pub id: Vec<u8>,

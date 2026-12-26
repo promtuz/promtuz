@@ -33,6 +33,12 @@ unsafe extern "C" {
     fn watch_path(changed: extern "C" fn(bool));
     fn set_at_login(on: bool);
     fn opened_at_login() -> bool;
+    fn sound_open(input: *const u8, len: usize, length: *mut f64) -> *mut c_void;
+    fn sound_play(sound: *mut c_void, rate: f32) -> bool;
+    fn sound_pause(sound: *mut c_void);
+    fn sound_seek(sound: *mut c_void, at: f64);
+    fn sound_at(sound: *mut c_void) -> f64;
+    fn sound_close(sound: *mut c_void);
     fn photo(input: *const u8, len: usize, size: *mut u32, out: *mut u8) -> bool;
 }
 
@@ -224,4 +230,49 @@ pub fn open_at_login(on: bool) {
 pub fn was_opened_at_login() -> bool {
     // SAFETY: on the main thread, as the app starts.
     unsafe { opened_at_login() }
+}
+
+/// A voice message, ready to play. The system's decoders run inside this app, so only for one that
+/// the person asked to hear.
+pub struct Sound {
+    player:   *mut c_void,
+    pub secs: f32,
+}
+
+// SAFETY: the player is only used through the one that owns it.
+unsafe impl Send for Sound {}
+
+impl Sound {
+    pub fn open(bytes: &[u8]) -> Option<Self> {
+        let mut secs = 0.;
+        // SAFETY: reads `len` bytes, which it copies, and writes one number.
+        let player = unsafe { sound_open(bytes.as_ptr(), bytes.len(), &mut secs) };
+        // Built any earlier, one without a player would be closed.
+        (!player.is_null()).then(|| Self { player, secs: secs as f32 })
+    }
+
+    pub fn play(&mut self, rate: f32) -> bool {
+        // SAFETY: the player lives until `drop`, here and below.
+        unsafe { sound_play(self.player, rate) }
+    }
+
+    pub fn pause(&mut self) {
+        unsafe { sound_pause(self.player) }
+    }
+
+    pub fn seek(&mut self, at: f32) {
+        unsafe { sound_seek(self.player, at.into()) }
+    }
+
+    /// `None` when it doesn't play, or no longer.
+    pub fn at(&self) -> Option<f32> {
+        let at = unsafe { sound_at(self.player) };
+        (at >= 0.).then_some(at as f32)
+    }
+}
+
+impl Drop for Sound {
+    fn drop(&mut self) {
+        unsafe { sound_close(self.player) }
+    }
 }

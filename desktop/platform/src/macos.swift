@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import CryptoKit
 import Foundation
@@ -221,4 +222,92 @@ public func watchPath(_ changed: @escaping @convention(c) (Bool) -> Void) {
             && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)))
     }
     monitor.start(queue: DispatchQueue(label: "com.promtuz.network"))
+}
+
+/// Decoded here since the player doesn't take Ogg, and in memory since nothing private goes to a file.
+private func decoded(_ data: Data) -> Data? {
+    let held = data as NSData
+    return withExtendedLifetime(held) {
+        var file: AudioFileID?
+        let read: AudioFile_ReadProc = { context, at, count, out, got in
+            let data = Unmanaged<NSData>.fromOpaque(context).takeUnretainedValue()
+            let left = at < 0 ? 0 : max(0, min(Int(count), data.length - Int(at)))
+            if left > 0 { data.getBytes(out, range: NSRange(location: Int(at), length: left)) }
+            got.pointee = UInt32(left)
+            return noErr
+        }
+        let size: AudioFile_GetSizeProc = { Int64(Unmanaged<NSData>.fromOpaque($0).takeUnretainedValue().length) }
+        guard AudioFileOpenWithCallbacks(Unmanaged.passUnretained(held).toOpaque(), read, nil, size, nil, 0, &file) == noErr, let file else { return nil }
+        defer { AudioFileClose(file) }
+        var sound: ExtAudioFileRef?
+        guard ExtAudioFileWrapAudioFileID(file, false, &sound) == noErr, let sound else { return nil }
+        defer { ExtAudioFileDispose(sound) }
+        let rate = 24_000
+        var format = AudioStreamBasicDescription(
+            mSampleRate: Double(rate), mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+            mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2, mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
+        let formatSize = UInt32(MemoryLayout.size(ofValue: format))
+        guard ExtAudioFileSetProperty(sound, kExtAudioFileProperty_ClientDataFormat, formatSize, &format) == noErr else { return nil }
+        var pcm = Data()
+        var part = [Int16](repeating: 0, count: 8192)
+        // Phones stop at two minutes. Few bytes can claim to be hours.
+        while pcm.count < rate * 2 * 600 {
+            var frames = UInt32(part.count)
+            let status = part.withUnsafeMutableBytes { bytes in
+                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress))
+                return ExtAudioFileRead(sound, &frames, &list)
+            }
+            guard status == noErr else { return nil }
+            if frames == 0 { break }
+            part.withUnsafeBytes { pcm.append(contentsOf: $0.prefix(Int(frames) * 2)) }
+        }
+        var head = Data()
+        func put(_ text: String) { head.append(contentsOf: text.utf8) }
+        func put(_ value: Int, _ bytes: Int) { for i in 0..<bytes { head.append(UInt8(truncatingIfNeeded: value >> (8 * i))) } }
+        put("RIFF"); put(36 + pcm.count, 4); put("WAVEfmt ")
+        put(16, 4); put(1, 2); put(1, 2); put(rate, 4); put(rate * 2, 4); put(2, 2); put(16, 2)
+        put("data"); put(pcm.count, 4)
+        return head + pcm
+    }
+}
+
+/// The caller closes it.
+@_cdecl("sound_open")
+public func soundOpen(_ input: UnsafePointer<UInt8>, _ len: Int, _ length: UnsafeMutablePointer<Double>) -> UnsafeMutableRawPointer? {
+    guard let pcm = decoded(Data(bytes: input, count: len)), let player = try? AVAudioPlayer(data: pcm) else { return nil }
+    player.enableRate = true
+    length.pointee = player.duration
+    return Unmanaged.passRetained(player).toOpaque()
+}
+
+private func player(_ sound: UnsafeMutableRawPointer) -> AVAudioPlayer {
+    Unmanaged.fromOpaque(sound).takeUnretainedValue()
+}
+
+@_cdecl("sound_play")
+public func soundPlay(_ sound: UnsafeMutableRawPointer, _ rate: Float) -> Bool {
+    player(sound).rate = rate
+    return player(sound).play()
+}
+
+@_cdecl("sound_pause")
+public func soundPause(_ sound: UnsafeMutableRawPointer) {
+    player(sound).pause()
+}
+
+@_cdecl("sound_seek")
+public func soundSeek(_ sound: UnsafeMutableRawPointer, _ at: Double) {
+    player(sound).currentTime = at
+}
+
+/// Where it is, or less than nothing when it doesn't play.
+@_cdecl("sound_at")
+public func soundAt(_ sound: UnsafeMutableRawPointer) -> Double {
+    player(sound).isPlaying ? player(sound).currentTime : -1
+}
+
+@_cdecl("sound_close")
+public func soundClose(_ sound: UnsafeMutableRawPointer) {
+    Unmanaged<AVAudioPlayer>.fromOpaque(sound).takeRetainedValue().stop()
 }
