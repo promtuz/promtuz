@@ -951,6 +951,23 @@ mod tests {
     use crate::test_support::data::stores;
 
     #[tokio::test]
+    async fn device_local_network_choices_stay_out_of_backups() {
+        let source = crate::test_support::ScopedCore::new();
+        identity(&source.core.db.identity().lock(), 77);
+        crate::data::app_prefs::set("preferred_relay", "relay-a").unwrap();
+        crate::data::app_prefs::set("downloads_auto", "true").unwrap();
+        crate::data::app_prefs::set("downloads_max_mb", "50").unwrap();
+        crate::data::app_prefs::set("downloads_saved", "true").unwrap();
+        crate::data::app_prefs::set("keep_sent_days", "30").unwrap();
+        crate::data::app_prefs::set("privacy_presence", "false").unwrap();
+        let (payload, _) = dump(&source.core.db).unwrap();
+        assert!(!payload.prefs.iter().any(|(key, _)| key == "preferred_relay"
+            || key == "keep_sent_days"
+            || key.starts_with("downloads_")));
+        assert!(payload.prefs.iter().any(|(key, value)| key == "privacy_presence" && value == "false"));
+    }
+
+    #[tokio::test]
     async fn private_history_roundtrip_preserves_the_code_boundary_even_when_exported_unlocked() {
         let source=crate::test_support::ScopedCore::new();
         identity(&source.core.db.identity().lock(),77);

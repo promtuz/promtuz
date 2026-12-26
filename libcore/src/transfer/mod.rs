@@ -313,10 +313,10 @@ pub fn prepare_send(
     Ok((file_id, size))
 }
 
-/// Keeps a file we sent or received servable for a week so a forward can offer it again. False
-/// when we hold no complete copy.
+/// Keeps a file we sent or received servable for the chosen window so a forward can offer it
+/// again. False when we hold no complete copy.
 pub fn retain_for_forward(file_id: &[u8; 32]) -> anyhow::Result<bool> {
-    let expires = now_secs() + 7 * 24 * 3600;
+    let expires = now_secs() + crate::retention::secs();
     let db = core().db.transfers().lock();
     if let Some(old) = store::retention_get_tx(&db, file_id)
         && crate::private_files::present(&old.path)

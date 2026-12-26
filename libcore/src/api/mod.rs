@@ -12,6 +12,7 @@ pub mod profile;
 pub mod qr;
 pub mod recovery;
 pub mod relays;
+pub mod retention;
 pub mod staging;
 pub mod stickers;
 pub mod storage;

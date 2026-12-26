@@ -221,7 +221,7 @@ fn stage_attachment_with_thumb(
 
     let path = source_path.clone();
     core().spawn_blocking(move || {
-        match crate::transfer::prepare_send(&path, 7 * 24 * 3600, |file_id| hold(id, file_id)) {
+        match crate::transfer::prepare_send(&path, crate::retention::secs(), |file_id| hold(id, file_id)) {
             Ok((file_id, _size)) => {
                 let landed = finish(id, |s| {
                     s.file_id = Some(file_id);
@@ -275,7 +275,7 @@ fn insert_bound_inner(mut staged: Staged, binding: Option<([u8;16],u64)>) -> Res
 }
 
 fn retain_staged(staged: Staged, path: String, manifest: crate::transfer::wire::Manifest, binding: Option<([u8;16],u64)>) -> Result<u64> {
-    let expires = common::utils::now_secs() + 7 * 24 * 3600;
+    let expires = common::utils::now_secs() + crate::retention::secs();
     // The messages lock serializes composer ownership with deletion and storage collection.
     let messages = core().db.messages().lock();
     let id = match insert_bound_inner(staged, binding) {
@@ -357,7 +357,7 @@ fn prepare_source(id:u64,source:&mut crate::media::ports::SourceLease,size:u64,m
     // A poster lets a photo or video sent as a file show as media on the other side.
     let poster=attachment_poster(source,mime);
     let file=manifest.file_id();
-    let expires=common::utils::now_secs()+7*24*3600;
+    let expires=common::utils::now_secs()+crate::retention::secs();
     // The messages lock serializes composer ownership with deletion and storage collection.
     let messages=core().db.messages().lock();
     let live={
