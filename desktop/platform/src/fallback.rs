@@ -94,7 +94,7 @@ impl Film {
         None
     }
 
-    pub fn paint(&self) -> Option<gpui::Empty> {
+    pub fn paint(&self) -> Option<gpui::Div> {
         None
     }
 }
