@@ -75,7 +75,7 @@ const REQUEST_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 macro_rules! with_mls {
     ($ctx:ident, $body:block) => {{
         let Some(client) = core().session().map(|s| s.dht.clone()) else {
-            bail!("not connected to a relay; reconnect before changing the group");
+            return Err(refused("You're offline. A group only changes while you're connected."));
         };
         let provider = PromtuzMlsProvider::shared();
         let stash = KeyPackageStash::new(core().db.mls());
@@ -100,7 +100,7 @@ pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 
         bail!("a group needs at least one other member");
     }
     if members.len() + 1 > crate::mls::MAX_GROUP_MEMBERS {
-        bail!("a group is limited to {} members", crate::mls::MAX_GROUP_MEMBERS);
+        return Err(too_many());
     }
     let our_ipk = local_ipk()?;
     if members.contains(&our_ipk) {
@@ -273,18 +273,32 @@ async fn ask(conversation: [u8; 16], change: GroupChange) -> Result<bool> {
         let _access = crate::privacy::require_access(&conversation)?;
         let me = local_ipk()?;
         let state = require_state(&conversation)?;
-        permitted(&state, &Conversation::active_members(&conversation), &me, &change)
-            .map_err(|e| anyhow!("{e}"))?;
+        let members = Conversation::active_members(&conversation);
+        permitted(&state, &members, &me, &change).map_err(|e| anyhow!("{e}"))?;
+        if overfills(&members, &change) {
+            return Err(too_many());
+        }
         remember(&conversation, change.clone())?;
         let signed = if state.committer == me { Some(sign(&conversation, change.clone())?) } else { None };
         (state.committer, signed)
     };
     if let Some(signed) = signed {
-        commit_change(conversation, signed).await?;
-        return Ok(true);
+        let done = commit_change(conversation, signed).await;
+        if done.is_err() {
+            // We say that it failed, so it must not happen later.
+            let _access = crate::privacy::require_access(&conversation)?;
+            let mut list = pending(&conversation);
+            list.retain(|p| p.change != change);
+            keep_pending(&conversation, &list)?;
+        }
+        return done.map(|()| true);
     }
     send_change(conversation, change, committer).await?;
     Ok(false)
+}
+
+fn overfills(members: &[[u8; 32]], change: &GroupChange) -> bool {
+    matches!(change, GroupChange::Add { who } if members.len() + who.len() > crate::mls::MAX_GROUP_MEMBERS)
 }
 
 /// Whether the committer would carry `change` for `me`. Removing the committer is allowed: it
@@ -436,7 +450,7 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
                 joiners.iter().map(|(w, _, _)| *w).filter(|w| !roster.contains(w)).collect();
             if group.roster().len() + new_people.len() > crate::mls::MAX_GROUP_MEMBERS
             {
-                bail!("a group is limited to {} members", crate::mls::MAX_GROUP_MEMBERS);
+                return Err(too_many());
             }
             // Removing a person takes every one of their devices' leaves.
             let removes: Vec<_> = match &signed.change {
@@ -762,10 +776,39 @@ fn keep_pending(conversation: &[u8; 16], list: &[Pending]) -> Result<()> {
 
 fn remember(conversation: &[u8; 16], change: GroupChange) -> Result<()> {
     let mut list = pending(conversation);
+    // Carried again after its successor, an old one would undo it.
+    list.retain(|p| p.change == change || !overrules(&change, &p.change));
     if !list.iter().any(|p| p.change == change) {
         list.push(Pending { change, since: now_secs() });
     }
     keep_pending(conversation, &list)
+}
+
+fn overrules(new: &GroupChange, old: &GroupChange) -> bool {
+    match (new, old) {
+        (GroupChange::Rules(_), GroupChange::Rules(_)) => true,
+        (GroupChange::Role { who, .. }, GroupChange::Role { who: old, .. }) => who == old,
+        (GroupChange::Add { who }, GroupChange::Remove { who: old }) => who.contains(old),
+        _ => false,
+    }
+}
+
+/// Some of an add may have come in another way.
+fn drop_joined(list: &mut [Pending], members: &[[u8; 32]]) {
+    for p in list {
+        if let GroupChange::Add { who } = &mut p.change {
+            who.retain(|w| !members.contains(&w.0));
+        }
+    }
+}
+
+/// What we asked for and nobody carried yet.
+pub(crate) fn waiting(conversation: &[u8; 16]) -> Vec<GroupChange> {
+    let Some((me, state)) = Identity::local_ipk().zip(Conversation::state(conversation)) else { return vec![] };
+    let (members, now) = (Conversation::active_members(conversation), now_secs());
+    let mut list = pending(conversation);
+    drop_joined(&mut list, &members);
+    list.into_iter().filter(|p| wanted(&state, &members, &me, p, now)).map(|p| p.change).collect()
 }
 
 pub(crate) fn forget_requests(conversation: &[u8; 16]) {
@@ -968,6 +1011,7 @@ async fn follow_up(conversation: [u8; 16]) -> Result<()> {
             return Ok(());
         }
         let now = now_secs();
+        drop_joined(&mut list, &members);
         list.retain(|p| {
             if let GroupChange::MemberRequest(request) = &p.change
                 && let Some(gid) = Conversation::group_of(&conversation)
@@ -1052,6 +1096,7 @@ fn wanted(state: &GroupState, members: &[[u8; 32]], me: &[u8; 32], p: &Pending, 
     };
     !done
         && now.saturating_sub(p.since) < REQUEST_TTL_SECS
+        && !overfills(members, &p.change)
         && permitted(state, members, me, &p.change).is_ok()
 }
 
@@ -1179,12 +1224,19 @@ fn no_keys_error(who: &[u8; 32], e: anyhow::Error) -> anyhow::Error {
         .unwrap_or_else(|| hex::encode(&who[..4]));
     if e.chain().any(|c| matches!(c.downcast_ref::<DhtClientError>(), Some(DhtClientError::NoStash)))
     {
-        anyhow!("{name} hasn't published their keys yet — ask them to open the app once")
+        refused(format!("{name} has to open Promtuz once before they can be in a group."))
     } else {
-        // root_cause, not the whole chain: the outer layers name our own call
-        // sites, which tell the reader nothing they can act on.
-        anyhow!("couldn't reach the network to fetch {name}'s keys ({})", e.root_cause())
+        warn!("GROUP: no keys for {}: {e:#}", hex::encode(&who[..4]));
+        refused(format!("Couldn't reach {name}. Try again in a moment."))
     }
+}
+
+fn refused(why: impl Into<String>) -> anyhow::Error {
+    anyhow!(crate::platform::Refused(why.into()))
+}
+
+fn too_many() -> anyhow::Error {
+    refused(format!("A group is limited to {} people.", crate::mls::MAX_GROUP_MEMBERS))
 }
 
 /// A committer must hand over management before deleting a group they still belong to.
@@ -1249,4 +1301,25 @@ fn leaf_for(
     provider: &PromtuzMlsProvider, group: &MlsGroupHandle, our_ipk: &[u8; 32],
 ) -> Result<openmls_basic_credential::SignatureKeyPair> {
     crate::messaging::session::leaf_signer_for_group(provider, group, our_ipk)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::ScopedCore;
+
+    #[tokio::test]
+    async fn a_later_wish_replaces_the_one_it_overrules() {
+        let _scope = ScopedCore::new();
+        let (chat, ann, bob) = ([1; 16], Bytes([2; 32]), Bytes([3; 32]));
+        let role = |who, role| GroupChange::Role { who, role };
+        for change in [role(ann, 1), role(bob, 1), GroupChange::Remove { who: bob }, role(ann, 0), GroupChange::Add { who: vec![bob] }] {
+            remember(&chat, change).unwrap();
+        }
+        let left: Vec<_> = pending(&chat).into_iter().map(|p| p.change).collect();
+        assert_eq!(left, [role(bob, 1), role(ann, 0), GroupChange::Add { who: vec![bob] }]);
+        let mut list = vec![Pending { change: GroupChange::Add { who: vec![ann, bob] }, since: 0 }];
+        drop_joined(&mut list, &[ann.0]);
+        assert_eq!(list[0].change, GroupChange::Add { who: vec![bob] });
+    }
 }

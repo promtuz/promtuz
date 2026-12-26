@@ -1055,6 +1055,13 @@ pub async fn set_group_rules(
     on_runtime(crate::groups::set_rules(conv, rules)).await
 }
 
+/// The changes we asked for that nobody carried yet.
+pub fn waiting_group_changes(conversation_id: Vec<u8>) -> Result<Vec<common::proto::mls_wire::GroupChange>, CoreError> {
+    let conv = fixed::<16>(&conversation_id, "conversation id")?;
+    let _access = crate::privacy::require_access(&conv)?;
+    Ok(crate::groups::waiting(&conv))
+}
+
 /// The conversation and its history stay; it just can no longer send.
 #[uniffi::export]
 pub async fn leave_group(conversation_id: Vec<u8>) -> Result<(), CoreError> {
