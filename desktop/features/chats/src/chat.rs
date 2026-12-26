@@ -52,6 +52,12 @@ pub struct Chat {
     pub here:   bool,
 }
 
+impl Chat {
+    pub fn is_group(&self) -> bool {
+        self.key == self.id && !self.saved
+    }
+}
+
 #[derive(PartialEq)]
 pub struct Account {
     pub name: SharedString,
@@ -120,6 +126,14 @@ pub fn load() -> (Account, Vec<Chat>, Known) {
     let paired = |key: &&Vec<u8>| contacts.get(*key).is_some_and(|contact| contact.status == PAIR_STATUS_PAIRED);
     let ask = chats.iter().map(|chat| &chat.key).chain(contacts.keys()).filter(paired).cloned().collect();
     (account, chats, Known { ask, names: contacts.into_values().map(|c| (c.ipk, c.name.into())).collect() })
+}
+
+/// Who can be in a group with us.
+pub fn contacts() -> Vec<Chat> {
+    let paired = messaging::get_contacts().into_iter().filter(|contact| contact.status == PAIR_STATUS_PAIRED);
+    let mut people: Vec<_> = paired.map(|it| Chat { id: it.ipk.clone(), key: it.ipk, name: it.name.into(), ..Chat::default() }).collect();
+    people.sort_by_cached_key(|person| person.name.to_lowercase());
+    people
 }
 
 /// Every chat that can be written in, for picking one. Saved Messages first.

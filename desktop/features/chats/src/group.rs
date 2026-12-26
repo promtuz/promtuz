@@ -1,0 +1,643 @@
+//! The panel beside a group's chat: who is in it, what they may do, and what can be changed.
+
+use common::proto::mls_wire::GroupChange;
+use common::proto::mls_wire::GroupRules;
+use gpui::AnyElement;
+use gpui::ClickEvent;
+use gpui::MouseDownEvent;
+use gpui::Pixels;
+use gpui::Point;
+use gpui::ScrollHandle;
+use gpui::Stateful;
+use pz::api::messaging;
+use pz::api::messaging::ConversationRecord;
+use pz::api::messaging::GroupRulesRecord;
+use pz::api::messaging::MemberRecord;
+use pz::api::profile;
+use pz::platform::CoreError;
+use settings::kit;
+use ui::Answer;
+use ui::Ask;
+use ui::Choice;
+use ui::focus;
+use ui::focused;
+use ui::segments;
+
+use super::*;
+use crate::gather::NAME;
+use crate::gather::choose_photo;
+
+pub(super) const PANEL: f32 = 300.;
+const BAR: f32 = 48.;
+const PHOTO: f32 = 88.;
+const MEMBER: f32 = 50.;
+const TOP: f32 = 224.;
+const AROUND: usize = 4;
+/// Of the members, before the rest is asked for.
+const FEW: usize = 8;
+
+pub struct Info {
+    chat:    ConversationRecord,
+    /// Those in it now, the owners first.
+    members: Vec<MemberRecord>,
+    waiting: Vec<GroupChange>,
+    photo:   bool,
+}
+
+pub struct Group {
+    /// The open chat, if it is a group.
+    pub id:   Option<Id>,
+    /// Stays while the panel leaves.
+    info:     Option<Info>,
+    /// Also for the next group.
+    pub open: bool,
+    /// 1 when the panel is in.
+    pub shown: Motion,
+    rules:    bool,
+    /// 1 when the permissions are in.
+    turn:     Motion,
+    all:      bool,
+    scroll:   ScrollHandle,
+    /// Whether the chat is under it.
+    covers:   bool,
+    /// The last one only: an older one would bring back what is gone.
+    reading:  Task<()>,
+}
+
+/// Blocks.
+fn read(id: Id) -> Option<Info> {
+    let chat = messaging::get_conversation(id.clone()).ok()??;
+    let mut members = messaging::conversation_members(id.clone()).ok()?;
+    members.retain(|member| member.active);
+    members.sort_by_cached_key(|member| (std::cmp::Reverse(member.role), member.name.to_lowercase()));
+    let photo = profile::group_picture(id.clone()).ok()?.is_some();
+    Some(Info { chat, members, waiting: messaging::waiting_group_changes(id).ok()?, photo })
+}
+
+async fn carry(chat: Id, change: GroupChange) -> Result<(), CoreError> {
+    match change {
+        GroupChange::Remove { who } => messaging::remove_group_member(chat, who.0.to_vec()).await,
+        GroupChange::Role { who, role } => messaging::set_group_role(chat, who.0.to_vec(), role).await,
+        GroupChange::Rules(GroupRules { members_add, members_edit, members_send, admins_appoint }) => {
+            messaging::set_group_rules(chat, GroupRulesRecord { members_add, members_edit, members_send, admins_appoint }).await
+        },
+        _ => return Ok(()),
+    }
+    .map(|_| ())
+}
+
+impl Info {
+    fn rules(&self) -> Option<GroupRules> {
+        let rules = self.chat.rules.as_ref()?;
+        let GroupRulesRecord { members_add, members_edit, members_send, admins_appoint } = *rules;
+        Some(GroupRules { members_add, members_edit, members_send, admins_appoint })
+    }
+
+    fn new_rules(&self) -> Option<GroupRules> {
+        self.waiting.iter().find_map(|change| if let GroupChange::Rules(rules) = change { Some(*rules) } else { None })
+    }
+
+    /// What is asked for about one of them.
+    fn wish(&self, who: &[u8]) -> Option<&GroupChange> {
+        self.waiting.iter().find(|change| match change {
+            GroupChange::Remove { who: it } | GroupChange::Role { who: it, .. } => it.0 == who,
+            _ => false,
+        })
+    }
+
+    /// Whether we can take them out, which any other change of them needs as well.
+    fn removes(&self, member: &MemberRecord) -> bool {
+        let ours = self.chat.role;
+        self.chat.rules.is_some() && self.wish(&member.ipk).is_none() && ours > 0 && (member.role < 2 || ours == 2)
+    }
+
+    fn joining(&self) -> Vec<Id> {
+        let adds = self.waiting.iter().filter_map(|change| if let GroupChange::Add { who } = change { Some(who) } else { None });
+        let mut who: Vec<Id> = adds.flatten().map(|who| who.0.to_vec()).filter(|who| self.members.iter().all(|it| it.ipk != *who)).collect();
+        who.sort();
+        who.dedup();
+        who
+    }
+}
+
+impl Group {
+    pub fn new() -> Self {
+        Self {
+            id: None,
+            info: None,
+            open: false,
+            shown: Motion::smooth(0., 0.35),
+            rules: false,
+            turn: Motion::smooth(0., 0.35),
+            all: false,
+            scroll: ScrollHandle::new(),
+            covers: false,
+            reading: Task::ready(()),
+        }
+    }
+
+    pub fn everyone(&self) -> Vec<Id> {
+        let Some(info) = &self.info else { return vec![] };
+        info.members.iter().map(|member| member.ipk.clone()).chain(info.joining()).collect()
+    }
+
+    pub fn step(&mut self, dt: f32) -> bool {
+        self.shown.step((self.open && self.id.is_some()) as u8 as f32, dt)
+            | self.turn.step(self.rules as u8 as f32, dt)
+    }
+
+}
+
+/// Whether the panel fits beside a chat.
+pub(super) fn fits(room: f32) -> bool {
+    room - PANEL >= 320.
+}
+
+fn first(name: &str) -> &str {
+    name.split_whitespace().next().unwrap_or("someone")
+}
+
+impl ChatsScreen {
+    /// The chat that was just opened, or none.
+    pub(crate) fn follow_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.list.current().filter(|chat| chat.is_group() && !chat.locked).map(|chat| chat.id.clone());
+        if self.popups.is_empty() && self.group.covers != self.covered(window) {
+            self.group.covers = !self.group.covers;
+            self.settle(window, cx);
+        }
+        if self.group.id == id {
+            return;
+        }
+        self.group.open &= !self.covers(window);
+        if id.is_some() {
+            self.group.info = None;
+            (self.group.rules, self.group.all) = (false, false);
+            self.group.scroll.set_offset(Point::default());
+        }
+        self.group.id = id;
+        self.read_group(cx);
+    }
+
+    pub(crate) fn read_group(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.group.id.clone() else { return };
+        let info = cx.background_spawn(async move { read(id) });
+        self.group.reading = cx.spawn(async move |this, cx| {
+            let info = info.await;
+            this.update(cx, |this, cx| {
+                this.group.rules &= info.as_ref().is_some_and(|info| info.chat.can_manage && info.chat.rules.is_some());
+                this.group.info = info;
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    pub(crate) fn toggle_group(&mut self, cx: &mut Context<Self>) {
+        self.group.open = !self.group.open;
+        self.group.rules = false;
+        cx.notify();
+    }
+
+    /// Leaves the permissions, or the panel. `false` when it isn't open.
+    pub(crate) fn leave_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let on = self.group.open && self.group.id.is_some();
+        if on {
+            self.group.open = std::mem::take(&mut self.group.rules);
+            // What had the keyboard may be gone.
+            self.settle(window, cx);
+            cx.notify();
+        }
+        on
+    }
+
+    /// Of the open group, without us.
+    pub(crate) fn members_here(&self) -> usize {
+        let members = self.group.info.iter().filter(|info| Some(&info.chat.id) == self.group.id.as_ref()).flat_map(|info| &info.members);
+        members.filter(|member| !member.me && self.people.is_here(&member.ipk)).count()
+    }
+
+    /// Asks for it. Until it is carried, it shows as waiting.
+    fn change_group(&mut self, change: GroupChange, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(info) = &mut self.group.info else { return };
+        info.waiting.push(change.clone());
+        self.group.reading = Task::ready(());
+        let act = carry(info.chat.id.clone(), change);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let failed = session::run(act).await;
+            this.update_in(cx, |this, window, cx| {
+                if let Some(text) = failed {
+                    this.failed(text, window, cx);
+                }
+                this.read_group(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Only one device changes a group, so what we ask for may wait for it.
+    fn wait_for(&self, info: &Info, change: &GroupChange) -> String {
+        let (now, later) = match change {
+            GroupChange::Add { .. } => ("Joining…", "Joins"),
+            GroupChange::Remove { .. } => ("Leaving…", "Leaves"),
+            GroupChange::Role { role: 0, .. } => ("Changing…", "Becomes a member"),
+            GroupChange::Role { role: 1, .. } => ("Changing…", "Becomes an admin"),
+            GroupChange::Role { .. } => ("Changing…", "Becomes an owner"),
+            _ => ("Changing…", "Changes"),
+        };
+        let by = info.members.iter().find(|member| Some(&member.ipk) == info.chat.committer.as_ref());
+        match by {
+            _ if !is_place(self.title.0) => format!("{later} when you're online"),
+            Some(by) if !by.me && !self.people.is_here(&by.ipk) => format!("{later} when {} is online", first(&by.name)),
+            _ => now.into(),
+        }
+    }
+
+    fn member_menu(&mut self, who: Id, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(info) = &self.group.info else { return };
+        let Some(member) = info.members.iter().find(|member| member.ipk == who && !member.me) else { return };
+        let (Ok(key), name) = (<[u8; 32]>::try_from(&*who), first(&member.name).to_string()) else { return };
+        let (theirs, free, owner) = (member.role, info.removes(member), info.chat.role == 2);
+        let appoints = free && (owner || info.rules().is_some_and(|rules| rules.admins_appoint));
+        let change = |change: GroupChange| {
+            let screen = cx.weak_entity();
+            move |window: &mut Window, cx: &mut App| {
+                screen.update(cx, |this, cx| this.change_group(change, window, cx)).ok();
+            }
+        };
+        let role = |role| change(GroupChange::Role { who: key.into(), role });
+        let asks = |title: &'static str, text: String, sure: Choice| {
+            let screen = cx.weak_entity();
+            move |window: &mut Window, cx: &mut App| {
+                let choices = vec![Choice::new("Cancel", |_, _| ()), sure];
+                screen.update(cx, |this, cx| this.dialog(title, text, choices, window, cx)).ok();
+            }
+        };
+        let mut choices = vec![];
+        if self.people.names.contains_key(&who) {
+            let screen = cx.weak_entity();
+            let write = move |_: &mut Window, cx: &mut App| drop(screen.update(cx, |this, cx| this.write_to(who, cx)));
+            choices.push(Choice::new("Write a message", write).icon(icon::MESSAGE_TEXT));
+        }
+        if appoints && theirs == 0 {
+            choices.push(Choice::new("Make admin", role(1)).icon(icon::USER_SHIELD));
+        }
+        if free && owner && theirs < 2 {
+            let text = format!("{name} will be able to change everything in this group and remove anyone, you too.");
+            let sure = asks("Make them an owner?", text, Choice::new("Make owner", role(2)));
+            choices.push(Choice::new("Make owner", sure).icon(icon::USER_CROWN));
+        }
+        if appoints && theirs > 0 {
+            choices.push(Choice::new(if theirs == 2 { "Dismiss as owner" } else { "Dismiss as admin" }, role(0)).icon(icon::USER_DOWN));
+        }
+        if free {
+            let text = format!("{name} won't receive new messages from this group.");
+            let sure = Choice::new("Remove", change(GroupChange::Remove { who: key.into() })).danger();
+            choices.push(Choice::new("Remove from group", asks("Remove them from the group?", text, sure)).icon(icon::USER_MINUS).danger());
+        }
+        if choices.is_empty() {
+            return;
+        }
+        self.close_popup(window, cx);
+        let menu = cx.new(|cx| Popup::menu(at, choices, window, cx));
+        self.open(menu, cx);
+    }
+
+    fn edit_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(info) = &self.group.info else { return };
+        let (id, photo, screen) = (info.chat.id.clone(), info.photo, cx.weak_entity());
+        let act = |act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let screen = screen.clone();
+            move |window: &mut Window, cx: &mut App| drop(screen.update(cx, |this, cx| act(this, window, cx)))
+        };
+        let mut choices = vec![
+            Choice::new("Rename", act(Self::rename_group)).icon(icon::EDIT),
+            Choice::new(if photo { "Change photo" } else { "Add a photo" }, act(Self::new_group_photo)).icon(icon::CAMERA),
+        ];
+        if photo {
+            let clear = move |window: &mut Window, cx: &mut App| {
+                screen.update(cx, |this, cx| this.run(profile::clear_group_picture(id), window, cx)).ok();
+            };
+            choices.push(Choice::new("Remove photo", clear).icon(icon::TRASH).danger());
+        }
+        self.close_popup(window, cx);
+        let menu = cx.new(|cx| Popup::menu(at, choices, window, cx));
+        self.open(menu, cx);
+    }
+
+    fn rename_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(info) = &self.group.info else { return };
+        let (id, old) = (info.chat.id.clone(), info.chat.title.clone());
+        let blank = vec![("Group name", old.into(), NAME)];
+        let view = cx.new(|cx| Ask::new("Group name", "Everyone in the group sees it.", false, blank, window, cx));
+        cx.subscribe_in(&view, window, move |this, _, Answer(name), window, cx| {
+            let (id, name) = (id.clone(), name.concat());
+            this.run(async move { messaging::set_conversation_title(id, name) }, window, cx);
+        })
+        .detach();
+        let popup = cx.new(|cx| Popup::view(None, view, window, cx));
+        self.open(popup, cx);
+    }
+
+    fn new_group_photo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.group.info.as_ref().map(|info| info.chat.id.clone()) else { return };
+        let chosen = choose_photo(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let photo = chosen.await;
+            this.update_in(cx, |this, window, cx| match photo {
+                Ok(Some(photo)) => this.run(profile::set_group_picture_encoded(id, photo), window, cx),
+                Ok(None) => {},
+                Err(text) => this.failed(text.into(), window, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn ask_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.group.info.as_ref().map(|info| info.chat.id.clone()) else { return };
+        let text = "You won't receive new messages. Your chat history stays on this device.";
+        let leave = Self::sure("Leave", messaging::leave_group(id), cx);
+        self.dialog("Leave this group?", text.into(), vec![Choice::new("Cancel", |_, _| ()), leave], window, cx);
+    }
+
+    /// `wide` is the panel's width once it is in.
+    pub(crate) fn group_panel(&self, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let shown = self.group.shown.get().clamp(0., 1.);
+        if shown == 0. {
+            return None;
+        }
+        let info = self.group.info.as_ref();
+        let turn = self.group.turn.get().clamp(0., 1.);
+        let page = |left: f32, shown: f32| div().absolute().top_0().left(px(left * wide)).w(px(wide)).h_full().opacity(shown);
+        let about = info.filter(|_| turn < 1.).map(|info| page(turn * -0.3, 1. - turn).child(self.about(info, theme, window, cx)));
+        let rules = info.filter(|_| turn > 0.).map(|info| page(1. - turn, turn).child(self.permissions(info, theme, window, cx)));
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .right(px(-wide * (1. - shown)))
+                .w(px(wide))
+                .h_full()
+                .overflow_hidden()
+                .bg(theme.grouped_page)
+                .border_l_1()
+                .border_color(theme.divider)
+                // Not to the chat below it, if there is one.
+                .occlude()
+                .children(about)
+                .children(rules),
+        )
+    }
+
+    fn about(&self, info: &Info, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let chat = &info.chat;
+        let bar = div().h(px(BAR)).px(px(10.)).flex().items_center().justify_between();
+        let shut = kit::tool("Close", icon::CLOSE, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+            this.leave_panel(window, cx);
+        }));
+        let edit = (chat.can_edit && chat.am_member).then(|| {
+            kit::tool("Edit name and photo", icon::EDIT, theme, window, cx)
+                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.edit_menu(event.position(), window, cx)))
+        });
+        let here = self.members_here();
+        let count = match (info.members.len(), here) {
+            _ if !chat.am_member => "You're no longer in this group".to_string(),
+            (1, _) => "Only you".into(),
+            (all, 0) => format!("{all} members"),
+            (all, here) => format!("{all} members, {} online", here + 1),
+        };
+        let head = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(avatar(&chat.display_name, &chat.id, px(PHOTO)))
+            .child(div().mt(px(10.)).max_w_full().truncate().text_size(px(18.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(chat.display_name.clone()))
+            .child(div().text_size(px(13.)).text_color(theme.muted).child(count));
+        let mut actions = div().mt(px(14.)).flex().gap(px(8.));
+        if chat.can_add && chat.rules.is_some() {
+            actions = actions.child(tile("add people", "Add", icon::USER_ADD, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+                let id = this.group.info.as_ref().map(|info| info.chat.id.clone());
+                this.gather(id, window, cx);
+            })));
+        }
+        let (label, path) = if chat.muted { ("Unmute", icon::VOLUME) } else { ("Mute", icon::VOLUME_OFF) };
+        actions = actions.child(tile("mute", label, path, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+            let Some(info) = &this.group.info else { return };
+            let (id, muted) = (info.chat.id.clone(), !info.chat.muted);
+            this.run(async move { messaging::set_conversation_muted(id, muted) }, window, cx);
+        })));
+        actions = actions.child(tile("search here", "Search", icon::SEARCH, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+            this.find_here(&Find, window, cx);
+        })));
+        let joining = info.joining();
+        let total = info.members.len() + joining.len();
+        let some = if self.group.all || total <= FEW + 1 { total } else { FEW };
+        let mut rows: Vec<AnyElement> = vec![];
+        // Only those in sight, and some around them. The first is about `TOP` down.
+        let above = -f32::from(self.group.scroll.offset().y) - TOP;
+        let from = ((above / MEMBER) as usize).saturating_sub(AROUND).min(some);
+        let to = (from + (f32::from(window.viewport_size().height) / MEMBER) as usize + 2 * AROUND).min(some);
+        rows.push(div().h(px(from as f32 * MEMBER)).into_any_element());
+        for who in joining.iter().take(to).skip(from) {
+            let name = self.people.names.get(who).cloned().unwrap_or("Someone".into());
+            let wait = self.wait_for(info, &GroupChange::Add { who: vec![] });
+            rows.push(person(&name, &name, who, wait.into(), theme.muted, "", theme).opacity(0.6).into_any_element());
+        }
+        let skipped = joining.len();
+        for member in info.members.iter().take(to.saturating_sub(skipped)).skip(from.saturating_sub(skipped)) {
+            rows.push(self.member(info, member, theme, window, cx));
+        }
+        rows.push(div().h(px((some - to) as f32 * MEMBER)).into_any_element());
+        if some < total {
+            let more = line("Show more", theme.text, theme, window, cx).child(div().relative().child(format!("Show {} more", total - some)));
+            rows.push(more.on_click(cx.listener(|this, _, window, cx| {
+                this.group.all = true;
+                this.settle(window, cx);
+                cx.notify();
+            })).into_any_element());
+        }
+        let members = (total > 0).then(|| div().mt(px(14.)).child(card(theme, rows)));
+        let rules = (chat.can_manage && chat.rules.is_some()).then(|| {
+            line("Permissions", theme.text, theme, window, cx)
+                .child(div().relative().flex_1().child("Permissions"))
+                .child(kit::symbol(icon::CHEVRON_RIGHT, 16., theme.muted))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.group.rules = true;
+                    this.settle(window, cx);
+                    cx.notify();
+                }))
+                .into_any_element()
+        });
+        let leave = chat.can_leave.then(|| {
+            line("Leave group", theme.danger, theme, window, cx)
+                .child(div().relative().child("Leave group"))
+                .on_click(cx.listener(|this, _, window, cx| this.ask_leave(window, cx)))
+                .into_any_element()
+        });
+        let rest: Vec<_> = rules.into_iter().chain(leave).collect();
+        let rest = (!rest.is_empty()).then(|| div().mt(px(14.)).child(card(theme, rest)));
+        let content = div().px(px(14.)).pb(px(16.)).child(head).child(actions).children(members).children(rest);
+        div()
+            .size_full()
+            .child(bar.child(shut).children(edit))
+            .child(div().id("group").absolute().top(px(BAR)).bottom_0().w_full().overflow_y_scroll().track_scroll(&self.group.scroll).child(content))
+            .child(div().absolute().top(px(BAR)).bottom_0().w_full().child(scrollbar("group bar", &self.group.scroll, window, cx)))
+    }
+
+    fn member(&self, info: &Info, member: &MemberRecord, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let wish = info.wish(&member.ipk).map(|change| self.wait_for(info, change));
+        let status = self.status_of_person(&member.ipk);
+        let (under, color): (SharedString, _) = match wish {
+            Some(wish) => (wish.into(), theme.muted),
+            None if member.me && is_place(self.title.0) => ("online".into(), theme.accent),
+            None => (status.text, if status.here { theme.accent } else { theme.muted }),
+        };
+        let name = if member.me { "You" } else { &member.name };
+        let tag = ["", "Admin", "Owner"][member.role.min(2) as usize];
+        let who = member.ipk.clone();
+        let menu = !member.me && (self.people.names.contains_key(&who) || info.removes(member));
+        let row = person(name, &member.name, &member.ipk, under.clone(), color, tag, theme);
+        if !menu {
+            return row.pr(px(34.)).into_any_element();
+        }
+        let id = format!("member {who:?}");
+        let (ring, over, accent, at) = (focus(&id, window, cx), theme.card_high, theme.accent, who.clone());
+        let edge = ring.clone();
+        div()
+            .id(SharedString::from(id))
+            .role(Role::Button)
+            .aria_label(format!("{}, {under}", member.name))
+            .track_focus(&ring)
+            .relative()
+            .cursor_pointer()
+            .hover(|style| style)
+            .child(surface(16., move |hovered, window| (if hovered { over } else { clear(over) }, mix(clear(accent), accent, focused(&edge, window)))))
+            .child(row.child(kit::symbol(icon::MORE, 16., theme.muted)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| this.member_menu(who.clone(), event.position(), window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                this.member_menu(at.clone(), event.position, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn permissions(&self, info: &Info, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let back = kit::tool("Back to the group", icon::CHEVRON_LEFT, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+            this.leave_panel(window, cx);
+        }));
+        let title = div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child("Permissions");
+        let bar = div().h(px(BAR)).px(px(10.)).flex().items_center().gap(px(6.)).child(back).child(title);
+        let new = info.new_rules();
+        let Some(rules) = new.or_else(|| info.rules()) else { return bar };
+        type Rule = (&'static str, [&'static str; 2], fn(&mut GroupRules) -> &mut bool);
+        let all: [Rule; 4] = [
+            ("Send messages", ["Everyone", "Admins"], |rules| &mut rules.members_send),
+            ("Change name and photo", ["Everyone", "Admins"], |rules| &mut rules.members_edit),
+            ("Add people", ["Everyone", "Admins"], |rules| &mut rules.members_add),
+            ("Make admins", ["Admins", "Owners"], |rules| &mut rules.admins_appoint),
+        ];
+        // Only owners change the last one.
+        let all = all.into_iter().take(if info.chat.role == 2 { 4 } else { 3 });
+        let rows = all.map(|(title, choices, of)| {
+            let screen = cx.weak_entity();
+            let on = *of(&mut rules.clone());
+            let set = move |at: usize, window: &mut Window, cx: &mut App| {
+                let mut rules = rules;
+                if new.is_none() && std::mem::replace(of(&mut rules), at == 0) != (at == 0) {
+                    screen.update(cx, |this, cx| this.change_group(GroupChange::Rules(rules), window, cx)).ok();
+                }
+            };
+            let pick = segments(title, &choices, !on as usize, 117., window, cx, set);
+            div().py(px(11.)).child(div().mb(px(7.)).child(title)).child(div().flex().child(pick)).into_any_element()
+        });
+        let rows: Vec<_> = rows.collect();
+        let note = new.map(|rules| self.wait_for(info, &GroupChange::Rules(rules)));
+        let cards = kit::section("", rows, note.unwrap_or_default(), theme).mt(px(4.)).mx(px(14.));
+        div().size_full().child(bar).child(div().id("permissions").w_full().h_full().pb(px(BAR)).overflow_y_scroll().child(cards))
+    }
+
+    /// The chat is to be seen, and whoever asks says where the keyboard goes.
+    pub(crate) fn uncover(&mut self, window: &Window) {
+        if self.covered(window) {
+            (self.group.open, self.group.covers) = (false, false);
+        }
+    }
+
+    pub(crate) fn covered(&self, window: &Window) -> bool {
+        self.group.open && self.group.id.is_some() && self.covers(window)
+    }
+
+    /// Whether the panel would hide the chat.
+    fn covers(&self, window: &Window) -> bool {
+        !fits(f32::from(window.viewport_size().width) - self.side.as_ref().map_or(0., Motion::get))
+    }
+}
+
+fn card(theme: Theme, rows: Vec<AnyElement>) -> Div {
+    let fill = theme.card;
+    div().relative().p(px(4.)).child(surface(20., move |_, _| (fill, clear(fill)))).children(rows)
+}
+
+fn tile(id: &'static str, label: &'static str, path: &'static str, theme: Theme, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let ring = focus(id, window, cx);
+    let (fill, over, accent, edge) = (theme.card, theme.card_high, theme.accent, ring.clone());
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .track_focus(&ring)
+        .relative()
+        .flex_1()
+        .h(px(56.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(3.))
+        .cursor_pointer()
+        .hover(|style| style)
+        .child(surface(16., move |hovered, window| (if hovered { over } else { fill }, mix(clear(accent), accent, focused(&edge, window)))))
+        .child(kit::symbol(path, 20., theme.text).relative())
+        .child(div().relative().text_size(px(12.)).line_height(px(16.)).child(label))
+}
+
+/// `letters` is whose they are in the picture.
+fn person(name: &str, letters: &str, key: &[u8], under: SharedString, color: gpui::Rgba, tag: &'static str, theme: Theme) -> Div {
+    let words = div()
+        .flex_1()
+        .min_w_0()
+        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name.to_string()))
+        .when(!under.is_empty(), |it| it.child(div().truncate().text_size(px(12.)).line_height(px(16.)).text_color(color).child(under)));
+    div()
+        .relative()
+        .h(px(MEMBER))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(avatar(letters, key, px(34.)))
+        .child(words)
+        .child(div().flex_none().text_size(px(12.)).text_color(theme.muted).child(tag))
+}
+
+/// A row that does something.
+fn line(label: &'static str, color: gpui::Rgba, theme: Theme, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let ring = focus(label, window, cx);
+    let (over, accent, edge) = (theme.card_high, theme.accent, ring.clone());
+    div()
+        .id(label)
+        .role(Role::Button)
+        .aria_label(label)
+        .track_focus(&ring)
+        .relative()
+        .h(px(42.))
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .hover(|style| style)
+        .text_color(color)
+        .child(surface(16., move |hovered, window| (if hovered { over } else { clear(over) }, mix(clear(accent), accent, focused(&edge, window)))))
+}

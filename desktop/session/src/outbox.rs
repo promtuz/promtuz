@@ -46,9 +46,12 @@ use pz::api::staging::fail_preparing;
 use pz::api::staging::finish_preparing;
 use pz::api::staging::resumable_preparing;
 use pz::api::staging::staged_items;
+use pz::media::MediaRequest;
+use pz::media::NormalizedCrop;
 use pz::media::image::DecodedStill;
 use pz::media::image::decode_avif_sdr;
 use pz::media::image::decode_sdr_still;
+use pz::media::image::prepare_image;
 use pz::platform::CoreError;
 
 use crate::folder::data_dir;
@@ -285,10 +288,19 @@ fn photo(source: &Source) -> Result<Option<Source>> {
     if wide as u64 * tall as u64 <= PIXELS {
         return Ok(Some(source.clone()));
     }
-    let still = source.pixels(EDGE)?;
+    Ok(Some(Source::Bytes(png(source.pixels(EDGE)?)?.into())))
+}
+
+fn png(still: DecodedStill) -> Result<Vec<u8>> {
     let mut png = Cursor::new(vec![]);
     image::write_buffer_with_format(&mut png, &still.rgba, still.width, still.height, image::ExtendedColorType::Rgba8, image::ImageFormat::Png)?;
-    Ok(Some(Source::Bytes(png.into_inner().into())))
+    Ok(png.into_inner())
+}
+
+/// The middle of a photo, as core takes it for the picture of a person or a group. Blocks.
+pub fn portrait(path: PathBuf) -> Result<Vec<u8>> {
+    let middle = NormalizedCrop { center_x: 0.5, center_y: 0.5, zoom: 1. };
+    Ok(prepare_image(&png(Source::Path(path).pixels(1024)?)?, MediaRequest::Avatar { crop: middle })?.bytes)
 }
 
 fn prepare(Job { chat, id, item }: &Job) -> Result<u64> {

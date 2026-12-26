@@ -95,6 +95,10 @@ impl ChatsScreen {
         self.menu_of = None;
     }
 
+    pub(crate) fn failed(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.dialog("That didn't work", text, vec![Choice::new("OK", |_, _| ())], window, cx);
+    }
+
     pub(crate) fn dialog(
         &mut self, title: &'static str, text: String, choices: Vec<Choice>, window: &mut Window, cx: &mut Context<Self>,
     ) {
@@ -107,7 +111,7 @@ impl ChatsScreen {
         cx.spawn_in(window, async move |this, cx| {
             let Some(text) = session::run(act).await else { return };
             this.update_in(cx, |this, window, cx| {
-                this.dialog("That didn't work", text, vec![Choice::new("OK", |_, _| ())], window, cx);
+                this.failed(text, window, cx);
             })
             .ok();
         })

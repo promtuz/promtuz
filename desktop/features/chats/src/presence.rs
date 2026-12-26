@@ -110,9 +110,19 @@ impl ChatsScreen {
     }
 
     pub(crate) fn status_of(&self, chat: &Chat) -> Status {
-        let text = match self.people.here.get(&chat.key) {
-            _ if chat.saved => String::new(),
-            _ if chat.members > 0 => format!("{} members", chat.members),
+        match chat.members {
+            _ if chat.saved => Status::default(),
+            0 => self.status_of_person(&chat.key),
+            members => {
+                let here = if self.group.id.as_ref() == Some(&chat.id) { self.members_here() } else { 0 };
+                let here = if here > 0 { format!(", {} online", here + 1) } else { String::new() };
+                Status { text: format!("{members} members{here}").into(), ..Status::default() }
+            },
+        }
+    }
+
+    pub(crate) fn status_of_person(&self, person: &Person) -> Status {
+        let text = match self.people.here.get(person) {
             Some(Presence::Online) => return Status { text: "online".into(), typing: false, here: true },
             Some(Presence::Idle { since: at } | Presence::Offline { last_seen: at }) if *at > 0 => {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64);
@@ -182,15 +192,18 @@ impl ChatsScreen {
             .when(!now.text.is_empty(), |name| name.child(line(now, turn, 5. * (1. - turn))))
     }
 
-    /// They hop one after another, then rest.
     fn dots(&self, theme: Theme) -> Div {
         let dot = |i: usize| {
-            let at = (self.people.beat - i as f32 * 0.13).rem_euclid(1.1) / 0.4;
-            let up = if at < 1. && self.people.beat > 0. { (at * std::f32::consts::PI).sin() } else { 0. };
-            div().relative().top(px(1. - up * 3.)).size(px(3.5)).child(surface(1.75, move |_, _| (theme.accent, clear(theme.accent))))
+            div().relative().top(px(1. - hop(self.people.beat, i) * 3.)).size(px(3.5)).child(surface(1.75, move |_, _| (theme.accent, clear(theme.accent))))
         };
         div().flex().flex_none().items_center().gap(px(2.)).children((0..3).map(dot))
     }
+}
+
+/// How high one of a row is, from 0 to 1. They hop one after another, then rest.
+pub fn hop(beat: f32, i: usize) -> f32 {
+    let at = (beat - i as f32 * 0.13).rem_euclid(1.1) / 0.4;
+    if at < 1. && beat > 0. { (at * std::f32::consts::PI).sin() } else { 0. }
 }
 
 /// The other person of a direct chat gets a dot, a group only its size.

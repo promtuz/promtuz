@@ -2,7 +2,7 @@
 
 mod art;
 mod except;
-mod kit;
+pub mod kit;
 mod look;
 mod pages;
 mod storage;
