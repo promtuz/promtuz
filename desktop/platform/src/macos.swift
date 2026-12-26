@@ -462,3 +462,102 @@ public func filmClose(_ it: UnsafeMutableRawPointer) {
     film.player.currentItem?.asset.cancelLoading()
     film.player.replaceCurrentItem(with: nil)
 }
+
+private final class Mic: NSObject {
+    typealias Take = @convention(c) (UnsafeRawPointer, UnsafePointer<Float>, Int) -> Void
+    let sink: UnsafeRawPointer, take: Take, drop: Film.Drop
+    let engine = AVAudioEngine()
+    var stopped = false
+    let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!
+
+    init(_ sink: UnsafeRawPointer, _ take: @escaping Take, _ drop: @escaping Film.Drop) {
+        (self.sink, self.take, self.drop) = (sink, take, drop)
+    }
+
+    deinit { drop(sink) }
+
+    /// Another microphone was plugged in, or this one is gone. Only watched for once it runs, so
+    /// two threads never start it.
+    func watch() {
+        NotificationCenter.default.addObserver(self, selector: #selector(changed), name: .AVAudioEngineConfigurationChange, object: engine)
+    }
+
+    @objc private func changed() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !stopped, !start() else { return }
+            var none: Float = 0
+            take(sink, &none, 0)
+        }
+    }
+
+    func start() -> Bool {
+        let input = engine.inputNode
+        input.removeTap(onBus: 0)
+        guard input.outputFormat(forBus: 0).sampleRate > 0, input.outputFormat(forBus: 0).channelCount > 0 else { return false }
+        let (format, sink, take) = (format, sink, take)
+        nonisolated(unsafe) var converter: AVAudioConverter?
+        // Naming a format here stops the app when the microphone has just changed.
+        input.installTap(onBus: 0, bufferSize: 2048, format: nil) { [self] buffer, _ in
+            let from = buffer.format
+            if converter?.inputFormat != from {
+                converter = AVAudioConverter(from: from, to: format)
+                if from.channelCount > 2 { converter?.channelMap = [0] }
+            }
+            guard let converter else { return }
+            let room = AVAudioFrameCount(Double(buffer.frameLength) * 48_000 / from.sampleRate) + 64
+            guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: room) else { return }
+            var given = false
+            converter.convert(to: out, error: nil) { _, status in
+                status.pointee = given ? .noDataNow : .haveData
+                defer { given = true }
+                return given ? nil : buffer
+            }
+            withExtendedLifetime(self) {
+                if let sound = out.floatChannelData, out.frameLength > 0 { take(sink, sound[0], Int(out.frameLength)) }
+            }
+        }
+        engine.prepare()
+        return (try? engine.start()) != nil
+    }
+
+    func stop() {
+        stopped = true
+        NotificationCenter.default.removeObserver(self)
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+    }
+}
+
+/// Asks for the microphone the first time and blocks until that was answered, so never on the main
+/// thread. `denied` when it may not be used. `drop` is called once in any case.
+@_cdecl("mic_open")
+public func micOpen(
+    _ sink: UnsafeRawPointer, _ denied: UnsafeMutablePointer<Bool>,
+    _ take: @escaping @convention(c) (UnsafeRawPointer, UnsafePointer<Float>, Int) -> Void,
+    _ drop: @escaping @convention(c) (UnsafeRawPointer) -> Void
+) -> UnsafeMutableRawPointer? {
+    let answered = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var may = false
+    AVCaptureDevice.requestAccess(for: .audio) {
+        may = $0
+        answered.signal()
+    }
+    answered.wait()
+    denied.pointee = !may
+    guard may, AVCaptureDevice.default(for: .audio) != nil else {
+        drop(sink)
+        return nil
+    }
+    let mic = Mic(sink, take, drop)
+    guard mic.start() else {
+        mic.stop()
+        return nil
+    }
+    mic.watch()
+    return Unmanaged.passRetained(mic).toOpaque()
+}
+
+@_cdecl("mic_close")
+public func micClose(_ mic: UnsafeMutableRawPointer) {
+    Unmanaged<Mic>.fromOpaque(mic).takeRetainedValue().stop()
+}

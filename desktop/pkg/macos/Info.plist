@@ -24,6 +24,8 @@
     <string>public.app-category.social-networking</string>
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>To record the voice messages you send.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

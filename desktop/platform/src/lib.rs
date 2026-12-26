@@ -44,6 +44,9 @@ pub enum Owner {
     Unasked,
 }
 
+/// Why nothing can be recorded: we may not, or there is no microphone.
+pub struct Denied(pub bool);
+
 static HOLDERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Asks the system to leave this app's windows out of screenshots and shared screens, until

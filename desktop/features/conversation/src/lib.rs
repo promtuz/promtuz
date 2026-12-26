@@ -12,6 +12,7 @@ mod info;
 mod media;
 mod message;
 mod picks;
+mod record;
 mod pictures;
 mod saving;
 mod stage;
@@ -27,6 +28,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -67,9 +70,12 @@ use gpui::div;
 use gpui::point;
 use gpui::prelude::*;
 use gpui::px;
+use pz::api::media::send_voice;
 use pz::api::stickers::StickerRecord;
 use pz::api::stickers::send_sticker;
 use pz::api::messaging;
+use pz::media::voice::Note;
+use pz::media::voice::Recorder;
 use session::Change;
 use session::Session;
 use session::outbox;
@@ -84,6 +90,7 @@ use ui::frame_time;
 use ui::surface;
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::record::Take;
 use crate::actions::About;
 use crate::attach::Flight;
 use crate::bubble::Look;
@@ -153,17 +160,22 @@ pub struct Kept {
     items:  Vec<Item>,
     /// What couldn't be sent after it was left.
     unsent: Unsent,
+    take:   Option<Take>,
+    unheard: Unheard,
 }
 
 /// Its text, what it is about, and what is attached.
 type Draft = (SharedString, Option<About>, Vec<Item>);
 type Unsent = Rc<RefCell<Vec<Draft>>>;
+type Unheard = Rc<RefCell<Vec<(Option<About>, Arc<Mutex<Recorder>>)>>>;
 
 enum Job {
     Show(Ask),
     /// From where it flies. An edit doesn't.
     Send(Draft, Option<From>),
-    Sticker(StickerRecord, Option<Id>, From),
+    Sticker(StickerRecord, Option<About>, From),
+    /// With what it was recorded by, to have it back.
+    Voice(Note, Option<About>, From, Arc<Mutex<Recorder>>),
 }
 
 pub struct Conversation {
@@ -235,6 +247,7 @@ pub struct Conversation {
     left:      bool,
     pub covered: bool,
     unsent:    Unsent,
+    unheard:   Unheard,
 }
 
 impl EventEmitter<Event> for Conversation {}
@@ -322,9 +335,11 @@ impl Conversation {
             left: false,
             covered: false,
             unsent: kept.unsent,
+            unheard: kept.unheard,
         };
         this.work(todo, cx);
         this.put_items(kept.items, cx);
+        this.composer.take = kept.take;
         this
     }
 
@@ -337,12 +352,13 @@ impl Conversation {
         self.window.fresh = None;
         let place = self.place.take().or_else(|| self.stage.place_now());
         let (about, before) = (self.composer.about.clone(), self.composer.before.clone());
-        Kept { draft: self.composer.field.read(cx).text().clone(), about, before, window: self.window.clone(), place, items: self.composer.items(), unsent: self.unsent.clone() }
+        Kept { draft: self.composer.field.read(cx).text().clone(), about, before, window: self.window.clone(), place, items: self.composer.items(), unsent: self.unsent.clone(), take: self.composer.take.as_mut().and_then(Take::rest), unheard: self.unheard.clone() }
     }
 
     /// The keyboard goes to the text field.
     pub fn focus(&self, window: &mut Frame, cx: &mut Context<Self>) {
         match self.closed {
+            _ if self.records() => self.focus.focus(window, cx),
             Some(_) => self.focus.focus(window, cx),
             None => self.composer.field.focus_handle(cx).focus(window, cx),
         }
@@ -350,7 +366,7 @@ impl Conversation {
 
     /// Where what is typed goes, wherever the keyboard is.
     pub fn field(&self) -> Option<&Entity<TextField>> {
-        self.closed.is_none().then_some(&self.composer.field)
+        (self.closed.is_none() && !self.records()).then_some(&self.composer.field)
     }
 
     /// Whether the keyboard is somewhere in here.
@@ -372,7 +388,7 @@ impl Conversation {
     /// Reads and sends one after the other, so that a message is always sent before it is read.
     /// What was sent goes out even when the chat was left right after.
     fn work(&self, todo: Receiver<Job>, cx: &mut Context<Self>) {
-        let (chat, unsent) = (self.chat.clone(), self.unsent.clone());
+        let (chat, unsent, unheard) = (self.chat.clone(), self.unsent.clone(), self.unheard.clone());
         cx.spawn(async move |this, cx| {
             let mut calm = Instant::now();
             while let Ok(mut job) = todo.recv().await {
@@ -388,11 +404,30 @@ impl Conversation {
                 let start = Instant::now();
                 let (mut ask, sent) = match job {
                     Job::Show(ask) => (ask, None),
-                    Job::Sticker(sticker, to, from) => {
-                        let chat = chat.clone();
-                        let sent = cx.background_spawn(async move { send_sticker(chat, sticker, to) }).await;
+                    Job::Voice(note, to, from, recorder) => {
+                        let (chat, reply) = (chat.clone(), to.as_ref().map(|to| to.dispatch.clone()));
+                        let sent = cx.background_spawn(async move { send_voice(chat, note.data, "audio/ogg".into(), note.ms, note.waveform, reply) }).await;
                         if sent.is_err() {
-                            this.update(cx, |this, _| this.composer.fail()).ok();
+                            unheard.borrow_mut().push((to, recorder));
+                            this.update(cx, |this, cx| {
+                                this.composer.fail(None);
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                        (Ask::Again, sent.ok().map(|()| from))
+                    },
+                    Job::Sticker(sticker, to, from) => {
+                        let (chat, reply) = (chat.clone(), to.as_ref().map(|to| to.dispatch.clone()));
+                        let sent = cx.background_spawn(async move { send_sticker(chat, sticker, reply) }).await;
+                        if sent.is_err() {
+                            this.update(cx, |this, _| {
+                                if this.composer.about.is_none() {
+                                    this.set_about(to);
+                                }
+                                this.composer.fail(None);
+                            })
+                            .ok();
                         }
                         (Ask::Again, sent.ok().map(|()| from))
                     },
@@ -591,6 +626,8 @@ impl Conversation {
             "pagedown" => self.stage.glide(-page),
             "end" => self.go_down(cx),
             "escape" => self.cancel(cx),
+            "enter" if self.records() => self.send(cx),
+            "space" if self.records() => self.record(window, cx),
             "up" if self.picks.on() => self.stage.glide(48.),
             "down" if self.picks.on() => self.stage.glide(-48.),
             "enter" if self.picks.on() => {},
@@ -990,7 +1027,8 @@ impl Conversation {
 impl Render for Conversation {
     fn render(&mut self, window: &mut Frame, cx: &mut Context<Self>) -> impl IntoElement {
         self.composer.active = window.is_window_active();
-        if self.closed.is_some() && self.composer.field.focus_handle(cx).is_focused(window) {
+        self.mind_take(cx);
+        if (self.closed.is_some() || self.records()) && self.composer.field.focus_handle(cx).is_focused(window) {
             cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));
         }
         // Its button went with the request.

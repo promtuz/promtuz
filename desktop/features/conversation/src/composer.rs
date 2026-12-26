@@ -26,6 +26,7 @@ use crate::bubble::font_size;
 use crate::bubble::line as stroke;
 use crate::bubble::row_height;
 use crate::message::UNTIL;
+use crate::record::Take;
 
 /// Around the text, and below the box.
 const INSET: (f32, f32) = (14., 10.);
@@ -49,13 +50,15 @@ pub struct Composer {
     text:       SharedString,
     /// The last one didn't go out.
     failed:     bool,
+    /// Something else that went wrong.
+    other:      Option<&'static str>,
     /// What says so, coming and going.
     why:        Motion,
     /// Whether the window is the one in use.
     pub active: bool,
     pub tall:       Option<Motion>,
     /// 1 when there is something to send.
-    full:       Motion,
+    pub full:   Motion,
     /// Swings to 0 after something failed.
     shake:      Motion,
     /// When the others were last told that we type.
@@ -84,6 +87,9 @@ pub struct Composer {
     pub answers: [FocusHandle; 3],
     /// The paper plane flies off when something is sent.
     launch:   Motion,
+    /// The voice message that is recorded, and 1 while it is.
+    pub take:   Option<Take>,
+    pub taking: Motion,
 }
 
 impl Composer {
@@ -119,6 +125,7 @@ impl Composer {
             field,
             text: draft,
             failed: false,
+            other: None,
             why: Motion::snappy(0., 0.3),
             active: true,
             tall: None,
@@ -142,6 +149,8 @@ impl Composer {
             asks: Motion::snappy(0., 0.3),
             answers: [0; 3].map(|_| cx.focus_handle().tab_stop(true)),
             launch: Motion::smooth(1., 0.55),
+            take: None,
+            taking: Motion::smooth(0., 0.3),
         }
     }
 
@@ -151,9 +160,13 @@ impl Composer {
     }
 
     /// Says that the last one didn't go out.
-    pub fn fail(&mut self) {
-        self.failed = true;
+    pub fn fail(&mut self, other: Option<&'static str>) {
+        (self.failed, self.other) = (true, other);
         self.shake.jump(9.);
+    }
+
+    pub fn fly(&mut self) {
+        self.launch.jump(0.);
     }
 
     /// The height of what is above the text.
@@ -169,6 +182,12 @@ impl Composer {
         moving |= self.full.step((self.has_items() || !self.text.trim().is_empty()) as u8 as f32, dt);
         moving |= self.strip.step(self.has_items() as u8 as f32, dt);
         moving |= self.launch.step(1., dt);
+        if closed && let Some(take) = &mut self.take {
+            take.rest();
+        }
+        moving |= self.take.as_mut().is_some_and(|it| it.step(dt));
+        moving |= self.taking.step(self.take.as_ref().is_some_and(Take::here) as u8 as f32, dt);
+        self.take.take_if(|it| !it.here() && self.taking.get() < 0.01);
         moving |= self.asks.step(request as u8 as f32, dt);
         moving |= self.photos.step(self.has_photos() as u8 as f32, dt);
         moving |= self.high.step((self.quality == Quality::High) as u8 as f32, dt);
@@ -181,6 +200,16 @@ impl Composer {
 
 impl Conversation {
     pub(crate) fn send(&mut self, cx: &mut Context<Self>) {
+        // Where the message starts its flight.
+        let space = self.composer.space();
+        let lift = self.composer.lift();
+        let top = self.size.1 - space + ABOVE + lift;
+        let corner = point(px(LEFT - PAD.0), px(top + INSET.1 - PAD.1));
+        let wide = size(px(self.column - 2. * BUTTON - LEFT + INSET.0), px(space - lift - ABOVE - BELOW - 2. * (INSET.1 - PAD.1)));
+        let place = Bounds::new(corner, wide);
+        if self.records() {
+            return self.send_take(place, cx);
+        }
         let text = self.composer.text.clone();
         if text.trim().is_empty() && !self.composer.has_items() {
             return;
@@ -197,17 +226,11 @@ impl Conversation {
             self.composer.waits = true;
             return;
         }
-        // Where the message starts its flight.
-        let space = self.composer.space();
-        let lift = self.composer.lift();
-        let top = self.size.1 - space + ABOVE + lift;
-        let corner = point(px(LEFT - PAD.0), px(top + INSET.1 - PAD.1));
-        let wide = size(px(self.column - 2. * BUTTON - LEFT + INSET.0), px(space - lift - ABOVE - BELOW - 2. * (INSET.1 - PAD.1)));
         self.lift_off();
-        self.composer.launch.jump(0.);
+        self.composer.fly();
         let items = self.composer.items();
         self.composer.attached.clear();
-        self.jobs.try_send(Job::Send((text, about, items), Some(From { bounds: Bounds::new(corner, wide), field: true, turn: self.turn }))).ok();
+        self.jobs.try_send(Job::Send((text, about, items), Some(From { bounds: place, field: true, turn: self.turn }))).ok();
         self.stop_typing(cx);
         self.put(SharedString::default(), cx);
         self.composer.about = None;
@@ -230,7 +253,7 @@ impl Conversation {
         cx.notify();
     }
 
-    fn set_about(&mut self, about: Option<About>) {
+    pub(crate) fn set_about(&mut self, about: Option<About>) {
         if about.is_some() {
             self.composer.banner.clone_from(&about);
         }
@@ -260,7 +283,7 @@ impl Conversation {
 
     /// Escape.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
-        if self.end_picks(cx) {
+        if self.end_picks(cx) || self.rest_take() {
             return;
         }
         if self.composer.about.is_some() {
@@ -298,7 +321,7 @@ impl Conversation {
             let about = self.composer.about.take().or(about);
             self.set_about(about);
         }
-        self.composer.fail();
+        self.composer.fail(None);
     }
 
     /// Tells the others, and again while it goes on.
@@ -343,6 +366,7 @@ impl Conversation {
                 // It waits until what was written has left.
                 let caption = composer.has_items();
                 let hint = if caption { composer.strip.get() } else { 1. - composer.full.get() - composer.asks.get() }.clamp(0., 1.);
+                let written = (1. - composer.taking.get() * 2.).clamp(0., 1.);
                 let hint = div().absolute().text_color(theme.muted).opacity(hint).child(if caption { "Add a caption" } else { "Message" });
                 let field = div()
                     .absolute()
@@ -362,10 +386,12 @@ impl Conversation {
                     }))
                     .children(self.banner(theme, cx))
                     .children(self.strip(theme, cx))
-                    .child(field)
-                    .child(self.clip_button(theme, cx))
-                    .children(self.quality_button(theme, cx))
-                    .child(self.smile_button(theme, cx))
+                    .when(written > 0., |bar| {
+                        let all = div().absolute().size_full().opacity(written).child(field).child(self.clip_button(theme, cx));
+                        bar.child(all.children(self.quality_button(theme, cx)).child(self.smile_button(theme, cx)))
+                    })
+                    .children(self.take_strip(theme, cx))
+                    .children(self.mic_button(theme, cx))
                     .child(self.send_button(theme, cx))
                     .children(self.plane(theme))
             },
@@ -378,7 +404,8 @@ impl Conversation {
         let why = (why > 0.).then(|| {
             let text = div().relative().text_size(px(12.)).line_height(px(16.)).text_color(theme.danger);
             let pill = div().relative().px(px(11.)).py(px(4.)).child(surface(12., move |_, _| (card, edge)));
-            let pill = pill.child(text.child(if editing { "Couldn't save the changes. Try again." } else { "Couldn't send. Try again." }));
+            let said = composer.other.unwrap_or(if editing { "Couldn't save the changes. Try again." } else { "Couldn't send. Try again." });
+            let pill = pill.child(text.child(said));
             div().absolute().left_0().right_0().bottom(px(space + 2. - (1. - why) * 10.)).flex().justify_center().opacity(why).child(pill)
         });
         div()
@@ -481,7 +508,7 @@ impl Conversation {
             .role(Role::Button)
             .aria_label("Emoji")
             .absolute()
-            .right(px(4. + BUTTON * self.composer.full.get().max(0.)))
+            .right(px(4. + BUTTON * if platform::Mic::HERE { 1. } else { self.composer.full.get().max(0.) }))
             .bottom(px(4.))
             .size(px(BUTTON))
             .flex()
@@ -500,7 +527,7 @@ impl Conversation {
 
     /// Grows out of the corner once there is something to send.
     fn send_button(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let full = self.composer.full.get().max(0.);
+        let full = self.composer.full.get().max(self.composer.taking.get()).max(0.);
         let side = BUTTON * (0.4 + 0.6 * full);
         let place = 4. + (BUTTON - side) / 2.;
         let blue = theme.accent_fill;

@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::UNIX_EPOCH;
 
+use crate::Denied;
 use anyhow::Result;
 use anyhow::bail;
 use async_channel::Sender;
@@ -57,6 +58,8 @@ unsafe extern "C" {
     fn film_at(film: *mut c_void, length: *mut f64, state: *mut i32) -> f64;
     fn film_frame(film: *mut c_void) -> *mut CVPixelBuffer;
     fn film_close(film: *mut c_void);
+    fn mic_open(sink: *const c_void, denied: *mut bool, take: extern "C" fn(*const c_void, *const f32, usize), drop: extern "C" fn(*const c_void)) -> *mut c_void;
+    fn mic_close(mic: *mut c_void);
     fn photo(input: *const u8, len: usize, size: *mut u32, out: *mut u8) -> bool;
 }
 
@@ -295,10 +298,11 @@ impl Drop for Sound {
     }
 }
 
+type Read = dyn FnMut(u64, &mut [u8]) -> Option<usize> + Send;
 type ReadFilm = extern "C" fn(*const c_void, i64, *mut u8, usize) -> isize;
 
 struct Source {
-    read:  Mutex<Box<dyn FnMut(u64, &mut [u8]) -> Option<usize> + Send>>,
+    read:  Mutex<Box<Read>>,
     /// The player waits forever for what can't be read.
     broke: Arc<AtomicBool>,
 }
@@ -379,5 +383,45 @@ impl Film {
 impl Drop for Film {
     fn drop(&mut self) {
         unsafe { film_close(self.player) }
+    }
+}
+
+/// Records from the moment it is opened.
+pub struct Mic(*mut c_void);
+
+// SAFETY: only ever closed, which any thread may do.
+unsafe impl Send for Mic {}
+
+type Sink = Mutex<Box<dyn FnMut(&[f32]) + Send>>;
+
+extern "C" fn take_sound(sink: *const c_void, sound: *const f32, len: usize) {
+    // SAFETY: the box made in `open`, which lives until `drop_sink`, and `len` samples.
+    let (sink, sound) = unsafe { (&*sink.cast::<Sink>(), std::slice::from_raw_parts(sound, len)) };
+    std::panic::catch_unwind(AssertUnwindSafe(|| sink.lock().map(|mut sink| sink(sound)).ok())).ok();
+}
+
+extern "C" fn drop_sink(sink: *const c_void) {
+    // SAFETY: called once, when nothing records any more.
+    drop(unsafe { Box::from_raw(sink.cast_mut().cast::<Sink>()) });
+}
+
+impl Mic {
+    pub const HERE: bool = true;
+
+    /// Blocks while the system asks whether we may. `Err` says whether we may not, or there is none.
+    /// `sink` gets one channel at 48 kHz, and nothing at all once the microphone is gone.
+    pub fn open(sink: impl FnMut(&[f32]) + Send + 'static) -> std::result::Result<Self, Denied> {
+        let sink: Sink = Mutex::new(Box::new(sink));
+        let mut denied = false;
+        // SAFETY: `sink` belongs to the microphone from here on.
+        let mic = unsafe { mic_open(Box::into_raw(Box::new(sink)).cast(), &mut denied, take_sound, drop_sink) };
+        if mic.is_null() { Err(Denied(denied)) } else { Ok(Self(mic)) }
+    }
+}
+
+impl Drop for Mic {
+    fn drop(&mut self) {
+        // SAFETY: closed once.
+        unsafe { mic_close(self.0) }
     }
 }

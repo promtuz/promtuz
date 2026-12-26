@@ -108,7 +108,7 @@ impl Conversation {
         if let Some(Hit::Text { link: Some(link), .. }) = self.hit(event.position, window) {
             choices.push(Choice::new("Copy link", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(link))).icon(icon::LINK));
         }
-        if self.closed.is_none() && message.editable() {
+        if self.closed.is_none() && !self.records() && message.editable() {
             choices.push(Choice::new("Edit", act(Box::new(|this, message, window, cx| this.begin(this.about(true, &message), window, cx)))).icon(icon::EDIT));
         }
         if can_forward(&message) {

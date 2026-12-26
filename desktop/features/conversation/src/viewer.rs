@@ -140,6 +140,7 @@ impl Shows for Viewer {
 
 impl Conversation {
     pub(crate) fn view_photo(&mut self, item: &Id, window: &mut Frame, cx: &mut Context<Self>) {
+        self.rest_take();
         let rows = self.stage.rows.iter().filter(|row| !row.leaving);
         // ponytail: only what is loaded around here; page on through core when someone runs out of it.
         let shots: Vec<_> = rows

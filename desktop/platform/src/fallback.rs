@@ -98,3 +98,13 @@ impl Film {
         None
     }
 }
+
+pub struct Mic;
+
+impl Mic {
+    pub const HERE: bool = false;
+
+    pub fn open(_: impl FnMut(&[f32]) + Send + 'static) -> Result<Self, crate::Denied> {
+        Err(crate::Denied(false))
+    }
+}

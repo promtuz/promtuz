@@ -9,6 +9,7 @@ mod job;
 pub(crate) mod policy;
 pub mod ports;
 pub(crate) mod video;
+pub mod voice;
 
 pub use avif::{AvifInfo, inspect_avif};
 pub(crate) use job::MediaCancellation;

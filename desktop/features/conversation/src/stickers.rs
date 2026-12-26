@@ -395,7 +395,7 @@ impl Conversation {
     /// It flies out of the panel.
     fn send_sticker(&mut self, sticker: StickerRecord, place: Bounds<Pixels>, window: &mut Frame, cx: &mut Context<Self>) {
         let editing = self.composer.about.as_ref().is_some_and(|about| about.edit);
-        let to = self.composer.about.take_if(|_| !editing).map(|about| about.dispatch);
+        let to = self.composer.about.take_if(|_| !editing);
         let view = window.viewport_size();
         let origin = point(view.width - px(self.size.0 - self.left()), view.height - px(self.size.1));
         let bounds = (place - origin).inset(px((CELL - SIDE) / 2.));

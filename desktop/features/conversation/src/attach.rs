@@ -132,7 +132,7 @@ impl Conversation {
     /// They come in one after the other, as they were looked at.
     fn attach(&mut self, sources: Vec<(Source, String)>, window: &mut Frame, cx: &mut Context<Self>) {
         self.dropping = false;
-        if self.closed.is_some() || self.left {
+        if self.closed.is_some() || self.left || self.records() {
             return;
         }
         self.end_picks(cx);

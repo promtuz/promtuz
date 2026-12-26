@@ -125,6 +125,10 @@ impl Voice {
         cx.notify();
     }
 
+    pub fn is_on(&self) -> bool {
+        self.now.as_ref().is_some_and(|now| now.on)
+    }
+
     pub fn pause(&mut self, cx: &mut Context<Self>) {
         self.work = Task::ready(());
         if let Some(now) = self.now.as_mut().filter(|now| now.on) {

@@ -65,6 +65,7 @@ icons! {
     LOCK = "outlined/oi_lock.svg",
     LOCK_FILLED = "filled/i_lock.svg",
     MACBOOK = "filled/i_macbook.svg",
+    MIC = "outlined/oi_mic.svg",
     MORE = "filled/i_more_vert.svg",
     MESSAGE_CHECK = "outlined/oi_message_check.svg",
     PALETTE = "filled/i_palette.svg",
