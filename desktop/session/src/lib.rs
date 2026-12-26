@@ -1,6 +1,7 @@
 //! Starts libcore and carries its events, which arrive on core's threads, to the UI thread.
 
 pub mod backup;
+pub mod erase;
 mod folder;
 pub mod logs;
 mod photos;
@@ -29,7 +30,7 @@ use pz::api::init;
 use pz::api::link;
 use pz::api::messaging;
 use pz::data::app_prefs;
-use pz::events::connection::ConnectionState;
+pub use pz::events::connection::ConnectionState;
 use pz::platform::CallEvent;
 use pz::platform::CoreError;
 use pz::platform::CoreEvents;
@@ -250,7 +251,11 @@ extern "C" fn network_status(unmetered: bool) {
 /// On core's own runtime: some of it talks to the network. What to say if it failed.
 pub async fn run(act: impl Future<Output = Result<(), CoreError>> + Send + 'static) -> Option<String> {
     // `None` is core stopping.
-    let Ok(Some(Err(error))) = pz::state::core().spawn(act).await else { return None };
+    let error = match pz::state::core().spawn(act).await {
+        Ok(Some(Err(error))) => error,
+        Err(error) if error.is_panic() => return Some("Try again in a moment.".into()),
+        _ => return None,
+    };
     logs::note(format_args!("core refused: {error}"));
     Some(match error {
         CoreError::Refused { msg } => msg,

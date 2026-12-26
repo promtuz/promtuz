@@ -15,6 +15,7 @@ use pz::api::should_launch_app;
 use pz::presence::presence_is_active;
 
 use crate::backup::keep;
+use crate::erase;
 use crate::folder::data_dir;
 
 static HELD: AtomicBool = AtomicBool::new(false);
@@ -33,11 +34,12 @@ pub fn restore(words: Vec<String>, name: String, computer: &str, backup: Option<
             return Err(error.into());
         }
         let Some(backup) = backup else { return Ok(true) };
-        let back = recovery::backup_import(backup).and_then(|()| profile::set_profile_details(name, profile::profile_bio()));
+        let back = recovery::backup_import(backup.clone()).and_then(|()| profile::set_profile_details(name, profile::profile_bio()));
         if let Err(error) = &back {
             crate::logs::note(format_args!("the backup wasn't restored: {error}"));
         } else {
             fs::remove_file(&file)?;
+            erase::forget_kept(&backup);
         }
         Ok(back.is_ok())
     })
@@ -52,10 +54,21 @@ pub(crate) fn finish() -> Result<()> {
     offline(|| {
         if should_launch_app() {
             // The account may have been used since, so nothing of it is replaced.
-            recovery::backup_import_merge(fs::read(&file)?)?;
+            let backup = fs::read(&file)?;
+            recovery::backup_import_merge(backup.clone())?;
+            erase::forget_kept(&backup);
         }
         Ok(fs::remove_file(&file)?)
     })
+}
+
+/// What a restore still waits to add, before it goes with everything else.
+pub(crate) fn take_in() -> Result<()> {
+    let file = file()?;
+    if file.exists() {
+        recovery::backup_import_merge(fs::read(&file)?)?;
+    }
+    Ok(())
 }
 
 /// Before core starts, so that it doesn't connect first.
@@ -90,6 +103,6 @@ fn offline<T>(work: impl FnOnce() -> T) -> T {
     work()
 }
 
-fn file() -> Result<PathBuf> {
+pub(crate) fn file() -> Result<PathBuf> {
     Ok(data_dir()?.join("restore.pzbk"))
 }

@@ -175,6 +175,13 @@ impl LinkScreen {
         if let Some(path) = self.create.dropped.take() {
             return self.open_backup(Some(path), window, cx);
         }
+        match session::erase::kept() {
+            Some(path) => self.open_backup(Some(path), window, cx),
+            None => self.ask_file(window, cx),
+        }
+    }
+
+    fn ask_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let no = Choice::new("No", move |window, cx| {
             this.update(cx, |this, cx| this.ask(None, window, cx)).ok();
@@ -198,6 +205,7 @@ impl LinkScreen {
     /// Before anything is restored, so that a wrong file costs nothing. Asks for a file without one.
     fn open_backup(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let words = words(&self.create.read);
+        let kept = path.is_some() && path == session::erase::kept();
         let options = PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) };
         let chosen = path.is_none().then(|| cx.prompt_for_paths(options));
         self.create.opening = Some(cx.spawn_in(window, async move |this, cx| {
@@ -221,6 +229,8 @@ impl LinkScreen {
                 match read {
                     Ok(Some(backup)) => this.ask(Some(backup), window, cx),
                     Ok(None) => {},
+                    // It may be of another account.
+                    Err(_) if kept => this.ask_file(window, cx),
                     Err(error) => this.create.wrong = error.into(),
                 }
                 cx.notify();

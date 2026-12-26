@@ -157,6 +157,7 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("About you", Overview, "bio profile edit"),
     ("Devices", Devices, "phone computer linked main"),
     ("Remove a device", Devices, "sign out unlink"),
+    ("Log out", Devices, "sign out leave delete account"),
     ("Remove all other devices", Devices, "sign out unlink"),
     ("Recovery phrase", Recovery, "words seed restore"),
     ("Backup", Recovery, "copy restore icloud"),

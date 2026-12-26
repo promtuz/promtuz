@@ -17,6 +17,7 @@ use pz::platform::SecureStore;
 use zeroize::Zeroizing;
 
 use crate::ID;
+use crate::erase;
 
 const NONCE: usize = 24;
 
@@ -28,6 +29,7 @@ pub struct Secrets {
 impl Secrets {
     /// Only an empty `dir` may get a new key. With data already there, a new one could never open it.
     pub async fn load(dir: &Path, cx: &AsyncApp) -> Result<Self> {
+        erase::forget_key(dir, cx).await?;
         let empty = !dir.join("identity.db").try_exists()?;
         // Every rebuild is a new program to macOS, which would ask for the login password each time.
         if cfg!(debug_assertions) {

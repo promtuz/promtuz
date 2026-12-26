@@ -32,6 +32,8 @@ use session::settings::RelayStat;
 use session::settings::forget_relay;
 use session::settings::prefer_relay;
 use session::settings::retry_relay;
+use session::settings::device_removal;
+use session::settings::leave_account;
 use session::settings::remove_device;
 use session::settings::rename_device;
 use session::settings::remove_other_devices;
@@ -306,8 +308,12 @@ impl Settings {
             let words = if facts.main { words.child(rename).children(remove) } else { words };
             picture.child(words.flex_1().min_w_0()).into_any_element()
         };
-        let this: Vec<_> = this.into_iter().map(&mut line).collect();
+        let mut this: Vec<_> = this.into_iter().map(&mut line).collect();
         let others: Vec<_> = others.into_iter().map(&mut line).collect();
+        if !facts.main && !facts.devices.is_empty() {
+            let out = small("Log out", "Log out", true, theme, window, cx).on_click(cx.listener(|this, _, window, cx| this.ask_to_leave(window, cx)));
+            this.push(row("Log out", "Deletes the account and its chats from this computer.", theme).child(out).into_any_element());
+        }
         let note = if facts.main { "" } else { "Your main device can rename and remove them." };
         let mut parts = vec![section("This one", this, if others.is_empty() { note } else { "" }, theme).into_any_element()];
         if !others.is_empty() {
@@ -387,6 +393,54 @@ impl Settings {
             "It may come back to the list later."
         };
         self.dialog(format!("Forget {host}?"), text, vec![Choice::new("Cancel", |_, _| ()), forget.danger()], window, cx);
+    }
+
+    fn ask_to_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let leave = Choice::new("Log out", move |window, cx| {
+            this.update(cx, |_, cx| {
+                cx.spawn_in(window, async move |this, cx| {
+                    let gone = cx.background_spawn(async { device_removal().is_some() }).await;
+                    let trouble = if gone { None } else { session::run(leave_account()).await };
+                    this.update_in(cx, |this, window, cx| match trouble {
+                        None => this.start_over(window, cx),
+                        Some(_) => this.ask_to_leave_anyway(window, cx),
+                    })
+                    .ok();
+                })
+                .detach();
+            })
+            .ok();
+        });
+        let text = "Your chats stay on your main device. Photos and files that are only on this computer are deleted.";
+        let kept = "An older backup on this computer stays. It opens only with its recovery phrase.";
+        let text = if session::erase::kept().is_some() { format!("{text} {kept}") } else { text.into() };
+        self.dialog("Log out of this computer?", text, vec![Choice::new("Cancel", |_, _| ()), leave.danger()], window, cx);
+    }
+
+    fn ask_to_leave_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let leave = Choice::new("Log out anyway", move |window, cx| {
+            this.update(cx, |this, cx| this.start_over(window, cx)).ok();
+        });
+        let text = "It keeps listing this computer until you remove it there. Messages that weren't sent yet are lost.";
+        self.dialog("Couldn't reach your main device", text, vec![Choice::new("Cancel", |_, _| ()), leave.danger()], window, cx);
+    }
+
+    fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let erase = cx.background_spawn(async { session::erase::start_over(false) });
+        cx.spawn_in(window, async move |this, cx| {
+            let done = erase.await;
+            this.update_in(cx, |this, window, cx| match done {
+                Ok(()) => cx.restart(),
+                Err(error) => {
+                    session::logs::note(format!("logging out failed: {error:#}"));
+                    this.dialog("That didn't work", "Nothing was deleted. Check that your disk isn't full.", vec![Choice::new("OK", |_, _| ())], window, cx);
+                },
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn ask_to_remove_others(&mut self, window: &mut Window, cx: &mut Context<Self>) {

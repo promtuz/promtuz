@@ -16,6 +16,8 @@ pub use pz::api::disclosure::set_typing_visible;
 pub use pz::api::disclosure::typing_visible;
 pub use pz::api::link::own_devices;
 pub use pz::api::link::remove_other_devices;
+pub use pz::api::link::device_removal;
+pub use pz::api::link::leave_account;
 pub use pz::api::link::remove_device;
 pub use pz::api::link::rename_device;
 use pz::api::messaging;

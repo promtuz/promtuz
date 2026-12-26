@@ -15,6 +15,7 @@ use pz::api::portable::time_bucket;
 use pz::api::profile;
 use pz::data::conversation::KIND_GROUP;
 use pz::data::conversation::KIND_SELF;
+use pz::data::device;
 use pz::data::message::Message as Stored;
 use pz::data::message::STATUS_DELIVERED;
 use pz::data::message::STATUS_FAILED;
@@ -319,6 +320,7 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
     let group = record.as_ref().is_some_and(|it| it.kind == KIND_GROUP);
     let saved = record.as_ref().is_some_and(|it| it.kind == KIND_SELF);
     let closed = match &record {
+        _ if device::removal().is_some() => Some("This computer is no longer on your account"),
         None => Some("Unlock this chat on your phone"),
         Some(it) if it.request => Some(UNTIL),
         Some(it) if group && !it.am_member => Some("You’re no longer in this group"),

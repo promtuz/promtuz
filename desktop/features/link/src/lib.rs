@@ -5,6 +5,7 @@ mod create;
 mod linking;
 mod loose;
 mod phrase;
+mod removed;
 
 use std::time::Duration;
 use std::time::Instant;
@@ -59,6 +60,8 @@ use ui::sign;
 use ui::surface;
 
 pub use crate::linking::Linked;
+pub use crate::removed::Look;
+pub use crate::removed::Removed;
 use crate::create::Create;
 use crate::linking::Account;
 use crate::linking::Linking;

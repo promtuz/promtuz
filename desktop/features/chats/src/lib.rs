@@ -389,6 +389,7 @@ impl ChatsScreen {
             Session::Running(ConnectionState::Resolving | ConnectionState::Connecting | ConnectionState::Handshaking) => {
                 "Connecting"
             },
+            Session::Running(ConnectionState::Removed) => "Signed out",
             _ => "Offline",
         };
         let now = title(self, cx);

@@ -9,15 +9,15 @@ use gpui::Render;
 use gpui::Task;
 use gpui::Window;
 use gpui::div;
-use gpui::img;
 use gpui::prelude::*;
-use gpui::px;
 use link::HandOver;
 use link::LinkScreen;
 use link::Linked;
+use link::Look;
+use link::Removed;
 use notices::Notices;
+use session::ConnectionState;
 use session::Session;
-use ui::LOGO;
 use ui::Theme;
 
 /// Looking something up in another window isn't leaving.
@@ -26,6 +26,10 @@ const AWAY: Duration = Duration::from_secs(60);
 pub struct Root {
     link:  Option<Entity<LinkScreen>>,
     chats: Option<Entity<ChatsScreen>>,
+    /// Nothing else is shown with it.
+    gone:  Option<Entity<Removed>>,
+    /// The chats are looked at although this computer is off the account.
+    past:  bool,
     /// Until we count as away.
     away:  Option<Task<()>>,
 }
@@ -45,12 +49,33 @@ impl Root {
             Session::in_use(false, cx);
         })
         .detach();
-        let mut root = Self { link: None, chats: None, away: None };
+        let mut root = Self { link: None, chats: None, gone: None, past: false, away: None };
         root.follow(Session::get(cx).clone(), window, cx);
         root
     }
 
     fn follow(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.gone.is_none() && !self.past {
+            self.gone = match session.read(cx) {
+                Session::Failed(reason) => {
+                    let reason = reason.clone();
+                    Some(cx.new(|cx| Removed::broken(reason, window, cx)))
+                },
+                Session::Running(ConnectionState::Removed) => Removed::check(window, cx),
+                _ => None,
+            };
+            if let Some(gone) = &self.gone {
+                cx.subscribe_in(gone, window, |root, _, _: &Look, window, cx| {
+                    (root.gone, root.past) = (None, true);
+                    // The open chat could still be written in.
+                    root.chats = None;
+                    root.follow(Session::get(cx).clone(), window, cx);
+                    root.look(window, cx);
+                    cx.notify();
+                })
+                .detach();
+            }
+        }
         if self.link.is_some() || !matches!(session.read(cx), Session::Running(_)) {
             return cx.notify();
         }
@@ -106,7 +131,7 @@ impl Root {
     }
 
     fn look(&self, window: &Window, cx: &mut Context<Self>) {
-        let open = self.chats.as_ref().and_then(|chats| chats.read(cx).open_chat(cx).cloned());
+        let open = self.chats.as_ref().filter(|_| self.gone.is_none()).and_then(|chats| chats.read(cx).open_chat(cx).cloned());
         Notices::get(cx).clone().update(cx, |notices, _| notices.look(window.is_window_active(), open));
     }
 
@@ -121,20 +146,12 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window);
         let page = div().size_full().bg(theme.grouped_page).text_color(theme.text);
-        if self.link.is_some() || self.chats.is_some() {
-            return page.relative().children(self.link.clone()).children(self.chats.clone());
+        if self.gone.is_some() {
+            return page.children(self.gone.clone());
         }
-        let Session::Failed(reason) = Session::get(cx).read(cx) else { return page };
-        page.flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_6()
-            .child(img(LOGO).w(px(80.)).h(px(84.)))
-            .child(div().text_2xl().child("Promtuz couldn't start"))
-            .child(div().text_color(theme.muted).child(reason.clone()))
+        page.relative().children(self.link.clone()).children(self.chats.clone())
     }
 }

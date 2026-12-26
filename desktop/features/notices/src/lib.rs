@@ -24,6 +24,7 @@ use pz::data::message::Message;
 use pz::events::connection::ConnectionState;
 use session::Change;
 use session::Session;
+use session::erase;
 
 const READ: &str = "read";
 /// More chats than this at once, as after days offline, are told in one notice.
@@ -97,6 +98,20 @@ impl Notices {
                 });
             }
         });
+        // They hold names and words of the account that goes.
+        cx.on_app_quit({
+            let notices = notices.clone();
+            move |cx| {
+                let shown = notices.update(cx, |this, _| this.shown.take().filter(|_| erase::is_due()));
+                let gone: Vec<_> = shown.unwrap_or_default().keys().map(|tag| cx.dismiss_system_notification(tag)).collect();
+                async move {
+                    for gone in gone {
+                        gone.await;
+                    }
+                }
+            }
+        })
+        .detach();
         cx.set_global(Shared(notices));
     }
 
