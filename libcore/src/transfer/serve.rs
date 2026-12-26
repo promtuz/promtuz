@@ -149,7 +149,9 @@ fn can_serve(
 
 /// Any complete copy here: ours as sender whatever its expiry, an unlocked private one, or one we pulled.
 fn held(c: &Core, file_id: &[u8; 32]) -> Option<store::Retention> {
-    store::retention_get_tx(&c.db.transfers().lock(), file_id)
+    // Apart, or the lock is still held for the other two, which take it too.
+    let ordinary = store::retention_get_tx(&c.db.transfers().lock(), file_id);
+    ordinary
         .or_else(|| crate::state::owns_stores(&c.db).then(|| crate::private_files::available_retention(file_id).ok().flatten()).flatten())
         .or_else(|| sharing::completed_copy(c, file_id))
 }
@@ -240,4 +242,21 @@ async fn serve_v2_file(
         Ok(())
     }).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn asking_for_a_file_that_was_only_received_comes_back() {
+        let scope = crate::test_support::ScopedCore::new();
+        let core = scope.core;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            crate::state::SCOPED.set(Some(core));
+            tx.send(held(core, &[7; 32]).is_none()).ok();
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the lookup never came back"));
+    }
 }
