@@ -111,7 +111,7 @@ pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 
     let conversation = Conversation::create_group(&title, &members)?;
     bind_founded(conversation, group_id).await?;
     core().spawn(devices::seat_siblings(group_id));
-    info!("GROUP: created \"{title}\" with {} members", members.len() + 1);
+    info!("GROUP: created {} with {} members", hex::encode(&conversation[..4]), members.len() + 1);
     Ok(conversation)
 }
 
@@ -584,7 +584,7 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
         if let Ok(_access) = crate::privacy::require_access(&conversation) {
             resume(conversation);
         }
-        info!("GROUP: committed {:?} in {}", signed.change, hex::encode(&conversation[..4]));
+        info!("GROUP: committed {:?} in {}", std::mem::discriminant(&signed.change), hex::encode(&conversation[..4]));
         Ok(())
     })
 }

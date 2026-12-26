@@ -184,8 +184,7 @@ pub(crate) fn home_for_group(group: &MlsGroupHandle, from: &[u8; 32]) -> Result<
     }
     crate::groups::resume(id);
     info!(
-        "GROUP: opened \"{}\" ({} members) as conversation {}",
-        meta.title,
+        "GROUP: opened one with {} members as conversation {}",
         roster.len(),
         hex::encode(&id[..4])
     );

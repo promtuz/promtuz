@@ -401,7 +401,7 @@ async fn commit_pair(conversation: [u8; 16], gid: [u8; 32], signed: SignedChange
             recovery::flush_jobs(provider, gid)?
         };
         recovery::dispatch(copies).await;
-        info!("DEVICES: committed {:?} in {}", signed.change, hex::encode(&conversation[..4]));
+        info!("DEVICES: committed {:?} in {}", std::mem::discriminant(&signed.change), hex::encode(&conversation[..4]));
         Ok(())
     })
 }
