@@ -7,6 +7,9 @@ use crate::db::all;
 use crate::state::core;
 
 pub fn get(key: &str) -> Option<String> {
+    if !crate::state::has_core() {
+        return None;
+    }
     get_tx(&core().db.messages().lock(), key)
 }
 

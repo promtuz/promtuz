@@ -164,7 +164,13 @@ impl Relay {
 
         ConnectionState::Handshaking.emit();
 
-        let result = authenticate(&conn, ipk).await.map_err(RelayConnError::Error)?;
+        let result = match authenticate(&conn, ipk).await {
+            Ok(result) => result,
+            Err(error) => {
+                _ = self.record_failure();
+                return Err(RelayConnError::Error(error));
+            },
+        };
 
         let (home_node_id, turn_port) = match result {
             SHSRP::Accept { timestamp, relay_node_id, assist, turn_port } => {
@@ -190,6 +196,7 @@ impl Relay {
             SHSRP::Removed { list } => {
                 if !crate::data::device::note_removal(&list) {
                     warn!("relay {} refused us with a list that doesn't remove us", node_short(&self.id));
+                    _ = self.record_failure();
                 }
                 return Err(RelayConnError::Continue);
             },
@@ -200,8 +207,6 @@ impl Relay {
         // is, and failures below emit Disconnected, so this state never sticks.
         ConnectionState::Syncing.emit();
         crate::groups::draining();
-
-        self.record_success().map_err(|e| RelayConnError::Error(e.into()))?;
 
         let core = core();
         let session = Arc::new(Session::new(core, self, conn, ipk, home_node_id, turn_port));
@@ -304,6 +309,7 @@ pub struct Session {
     /// queue here instead, leaving room for drains and queries.
     pub(crate) dispatch_slots: tokio::sync::Semaphore,
     redraining: std::sync::atomic::AtomicBool,
+    connected: std::sync::atomic::AtomicBool,
     services: tokio::sync::OnceCell<common::contracts::Support>,
 }
 
@@ -325,6 +331,7 @@ impl Session {
             reconciling: Mutex::new(()),
             dispatch_slots: tokio::sync::Semaphore::new(8),
             redraining: std::sync::atomic::AtomicBool::new(false),
+            connected: std::sync::atomic::AtomicBool::new(false),
             services: tokio::sync::OnceCell::new(),
         }
     }
@@ -429,6 +436,9 @@ impl Session {
     }
 
     fn handle_err(&self, err: &ConnectionError) {
+        if !self.connected.load(Ordering::SeqCst) && !matches!(err, ConnectionError::LocallyClosed) {
+            _ = self.relay.record_failure();
+        }
         if core().retire(self) {
             ConnectionState::Disconnected.emit();
         }
@@ -526,6 +536,10 @@ impl Session {
 
         if let Err(e) = self.sync_incoming(ipk).await {
             warn!("relay {} inbox sync failed: {e:#}", node_short(&self.relay.id));
+            // Not the relay's fault when we hung up, to switch to another.
+            if !e.chain().any(|e| matches!(e.downcast_ref(), Some(ConnectionError::LocallyClosed))) {
+                _ = self.relay.record_failure();
+            }
             conn.close(0u32.into(), b"inbox-sync-failed");
             return ConnectionError::LocallyClosed;
         }
@@ -568,6 +582,10 @@ impl Session {
         // After the drain, so stored profile updates apply first. It never gates inbox readiness.
         self.spawn(crate::profile_sync::run(self.cancel.child_token()));
 
+        self.connected.store(true, Ordering::SeqCst);
+        if let Err(e) = self.relay.record_success() {
+            warn!("relay {} success not recorded: {e}", node_short(&self.relay.id));
+        }
         ConnectionState::Connected.emit();
 
         loop {

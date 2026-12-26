@@ -381,7 +381,13 @@ fn dump(db: &Stores) -> Result<(BackupPayload<Packed>, Suffixes)> {
     // A restored device has no KeyPackage private keys, and a pre-backup refresh nonce
     // could ask peers for an already-consumed Welcome, so refresh state stays behind.
     // Sync bookkeeping belongs to this device; carried over it would stop the next one seeding.
-    prefs.retain(|(k, _)| k != "profile_bio" && !k.starts_with("group_refresh:") && !k.starts_with("sync_") && !k.starts_with("desktop_"));
+    prefs.retain(|(k, _)| k != "profile_bio"
+        && k != "preferred_relay"
+        && k != "keep_sent_days"
+        && !k.starts_with("downloads_")
+        && !k.starts_with("group_refresh:")
+        && !k.starts_with("sync_")
+        && !k.starts_with("desktop_"));
     prefs.push(("profile_bio".into(), identity.bio));
     let payload = BackupPayload {
         name: identity.name,

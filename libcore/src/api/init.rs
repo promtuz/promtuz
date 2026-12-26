@@ -269,10 +269,13 @@ async fn relay_loop(seeds: Vec<ResolverSeed>, cancel: CancellationToken) -> Resu
             continue;
         }
 
-        // A user-picked relay preempts the weighted-random pick unless it was forgotten since.
-        let selected = match core().take_preferred_relay() {
-            Some(id) => Relay::fetch_by_id(&id).or_else(|_| Relay::fetch_best()),
-            None => Relay::fetch_best(),
+        // A preferred relay wins whenever it is usable; best-scored is the fallback.
+        let generation = core().relay_retry_gen.load(Ordering::SeqCst);
+        let preferred = core().take_preferred_relay().or_else(|| crate::data::app_prefs::get("preferred_relay"));
+        let best = Relay::fetch_best();
+        let selected = match preferred.as_deref().and_then(|id| Relay::fetch_preferred(id).ok()) {
+            Some(relay) => Ok(relay),
+            None => best,
         };
 
         let relay = match selected {
@@ -288,9 +291,12 @@ async fn relay_loop(seeds: Vec<ResolverSeed>, cancel: CancellationToken) -> Resu
                 }
                 // An all-open table still gets probed through the relay
                 // whose backoff ends first.
-                match Relay::fetch_best().or_else(|_| Relay::fetch_backoff_candidate()) {
-                    Ok(relay) => relay,
-                    Err(_) => {
+                let chosen = preferred.as_deref().and_then(|id| Relay::fetch_preferred(id).ok())
+                    .or_else(|| Relay::fetch_best().ok())
+                    .or_else(|| Relay::fetch_backoff_candidate().ok());
+                match chosen {
+                    Some(relay) => relay,
+                    None => {
                         if !wait_to_retry(&cancel, Duration::from_secs(5)).await {
                             return Ok(());
                         }
@@ -306,15 +312,37 @@ async fn relay_loop(seeds: Vec<ResolverSeed>, cancel: CancellationToken) -> Resu
                 continue;
             },
         };
+        if core().relay_retry_gen.load(Ordering::SeqCst) != generation {
+            continue;
+        }
         let short = node_short(&relay.id);
         trace!("connecting to relay {short}");
-        match relay.connect(ipk).await {
-            Ok(handle) => match handle.await {
-                Ok(conn_err) => error!("relay {short} connection closed: {conn_err}"),
-                Err(join_err) => error!("relay {short} handle join failed: {join_err}"),
+        let retry = core().relay_retry.notified();
+        tokio::pin!(retry);
+        retry.as_mut().enable();
+        if core().relay_retry_gen.load(Ordering::SeqCst) != generation {
+            continue;
+        }
+        let mut switched = false;
+        let connected = tokio::select! {
+            result = relay.connect(ipk) => Some(result),
+            _ = &mut retry => {
+                switched = true;
+                None
             },
-            Err(RelayConnError::Continue) => {},
-            Err(RelayConnError::Error(err)) => error!("relay {short} connect error: {err}"),
+        };
+        if let Some(result) = connected {
+            match result {
+                Ok(handle) => match handle.await {
+                    Ok(conn_err) => error!("relay {short} connection closed: {conn_err}"),
+                    Err(join_err) => error!("relay {short} handle join failed: {join_err}"),
+                },
+                Err(RelayConnError::Continue) => {},
+                Err(RelayConnError::Error(err)) => error!("relay {short} connect error: {err}"),
+            }
+        }
+        if switched {
+            continue;
         }
 
         if !wait_to_retry(&cancel, Duration::from_secs(2)).await {

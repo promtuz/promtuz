@@ -49,6 +49,8 @@ pub struct Core {
     preferred_relay: Mutex<Option<String>>,
     /// Cuts the relay loop's retry sleep short so a reconnect fires at once.
     pub(crate) foreground: Notify,
+    pub(crate) relay_retry: Notify,
+    pub(crate) relay_retry_gen: AtomicU64,
     pub(crate) relay_probe: tokio::sync::Mutex<()>,
     pub(crate) task_removed: AtomicBool,
     pub(crate) network_change_pending: AtomicBool,
@@ -98,6 +100,8 @@ impl Core {
             session: RwLock::new(None),
             preferred_relay: Mutex::new(None),
             foreground: Notify::new(),
+            relay_retry: Notify::new(),
+            relay_retry_gen: AtomicU64::new(0),
             relay_probe: tokio::sync::Mutex::new(()),
             task_removed: AtomicBool::new(false),
             network_change_pending: AtomicBool::new(false),
@@ -193,6 +197,13 @@ impl Core {
 
     pub fn set_preferred_relay(&self, id: String) {
         *self.preferred_relay.lock() = Some(id);
+    }
+
+    pub fn clear_preferred_relay(&self, id: &str) {
+        let mut preferred = self.preferred_relay.lock();
+        if preferred.as_deref() == Some(id) {
+            *preferred = None;
+        }
     }
 
     pub fn take_preferred_relay(&self) -> Option<String> {

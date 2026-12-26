@@ -35,7 +35,7 @@ pub enum PackError {
 #[derive(Debug, Error)]
 pub enum UnpackError {
     #[error("failed to read: {0}")]
-    ReadFailed(io::Error),
+    ReadFailed(#[source] io::Error),
     #[error("failed to deserialize: {0}")]
     DeserFailed(postcard::Error),
     #[error("frame too large: {0} bytes exceeds MAX_FRAME_BYTES")]

@@ -282,6 +282,23 @@ impl Relay {
         )
     }
 
+    pub fn fetch_preferred(id: &str) -> Result<Self, RelayError> {
+        Self::fetch_preferred_tx(&core().db.network().lock(), id)
+    }
+
+    pub(crate) fn fetch_preferred_tx(conn: &Connection, id: &str) -> Result<Self, RelayError> {
+        conn.query_row(
+            "SELECT * FROM relays
+             WHERE id = ?1 AND circuit_state != 'open' AND protocol_version = ?2",
+            params![id, PROTOCOL_VERSION],
+            Self::from_row,
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => RelayError::NoneAvailable,
+            other => RelayError::Db(other),
+        })
+    }
+
     pub fn refresh(relays: &[RelayDescriptor]) -> Result<(), RelayError> {
         Self::refresh_tx(&core().db.network().lock(), relays)
     }
@@ -529,6 +546,21 @@ mod tests {
         assert_eq!(circuit(&conn).0, "half_open");
         relay.record_success_tx(&conn).unwrap();
         assert_eq!(circuit(&conn), ("closed".into(), None, 0));
+    }
+
+    #[test]
+    fn preferred_relay_is_used_only_when_healthy_and_current() {
+        let conn = open(crate::db::network::migrate);
+        Relay::refresh_tx(&conn, &[descriptor("10.0.0.1:443")]).unwrap();
+        let id = NodeId::from_bytes([1; 32]).to_string();
+        assert_eq!(Relay::fetch_preferred_tx(&conn, &id).unwrap().id.as_ref(), id.as_str());
+        conn.execute("UPDATE relays SET circuit_state='half_open'", []).unwrap();
+        assert!(Relay::fetch_preferred_tx(&conn, &id).is_ok());
+        conn.execute("UPDATE relays SET circuit_state='open'", []).unwrap();
+        assert!(matches!(Relay::fetch_preferred_tx(&conn, &id), Err(RelayError::NoneAvailable)));
+        conn.execute("UPDATE relays SET circuit_state='closed', protocol_version=?1", [PROTOCOL_VERSION + 1]).unwrap();
+        assert!(matches!(Relay::fetch_preferred_tx(&conn, &id), Err(RelayError::NoneAvailable)));
+        assert!(matches!(Relay::fetch_preferred_tx(&conn, "missing"), Err(RelayError::NoneAvailable)));
     }
 
     #[test]
