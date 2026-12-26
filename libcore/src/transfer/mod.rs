@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::p2p::diagnostics::{self, Event};
+use crate::state::Core;
 use crate::state::core;
 use common::utils::now_secs;
 use parking_lot::Mutex;
@@ -28,8 +29,6 @@ pub mod stream;
 mod tests;
 pub(crate) mod v2;
 pub mod wire;
-
-pub const AUTO_MAX: u64 = 5 * 1024 * 1024;
 
 const DEAD_PARTIAL_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
@@ -254,8 +253,39 @@ pub fn export(file_id: &[u8; 32], out: &mut impl std::io::Write) -> anyhow::Resu
     Ok(())
 }
 
-pub fn should_auto_download(ipk: &[u8; 32], size: u64, on_wifi: bool) -> bool {
-    on_wifi && size <= AUTO_MAX && crate::data::contact::Contact::is_paired(ipk)
+pub fn should_auto_download(ipk: &[u8; 32], size: u64) -> bool {
+    crate::downloads::allowed(crate::downloads::ORIGIN_FILES, size, sharing::unmetered(core()))
+        && crate::data::contact::Contact::is_paired(ipk)
+}
+
+pub(crate) fn origin_allowed(c: &Core, origin: u8, size: u64) -> bool {
+    crate::downloads::allowed(origin, size, sharing::unmetered(c))
+}
+
+pub(crate) fn automatic_allowed(c: &Core, file_id: &[u8; 32]) -> bool {
+    let Some(partial) = store::partial_get_tx(&c.db.transfers().lock(), file_id) else { return true };
+    origin_allowed(c, partial.origin, partial.total)
+}
+
+/// Resumes auto-started partials after an unmetered network arrives or the policy is relaxed.
+pub(crate) fn resume_automatic_downloads() {
+    let files = store::incomplete_file_ids_tx(&core().db.transfers().lock());
+    for file_id in files {
+        // Apart, since the policy takes the messages lock, which comes before this one.
+        let partial = store::partial_get_tx(&core().db.transfers().lock(), &file_id);
+        let runnable = partial.is_some_and(|p| p.origin != crate::downloads::ORIGIN_MANUAL && origin_allowed(core(), p.origin, p.total));
+        if !runnable { continue; }
+        core().spawn(async move {
+            if let Err(e) = download_with_policy(core(), file_id, DownloadTrigger::Reconnect).await {
+                log::debug!("transfer: automatic resume {} failed: {e}", hex::encode(&file_id[..4]));
+            }
+        });
+    }
+}
+
+pub async fn download_automatic(file_id: [u8; 32], saved: bool) -> anyhow::Result<()> {
+    let origin = if saved { crate::downloads::ORIGIN_SAVED } else { crate::downloads::ORIGIN_FILES };
+    download_with_policy(core(), file_id, DownloadTrigger::Automatic(origin)).await
 }
 
 /// Moves `path` into core's storage as the sender's copy, named by content so a resend replaces
@@ -328,7 +358,7 @@ pub fn peer_presence(peer: [u8; 32], online: bool) {
     if !changed { return; }
     stream::resume_for(&peer);
     let files = store::incomplete_file_ids_for_tx(&core().db.transfers().lock(), &peer);
-    for file_id in files {
+    for file_id in files.into_iter().filter(|file_id| automatic_allowed(core(), file_id)) {
         core().spawn(async move {
             let trigger = DownloadTrigger::PeerOnline;
             if let Err(e) = download_with_policy(core(), file_id, trigger).await {
@@ -343,7 +373,7 @@ pub fn on_link_ready(peer: [u8; 32]) {
     // A claimed wake permits one early resume. Links alone never replenish retry budgets,
     // otherwise two failed downloads could keep restarting one another.
     let files = store::ready_file_ids_for_tx(&core().db.transfers().lock(), &peer);
-    for file_id in files {
+    for file_id in files.into_iter().filter(|file_id| automatic_allowed(core(), file_id)) {
         core().spawn(async move {
             let trigger = DownloadTrigger::WakeResponse;
             if let Err(e) = download_with_policy(core(), file_id, trigger).await {
@@ -390,7 +420,7 @@ pub async fn resume_incomplete_downloads() {
 /// episode. LinkReady never calls this, so it cannot replenish retry budgets.
 pub(crate) async fn on_network_changed() {
     let files = store::incomplete_file_ids_tx(&core().db.transfers().lock());
-    for file_id in files {
+    for file_id in files.into_iter().filter(|file_id| automatic_allowed(core(), file_id)) {
         core().spawn(async move {
             let trigger = DownloadTrigger::NetworkChange;
             if let Err(e) = download_with_policy(core(), file_id, trigger).await {

@@ -211,6 +211,7 @@ impl Receiver {
             state: store::ACTIVE,
             path,
             updated_at: now_secs(),
+            origin: previous.as_ref().map_or(crate::downloads::ORIGIN_MANUAL, |p| p.origin),
         };
         // A promoted legacy prefix must be durable before its first bitmap publication, as in
         // commit().
@@ -366,6 +367,7 @@ mod tests {
             state: store::HELD,
             path: path.clone(),
             updated_at: 0,
+            origin: crate::downloads::ORIGIN_MANUAL,
         };
         store::partial_put_live_tx(&dev.core.db.transfers().lock(), &partial, &lease).unwrap();
         Fixture { dev, file_id, manifest, bytes, path, lease }

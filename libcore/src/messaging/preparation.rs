@@ -117,10 +117,10 @@ pub(super) fn receive(
             crate::transfer::stream::seed(&author, &target, file_id, size);
         }
         if !private && let Some((size, file_id)) = auto
-            && crate::transfer::should_auto_download(&author, size, false)
+            && crate::transfer::should_auto_download(&author, size)
         {
             core().spawn(async move {
-                let _ = crate::transfer::download(file_id).await;
+                let _ = crate::transfer::download_automatic(file_id, false).await;
             });
         }
     }

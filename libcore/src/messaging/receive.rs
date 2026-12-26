@@ -855,10 +855,10 @@ fn receive_content(
                     // Fetch the bytes without a tap only from a paired contact over a trusted
                     // network; otherwise the UI drives the pull.
                     if !crate::privacy::is_private(&conv) && let Some((size, file_id)) = auto
-                        && crate::transfer::should_auto_download(&from, size, false)
+                        && crate::transfer::should_auto_download(&from, size)
                     {
                         core().spawn(async move {
-                            let _ = crate::transfer::download(file_id).await;
+                            let _ = crate::transfer::download_automatic(file_id, false).await;
                         });
                     }
                     // A sticker is small and named by hash: fetch it now so
@@ -1037,18 +1037,22 @@ fn receive_own_post(
     let me = crate::data::identity::Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
     let timestamp = accepted_at_secs(accepted_at_ms);
     let file = match &body {
-        Body::Attachment { file_id, .. } => Some(*file_id),
+        Body::Attachment { file_id, size, .. } => Some((*file_id, *size)),
         _ => None,
     };
     let saved = super::body::save_inbound_body(&conv, &me, &did, timestamp, reply_to, body)?;
     Message::adopt_own(&conv, &did)?;
     // Moving files between our devices is what Saved Messages is for: fetch on unmetered networks.
-    if let Some(file_id) = file
+    if let Some((file_id, size)) = file
         && Conversation::get(&conv).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF)
-        && crate::transfer::sharing::unmetered(core())
+        && crate::downloads::allowed(
+            crate::downloads::ORIGIN_SAVED,
+            size,
+            crate::transfer::sharing::unmetered(core()),
+        )
     {
         core().spawn(async move {
-            if let Err(e) = crate::transfer::download(file_id).await {
+            if let Err(e) = crate::transfer::download_automatic(file_id, true).await {
                 debug!("MESSAGE: saved file not fetched yet: {e}");
             }
         });

@@ -422,6 +422,7 @@ pub(crate) fn seed(author: &[u8; 32], target: &[u8; 16], file_id: [u8; 32], size
         let partial = store::Partial {
             file_id, source_ipk: row.peer, total: size, chunk_size: CHUNK as u32, manifest: None,
             have: row.have.min(chunks), state: store::PENDING, path: row.path, updated_at: now_secs(),
+            origin: crate::downloads::ORIGIN_MANUAL,
         };
         if store::partial_seed_tx(&c.db.transfers().lock(), &partial).is_err() { return; }
     } else {
@@ -504,6 +505,7 @@ mod tests {
         let seeded = store::Partial {
             file_id: file.file_id(), source_ipk: sender.ipk, total: file.total_size, chunk_size: CHUNK as u32,
             manifest: None, have: 4, state: store::PENDING, path: path.clone(), updated_at: 0,
+            origin: crate::downloads::ORIGIN_MANUAL,
         };
         store::partial_seed_tx(&r.core.db.transfers().lock(), &seeded).unwrap();
         let lease = store::receiver_lease(r.core, file.file_id());

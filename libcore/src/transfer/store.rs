@@ -42,6 +42,7 @@ pub struct Partial {
     pub state: u8,
     pub path: String,
     pub updated_at: u64,
+    pub origin: u8,
 }
 
 impl Partial {
@@ -105,6 +106,8 @@ const MIGRATION_ARRAY: &[M] = &[
         );",
     )
     .down("DROP TABLE stream_follows;"),
+    M::up("ALTER TABLE partials ADD COLUMN origin INTEGER NOT NULL DEFAULT 0;")
+        .down("ALTER TABLE partials DROP COLUMN origin;"),
 ];
 const MIGRATIONS: Migrations = Migrations::from_slice(MIGRATION_ARRAY);
 
@@ -178,23 +181,30 @@ pub(crate) fn partial_get_tx(conn: &Connection, file_id: &[u8; 32]) -> Option<Pa
             state: r.get("state")?,
             path: r.get("path")?,
             updated_at: r.get("updated_at")?,
+            origin: r.get("origin")?,
         })
     })
     .optional()
     .expect("partial read")
 }
 
+pub(crate) fn set_origin_tx(conn: &Connection, file_id: &[u8; 32], origin: u8) -> rusqlite::Result<()> {
+    conn.execute("UPDATE partials SET origin = ?2 WHERE file_id = ?1", params![file_id, origin])?;
+    Ok(())
+}
+
 fn partial_put_locked(conn: &Connection, p: &Partial) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO partials
-           (file_id, source_ipk, total, chunk_size, manifest, have, state, path, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+           (file_id, source_ipk, total, chunk_size, manifest, have, state, path, updated_at, origin)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(file_id) DO UPDATE SET source_ipk=excluded.source_ipk,
            total=excluded.total, chunk_size=excluded.chunk_size, manifest=excluded.manifest,
-           have=excluded.have, state=excluded.state, path=excluded.path, updated_at=excluded.updated_at",
+           have=excluded.have, state=excluded.state, path=excluded.path, updated_at=excluded.updated_at,
+           origin=excluded.origin",
         params![
             p.file_id, p.source_ipk, p.total, p.chunk_size, p.manifest, p.have, p.state, p.path,
-            p.updated_at
+            p.updated_at, p.origin
         ],
     )?;
     Ok(())
@@ -519,7 +529,21 @@ mod tests {
             state,
             path: path.into(),
             updated_at,
+            origin: crate::downloads::ORIGIN_MANUAL,
         }
+    }
+
+    fn put_legacy(conn: &Connection, p: &Partial) {
+        conn.execute(
+            "INSERT INTO partials
+               (file_id, source_ipk, total, chunk_size, manifest, have, state, path, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                p.file_id, p.source_ipk, p.total, p.chunk_size, p.manifest, p.have, p.state, p.path,
+                p.updated_at
+            ],
+        )
+        .unwrap();
     }
 
     #[test]
@@ -527,7 +551,7 @@ mod tests {
         let mut db = Connection::open_in_memory().unwrap();
         Migrations::from_slice(&MIGRATION_ARRAY[..1]).to_latest(&mut db).unwrap();
         let mut p = row([0xc1; 32], HELD, "/not-opened", 100);
-        partial_put_locked(&db, &p).unwrap();
+        put_legacy(&db, &p);
         MIGRATIONS.to_latest(&mut db).unwrap();
         let history = "SELECT have, last_wake_at, retry_after, verified FROM partials";
         let read = |db: &Connection| {
@@ -535,6 +559,7 @@ mod tests {
         };
         let migrated: (u32, u64, u64, Option<Vec<u8>>) = read(&db);
         assert_eq!(migrated, (1, 0, 0, None));
+        assert_eq!(partial_get_tx(&db, &[0xc1; 32]).unwrap().origin, crate::downloads::ORIGIN_MANUAL);
         db.execute(
             "UPDATE partials SET last_wake_at = 110, retry_after = 170, verified = x'01'",
             [],
@@ -559,18 +584,20 @@ mod tests {
         MIGRATIONS.to_version(&mut db, BEFORE_SERVED).unwrap();
         let file = [0xc2; 32];
         let partial = row(file, HELD, "/not-opened", 100);
-        partial_put_locked(&db, &partial).unwrap();
+        put_legacy(&db, &partial);
         retention_put_tx(&db, &file, "/not-opened", 5, 5, b"manifest", u64::MAX).unwrap();
         db.execute("UPDATE partials SET verified = x'01', retry_after = 170", []).unwrap();
         MIGRATIONS.to_latest(&mut db).unwrap();
         db.execute("INSERT INTO served VALUES (?1, ?2, 5, 5, x'01')", params![file, [9u8; 32]])
             .unwrap();
         MIGRATIONS.to_version(&mut db, BEFORE_SERVED).unwrap();
-        assert_eq!(partial_get_tx(&db, &file).unwrap().have, 1);
+        let have: u32 = db.query_row("SELECT have FROM partials WHERE file_id = ?1", [file.as_slice()], |r| r.get(0)).unwrap();
+        assert_eq!(have, 1);
         assert_eq!(verified_bitmap_tx(&db, &file).unwrap(), Some(vec![1]));
         assert_eq!(retry_after_tx(&db, &file), 170);
         assert_eq!(retention_get_tx(&db, &file).unwrap().manifest, b"manifest");
         MIGRATIONS.to_latest(&mut db).unwrap();
+        assert_eq!(partial_get_tx(&db, &file).unwrap().origin, crate::downloads::ORIGIN_MANUAL);
         let count: u64 = db.query_row("SELECT count(*) FROM served", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 0, "rollback removes only derived serving history");
     }

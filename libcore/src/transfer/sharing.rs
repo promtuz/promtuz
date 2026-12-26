@@ -701,6 +701,7 @@ mod tests {
                 state:      store::DONE,
                 path:       path.display().to_string(),
                 updated_at: 1000,
+                origin:     crate::downloads::ORIGIN_MANUAL,
             };
             let lease = store::receiver_lease(dev.core, fid);
             store::partial_put_live_tx(&dev.core.db.transfers().lock(), &done, &lease).unwrap();

@@ -30,6 +30,7 @@ unsafe extern "C" {
     fn stop_asking(question: *mut c_void);
     fn set_hidden(hidden: bool);
     fn at_login() -> i32;
+    fn watch_path(changed: extern "C" fn(bool));
     fn set_at_login(on: bool);
     fn opened_at_login() -> bool;
     fn photo(input: *const u8, len: usize, size: *mut u32, out: *mut u8) -> bool;
@@ -109,6 +110,16 @@ fn text(read: impl FnOnce(*mut u8, usize) -> isize) -> Option<String> {
     let len = read(out.as_mut_ptr(), out.len());
     out.truncate(usize::try_from(len).ok()?);
     String::from_utf8(out).ok()
+}
+
+/// `on_change` hears whether the network is free to use, first right away. Call it once.
+pub fn watch_network(on_change: extern "C" fn(bool)) {
+    // SAFETY: a plain function, which stays for as long as the app.
+    unsafe { watch_path(on_change) };
+}
+
+pub fn watches_network() -> bool {
+    true
 }
 
 pub fn reduce_motion() -> bool {

@@ -211,6 +211,7 @@ mod tests {
             state:      store::ACTIVE,
             path:       file.clone(),
             updated_at: 12,
+            origin:     crate::downloads::ORIGIN_MANUAL,
         };
         store::partial_put_live_tx(&transfers(), &partial, &lease).unwrap();
         assert_eq!(remove(&[(conv, vec![1; 16])]).unwrap(), 0);

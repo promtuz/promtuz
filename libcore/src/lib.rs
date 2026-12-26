@@ -5,6 +5,7 @@ pub mod device_channel;
 pub mod db;
 pub mod delivery;
 pub mod disclosure;
+pub mod downloads;
 pub mod events;
 pub mod media;
 pub mod groups;

@@ -200,6 +200,7 @@ async fn start_core(dir: PathBuf, tx: Sender<Event>, cx: &mut AsyncApp) -> Resul
             Ok(Err(error)) => eprintln!("the backup isn't restored yet: {error:#}"),
             Err(_) => eprintln!("the backup isn't restored yet"),
         }
+        platform::watch_network(network_status);
         let watch = netwatcher::watch_interfaces_with_callback(|update| {
             if !update.is_initial {
                 init::on_network_changed();
@@ -238,6 +239,11 @@ impl CoreEvents for Events {
     fn on_call_video_keyframe(&self) {}
     fn on_call_video_bitrate(&self, _: u32) {}
     fn on_media_alert(&self, _: MediaAlert) {}
+}
+
+/// From the platform's network watcher: whether transfers may use the network without a meter.
+extern "C" fn network_status(unmetered: bool) {
+    pz::api::media::set_attachment_sharing_network(unmetered);
 }
 
 /// On core's own runtime: some of it talks to the network. What to say if it failed.

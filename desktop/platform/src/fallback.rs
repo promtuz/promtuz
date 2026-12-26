@@ -42,3 +42,10 @@ pub fn open_at_login(_: bool) {}
 pub fn was_opened_at_login() -> bool {
     false
 }
+
+/// No platform watcher here yet; automatic downloads stay off.
+pub fn watch_network(_: extern "C" fn(bool)) {}
+
+pub fn watches_network() -> bool {
+    false
+}

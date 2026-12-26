@@ -817,7 +817,12 @@ impl AvifDecoder {
 /// must report false; this never restricts the original sender's transfers.
 #[uniffi::export]
 pub fn set_attachment_sharing_network(unmetered_wifi: bool) {
-    crate::transfer::sharing::set_network(core(), unmetered_wifi);
+    let c = core();
+    let was = crate::transfer::sharing::unmetered(c);
+    crate::transfer::sharing::set_network(c, unmetered_wifi);
+    if unmetered_wifi && !was {
+        crate::transfer::resume_automatic_downloads();
+    }
 }
 
 #[cfg(test)]

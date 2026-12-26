@@ -50,6 +50,7 @@ impl Drop for PullGuard {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DownloadTrigger {
     Requested,
+    Automatic(u8),
     Reconnect,
     NetworkChange,
     PeerOnline,
@@ -72,7 +73,13 @@ where
     let mut changed = {
         let mut active = c.transfers.downloading.lock();
         if let Some(job) = active.get_mut(&file_id) {
+            let requested = job.pending == Some(DownloadTrigger::Requested);
             match trigger {
+                // One that runs by itself no longer pauses, and one that just did goes on.
+                DownloadTrigger::Requested => {
+                    store::set_origin_tx(&c.db.transfers().lock(), &file_id, crate::downloads::ORIGIN_MANUAL)?;
+                    job.pending = Some(trigger);
+                },
                 DownloadTrigger::NetworkChange => {
                     job.pending = Some(trigger);
                     job.changed.cancel();
@@ -88,6 +95,10 @@ where
                 },
                 DownloadTrigger::WakeResponse if job.pending.is_none() => job.pending = Some(trigger),
                 _ => {},
+            }
+            // Only a request goes past the policy and a failure, so nothing takes its place.
+            if requested {
+                job.pending = Some(DownloadTrigger::Requested);
             }
             return Ok(());
         }
@@ -124,6 +135,9 @@ where
 async fn download_episode(
     c: &'static Core, file_id: [u8; 32], trigger: DownloadTrigger,
 ) -> anyhow::Result<()> {
+    if trigger == DownloadTrigger::Requested {
+        store::set_origin_tx(&c.db.transfers().lock(), &file_id, crate::downloads::ORIGIN_MANUAL)?;
+    }
     // Recheck after owning the writer slot, since another worker may have just finished. Only a
     // requested download retries a FAILED file.
     let current = store::partial_get_tx(&c.db.transfers().lock(), &file_id);
@@ -139,6 +153,16 @@ async fn download_episode(
         if !ordinary {
             if crate::private_files::available_retention(&file_id)?.is_some() { return Ok(()) }
         }
+    }
+    if let Some(partial) = current.as_ref()
+        && !super::origin_allowed(c, partial.origin, partial.total)
+    {
+        // The app may have ended in the middle of it. Only a held file offers a tap.
+        if matches!(partial.state, store::ACTIVE | store::CONNECTING) {
+            let lease = store::receiver_lease(c, file_id);
+            set_state(c, &file_id, partial.source_ipk, store::HELD, &lease)?;
+        }
+        return Ok(());
     }
     if matches!(trigger, DownloadTrigger::Reconnect | DownloadTrigger::NetworkChange | DownloadTrigger::PeerOnline) {
         if current.as_ref().is_none_or(|p| p.state == store::FAILED) {
@@ -176,6 +200,30 @@ async fn download_episode(
         crate::data::media::unlink_orphaned(c, &c.db.messages().lock(), &[file_id]);
         anyhow::bail!("no incoming offer for that file_id");
     };
+    let origin = match trigger {
+        DownloadTrigger::Automatic(kind) if current.is_none() => kind,
+        _ => current.as_ref().map_or(crate::downloads::ORIGIN_MANUAL, |p| p.origin),
+    };
+    if origin != crate::downloads::ORIGIN_MANUAL && !super::origin_allowed(c, origin, offered_size) {
+        return Ok(());
+    }
+    if let DownloadTrigger::Automatic(kind) = trigger
+        && current.is_none()
+    {
+        let placeholder = store::Partial {
+            file_id,
+            source_ipk: peer,
+            total: offered_size,
+            chunk_size: 0,
+            manifest: None,
+            have: 0,
+            state: store::HELD,
+            path: store::partial_path(&c.db, &file_id),
+            updated_at: now_secs(),
+            origin: kind,
+        };
+        store::partial_put_live_tx(&c.db.transfers().lock(), &placeholder, &lease)?;
+    }
     let local = match auth::local_auth() {
         Ok(local) => local,
         Err(e) => {
@@ -283,6 +331,10 @@ where
         if lease.cancel.is_cancelled() {
             return Ok(false);
         }
+        if !super::automatic_allowed(c, &file_id) {
+            set_state(c, &file_id, peer, store::HELD, lease)?;
+            return Ok(false);
+        }
         let consent = crate::p2p::consent::may_connect_in(&c.db, &peer);
         if consent == crate::p2p::consent::Decision::No {
             set_state(c, &file_id, peer, store::FAILED, lease)?;
@@ -385,6 +437,7 @@ pub(super) fn set_state(
     c: &Core, file_id: &[u8; 32], peer: [u8; 32], state: u8, lease: &store::ReceiverLease,
 ) -> anyhow::Result<()> {
     let current = store::partial_get_tx(&c.db.transfers().lock(), file_id);
+    let origin = current.as_ref().map_or(crate::downloads::ORIGIN_MANUAL, |p| p.origin);
     let mut p = current.unwrap_or(store::Partial {
         file_id: *file_id,
         source_ipk: peer,
@@ -395,6 +448,7 @@ pub(super) fn set_state(
         state,
         path: store::partial_path(&c.db, file_id),
         updated_at: 0,
+        origin,
     });
     p.state = state;
     p.source_ipk = peer;
@@ -435,6 +489,10 @@ async fn pull_v2_from(
     c: &'static Core, link: &crate::p2p::PeerLink, file_id: [u8; 32], offered_size: u64,
     local: &wire::Auth, lease: &store::ReceiverLease, grant: Option<[u8; 32]>,
 ) -> Result<(), Failure> {
+    if !super::automatic_allowed(c, &file_id) {
+        set_state(c, &file_id, link.ipk, store::HELD, lease).map_err(coordinator_failure)?;
+        return Err(Failure::new(FailureKind::Cancelled, anyhow::anyhow!("automatic download paused")));
+    }
     let (mut s, mut r, limits) = open_v2_request(link, local).await?;
     if grant.is_some() && !limits.sharing { return Err(remote_failure(v2::ErrorCode::Unsupported)); }
     let describe = match grant {
@@ -475,6 +533,7 @@ async fn pull_v2_from(
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     let mut workers = tokio::task::JoinSet::new();
     let parallelism = if grant.is_some() { super::HELPING_STREAMS } else { crate::p2p::protocol::STREAMS_PER_LINK };
+    let mut policy_tick = tokio::time::interval(std::time::Duration::from_secs(1));
     while indices.peek().is_some() || !workers.is_empty() || !rx.is_empty() {
         while workers.len() < parallelism && indices.peek().is_some() {
             let mut requested: Vec<ranges::ChunkRange> = Vec::new();
@@ -496,6 +555,12 @@ async fn pull_v2_from(
         }
         tokio::select! {
             biased;
+            _ = policy_tick.tick() => {
+                if !super::automatic_allowed(c, &file_id) {
+                    set_state(c, &file_id, link.ipk, store::HELD, lease).map_err(coordinator_failure)?;
+                    return Err(Failure::new(FailureKind::Cancelled, anyhow::anyhow!("automatic download paused")));
+                }
+            },
             Some((index, bytes)) = rx.recv() => {
                 receiver.commit(index, &bytes, lease).map_err(coordinator_failure)?;
                 activity.record(index, bytes.len()).map_err(Failure::storage)?;
@@ -629,5 +694,62 @@ mod tests {
         assert!(rx.recv().await == Some(DownloadTrigger::PeerOnline));
         assert!(rx.recv().await.is_none());
         assert!(!store::claim_ready_retry_tx(&c.db.transfers().lock(), &file).unwrap());
+    }
+
+    #[tokio::test]
+    async fn automatic_resume_stops_when_the_policy_disallows_it() {
+        let scope = crate::test_support::ScopedCore::new();
+        let c = scope.core;
+        let file = [31; 32];
+        let lease = store::receiver_lease(c, file);
+        set_state(c, &file, [24; 32], store::HELD, &lease).unwrap();
+        store::set_origin_tx(&c.db.transfers().lock(), &file, crate::downloads::ORIGIN_FILES).unwrap();
+        drop(lease);
+        crate::downloads::set(true, 5, true).unwrap();
+        sharing::set_network(c, false);
+        download_with_policy(c, file, DownloadTrigger::Reconnect).await.unwrap();
+        let held = store::partial_get_tx(&c.db.transfers().lock(), &file).unwrap();
+        assert_eq!((held.state, held.origin), (store::HELD, crate::downloads::ORIGIN_FILES));
+        // A manual tap turns it into a requested download that policy no longer pauses.
+        let result = download_with_policy(c, file, DownloadTrigger::Requested).await;
+        assert!(result.is_err(), "without an offer, a manual request reaches the offer check");
+        assert!(store::partial_get_tx(&c.db.transfers().lock(), &file).is_none());
+    }
+
+    /// Every other test pauses one that had never begun.
+    #[tokio::test]
+    async fn one_cut_off_by_a_restart_is_held_when_the_policy_no_longer_allows_it() {
+        let scope = crate::test_support::ScopedCore::new();
+        let (c, file) = (scope.core, [32; 32]);
+        let lease = store::receiver_lease(c, file);
+        set_state(c, &file, [24; 32], store::ACTIVE, &lease).unwrap();
+        store::set_origin_tx(&c.db.transfers().lock(), &file, crate::downloads::ORIGIN_FILES).unwrap();
+        drop(lease);
+        download_with_policy(c, file, DownloadTrigger::Reconnect).await.unwrap();
+        assert_eq!(store::partial_get_tx(&c.db.transfers().lock(), &file).unwrap().state, store::HELD);
+    }
+
+    #[tokio::test]
+    async fn a_tap_on_a_waiting_automatic_download_runs_after_it() {
+        let device = crate::test_support::transfer::device();
+        let (c, file) = (device.core, [33; 32]);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+        let wait = gate.clone();
+        let automatic = DownloadTrigger::Automatic(crate::downloads::ORIGIN_FILES);
+        let task = tokio::spawn(schedule_download(c, file, automatic, move |trigger| {
+            tx.send(trigger).unwrap();
+            let gate = wait.clone();
+            async move {
+                if trigger != DownloadTrigger::Requested { gate.notified().await; }
+                Ok(())
+            }
+        }));
+        assert!(rx.recv().await == Some(automatic));
+        download_with_policy(c, file, DownloadTrigger::Requested).await.unwrap();
+        download_with_policy(c, file, DownloadTrigger::NetworkChange).await.unwrap();
+        task.await.unwrap().unwrap();
+        assert!(rx.recv().await == Some(DownloadTrigger::Requested));
+        assert!(rx.recv().await.is_none());
     }
 }

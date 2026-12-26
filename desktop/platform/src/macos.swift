@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 import IOKit
 import LocalAuthentication
+import Network
 import ServiceManagement
 
 // Sealed layout: enclave key size (2 bytes), enclave key, sender public key (64), ChaChaPoly box.
@@ -207,4 +208,17 @@ public func openedAtLogin() -> Bool {
     let event = NSAppleEventManager.shared().currentAppleEvent
     return event?.eventID == AEEventID(kAEOpenApplication)
         && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
+}
+
+/// Runs until the app ends. `changed` hears whether the network is free to use, first right away.
+@_cdecl("watch_path")
+public func watchPath(_ changed: @escaping @convention(c) (Bool) -> Void) {
+    let monitor = NWPathMonitor()
+    monitor.pathUpdateHandler = { path in
+        // Holding the monitor here keeps it alive.
+        _ = monitor
+        changed(path.status == .satisfied && !path.isExpensive && !path.isConstrained
+            && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)))
+    }
+    monitor.start(queue: DispatchQueue(label: "com.promtuz.network"))
 }
