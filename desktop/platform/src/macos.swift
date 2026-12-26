@@ -7,6 +7,7 @@ import IOKit
 import LocalAuthentication
 import Network
 import ServiceManagement
+import UniformTypeIdentifiers
 
 // Sealed layout: enclave key size (2 bytes), enclave key, sender public key (64), ChaChaPoly box.
 // The enclave key is itself encrypted by the enclave and works on this Mac only.
@@ -310,4 +311,154 @@ public func soundAt(_ sound: UnsafeMutableRawPointer) -> Double {
 @_cdecl("sound_close")
 public func soundClose(_ sound: UnsafeMutableRawPointer) {
     Unmanaged<AVAudioPlayer>.fromOpaque(sound).takeRetainedValue().stop()
+}
+
+/// A video that is read piece by piece from memory, since its file is encrypted.
+private final class Film: NSObject, AVAssetResourceLoaderDelegate {
+    typealias Read = @convention(c) (UnsafeRawPointer, Int64, UnsafeMutablePointer<UInt8>, Int) -> Int
+    typealias Drop = @convention(c) (UnsafeRawPointer) -> Void
+    let source: UnsafeRawPointer, length: Int64, type: String, read: Read, drop: Drop
+    let player = AVPlayer()
+    let output: AVPlayerItemVideoOutput
+    let work = DispatchQueue(label: "com.promtuz.film", attributes: .concurrent)
+    var goal: CMTime?
+    var seeking = false
+
+    init(_ source: UnsafeRawPointer, _ length: Int64, _ type: String, _ read: @escaping Read, _ drop: @escaping Drop) {
+        (self.source, self.length, self.type, self.read, self.drop) = (source, length, type, read, drop)
+        // What the window draws: these colors in this layout, however it was recorded.
+        output = AVPlayerItemVideoOutput(outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_601_4,
+            ],
+        ])
+        super.init()
+    }
+
+    deinit { drop(source) }
+
+    /// Waits for the video's head.
+    func open() -> Bool {
+        // It may not point to other files, here or on the network.
+        let asset = AVURLAsset(url: URL(string: "promtuz-film://film")!, options: [
+            AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue
+        ])
+        asset.resourceLoader.setDelegate(self, queue: work)
+        let ready = DispatchSemaphore(value: 0)
+        asset.loadValuesAsynchronously(forKeys: ["tracks", "duration", "playable"]) { ready.signal() }
+        guard ready.wait(timeout: .now() + 20) == .success, asset.isPlayable, !asset.tracks(withMediaType: .video).isEmpty else {
+            asset.cancelLoading()
+            return false
+        }
+        let item = AVPlayerItem(asset: asset)
+        // Turns it upright.
+        item.videoComposition = AVMutableVideoComposition(propertiesOf: asset)
+        item.add(output)
+        player.actionAtItemEnd = .pause
+        player.replaceCurrentItem(with: item)
+        return true
+    }
+
+    func resourceLoader(_: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
+        if let info = request.contentInformationRequest {
+            (info.contentType, info.contentLength, info.isByteRangeAccessSupported) = (type, length, true)
+        }
+        guard let wanted = request.dataRequest else {
+            request.finishLoading()
+            return true
+        }
+        work.async { [self] in
+            var at = wanted.currentOffset
+            let end = wanted.requestsAllDataToEndOfResource ? length : min(length, wanted.requestedOffset + Int64(wanted.requestedLength))
+            var part = [UInt8](repeating: 0, count: 256 * 1024)
+            while at < end && !request.isCancelled {
+                let got = read(source, at, &part, min(part.count, Int(end - at)))
+                guard got > 0 else { return request.finishLoading(with: NSError(domain: "com.promtuz", code: 1)) }
+                wanted.respond(with: Data(part[..<got]))
+                at += Int64(got)
+            }
+            if !request.isCancelled { request.finishLoading() }
+        }
+        return true
+    }
+
+    /// Always to the newest place that was asked for.
+    func seek(_ to: CMTime) {
+        goal = to
+        guard !seeking else { return }
+        seeking = true
+        next()
+    }
+
+    private func next() {
+        guard let to = goal else {
+            seeking = false
+            return
+        }
+        goal = nil
+        player.seek(to: to, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            DispatchQueue.main.async { self?.next() }
+        }
+    }
+}
+
+private func film(_ film: UnsafeMutableRawPointer) -> Film {
+    Unmanaged.fromOpaque(film).takeUnretainedValue()
+}
+
+/// Blocks until its head was read, so never on the main thread. `drop` is called once in any case.
+@_cdecl("film_open")
+public func filmOpen(
+    _ source: UnsafeRawPointer, _ length: Int64, _ mime: UnsafePointer<UInt8>, _ len: Int,
+    _ read: @escaping @convention(c) (UnsafeRawPointer, Int64, UnsafeMutablePointer<UInt8>, Int) -> Int,
+    _ drop: @escaping @convention(c) (UnsafeRawPointer) -> Void
+) -> UnsafeMutableRawPointer? {
+    let mime = String(decoding: UnsafeBufferPointer(start: mime, count: len), as: UTF8.self)
+    let type = UTType(mimeType: mime).flatMap { $0.conforms(to: .movie) ? $0 : nil } ?? .mpeg4Movie
+    let film = Film(source, length, type.identifier, read, drop)
+    return film.open() ? Unmanaged.passRetained(film).toOpaque() : nil
+}
+
+@_cdecl("film_play")
+public func filmPlay(_ it: UnsafeMutableRawPointer, _ on: Bool) {
+    on ? film(it).player.play() : film(it).player.pause()
+}
+
+@_cdecl("film_mute")
+public func filmMute(_ it: UnsafeMutableRawPointer, _ on: Bool) {
+    film(it).player.isMuted = on
+}
+
+@_cdecl("film_seek")
+public func filmSeek(_ it: UnsafeMutableRawPointer, _ at: Double) {
+    film(it).seek(CMTime(seconds: at, preferredTimescale: 600))
+}
+
+/// Where it is and how long it is, in seconds, and whether it plays (1), rests (0) or broke (-1).
+@_cdecl("film_at")
+public func filmAt(_ it: UnsafeMutableRawPointer, _ length: UnsafeMutablePointer<Double>, _ state: UnsafeMutablePointer<Int32>) -> Double {
+    let it = film(it)
+    state.pointee = it.player.currentItem?.status == .failed ? -1 : it.player.rate != 0 ? 1 : 0
+    length.pointee = it.player.currentItem?.duration.seconds ?? 0
+    return (it.goal ?? it.player.currentTime()).seconds
+}
+
+/// The picture for now, when it is another one than before. The caller releases it.
+@_cdecl("film_frame")
+public func filmFrame(_ it: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+    let output = film(it).output
+    let time = output.itemTime(forHostTime: CACurrentMediaTime())
+    guard output.hasNewPixelBuffer(forItemTime: time), let frame = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else { return nil }
+    return Unmanaged.passRetained(frame).toOpaque()
+}
+
+@_cdecl("film_close")
+public func filmClose(_ it: UnsafeMutableRawPointer) {
+    let film = Unmanaged<Film>.fromOpaque(it).takeRetainedValue()
+    film.player.currentItem?.asset.cancelLoading()
+    film.player.replaceCurrentItem(with: nil)
 }

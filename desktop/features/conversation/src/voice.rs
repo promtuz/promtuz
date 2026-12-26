@@ -125,6 +125,15 @@ impl Voice {
         cx.notify();
     }
 
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
+        self.work = Task::ready(());
+        if let Some(now) = self.now.as_mut().filter(|now| now.on) {
+            now.on = false;
+            now.sound.pause();
+            cx.notify();
+        }
+    }
+
     /// Plays from there on, `to` between 0 and 1.
     pub fn seek(&mut self, item: &Id, to: f32, cx: &mut Context<Self>) {
         if let Some(now) = self.now.as_mut().filter(|now| now.item == *item) {

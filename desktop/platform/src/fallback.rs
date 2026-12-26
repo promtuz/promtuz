@@ -72,3 +72,29 @@ impl Sound {
         None
     }
 }
+
+pub struct Film;
+
+impl Film {
+    pub fn open(_: u64, _: &str, _: impl FnMut(u64, &mut [u8]) -> Option<usize> + Send + 'static) -> Option<Self> {
+        None
+    }
+
+    pub fn play(&mut self, _: bool) {}
+
+    pub fn mute(&mut self, _: bool) {}
+
+    pub fn seek(&mut self, _: f32) {}
+
+    pub fn at(&self) -> Option<(f32, f32, bool)> {
+        None
+    }
+
+    pub fn step(&mut self) -> Option<(f32, f32)> {
+        None
+    }
+
+    pub fn paint(&self) -> Option<gpui::Empty> {
+        None
+    }
+}

@@ -2,8 +2,14 @@ use std::ffi::CString;
 use std::ffi::c_char;
 use std::ffi::c_void;
 use std::os::unix::ffi::OsStrExt as _;
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::path::PathBuf;
+use std::ptr::NonNull;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::UNIX_EPOCH;
 
 use anyhow::Result;
@@ -11,7 +17,12 @@ use anyhow::bail;
 use async_channel::Sender;
 use gpui::App;
 use gpui::AppContext as _;
+use gpui::ObjectFit;
 use gpui::Task;
+use objc2_core_foundation::CFRetained;
+use objc2_core_video::CVPixelBuffer;
+use objc2_core_video::CVPixelBufferGetHeight;
+use objc2_core_video::CVPixelBufferGetWidth;
 
 use crate::DateStyle;
 use crate::Owner;
@@ -39,6 +50,13 @@ unsafe extern "C" {
     fn sound_seek(sound: *mut c_void, at: f64);
     fn sound_at(sound: *mut c_void) -> f64;
     fn sound_close(sound: *mut c_void);
+    fn film_open(source: *const c_void, length: i64, mime: *const u8, len: usize, read: ReadFilm, drop: extern "C" fn(*const c_void)) -> *mut c_void;
+    fn film_play(film: *mut c_void, on: bool);
+    fn film_mute(film: *mut c_void, on: bool);
+    fn film_seek(film: *mut c_void, at: f64);
+    fn film_at(film: *mut c_void, length: *mut f64, state: *mut i32) -> f64;
+    fn film_frame(film: *mut c_void) -> *mut CVPixelBuffer;
+    fn film_close(film: *mut c_void);
     fn photo(input: *const u8, len: usize, size: *mut u32, out: *mut u8) -> bool;
 }
 
@@ -274,5 +292,92 @@ impl Sound {
 impl Drop for Sound {
     fn drop(&mut self) {
         unsafe { sound_close(self.player) }
+    }
+}
+
+type ReadFilm = extern "C" fn(*const c_void, i64, *mut u8, usize) -> isize;
+
+struct Source {
+    read:  Mutex<Box<dyn FnMut(u64, &mut [u8]) -> Option<usize> + Send>>,
+    /// The player waits forever for what can't be read.
+    broke: Arc<AtomicBool>,
+}
+
+
+/// A video. Like a sound, only for one that the person asked to see.
+pub struct Film {
+    player: *mut c_void,
+    frame:  Option<CFRetained<CVPixelBuffer>>,
+    broke:  Arc<AtomicBool>,
+}
+
+// SAFETY: used by one thread at a time, and what plays it takes any.
+unsafe impl Send for Film {}
+
+extern "C" fn read_film(source: *const c_void, at: i64, out: *mut u8, len: usize) -> isize {
+    // SAFETY: the box made in `open`, which lives until `drop_film`, and `len` bytes that are ours to write.
+    let (source, out) = unsafe { (&*source.cast::<Source>(), std::slice::from_raw_parts_mut(out, len)) };
+    let read = std::panic::catch_unwind(AssertUnwindSafe(|| source.read.lock().ok()?(at as u64, out)));
+    read.ok().flatten().map_or_else(
+        || {
+            source.broke.store(true, Ordering::Relaxed);
+            -1
+        },
+        |got| got as isize,
+    )
+}
+
+extern "C" fn drop_film(source: *const c_void) {
+    // SAFETY: called once, when nothing reads any more.
+    drop(unsafe { Box::from_raw(source.cast_mut().cast::<Source>()) });
+}
+
+impl Film {
+    /// Blocks until its head was read. `read` fills what it is given with the bytes from there on.
+    pub fn open(size: u64, mime: &str, read: impl FnMut(u64, &mut [u8]) -> Option<usize> + Send + 'static) -> Option<Self> {
+        let broke = Arc::<AtomicBool>::default();
+        let source = Box::into_raw(Box::new(Source { read: Mutex::new(Box::new(read)), broke: broke.clone() })).cast();
+        // SAFETY: `source` belongs to the player from here on.
+        let player = unsafe { film_open(source, size as i64, mime.as_ptr(), mime.len(), read_film, drop_film) };
+        (!player.is_null()).then(|| Self { player, frame: None, broke })
+    }
+
+    pub fn play(&mut self, on: bool) {
+        // SAFETY: the player lives until `drop`, here and below.
+        unsafe { film_play(self.player, on) }
+    }
+
+    pub fn mute(&mut self, on: bool) {
+        unsafe { film_mute(self.player, on) }
+    }
+
+    pub fn seek(&mut self, at: f32) {
+        unsafe { film_seek(self.player, at.into()) }
+    }
+
+    /// Where it is, how long it is, and whether it plays. `None` once it broke.
+    pub fn at(&self) -> Option<(f32, f32, bool)> {
+        let (mut long, mut state) = (0., 0);
+        let at = unsafe { film_at(self.player, &mut long, &mut state) };
+        let real = |secs: f64| if secs.is_finite() { secs as f32 } else { 0. };
+        (state >= 0 && !self.broke.load(Ordering::Relaxed)).then(|| (real(at), real(long), state > 0))
+    }
+
+    /// Takes the picture for now, and says how large it is.
+    pub fn step(&mut self) -> Option<(f32, f32)> {
+        let frame = NonNull::new(unsafe { film_frame(self.player) });
+        // SAFETY: it was retained for us.
+        self.frame = frame.map(|frame| unsafe { CFRetained::from_raw(frame) }).or_else(|| self.frame.take());
+        self.frame.as_ref().map(|frame| (CVPixelBufferGetWidth(frame) as f32, CVPixelBufferGetHeight(frame) as f32))
+    }
+
+    pub fn paint(&self) -> Option<gpui::Surface> {
+        Some(gpui::surface(self.frame.clone()?).object_fit(ObjectFit::Contain))
+    }
+}
+
+impl Drop for Film {
+    fn drop(&mut self) {
+        unsafe { film_close(self.player) }
     }
 }

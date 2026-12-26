@@ -13,6 +13,8 @@ gpui.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 async-channel = "2.5.0"
+objc2-core-foundation = { version = "0.3.2", default-features = false }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBuffer", "CVImageBuffer", "CVPixelBuffer"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 jiff = "1.1.1"

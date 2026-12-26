@@ -22,6 +22,7 @@ use pz::api::media::get_message_media;
 use pz::api::stickers::StickerRecord;
 use pz::api::stickers::sticker_image;
 use pz::media::image::DecodedStill;
+use pz::media::image::decode_avatar;
 use pz::media::image::decode_avif_sdr;
 use pz::media::image::decode_sdr_still;
 use session::outbox;
@@ -36,8 +37,6 @@ use crate::message::Id;
 const ROOM: usize = 96 << 20;
 /// Larger ones are only shown small, and can be saved.
 const LARGEST: u64 = 64 << 20;
-/// Ours have half of it. Others can send anything.
-const STICKER: u32 = 1024;
 /// How long a click counts as an answer from core.
 const ASKED: Duration = Duration::from_secs(4);
 /// A sticker comes from the network.
@@ -314,12 +313,8 @@ async fn draw(item: &Id, want: &Want, reel: Option<Reel>, still: bool) -> Result
         },
         (_, Source::Thumb(bytes)) => bytes.to_vec(),
         (_, Source::Local(source)) => return Ok((cut(source.pixels(want.size.0.max(want.size.1) * 3)?, want)?, None, None)),
-        (_, Source::Sticker(sticker)) => {
-            let bytes = sticker_image(sticker.clone()).await?;
-            let it = pz::api::media::inspect_avif(bytes.clone())?.context("no sticker")?;
-            anyhow::ensure!(it.width.max(it.height) <= STICKER, "too large for a sticker");
-            bytes
-        },
+        // Others can send anything, and this takes no large ones.
+        (_, Source::Sticker(sticker)) => return Ok((cut(decode_avatar(&sticker_image(sticker.clone()).await?)?, want)?, None, None)),
         (_, Source::Message(chat)) => get_message_media(chat.clone(), item.clone())?.and_then(|it| it.blob).context("no picture")?,
         (_, Source::File(file)) => {
             let mut bytes = Small(vec![]);

@@ -152,7 +152,7 @@ impl Conversation {
                 self.pictures.ask(&media.item, cx);
                 cx.background_spawn(async move { download_attachment(file.to_vec()) }).detach_and_log_err(cx);
             },
-            (_, State::Here) if media.sort == Sort::Photo => self.view_photo(&media.item, window, cx),
+            (_, State::Here) if matches!(media.sort, Sort::Photo | Sort::Video) => self.view_photo(&media.item, window, cx),
             (_, State::Here) if media.sort == Sort::Voice => {
                 let part = self.place_of(&media.item, window).and_then(|tile| voice::part_at(tile, window.mouse_position().x));
                 Voice::get(cx).update(cx, |voice, cx| match part.filter(|_| voice.is(&media.item)) {
@@ -190,6 +190,11 @@ impl Conversation {
         if away > 0.01 {
             let button = self.badge(state, picture, rgb(0xFFFFFF), SHADE);
             parts.push(div().absolute().size_full().flex().items_center().justify_center().opacity(away.min(1.)).child(button).into_any_element());
+        }
+        if media.sort == Sort::Video && state == State::Here && away <= 0.01 {
+            let disc = div().relative().size(px(BUTTON)).flex().items_center().justify_center().child(surface(BUTTON / 2.875, |_, _| (SHADE, clear(SHADE))));
+            let disc = disc.child(div().relative().child(svg().path(icon::PLAY).size(px(22.)).text_color(rgb(0xFFFFFF))));
+            parts.push(div().absolute().size_full().flex().items_center().justify_center().child(disc).into_any_element());
         }
         let label = match media.sort {
             Sort::Video if state == State::Here => clock(media.secs),

@@ -45,6 +45,7 @@ icons! {
     DOWNLOAD = "outlined/oi_download.svg",
     EDIT = "outlined/oi_edit.svg",
     ENCRYPTED = "filled/i_shield_lock.svg",
+    EXPAND = "outlined/oi_expand.svg",
     EXPORT = "outlined/oi_export.svg",
     EXTERNAL_LINK = "outlined/oi_external_link.svg",
     EYE = "filled/i_eye.svg",

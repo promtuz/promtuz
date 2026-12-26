@@ -230,26 +230,54 @@ pub fn sweep_orphaned_retention(started: std::time::SystemTime) {
     crate::private_files::sweep_stages(started);
 }
 
-/// Writes out a whole file we hold, each part only once it matches what the sender named. A locked
-/// chat's isn't here.
-pub fn export(file_id: &[u8; 32], out: &mut impl std::io::Write) -> anyhow::Result<()> {
-    use std::io::Read;
-    let partial = store::partial_get(file_id).filter(|p| p.is_complete());
-    let held = partial.and_then(|p| Some((p.path, p.manifest?))).or_else(|| store::retention_get(file_id).map(|r| (r.path, r.manifest)));
-    let (path, manifest) = held.ok_or_else(|| anyhow::anyhow!("This file isn't on this device"))?;
-    anyhow::ensure!(!crate::private_files::is_private_path(&path)?, "Chat is locked");
-    let manifest: wire::Manifest = postcard::from_bytes(&manifest)?;
-    anyhow::ensure!(manifest.file_id() == *file_id && manifest.chunk_size as usize <= wire::CHUNK_SIZE, "This file is damaged");
-    let mut file = crate::private_files::StorageFile::open(&path, false)?;
-    let (mut left, mut part) = (manifest.total_size, zeroize::Zeroizing::new(vec![0; manifest.chunk_size as usize]));
-    for hash in &manifest.chunks {
-        let n = left.min(part.len() as u64) as usize;
-        file.read_exact(&mut part[..n])?;
-        anyhow::ensure!(blake3::hash(&part[..n]).as_bytes() == hash, "This file is damaged");
-        out.write_all(&part[..n])?;
-        left -= n as u64;
+/// A whole file we hold, read from any place. Each part is given out only once it matches what the
+/// sender named. A locked chat's can't be opened.
+pub struct Reader { file: crate::private_files::StorageFile, manifest: wire::Manifest, held: Option<(usize, zeroize::Zeroizing<Vec<u8>>)> }
+
+impl Reader {
+    pub fn open(file_id: &[u8; 32]) -> anyhow::Result<Self> {
+        let partial = store::partial_get(file_id).filter(|p| p.is_complete());
+        let held = partial.and_then(|p| Some((p.path, p.manifest?))).or_else(|| store::retention_get(file_id).map(|r| (r.path, r.manifest)));
+        let (path, manifest) = held.ok_or_else(|| anyhow::anyhow!("This file isn't on this device"))?;
+        anyhow::ensure!(!crate::private_files::is_private_path(&path)?, "Chat is locked");
+        let manifest: wire::Manifest = postcard::from_bytes(&manifest)?;
+        anyhow::ensure!(manifest.file_id() == *file_id && (1..=wire::CHUNK_SIZE).contains(&(manifest.chunk_size as usize)), "This file is damaged");
+        Ok(Self { file: crate::private_files::StorageFile::open(&path, false)?, manifest, held: None })
     }
-    anyhow::ensure!(left == 0, "This file is damaged");
+
+    pub fn size(&self) -> u64 {
+        self.manifest.total_size
+    }
+
+    /// The bytes from there to the end of their part. None at the end of the file.
+    pub fn at(&mut self, at: u64) -> anyhow::Result<&[u8]> {
+        use std::io::{Read, Seek, SeekFrom};
+        let chunk = self.manifest.chunk_size as u64;
+        let (i, from) = ((at / chunk) as usize, (at % chunk) as usize);
+        if at >= self.size() {
+            return Ok(&[]);
+        }
+        if self.held.as_ref().is_none_or(|(held, _)| *held != i) {
+            let hash = self.manifest.chunks.get(i).ok_or_else(|| anyhow::anyhow!("This file is damaged"))?;
+            let start = i as u64 * chunk;
+            let mut part = zeroize::Zeroizing::new(vec![0; (self.size() - start).min(chunk) as usize]);
+            self.file.seek(SeekFrom::Start(start))?;
+            self.file.read_exact(&mut part)?;
+            anyhow::ensure!(blake3::hash(&part).as_bytes() == hash, "This file is damaged");
+            self.held = Some((i, part));
+        }
+        Ok(self.held.as_ref().map_or(&[], |(_, part)| &part[from..]))
+    }
+}
+
+/// Writes out a whole file we hold.
+pub fn export(file_id: &[u8; 32], out: &mut impl std::io::Write) -> anyhow::Result<()> {
+    let (mut file, mut at) = (Reader::open(file_id)?, 0);
+    while at < file.size() {
+        let part = file.at(at)?;
+        out.write_all(part)?;
+        at += part.len() as u64;
+    }
     Ok(())
 }
 

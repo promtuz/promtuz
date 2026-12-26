@@ -1,4 +1,4 @@
-//! A photo over the whole window. It grows out of its bubble and goes back into it.
+//! A photo or a video over the whole window. It grows out of its bubble and goes back into it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,6 +51,7 @@ use ui::surface;
 use crate::Conversation;
 use crate::Event;
 use crate::bubble::SHADE;
+use crate::film::Films;
 use crate::media::Media;
 use crate::media::Sort;
 use crate::media::State;
@@ -65,8 +66,8 @@ const BOTTOM: f32 = 64.;
 const GAP: f32 = 40.;
 const CLOSEST: f32 = 8.;
 
-struct Shot {
-    media: Media,
+pub struct Shot {
+    pub media: Media,
     who:   SharedString,
     when:  SharedString,
     words: SharedString,
@@ -96,8 +97,9 @@ impl Place {
 pub struct Viewer {
     chat:     Entity<Conversation>,
     id:       Id,
-    shots:    Vec<Shot>,
-    at:       usize,
+    pub shots: Vec<Shot>,
+    pub at:   usize,
+    pub films: Films,
     /// The place in the row of all pictures.
     along:    Motion,
     pictures: Pictures,
@@ -105,7 +107,7 @@ pub struct Viewer {
     small:    Option<(Id, Arc<RenderImage>)>,
     /// 0 in its bubble, 1 here.
     open:     Motion,
-    closing:  bool,
+    pub closing: bool,
     zoom:     Place,
     aside:    [Place; 2],
     /// It is read in full once it was made larger.
@@ -149,7 +151,7 @@ impl Conversation {
                     None => self.name.clone(),
                 };
                 let when: SharedString = format!("{}, {}", day(message.at), message.time).into();
-                let photos = message.media.iter().filter(|it| it.sort == Sort::Photo && it.state == State::Here);
+                let photos = message.media.iter().filter(|it| matches!(it.sort, Sort::Photo | Sort::Video) && it.state == State::Here);
                 photos.map(move |media| Shot { media: media.clone(), who: who.clone(), when: when.clone(), words: message.text.clone() })
             })
             .collect();
@@ -173,6 +175,7 @@ impl Conversation {
                 along: Motion::smooth(at as f32, 0.4),
                 shots,
                 at,
+                films: Films::new(cx.background_executor().now()),
                 pictures: Pictures::default(),
                 small,
                 open: Motion::smooth(0., FULL),
@@ -207,8 +210,9 @@ pub fn cover((wide, tall): (f32, f32), over: Bounds<Pixels>) -> Bounds<Pixels> {
 }
 
 impl Viewer {
-    fn close(&mut self, _: &mut Frame, cx: &mut Context<Self>) {
+    fn close(&mut self, window: &mut Frame, cx: &mut Context<Self>) {
         if !std::mem::replace(&mut self.closing, true) {
+            self.end_film(window);
             self.held = None;
             // The pointer may have been faster than the picture.
             (self.pull.to, self.zoom.to) = (self.pull.now.get(), self.zoom.now.get());
@@ -322,6 +326,9 @@ impl Viewer {
         self.held = Some((event.position, event.position));
         let again = std::mem::replace(&mut self.pressed, true);
         if again && event.click_count == 2 && self.now(window.viewport_size()).contains(&event.position) {
+            if self.is_film() {
+                return self.grow(window, cx);
+            }
             let zoom = if self.zoom.to > 1. { 1. } else { 2.5 };
             self.zoom_to(zoom, event.position, false, window.viewport_size());
         }
@@ -329,6 +336,10 @@ impl Viewer {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Frame, cx: &mut Context<Self>) {
+        self.films.stir = cx.background_executor().now();
+        if self.is_film() {
+            cx.notify();
+        }
         let Some((_, last)) = self.held.as_mut().filter(|_| event.dragging() && !self.closing) else { return };
         let by = event.position - std::mem::replace(last, event.position);
         match self.zoom.to > 1. {
@@ -357,6 +368,9 @@ impl Viewer {
             return self.close(window, cx);
         }
         self.pull.to = 0.;
+        if !moved && event.click_count == 1 && self.is_film() {
+            self.play(cx);
+        }
         cx.notify();
     }
 
@@ -365,6 +379,9 @@ impl Viewer {
         let middle = point(view.width / 2., view.height / 2.);
         let zoom = |this: &mut Self, by: f32| this.zoom_to((this.zoom.to * by).clamp(1., CLOSEST), middle, false, view);
         match event.keystroke.key.as_str() {
+            "space" if self.is_film() => self.play(cx),
+            "m" if self.is_film() => self.mute(cx),
+            "f" if self.is_film() => self.grow(window, cx),
             "escape" | "space" => self.close(window, cx),
             "left" => self.go(-1, cx),
             "right" => self.go(1, cx),
@@ -384,6 +401,9 @@ impl Viewer {
     }
 
     fn copy(&mut self, window: &mut Frame, cx: &mut Context<Self>) {
+        if self.is_film() {
+            return;
+        }
         let media = self.shots[self.at].media.clone();
         self.chat.update(cx, |chat, cx| chat.copy_photo(&media, window, cx));
     }
@@ -424,6 +444,7 @@ impl Viewer {
                 moving = true;
             }
         }
+        moving |= self.step_film(dt, cx);
         self.drawn = moving.then(|| cx.background_executor().now());
         if moving {
             window.request_animation_frame();
@@ -467,6 +488,12 @@ impl Viewer {
         if let Some(it) = picture {
             parts.extend(it.old.clone().map(|image| part(image, whole, seen)));
             parts.extend(it.image.clone().map(|image| part(image, whole, seen * there)));
+        }
+        // It can't be faded or rounded, so it comes when the poster is in its place.
+        if let Some(film) = self.films.picture(&shot.item).filter(|_| open > 0.97 || self.closing) {
+            let film = div().absolute().left(whole.left()).top(whole.top()).w(whole.size.width).h(whole.size.height).child(film);
+            // The poster may have another shape.
+            parts = vec![film.into_any_element()];
         }
         parts
     }
@@ -523,7 +550,7 @@ impl Render for Viewer {
             .when(self.shots.len() > 1, |head| {
                 head.child(div().px(px(8.)).text_size(px(12.)).text_color(Rgba { a: 0.6, ..rgb(0xFFFFFF) }).child(count))
             })
-            .child(self.tool("Copy", icon::COPY, Self::copy, cx))
+            .when(!self.is_film(), |head| head.child(self.tool("Copy", icon::COPY, Self::copy, cx)))
             .child(self.tool("Save to Downloads", icon::DOWNLOAD, Self::save, cx))
             .child(self.tool("Close", icon::CLOSE, Self::close, cx));
         let side = |button: AnyElement| div().absolute().top_0().bottom_0().flex().items_center().child(button);
@@ -532,13 +559,15 @@ impl Render for Viewer {
         let words = (!shot.words.is_empty()).then(|| {
             let words = div().relative().max_w(px(640.)).max_h(px(60.)).px(px(12.)).py(px(6.)).overflow_hidden().line_clamp(3);
             let back = surface(14., |_, _| (Rgba { a: 0.55, ..rgb(0) }, clear(rgb(0))));
-            div().absolute().bottom(px(12.)).left_0().right_0().px(px(24.)).flex().justify_center().child(words.child(back).child(div().relative().child(shot.words.clone())))
+            div().absolute().bottom(px(if self.is_film() { 70. } else { 12. })).left_0().right_0().px(px(24.)).flex().justify_center().child(words.child(back).child(div().relative().child(shot.words.clone())))
         });
-        let chrome = div().absolute().size_full().opacity(open * let_go * let_go).child(head).children(back).children(next).children(words);
+        let bar = self.film_bar(cx);
+        let rest = self.films.bar.get().clamp(0., 1.);
+        let chrome = div().absolute().size_full().opacity(open * let_go * let_go * rest).children(bar).child(head).children(back).children(next).children(words);
         div()
             .id("viewer")
             .role(Role::Dialog)
-            .aria_label("Photo")
+            .aria_label(self.shots[self.at].media.word().to_string())
             .track_focus(&self.focus)
             .relative()
             .size_full()

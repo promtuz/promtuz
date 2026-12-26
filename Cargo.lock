@@ -7122,6 +7122,8 @@ dependencies = [
  "gpui",
  "jiff 1.1.1",
  "libc",
+ "objc2-core-foundation",
+ "objc2-core-video",
  "windows 0.62.2",
  "windows-future 0.3.2",
 ]

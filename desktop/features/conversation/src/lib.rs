@@ -6,6 +6,7 @@ mod bubble;
 mod calendar;
 mod composer;
 mod emoji;
+mod film;
 mod find;
 mod info;
 mod media;
