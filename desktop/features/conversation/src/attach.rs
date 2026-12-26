@@ -18,6 +18,7 @@ use ui::mix;
 use super::*;
 use crate::composer::BANNER;
 use crate::composer::BUTTON;
+use crate::media::clock;
 use crate::media::Media;
 use crate::media::Sort;
 use crate::media::file_name;
@@ -50,7 +51,7 @@ impl composer::Composer {
     }
 
     pub fn has_photos(&self) -> bool {
-        self.attached.iter().any(|it| !it.gone && it.media.sort == Sort::Photo)
+        self.attached.iter().any(|it| !it.gone && it.media.is_picture())
     }
 
     /// What is attached, to be sent as it was chosen.
@@ -68,14 +69,18 @@ impl Conversation {
             let media = Media {
                 item: rand::random::<[u8; 16]>().to_vec(),
                 file: None,
-                sort: if item.size.is_some() { Sort::Photo } else { Sort::File },
+                sort: match item.size {
+                    Some(_) if item.mime.starts_with("video/") => Sort::Video,
+                    Some(_) => Sort::Photo,
+                    None => Sort::File,
+                },
                 name: file_name(&item.name).into(),
                 mime: item.mime.clone(),
                 bytes: item.bytes,
                 size: (wide as f32, tall as f32),
-                secs: 0,
+                secs: item.ms / 1000,
                 sticker: None,
-                thumb: None,
+                thumb: item.thumb.clone().map(Into::into),
                 state: State::Here,
                 local: Some(item.source.clone()),
             };
@@ -278,6 +283,10 @@ impl Conversation {
                         window.paint_image(bounds, bounds, Default::default(), image.clone(), 0, false).ok();
                     });
                     div().absolute().size_full().opacity(shown).child(image.size_full())
+                }))
+                .children((media.sort == Sort::Video).then(|| {
+                    let long = div().absolute().left(px(4.)).bottom(px(4.)).px(px(5.)).text_size(px(10.5)).line_height(px(15.)).text_color(gpui::rgb(0xFFFFFF));
+                    long.child(surface(6., |_, _| (bubble::SHADE, clear(bubble::SHADE)))).child(div().relative().child(clock(media.secs)))
                 }))
             },
             (false, None) => div(),

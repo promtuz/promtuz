@@ -144,8 +144,12 @@ public func photo(
         kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
         kCGImageSourceThumbnailMaxPixelSize: max(wide, tall),
     ]
-    guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary),
-        let space = CGColorSpace(name: CGColorSpace.sRGB),
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else { return false }
+    return drawn(image, wide, tall, out)
+}
+
+private func drawn(_ image: CGImage, _ wide: Int, _ tall: Int, _ out: UnsafeMutablePointer<UInt8>) -> Bool {
+    guard let space = CGColorSpace(name: CGColorSpace.sRGB),
         let context = CGContext(
             data: out, width: wide, height: tall, bitsPerComponent: 8, bytesPerRow: wide * 4, space: space,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -560,4 +564,178 @@ public func micOpen(
 @_cdecl("mic_close")
 public func micClose(_ mic: UnsafeMutableRawPointer) {
     Unmanaged<Mic>.fromOpaque(mic).takeRetainedValue().stop()
+}
+
+/// What core asks about a video. `video` and `audio` are the codecs' four letters, 0 for none.
+public struct VideoLook {
+    var width = 0.0, height = 0.0, seconds = 0.0, rate = 0.0, bitrate = 0.0, audioSeconds = 0.0
+    var video: UInt32 = 0, audio: UInt32 = 0, channels: UInt32 = 0, hdr: UInt32 = 0
+}
+
+private func video(_ path: UnsafePointer<UInt8>, _ len: Int) -> (AVURLAsset, AVAssetTrack)? {
+    let path = String(decoding: UnsafeBufferPointer(start: path, count: len), as: UTF8.self)
+    let asset = AVURLAsset(url: URL(fileURLWithPath: path), options: [
+        AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue,
+        AVURLAssetPreferPreciseDurationAndTimingKey: true,
+    ])
+    guard asset.isReadable, !asset.hasProtectedContent, let track = asset.tracks(withMediaType: .video).first else { return nil }
+    return (asset, track)
+}
+
+private func upright(_ track: AVAssetTrack) -> CGRect {
+    CGRect(origin: .zero, size: track.naturalSize).applying(track.preferredTransform)
+}
+
+@_cdecl("video_look")
+public func videoLook(_ path: UnsafePointer<UInt8>, _ len: Int, _ out: UnsafeMutableRawPointer) -> Bool {
+    autoreleasepool { look(path, len, out) }
+}
+
+private func look(_ path: UnsafePointer<UInt8>, _ len: Int, _ out: UnsafeMutableRawPointer) -> Bool {
+    guard let (asset, track) = video(path, len) else { return false }
+    let codec = { (track: AVAssetTrack) in track.formatDescriptions.first.map { CMFormatDescriptionGetMediaSubType($0 as! CMFormatDescription) } ?? 0 }
+    var look = VideoLook()
+    let size = upright(track).size
+    (look.width, look.height, look.seconds) = (size.width, size.height, asset.duration.seconds)
+    (look.rate, look.bitrate, look.video) = (Double(track.nominalFrameRate), Double(track.estimatedDataRate), codec(track))
+    look.hdr = track.hasMediaCharacteristic(.containsHDRVideo) ? 1 : 0
+    if let audio = asset.tracks(withMediaType: .audio).first {
+        (look.audio, look.audioSeconds, look.channels) = (codec(audio), audio.timeRange.duration.seconds, 1)
+        if let format = audio.formatDescriptions.first, let about = CMAudioFormatDescriptionGetStreamBasicDescription(format as! CMAudioFormatDescription) {
+            look.channels = about.pointee.mChannelsPerFrame
+        }
+    }
+    out.assumingMemoryBound(to: VideoLook.self).pointee = look
+    return true
+}
+
+/// The picture at that time, upright, in exactly this size.
+@_cdecl("video_frame")
+public func videoFrame(_ path: UnsafePointer<UInt8>, _ len: Int, _ at: Double, _ wide: Int, _ tall: Int, _ out: UnsafeMutablePointer<UInt8>) -> Bool {
+    autoreleasepool { frame(path, len, at, wide, tall, out) }
+}
+
+private func frame(_ path: UnsafePointer<UInt8>, _ len: Int, _ at: Double, _ wide: Int, _ tall: Int, _ out: UnsafeMutablePointer<UInt8>) -> Bool {
+    guard let (asset, _) = video(path, len) else { return false }
+    let maker = AVAssetImageGenerator(asset: asset)
+    maker.appliesPreferredTrackTransform = true
+    maker.maximumSize = CGSize(width: wide, height: tall)
+    guard let image = try? maker.copyCGImage(at: CMTime(seconds: at, preferredTimescale: 600), actualTime: nil) else { return false }
+    return drawn(image, wide, tall, out)
+}
+
+/// Makes a smaller MP4 of it, without where and with what it was taken. Asks `goes` how far it is
+/// and whether to go on.
+@_cdecl("video_convert")
+public func videoConvert(
+    _ path: UnsafePointer<UInt8>, _ len: Int, _ to: UnsafePointer<UInt8>, _ toLen: Int, _ wide: Int, _ tall: Int, _ rate: Double,
+    _ bitrate: Double, _ audioBitrate: Int, _ context: UnsafeRawPointer, _ goes: @convention(c) (UnsafeRawPointer, Float) -> Bool
+) -> Bool {
+    let to = URL(fileURLWithPath: String(decoding: UnsafeBufferPointer(start: to, count: toLen), as: UTF8.self))
+    // Threads from outside never let go of anything by themselves, not even of the writer's own files.
+    return autoreleasepool {
+        guard let from = video(path, len) else { return false }
+        return convert(from, to, wide, tall, rate, bitrate, audioBitrate) { goes(context, $0) }
+    }
+}
+
+private func convert(
+    _ from: (AVURLAsset, AVAssetTrack), _ to: URL, _ wide: Int, _ tall: Int, _ rate: Double, _ bitrate: Double, _ audioBitrate: Int,
+    _ goes: (Float) -> Bool
+) -> Bool {
+    let (asset, track) = from
+    guard let reader = try? AVAssetReader(asset: asset),
+        let writer = try? AVAssetWriter(outputURL: to, fileType: .mp4)
+    else { return false }
+    let whole = CMTimeRange(start: .zero, duration: asset.duration)
+    writer.shouldOptimizeForNetworkUse = true
+
+    let box = upright(track)
+    let place = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+    let turned = track.preferredTransform.concatenating(CGAffineTransform(translationX: -box.minX, y: -box.minY))
+    place.setTransform(turned.concatenating(CGAffineTransform(scaleX: Double(wide) / box.width, y: Double(tall) / box.height)), at: .zero)
+    let all = AVMutableVideoCompositionInstruction()
+    (all.timeRange, all.layerInstructions) = (whole, [place])
+    let pictures = AVMutableVideoComposition()
+    let real = Double(track.nominalFrameRate)
+    let rate = real > 0 ? max(1, min(rate, real)) : rate
+    (pictures.instructions, pictures.renderSize) = ([all], CGSize(width: wide, height: tall))
+    pictures.frameDuration = CMTime(value: 1000, timescale: CMTimeScale((rate * 1000).rounded()))
+    // Whatever it was, everyone can show this.
+    pictures.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+    pictures.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+    pictures.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+    let seen = AVAssetReaderVideoCompositionOutput(videoTracks: [track], videoSettings: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    ])
+    seen.videoComposition = pictures
+    let least = Double(track.estimatedDataRate)
+    let seenIn = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: wide, AVVideoHeightKey: tall,
+        AVVideoColorPropertiesKey: [
+            AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+            AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+        ],
+        AVVideoCompressionPropertiesKey: [
+            AVVideoAverageBitRateKey: least > 0 ? min(bitrate, least * 1.2) : bitrate,
+            AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel, AVVideoMaxKeyFrameIntervalDurationKey: 2,
+        ] as [String: Any],
+    ])
+    var pairs: [(AVAssetReaderOutput, AVAssetWriterInput)] = [(seen, seenIn)]
+    // Phones add a second one for sound from all around, which few can play.
+    if let sound = asset.tracks(withMediaType: .audio).first {
+        let about = sound.formatDescriptions.first.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0 as! CMAudioFormatDescription)?.pointee }
+        let channels = min(2, max(1, about?.mChannelsPerFrame ?? 2)), hertz = about?.mSampleRate == 44_100 ? 44_100 : 48_000
+        pairs.append((
+            AVAssetReaderAudioMixOutput(audioTracks: [sound], audioSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: hertz, AVNumberOfChannelsKey: channels, AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
+            ]),
+            AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: hertz, AVNumberOfChannelsKey: channels, AVEncoderBitRateKey: audioBitrate,
+            ])
+        ))
+    }
+    for (from, input) in pairs {
+        from.alwaysCopiesSampleData = false
+        guard reader.canAdd(from), writer.canAdd(input) else { return false }
+        reader.add(from)
+        writer.add(input)
+    }
+    guard reader.startReading(), writer.startWriting() else { return false }
+    writer.startSession(atSourceTime: .zero)
+    let length = max(whole.duration.seconds, 0.001)
+    var (at, told) = (0.0, Date.distantPast)
+    while !pairs.isEmpty && writer.status == .writing {
+        var idle = true
+        for (i, (from, input)) in pairs.enumerated().reversed() where input.isReadyForMoreMediaData {
+            idle = false
+            autoreleasepool {
+                if let part = from.copyNextSampleBuffer(), input.append(part) {
+                    if input.mediaType == .video { at = CMSampleBufferGetPresentationTimeStamp(part).seconds }
+                } else {
+                    // It throws for a writer that failed.
+                    if writer.status == .writing { input.markAsFinished() }
+                    pairs.remove(at: i)
+                }
+            }
+        }
+        if idle { usleep(2000) }
+        guard told.timeIntervalSinceNow < -0.1 else { continue }
+        told = Date()
+        if !goes(Float(at / length)) {
+            reader.cancelReading()
+            writer.cancelWriting()
+            return false
+        }
+    }
+    guard reader.status == .completed, writer.status == .writing else {
+        writer.cancelWriting()
+        return false
+    }
+    writer.endSession(atSourceTime: whole.duration)
+    let written = DispatchSemaphore(value: 0)
+    writer.finishWriting { written.signal() }
+    written.wait()
+    return writer.status == .completed
 }

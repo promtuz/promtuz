@@ -198,7 +198,7 @@ impl Conversation {
             parts.push(div().absolute().size_full().flex().items_center().justify_center().child(disc).into_any_element());
         }
         let label = match media.sort {
-            Sort::Video if state == State::Here => clock(media.secs),
+            Sort::Video if matches!(state, State::Here | State::Preparing(_)) => clock(media.secs),
             Sort::Video => format!("{}, {}", clock(media.secs), amount(media.bytes)),
             _ => amount(media.bytes),
         };

@@ -44,6 +44,30 @@ pub enum Owner {
     Unasked,
 }
 
+/// `video` and `audio` are the codecs' four letters, 0 for none.
+#[repr(C)]
+#[derive(Default, Debug)]
+pub struct VideoLook {
+    pub width:         f64,
+    pub height:        f64,
+    pub seconds:       f64,
+    pub rate:          f64,
+    pub bitrate:       f64,
+    pub audio_seconds: f64,
+    pub video:         u32,
+    pub audio:         u32,
+    pub channels:      u32,
+    pub hdr:           u32,
+}
+
+pub struct VideoPlan {
+    pub width:         u32,
+    pub height:        u32,
+    pub rate:          f64,
+    pub bitrate:       f64,
+    pub audio_bitrate: u32,
+}
+
 /// Why nothing can be recorded: we may not, or there is no microphone.
 pub struct Denied(pub bool);
 

@@ -108,3 +108,15 @@ impl Mic {
         Err(crate::Denied(false))
     }
 }
+
+pub fn look_at_video(_: &std::path::Path) -> Option<crate::VideoLook> {
+    None
+}
+
+pub fn video_pixels(_: &std::path::Path, _: f64, _: u32) -> Option<(Vec<u8>, u32, u32)> {
+    None
+}
+
+pub fn convert_video(_: &std::path::Path, _: &std::path::Path, _: &crate::VideoPlan, _: impl FnMut(f32) -> bool) -> bool {
+    false
+}

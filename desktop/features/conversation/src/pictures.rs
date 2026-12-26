@@ -131,7 +131,7 @@ impl Pictures {
         let part = if let State::Coming(part) | State::Preparing(part) = state { part } else { (state == State::Here) as u8 as f32 };
         let away = match state {
             State::Here => false,
-            State::Preparing(part) => part > 0. && media.sort == Sort::File,
+            State::Preparing(part) => part > 0. && matches!(media.sort, Sort::File | Sort::Video),
             _ => media.file.is_some(),
         };
         let away = away as u8 as f32;

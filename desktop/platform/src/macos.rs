@@ -13,6 +13,8 @@ use std::sync::atomic::Ordering;
 use std::time::UNIX_EPOCH;
 
 use crate::Denied;
+use crate::VideoLook;
+use crate::VideoPlan;
 use anyhow::Result;
 use anyhow::bail;
 use async_channel::Sender;
@@ -59,6 +61,12 @@ unsafe extern "C" {
     fn film_frame(film: *mut c_void) -> *mut CVPixelBuffer;
     fn film_close(film: *mut c_void);
     fn mic_open(sink: *const c_void, denied: *mut bool, take: extern "C" fn(*const c_void, *const f32, usize), drop: extern "C" fn(*const c_void)) -> *mut c_void;
+    fn video_look(path: *const u8, len: usize, out: *mut VideoLook) -> bool;
+    fn video_frame(path: *const u8, len: usize, at: f64, wide: usize, tall: usize, out: *mut u8) -> bool;
+    fn video_convert(
+        path: *const u8, len: usize, to: *const u8, to_len: usize, wide: usize, tall: usize, rate: f64, bitrate: f64, audio_bitrate: isize,
+        context: *const c_void, goes: extern "C" fn(*const c_void, f32) -> bool,
+    ) -> bool;
     fn mic_close(mic: *mut c_void);
     fn photo(input: *const u8, len: usize, size: *mut u32, out: *mut u8) -> bool;
 }
@@ -423,5 +431,43 @@ impl Drop for Mic {
     fn drop(&mut self) {
         // SAFETY: closed once.
         unsafe { mic_close(self.0) }
+    }
+}
+
+/// What a video is, or `None` when the system can't read it. Only for one that the person picked,
+/// here and below.
+pub fn look_at_video(path: &Path) -> Option<VideoLook> {
+    let (path, mut look) = (path.as_os_str().as_bytes(), VideoLook::default());
+    // SAFETY: reads the path and writes one look.
+    unsafe { video_look(path.as_ptr(), path.len(), &mut look) }.then_some(look)
+}
+
+/// One picture of it as RGBA, no longer than `edge` on any side.
+pub fn video_pixels(path: &Path, seconds: f64, edge: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let look = look_at_video(path)?;
+    let scale = (edge as f64 / look.width.max(look.height)).min(1.);
+    let [wide, tall] = [look.width, look.height].map(|side| (side * scale).round().max(1.) as usize);
+    let (path, mut out) = (path.as_os_str().as_bytes(), vec![0; wide * tall * 4]);
+    // SAFETY: writes that many pixels of four bytes, which is what `out` holds.
+    let read = unsafe { video_frame(path.as_ptr(), path.len(), seconds, wide, tall, out.as_mut_ptr()) };
+    read.then_some((out, wide as u32, tall as u32))
+}
+
+/// Writes it to `to`, where nothing may be yet, as `plan` says. Blocks, and asks `goes` how far it is
+/// and whether to go on.
+pub fn convert_video(path: &Path, to: &Path, plan: &VideoPlan, mut goes: impl FnMut(f32) -> bool) -> bool {
+    extern "C" fn ask(context: *const c_void, part: f32) -> bool {
+        // SAFETY: `goes` below, which only this call uses until it returns.
+        let goes = unsafe { &mut *context.cast_mut().cast::<&mut dyn FnMut(f32) -> bool>() };
+        std::panic::catch_unwind(AssertUnwindSafe(|| goes(part))).unwrap_or(false)
+    }
+    let (path, to) = (path.as_os_str().as_bytes(), to.as_os_str().as_bytes());
+    let mut goes: &mut dyn FnMut(f32) -> bool = &mut goes;
+    // SAFETY: only uses these while it runs.
+    unsafe {
+        video_convert(
+            path.as_ptr(), path.len(), to.as_ptr(), to.len(), plan.width as usize, plan.height as usize, plan.rate, plan.bitrate,
+            plan.audio_bitrate as isize, (&raw mut goes).cast(), ask,
+        )
     }
 }

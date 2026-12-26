@@ -8,6 +8,7 @@ use std::io::Seek;
 use std::io::SeekFrom;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -23,15 +24,18 @@ use async_channel::Sender;
 use image::ImageDecoder as _;
 use image::ImageReader;
 use image::metadata::Orientation;
+use platform::VideoPlan;
 use pz::api::media::DecodedImageFrameRecord;
 use pz::api::media::ImageFrameRequestRecord;
 use pz::api::media::ImageProbeRecord;
 use pz::api::media::MediaImport;
 use pz::api::media::MediaSourceAdapter;
+use pz::api::media::VideoAudioProbeRecord;
 use pz::api::media::VideoFrameRequestRecord;
 use pz::api::media::VideoProbeRecord;
 use pz::api::media::VideoRenderReportRecord;
 use pz::api::media::VideoRenderRequestRecord;
+use pz::api::media::encode_poster;
 use pz::api::media::inspect_avif;
 use pz::api::privacy::private_conversation_ids;
 use pz::api::staging::PreparingRecord;
@@ -46,6 +50,8 @@ use pz::media::image::DecodedStill;
 use pz::media::image::decode_avif_sdr;
 use pz::media::image::decode_sdr_still;
 use pz::platform::CoreError;
+
+use crate::folder::data_dir;
 
 type Id = Vec<u8>;
 
@@ -98,8 +104,11 @@ pub struct Item {
     pub name:    String,
     pub mime:    String,
     pub bytes:   u64,
-    /// `None` when it isn't a photo.
+    /// `None` when it can't be shown.
     pub size:    Option<(u32, u32)>,
+    /// A video's length in milliseconds, and a small picture of it.
+    pub ms:      u32,
+    pub thumb:   Option<Vec<u8>>,
     pub quality: Quality,
 }
 
@@ -197,7 +206,16 @@ impl Item {
         let mime = mime_guess::from_path(&name).first_or_octet_stream().essence_str().to_string();
         let photo = mime.starts_with("image/") && bytes <= LARGEST;
         let size = if photo { size(&source.read()?) } else { None };
-        Ok(Self { source, name, mime, bytes, size, quality: Quality::preferred() })
+        let mut this = Self { source, name, mime, bytes, size, ms: 0, thumb: None, quality: Quality::preferred() };
+        if let (true, Source::Path(path)) = (this.mime.starts_with("video/"), &this.source)
+            && let Some(look) = platform::look_at_video(path)
+            && let Some((rgba, wide, tall)) = platform::video_pixels(path, 0., 320)
+        {
+            this.size = Some((look.width as u32, look.height as u32));
+            this.ms = (look.seconds * 1000.) as u32;
+            this.thumb = encode_poster(rgba, wide, tall).ok();
+        }
+        Ok(this)
     }
 }
 
@@ -215,7 +233,7 @@ pub fn send(chat: &Id, mut items: Vec<Item>, words: &str, reply: Option<Id>) -> 
                 _ => None,
             };
             let (mime, name) = (it.mime.clone(), it.name.clone());
-            PreparingRecord { mime, name, size: it.bytes, width, height, duration_ms: 0, source, quality: it.quality as u8, thumb: None }
+            PreparingRecord { mime, name, size: it.bytes, width, height, duration_ms: it.ms, source, quality: it.quality as u8, thumb: it.thumb.clone() }
         });
         let Ok(ids) = begin_preparing(chat.clone(), records.collect(), std::mem::take(&mut words), reply.take()) else { return Err(items) };
         for (id, item) in ids.into_iter().zip(items.drain(..items.len().min(ALBUM))) {
@@ -232,9 +250,10 @@ fn queue(job: Job) {
 
 /// Goes on with what the app was closed over. Once, before anything is sent.
 pub(crate) fn resume() {
+    making().map(std::fs::remove_dir_all).ok();
     for it in resumable_preparing() {
         let quality = [Quality::Standard, Quality::High, Quality::File][it.quality.min(2) as usize];
-        let item = Item { source: Source::Path(it.source.into()), name: it.name, mime: it.mime, bytes: 0, size: None, quality };
+        let item = Item { source: Source::Path(it.source.into()), name: it.name, mime: it.mime, bytes: 0, size: None, ms: 0, thumb: None, quality };
         queue(Job { chat: it.conversation_id, id: it.dispatch_id, item });
     }
 }
@@ -274,9 +293,15 @@ fn photo(source: &Source) -> Result<Option<Source>> {
 
 fn prepare(Job { chat, id, item }: &Job) -> Result<u64> {
     let photo = if item.quality != Quality::File && item.mime.starts_with("image/") { photo(&item.source)? } else { None };
-    let source = Arc::new(Reader::open(photo.as_ref().unwrap_or(&item.source))?);
+    let film = item.quality != Quality::File && item.mime.starts_with("video/") && matches!(&item.source, Source::Path(path) if platform::look_at_video(path).is_some());
+    let source = Arc::new(Reader { job: Some(id.clone()), ..Reader::open(photo.as_ref().unwrap_or(&item.source))? });
     let hidden = private_conversation_ids()?.contains(chat);
-    let import = if hidden { MediaImport::from_private_source(source, chat.clone())? } else { MediaImport::from_source(source)? };
+    let import = |source| if hidden { MediaImport::from_private_source(source, chat.clone()) } else { MediaImport::from_source(source) };
+    if film {
+        // Never as it is when this fails, because it may say where it was taken.
+        return Ok(import(source)?.begin_chat_video(None, item.quality == Quality::High)?.stage()?.id);
+    }
+    let import = import(source)?;
     if photo.is_some() && import.media_kind() == 1 {
         return Ok(import.begin_chat_image(item.quality == Quality::High)?.stage()?.id);
     }
@@ -299,12 +324,23 @@ fn prepare(Job { chat, id, item }: &Job) -> Result<u64> {
 struct Reader {
     source: Source,
     file:   Option<Mutex<File>>,
+    /// The message it is for.
+    job:    Option<Id>,
 }
 
 impl Reader {
     fn open(source: &Source) -> Result<Self> {
         let file = if let Source::Path(path) = source { Some(Mutex::new(File::open(path)?)) } else { None };
-        Ok(Self { source: source.clone(), file })
+        Ok(Self { source: source.clone(), file, job: None })
+    }
+
+    /// Says how much is done. False once it was taken back.
+    fn tell(&self, part: f32) -> bool {
+        self.job.as_ref().is_some_and(|id| out().as_mut().and_then(|out| out.get_mut(id)).map(|out| out.part = part).is_some())
+    }
+
+    fn path(&self) -> Result<&Path, CoreError> {
+        if let Source::Path(path) = &self.source { Ok(path) } else { refuse("Not a video") }
     }
 }
 
@@ -312,7 +348,6 @@ fn refuse<T>(msg: &str) -> Result<T, CoreError> {
     Err(CoreError::Refused { msg: msg.into() })
 }
 
-// ponytail: videos go untouched and without a poster until desktop plays them (6.5 in CLIENT_TREE).
 impl MediaSourceAdapter for Reader {
     fn length(&self) -> Result<Option<u64>, CoreError> {
         Ok(Some(match (&self.source, &self.file) {
@@ -356,18 +391,88 @@ impl MediaSourceAdapter for Reader {
     }
 
     fn inspect_video(&self) -> Result<VideoProbeRecord, CoreError> {
-        refuse("Not a video")
+        probe(self.path()?)
     }
 
-    fn open_video_frame(&self, _: VideoFrameRequestRecord) -> Result<DecodedImageFrameRecord, CoreError> {
-        refuse("Not a video")
+    fn open_video_frame(&self, request: VideoFrameRequestRecord) -> Result<DecodedImageFrameRecord, CoreError> {
+        frame(self.path()?, request.timestamp_us as f64 / 1e6, request.max_edge)
     }
 
-    fn render_video(&self, _: VideoRenderRequestRecord) -> Result<VideoRenderReportRecord, CoreError> {
-        refuse("Not a video")
+    /// `trim` is never asked for here.
+    fn render_video(&self, VideoRenderRequestRecord { output_path, plan, .. }: VideoRenderRequestRecord) -> Result<VideoRenderReportRecord, CoreError> {
+        // ponytail: the bright ones go dimmed until HEVC in 10 bits is written here. Core asks again without.
+        if plan.keep_hdr || !self.tell(0.) {
+            return refuse("Not like this");
+        }
+        // The system only writes to a file with a name of its own.
+        std::fs::create_dir_all(making()?).map_err(anyhow::Error::from)?;
+        let made = Made(making()?.join(format!("{:032x}.mp4", rand::random::<u128>())));
+        let as_asked = VideoPlan {
+            width: plan.width,
+            height: plan.height,
+            rate: plan.max_frame_rate.into(),
+            bitrate: plan.video_bitrate.into(),
+            audio_bitrate: plan.audio_bitrate,
+        };
+        if !platform::convert_video(self.path()?, &made.0, &as_asked, |part| self.tell(part)) {
+            return refuse("Couldn’t convert this video");
+        }
+        let copy = || std::io::copy(&mut File::open(&made.0)?, &mut File::options().write(true).open(output_path)?);
+        copy().map_err(anyhow::Error::from)?;
+        let output = VideoProbeRecord { container_mime: Some("video/mp4".into()), ..probe(&made.0)? };
+        Ok(VideoRenderReportRecord { output, poster: frame(&made.0, 0., 320)?, audio_removed: false })
     }
 
     fn cancel(&self) {}
 
     fn release(&self) {}
+}
+
+/// Emptied at every start.
+fn making() -> Result<PathBuf> {
+    Ok(data_dir()?.join("making"))
+}
+
+/// Gone with this.
+struct Made(PathBuf);
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.0).ok();
+    }
+}
+
+fn frame(path: &Path, seconds: f64, edge: u32) -> Result<DecodedImageFrameRecord, CoreError> {
+    let Some((pixels, width, height)) = platform::video_pixels(path, seconds, edge) else { return refuse("This video can’t be read") };
+    Ok(DecodedImageFrameRecord { pixels, width, height, rgba16: false, source_is_hdr: false })
+}
+
+fn probe(path: &Path) -> Result<VideoProbeRecord, CoreError> {
+    let Some(look) = platform::look_at_video(path) else { return refuse("This video can’t be read") };
+    let us = |seconds: f64| (seconds * 1e6).max(0.) as u64;
+    let audio = (look.audio != 0).then(|| VideoAudioProbeRecord {
+        mime: if &look.audio.to_be_bytes() == b"aac " { "audio/mp4a-latm" } else { "audio/other" }.into(),
+        duration_us: Some(us(look.audio_seconds)),
+        bitrate: None,
+        channels: Some(look.channels),
+    });
+    Ok(VideoProbeRecord {
+        container_mime: None,
+        video_mime: if &look.video.to_be_bytes() == b"avc1" { "video/avc" } else { "video/other" }.into(),
+        video_tracks: 1,
+        audio_tracks: audio.is_some() as u32,
+        display_width: look.width,
+        display_height: look.height,
+        duration_us: us(look.seconds),
+        frame_rate: (look.rate > 0.).then_some(look.rate),
+        video_bitrate: (look.bitrate >= 1.).then_some(look.bitrate as u32),
+        audio,
+        hdr: look.hdr != 0,
+        dynamic_hdr: false,
+        color_primaries: None,
+        color_transfer: None,
+        full_range: None,
+        bit_depth: None,
+        hdr_static_metadata: None,
+    })
 }
