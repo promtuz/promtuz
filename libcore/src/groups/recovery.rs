@@ -557,6 +557,8 @@ pub async fn reconcile(conversation: [u8; 16]) -> Result<()> {
     }
     {
         let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+        // Before the operation lock: a backup waits for a lock of the app, which waits for that.
+        let _backup = crate::sync::private_chat::gate_read();
         let _operation = journal::operation_lock(&gid).lock();
         reconcile_events(&provider, gid, conversation)?;
         // A pair's device changes are recomputed from the device lists, not retried.
