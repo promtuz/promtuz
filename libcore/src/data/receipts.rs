@@ -176,6 +176,42 @@ pub(crate) fn fail_pending(id: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn retry_failed(conversation: &[u8; 16], dispatch: &[u8; 16]) -> Result<()> {
+    let mut conn = core().db.messages().lock();
+    let tx = conn.transaction()?;
+    retry_failed_tx(&tx, conversation, dispatch)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn retry_failed_tx(conn: &Connection, conversation: &[u8; 16], dispatch: &[u8; 16]) -> Result<()> {
+    let found: Option<bool> = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM message_audiences a WHERE a.message_id=m.id)
+         FROM messages m
+         WHERE m.conversation_id=?1 AND m.dispatch_id=?2 AND m.outgoing=1 AND m.deleted=0 AND m.system=0 AND m.status=?3",
+        params![conversation.as_slice(), dispatch.as_slice(), STATUS_FAILED],
+        |row| row.get(0),
+    ).optional()?;
+    let Some(has_audience) = found else {
+        return Err(crate::platform::Refused("This message is no longer waiting to be retried.".into()).into());
+    };
+    if !has_audience {
+        return Err(crate::platform::Refused("This message is too old to retry. Send it again as a new message.".into()).into());
+    }
+    let id: String = conn.query_row(
+        "UPDATE messages SET status=?3
+         WHERE conversation_id=?1 AND dispatch_id=?2 AND outgoing=1 AND deleted=0 AND system=0 AND status=?4
+         RETURNING id",
+        params![conversation.as_slice(), dispatch.as_slice(), STATUS_PENDING, STATUS_FAILED],
+        |row| row.get(0),
+    )?;
+    conn.execute(
+        "UPDATE message_recipients SET send_status=?2 WHERE message_id=?1 AND send_status=?3",
+        params![id, STATUS_PENDING, STATUS_FAILED],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn fail_pending_tx(conn: &Connection, id: &str) -> Result<()> {
     conn.execute(
         "UPDATE message_recipients SET send_status=2 WHERE message_id=?1 AND send_status=0",
@@ -726,6 +762,32 @@ mod tests {
         send_result_tx(&conn, &did, &[A], STATUS_FAILED, None).unwrap();
         assert_eq!(state(&conn, &id), STATUS_PENDING);
         send_result_tx(&conn, &did, &[B], STATUS_FAILED, None).unwrap();
+        assert_eq!(state(&conn, &id), STATUS_FAILED);
+    }
+
+    #[test]
+    fn retry_returns_only_failed_outgoing_messages_and_recipients_to_pending() {
+        let (conn, conv) = db();
+        let (id, did) = post(&conn, conv);
+        send_result_tx(&conn, &did, &[A, B], STATUS_FAILED, None).unwrap();
+        assert_eq!(state(&conn, &id), STATUS_FAILED);
+        retry_failed_tx(&conn, &conv, &did).unwrap();
+        assert_eq!(state(&conn, &id), STATUS_PENDING);
+        let rows = rows_tx(&conn, &id).unwrap();
+        assert!(rows.iter().all(|r| r.status == STATUS_PENDING));
+        retry_failed_tx(&conn, &conv, &did).unwrap_err();
+        send_result_tx(&conn, &did, &[A], STATUS_SENT, Some(11)).unwrap();
+        assert_eq!(state(&conn, &id), STATUS_SENT);
+        retry_failed_tx(&conn, &conv, &did).unwrap_err();
+    }
+
+    #[test]
+    fn a_legacy_message_without_its_original_audience_cannot_be_retried() {
+        let (conn, conv) = db();
+        let (id, did) = post(&conn, conv);
+        conn.execute("DELETE FROM message_audiences WHERE message_id=?1", [&id]).unwrap();
+        conn.execute("UPDATE messages SET status=?2 WHERE id=?1", (&id, STATUS_FAILED)).unwrap();
+        assert!(retry_failed_tx(&conn, &conv, &did).is_err());
         assert_eq!(state(&conn, &id), STATUS_FAILED);
     }
 

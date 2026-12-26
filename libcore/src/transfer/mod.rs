@@ -201,6 +201,29 @@ pub fn gc(now: u64) {
     sharing::gc(now);
 }
 
+/// A retried message's files must still be here, and are kept as long as newly sent ones. In a
+/// locked chat they keep the time they had.
+pub(crate) fn check_retry_media(conversation: &[u8; 16], dispatch: &[u8; 16]) -> anyhow::Result<()> {
+    let ids = {
+        let db = core().db.messages().lock();
+        crate::data::media::file_ids_tx(&db, conversation, dispatch)?
+    };
+    let private = crate::privacy::is_private(conversation);
+    for file in ids.as_slice() {
+        let here = if private {
+            let conn = core().db.messages().lock();
+            crate::private_files::retention_tx(&conn, conversation, file)?
+                .is_some_and(|kept| kept.expires_at > now_secs() && crate::private_files::present(&kept.path))
+        } else {
+            retain_for_forward(file)?
+        };
+        if !here {
+            return Err(crate::platform::Refused("Choose this file again to send it.".into()).into());
+        }
+    }
+    Ok(())
+}
+
 /// At startup: a staged chip that died with the process leaves retention that nothing names.
 pub fn sweep_orphaned_retention(started: std::time::SystemTime) {
     let fids = store::retention_file_ids_tx(&core().db.transfers().lock());

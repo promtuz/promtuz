@@ -1,9 +1,6 @@
 //! What can be done with a message: react, answer, copy, edit, delete.
 
-use anyhow::Context as _;
 use gpui::Bounds;
-use pz::data::message::Message as Stored;
-use pz::data::message::STATUS_FAILED;
 use ui::Choice;
 use ui::Popup;
 use ui::icon;
@@ -13,6 +10,7 @@ use ui::mix;
 
 use super::*;
 use crate::bubble::CHIP;
+use crate::media::State;
 use crate::picks::can_forward;
 
 /// How long a given reaction flies.
@@ -75,8 +73,10 @@ impl Conversation {
             }
         };
         let mut choices = vec![];
-        // ponytail: a call in core that sends the same message again would take files and forwarded ones, and keep its id.
-        let again = message.sent == Some(Sent::Failed) && message.origin.is_none() && matches!(message.kind, Kind::Text | Kind::Emoji);
+        let again = message.ours
+            && message.sent == Some(Sent::Failed)
+            && !message.media.iter().any(|media| media.state == State::Failed)
+            && !matches!(message.kind, Kind::Event | Kind::Call | Kind::Typing);
         if self.closed.is_none() && message.kind != Kind::Call {
             choices.extend(QUICK.map(|emoji| {
                 let given = message.given.iter().any(|it| it.mine && it.emoji == emoji);
@@ -179,19 +179,19 @@ impl Conversation {
     }
 
     fn send_again(&mut self, message: &Message, window: &mut Frame, cx: &mut Context<Self>) {
-        let (chat, id) = (self.chat.clone(), message.dispatch.clone());
-        let sent = cx.background_spawn(async move {
-            let row = Stored::get_live(chat.as_slice().try_into()?, id.as_slice().try_into()?).context("It isn't there any more.")?.inner;
-            // A late receipt can still say that it arrived.
-            anyhow::ensure!(row.status == STATUS_FAILED, "This message has already been sent.");
-            messaging::send_message(chat.clone(), row.content, row.reply_to)?;
-            anyhow::Ok(messaging::delete_message(chat, id, false)?)
+        let (chat, failed) = (self.chat.clone(), message.failed.clone());
+        let sent = session::run(async move {
+            // One that can't go out holds none of the others back.
+            let tried: Vec<_> = failed.into_iter().map(|item| messaging::retry_message(chat.clone(), item)).collect();
+            tried.into_iter().collect()
         });
         cx.spawn_in(window, async move |this, cx| {
-            let sent = sent.await;
-            this.update_in(cx, |this, window, cx| match sent {
-                Ok(()) => this.ask(Ask::End),
-                Err(error) => this.complain("Couldn't send", &error, window, cx),
+            let trouble = sent.await;
+            this.update_in(cx, |this, window, cx| {
+                this.ask(Ask::Again);
+                if let Some(text) = trouble {
+                    this.complain("Couldn't send", &anyhow::Error::msg(text), window, cx);
+                }
             })
             .ok();
         })

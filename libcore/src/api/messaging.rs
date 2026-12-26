@@ -145,6 +145,36 @@ pub struct ContactInfo {
     pub reject_reason: Option<u8>,
 }
 
+/// Sends a failed message again under the same dispatch id and original audience.
+#[uniffi::export]
+pub fn retry_message(conversation_id: Vec<u8>, dispatch_id: Vec<u8>) -> Result<(), CoreError> {
+    let conv = fixed::<16>(&conversation_id, "conversation id")?;
+    let dispatch = fixed::<16>(&dispatch_id, "dispatch id")?;
+    let _access = crate::privacy::require_access(&conv)?;
+    let msg = Message::get_live(&conv, &dispatch)
+        .filter(|msg| msg.inner.outgoing && msg.inner.status == crate::data::message::STATUS_FAILED)
+        .ok_or_else(|| CoreError::Refused { msg: "This message is no longer waiting to be retried.".into() })?;
+    if let Err(error) = crate::messaging::body::rebuild_pending_payload(&conv, &msg) {
+        return Err(match error.to_string().as_str() {
+            "media not ready" => CoreError::Refused { msg: "This attachment didn't finish getting ready. Choose it again to send.".into() },
+            _ => CoreError::Internal { msg: error.to_string() },
+        });
+    }
+    crate::transfer::check_retry_media(&conv, &dispatch)?;
+    crate::data::receipts::retry_failed(&conv, &dispatch)?;
+    core().spawn(async move {
+        let sent = async {
+            let payload = crate::messaging::body::rebuild_pending_payload(&conv, &msg)?;
+            crate::messaging::send_prepared(conv, &msg, payload).await
+        };
+        if let Err(error) = sent.await {
+            log::error!("MESSAGE: retry failed: {error}");
+            Message::mark_failed(&msg.inner.id);
+        }
+    });
+    Ok(())
+}
+
 /// The row is saved before this returns, so an error means nothing was kept. Delivery is
 /// reported through `CoreEvents::on_message`.
 #[uniffi::export]

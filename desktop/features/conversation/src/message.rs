@@ -119,6 +119,8 @@ pub struct Message {
     pub origin:   Option<SharedString>,
     /// All pictures of an album, or only itself.
     pub items:    Vec<Id>,
+    /// Those of them that didn't go out.
+    pub failed:   Vec<Id>,
     pub media:    Vec<Media>,
     pub given:    Vec<Reaction>,
 }
@@ -142,6 +144,7 @@ impl Message {
             quote: None,
             origin: None,
             items: vec![],
+            failed: vec![],
             media: vec![],
             given: vec![],
         }
@@ -376,6 +379,7 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
     }
     let mut message = |rows: Vec<MessageRecord>| {
         let (items, sent) = (rows.iter().map(|row| row.dispatch_id.clone()).collect(), sent(&rows));
+        let failed = rows.iter().filter(|row| Sent::of(row.status) == Sent::Failed).map(|row| row.dispatch_id.clone()).collect();
         let held: Vec<_> = rows.iter().filter_map(|row| held.remove(&row.dispatch_id)).collect();
         let row = rows.into_iter().next()?;
         let quote = row.reply_to.as_ref().map(|id| match quoted(id) {
@@ -426,6 +430,7 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
             quote,
             origin,
             items,
+            failed,
             media,
             given: given.remove(&row.dispatch_id).unwrap_or_default(),
             id: row.id,

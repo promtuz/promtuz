@@ -21,6 +21,7 @@ use log::info;
 use log::warn;
 use parking_lot::Mutex;
 use rusqlite::Connection;
+use rusqlite::OptionalExtension;
 use rusqlite::params;
 
 use crate::data::identity::Identity;
@@ -105,11 +106,26 @@ fn batch_tx(
     tx: &Connection, copies: &mut [Copy],
 ) -> anyhow::Result<()> {
     for (to,id,op,bytes) in copies {
+        let existing: Option<(u8, u8)> = tx.query_row(
+            "SELECT state, op_type FROM outbox WHERE id=?1 AND target_ipk=?2",
+            params![id.as_slice(), to.as_slice()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
         enqueue_tx(tx,id,*op,Some(*to),bytes)?;
-        // A concurrent/replayed enqueue keeps the first envelope. Live sends
-        // must use the same bytes the reconciler will replay.
-        *bytes = tx.query_row("SELECT payload FROM outbox WHERE id=?1 AND target_ipk=?2",
-            params![id.as_slice(),to.as_slice()],|r|r.get(0))?;
+        let rearm = matches!(op, OpType::Message | OpType::Control);
+        if rearm && existing == Some((1, *op as u8)) {
+            // Retrying a failed message seals fresh ciphertext under the same logical id.
+            tx.execute(
+                "UPDATE outbox SET payload=?3, state=0, attempts=0, next_attempt=0, created_at=?4
+                 WHERE id=?1 AND target_ipk=?2 AND state=1",
+                params![id.as_slice(), to.as_slice(), bytes.as_slice(), ms_i64(now_ms())],
+            )?;
+        } else {
+            // A concurrent/replayed enqueue keeps the first envelope. Live sends
+            // must use the same bytes the reconciler will replay.
+            *bytes = tx.query_row("SELECT payload FROM outbox WHERE id=?1 AND target_ipk=?2",
+                params![id.as_slice(),to.as_slice()],|r|r.get(0))?;
+        }
     }
     Ok(())
 }
@@ -642,6 +658,36 @@ mod tests {
             enqueue_tx(&conn, &[n as u8; 16], OpType::Control, Some([1; 32]), b"pending").unwrap();
         }
         assert_eq!(due_tx(&conn, u64::MAX).unwrap().len(), OUTBOX_BATCH as usize);
+    }
+
+    #[test]
+    fn a_retried_dead_message_seals_fresh_bytes_and_resets_its_outbox_row() {
+        let outbox = outbox();
+        let mut conn = outbox.lock();
+        let (to, id) = ([2; 32], [1; 16]);
+        let mut first = [(to, id, OpType::Message, b"first".to_vec())];
+        enqueue_batch_in(&mut conn, &mut first).unwrap();
+        conn.execute("UPDATE outbox SET state=1, attempts=6, next_attempt=99, created_at=1", []).unwrap();
+        let mut retried = [(to, id, OpType::Message, b"new-seal".to_vec())];
+        enqueue_batch_in(&mut conn, &mut retried).unwrap();
+        assert_eq!(retried[0].3, b"new-seal");
+        let (state, attempts, next, payload): (u8, u32, u64, Vec<u8>) = conn
+            .query_row("SELECT state, attempts, next_attempt, payload FROM outbox", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap();
+        assert_eq!((state, attempts, next, payload), (0, 0, 0, b"new-seal".to_vec()));
+        assert!(due_tx(&conn, u64::MAX).unwrap().iter().any(|r| r.id == id));
+
+        let (to, id) = ([3; 32], [2; 16]);
+        let mut first = [(to, id, OpType::Control, b"old".to_vec())];
+        enqueue_batch_in(&mut conn, &mut first).unwrap();
+        conn.execute("UPDATE outbox SET state=1 WHERE id=?1", [id.as_slice()]).unwrap();
+        let mut control = [(to, id, OpType::Control, b"fresh-control".to_vec())];
+        enqueue_batch_in(&mut conn, &mut control).unwrap();
+        assert_eq!(control[0].3, b"fresh-control");
+        let row = due_tx(&conn, u64::MAX).unwrap().into_iter().find(|r| r.id == id).unwrap();
+        assert_eq!(row.payload, b"fresh-control");
     }
 
     #[test]

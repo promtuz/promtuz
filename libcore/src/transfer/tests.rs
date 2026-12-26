@@ -687,3 +687,33 @@ async fn a_sealed_copy_is_written_once_and_only_leaves_whole() {
     assert!(out.len() < bytes.len() && bytes.starts_with(&out), "nothing unchecked comes out");
     assert!(export(&[1; 32], &mut out).is_err());
 }
+
+#[tokio::test]
+async fn retry_keeps_an_expired_file_and_refuses_a_missing_one() {
+    let scope = crate::test_support::ScopedCore::new();
+    let (conv, dispatch, file) = ([7u8; 16], [8u8; 16], [9u8; 32]);
+    let row = crate::data::media::MediaRow {
+        kind: crate::data::media::KIND_ATTACHMENT,
+        group_id: None,
+        mime: "application/octet-stream".into(),
+        name: "a.bin".into(),
+        size: 1,
+        width: 0,
+        height: 0,
+        duration_ms: 0,
+        blob: None,
+        thumb: None,
+        file_id: Some(file.to_vec()),
+        sticker: None,
+        hd: None,
+    };
+    crate::data::media::save_tx(&scope.core.db.messages().lock(), &conv, &dispatch, &row).unwrap();
+    let path = std::env::temp_dir().join(format!("promtuz-retry-{}", std::process::id()));
+    std::fs::write(&path, b"x").unwrap();
+    let name = path.to_str().unwrap();
+    store::retention_put_tx(&scope.core.db.transfers().lock(), &file, name, 1, 16, b"m", now_secs() - 1).unwrap();
+    assert!(check_retry_media(&conv, &dispatch).is_ok());
+    assert!(store::retention_get(&file).unwrap().expires_at > now_secs() + 60);
+    std::fs::remove_file(&path).unwrap();
+    assert!(check_retry_media(&conv, &dispatch).is_err());
+}
