@@ -31,11 +31,11 @@ use ui::saved_avatar;
 use ui::surface;
 
 use crate::Settings;
-use crate::kit::focus;
-use crate::kit::glide;
+use ui::focus;
+use ui::glide;
 use crate::kit::row;
 use crate::kit::section;
-use crate::kit::segments;
+use ui::segments;
 use crate::kit::small;
 use crate::kit::switch;
 use crate::kit::symbol;

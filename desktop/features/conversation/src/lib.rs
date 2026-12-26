@@ -15,6 +15,7 @@ mod picks;
 mod pictures;
 mod saving;
 mod stage;
+mod stickers;
 mod swipe;
 mod tiles;
 mod viewer;
@@ -66,6 +67,8 @@ use gpui::div;
 use gpui::point;
 use gpui::prelude::*;
 use gpui::px;
+use pz::api::stickers::StickerRecord;
+use pz::api::stickers::send_sticker;
 use pz::api::messaging;
 use session::Change;
 use session::Session;
@@ -160,6 +163,7 @@ enum Job {
     Show(Ask),
     /// From where it flies. An edit doesn't.
     Send(Draft, Option<From>),
+    Sticker(StickerRecord, Option<Id>, From),
 }
 
 pub struct Conversation {
@@ -384,6 +388,14 @@ impl Conversation {
                 let start = Instant::now();
                 let (mut ask, sent) = match job {
                     Job::Show(ask) => (ask, None),
+                    Job::Sticker(sticker, to, from) => {
+                        let chat = chat.clone();
+                        let sent = cx.background_spawn(async move { send_sticker(chat, sticker, to) }).await;
+                        if sent.is_err() {
+                            this.update(cx, |this, _| this.composer.fail()).ok();
+                        }
+                        (Ask::Again, sent.ok().map(|()| from))
+                    },
                     Job::Send((text, about, items), from) => {
                         let (chat, words) = (chat.clone(), text.trim().to_string());
                         let to = about.as_ref().map(|about| about.dispatch.clone());

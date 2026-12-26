@@ -83,6 +83,7 @@ icons! {
     SMARTPHONE = "filled/i_smartphone.svg",
     SMILE = "outlined/oi_smile.svg",
     STORAGE = "filled/i_storage.svg",
+    STICKER = "outlined/oi_sticker.svg",
     TRASH = "outlined/oi_trash.svg",
     UNPIN = "outlined/oi_unpin.svg",
     USERS = "filled/i_users.svg",

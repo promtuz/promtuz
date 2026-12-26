@@ -150,6 +150,12 @@ impl Composer {
         self.tall.as_ref().map_or(row_height() + 2. * INSET.1, Motion::get) + self.lift() + BELOW + ABOVE
     }
 
+    /// Says that the last one didn't go out.
+    pub fn fail(&mut self) {
+        self.failed = true;
+        self.shake.jump(9.);
+    }
+
     /// The height of what is above the text.
     fn lift(&self) -> f32 {
         self.open.get() * BANNER + self.strip.get() * STRIP
@@ -292,8 +298,7 @@ impl Conversation {
             let about = self.composer.about.take().or(about);
             self.set_about(about);
         }
-        self.composer.failed = true;
-        self.composer.shake.jump(9.);
+        self.composer.fail();
     }
 
     /// Tells the others, and again while it goes on.
@@ -489,7 +494,7 @@ impl Conversation {
             .on_mouse_down(MouseButton::Left, stay)
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 let above = event.position() - point(px(0.), px(20.));
-                this.pick_emoji(above, window, cx, |this, emoji, cx| this.composer.field.update(cx, |field, cx| field.insert(emoji, cx)));
+                this.pick_emoji(above, true, window, cx, |this, emoji, cx| this.composer.field.update(cx, |field, cx| field.insert(emoji, cx)));
             }))
     }
 

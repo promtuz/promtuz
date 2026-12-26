@@ -1,22 +1,24 @@
-//! Choosing an emoji, to write or to react with.
+//! Choosing an emoji, to write or to react with, or a sticker.
 
 use pz::data::app_prefs;
 use ui::EmojiPicker;
 use ui::Picked;
 
 use super::*;
+use crate::stickers::panel;
+use crate::stickers::were_last;
 
 /// The last ones used, parted by spaces.
 const RECENT: &str = "emoji_recent";
 
 impl Conversation {
     pub(crate) fn pick_emoji(
-        &mut self, at: Point<Pixels>, window: &mut Frame, cx: &mut Context<Self>,
+        &mut self, at: Point<Pixels>, stickers: bool, window: &mut Frame, cx: &mut Context<Self>,
         then: impl Fn(&mut Self, &'static str, &mut Context<Self>) + 'static,
     ) {
-        let recent = cx.background_spawn(async { app_prefs::get(RECENT).unwrap_or_default() });
+        let recent = cx.background_spawn(async { (app_prefs::get(RECENT).unwrap_or_default(), were_last()) });
         cx.spawn_in(window, async move |this, cx| {
-            let mut recent = recent.await;
+            let (mut recent, last) = recent.await;
             this.update_in(cx, |this, window, cx| {
                 if this.left {
                     return;
@@ -40,7 +42,12 @@ impl Conversation {
                     }
                 })
                 .detach();
-                let popup = cx.new(|cx| Popup::view(Some(at), picker, window, cx));
+                let popup = if stickers {
+                    let panel = panel(picker, last, window, cx);
+                    cx.new(|cx| Popup::view(Some(at), panel, window, cx))
+                } else {
+                    cx.new(|cx| Popup::view(Some(at), picker, window, cx))
+                };
                 cx.emit(Event::Open(popup));
             })
             .ok();

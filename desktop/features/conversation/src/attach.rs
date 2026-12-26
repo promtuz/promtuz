@@ -32,9 +32,9 @@ pub const GAP: f32 = 8.;
 
 /// A photo on its way from the text bar into its bubble.
 pub struct Flight {
-    turn: usize,
-    item: Id,
-    from: Bounds<Pixels>,
+    pub turn: usize,
+    pub item: Id,
+    pub from: Bounds<Pixels>,
 }
 
 pub struct Attached {

@@ -102,7 +102,7 @@ impl Conversation {
             let bounds = self.flown(row, &media.item, tile.bounds);
             let base = div()
                 .id(("tile", i))
-                .role(if media.sort == Sort::Sticker { Role::Image } else { Role::Button })
+                .role(Role::Button)
                 .aria_label(if media.sort == Sort::Sticker { "Sticker".into() } else { format!("{}, {note}", media.word()) })
                 .absolute()
                 .left(bounds.left())
@@ -126,7 +126,7 @@ impl Conversation {
                 base.tooltip(move |_, cx| cx.new(|_| Tooltip(why.clone())).into())
             });
             let (media, busy) = (media.clone(), row.leaving || self.picks.on());
-            let base = base.when(!busy && media.sort != Sort::Sticker && !matches!(state, State::Preparing(_) | State::Connecting | State::Coming(_)), |base| {
+            let base = base.when(!busy && !matches!(state, State::Preparing(_) | State::Connecting | State::Coming(_)), |base| {
                 base.on_click(cx.listener(move |this, _, window, cx| this.open_media(&media, window, cx)))
             });
             Some(base.into_any_element())
@@ -160,6 +160,7 @@ impl Conversation {
                     None => voice.toggle(&self.chat, &media.item, cx),
                 });
             },
+            (_, State::Here) if let Some(sticker) = &media.sticker => self.view_pack(sticker.clone(), window, cx),
             (_, State::Here) => self.save(vec![media.clone()], window, cx),
             _ => {},
         }

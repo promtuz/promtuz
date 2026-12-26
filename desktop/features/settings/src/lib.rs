@@ -55,7 +55,7 @@ use ui::mix;
 use ui::scrollbar;
 use ui::surface;
 
-use crate::kit::focus;
+use ui::focus;
 use crate::kit::symbol;
 pub use crate::look::start;
 

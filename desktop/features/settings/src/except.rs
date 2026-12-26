@@ -30,8 +30,8 @@ use ui::mix;
 use ui::scrollbar;
 use ui::surface;
 
-use crate::kit::focus;
-use crate::kit::glide;
+use ui::focus;
+use ui::glide;
 use crate::kit::symbol;
 
 /// Who is left out now.

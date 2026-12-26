@@ -84,7 +84,7 @@ impl Conversation {
             }));
             let at = event.position;
             choices.push(Choice::new("More reactions", act(Box::new(move |this, message, window, cx| {
-                this.pick_emoji(at, window, cx, move |this, emoji, cx| {
+                this.pick_emoji(at, false, window, cx, move |this, emoji, cx| {
                     // Taking one back is for the chip below it.
                     let message = this.message(&message.id).filter(|it| !it.given.iter().any(|it| it.mine && it.emoji == emoji));
                     if let Some(message) = message.filter(|_| this.closed.is_none()) {
