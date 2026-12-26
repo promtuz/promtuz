@@ -23,6 +23,7 @@ jobs:
         shell: bash
         env:
           OPENSSL_SRC_PERL: C:\Strawberry\perl\bin\perl.exe
+          RESOLVER_SEEDS: ${{ secrets.RESOLVER_SEEDS }}
         run: desktop/pkg/build-windows.sh
       - uses: actions/upload-artifact@v4
         with:
