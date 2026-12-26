@@ -262,7 +262,8 @@ pub(crate) fn queue_control(
         },
         _ => 0,
     };
-    let durable = ttl_ms == 0;
+    let durable = ttl_ms == 0
+        && !matches!(&payload, AppPayload::Receipt { .. } | AppPayload::ReceiptDetails(_));
     ensure!(!crate::requests::is_request_chat(&conversation), "request not accepted");
     let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
     let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;

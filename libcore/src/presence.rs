@@ -1,5 +1,6 @@
 //! Presence and typing. Neither goes through MLS.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use anyhow::Result;
@@ -24,12 +25,18 @@ use crate::events::Emittable;
 use crate::quic::server::Session;
 use crate::state::core;
 
+static REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn refresh_pending() -> bool {
+    REFRESH_PENDING.load(Ordering::SeqCst)
+}
+
 /// Signed but not encrypted, and never queued by the relay: dropped if either side is offline.
 pub async fn set_activity(
     session: Option<&Session>, conversation: [u8; 16], activity: u16,
 ) -> Result<()> {
     // Even "present" would tell a requester we opened their chat.
-    if crate::requests::is_request_chat(&conversation) {
+    if crate::requests::is_request_chat(&conversation) || !crate::disclosure::typing_visible() {
         return Ok(());
     }
     let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
@@ -118,11 +125,15 @@ async fn send_presence_subscription(
     };
     let me = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
     let signer = crate::data::device::ThisDevice::for_ipk(&me)?;
-    let desired: std::collections::BTreeSet<_> = contacts
-        .iter()
-        .copied()
-        .filter(|peer| Contact::is_paired(peer) && !crate::requests::is_blocked(peer))
-        .collect();
+    let desired: std::collections::BTreeSet<_> = if crate::disclosure::presence_visible() {
+        contacts
+            .iter()
+            .copied()
+            .filter(|peer| Contact::is_paired(peer) && !crate::requests::is_blocked(peer))
+            .collect()
+    } else {
+        std::collections::BTreeSet::new()
+    };
     let interests = contacts;
     anyhow::ensure!(
         interests.len() <= common::proto::client_rel::MAX_PRESENCE_CONTACTS,
@@ -260,7 +271,7 @@ pub async fn send_presence(session: Option<&Session>) -> Result<()> {
     let Some(session) = session else { return Ok(()) };
     let _update = core().presence_update.lock().await;
     // Read under the lock: a renewal that waited must not say we're here after we left.
-    let mode = if presence_is_active() { PresenceMode::Active } else { PresenceMode::Idle };
+    let mode = if presence_is_active() && crate::disclosure::presence_visible() { PresenceMode::Active } else { PresenceMode::Idle };
     require_durable_presence(session).await?;
     presence_request(session, CRelayPacket::SetPresenceDurable(mode)).await
 }
@@ -294,14 +305,38 @@ async fn presence_request(session: &Session, packet: CRelayPacket) -> Result<()>
     .await?
 }
 
+/// Re-applies the current presence visibility to the contacts already interested.
+pub(crate) async fn refresh_consents() -> Result<()> {
+    let done = push_consents().await;
+    REFRESH_PENDING.store(done.is_err(), Ordering::SeqCst);
+    done
+}
+
+async fn push_consents() -> Result<()> {
+    REFRESH_PENDING.store(true, Ordering::SeqCst);
+    let session = core().session().ok_or_else(|| anyhow!("presence: no relay connection"))?;
+    // Take the same lock and current interest set as ordinary subscriptions, and push the state
+    // even when the lease fails so a hidden user does not keep an Active claim.
+    let lease = renew_presence_lease(&session).await;
+    let state = send_presence(Some(&session)).await;
+    lease.and(state)
+}
+
 /// Only while the user is in the app: idle is already the default on a fresh connection, and
 /// saying so would cost a K-home publish.
 pub async fn reassert_presence(session: &Session) -> Result<()> {
-    renew_presence_lease(session).await?;
-    if !presence_is_active() {
-        return Ok(());
+    let result = async {
+        renew_presence_lease(session).await?;
+        if !presence_is_active() {
+            return Ok(());
+        }
+        send_presence(Some(session)).await
     }
-    send_presence(Some(session)).await
+    .await;
+    if result.is_ok() {
+        REFRESH_PENDING.store(false, Ordering::SeqCst);
+    }
+    result
 }
 
 /// Never stored; a forged signal or a stranger's is dropped silently.

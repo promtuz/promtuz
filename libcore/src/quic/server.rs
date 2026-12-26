@@ -240,11 +240,16 @@ impl Relay {
                         _ = tick.tick() => {},
                         _ = session.cancel.cancelled() => return,
                     }
-                    if !crate::presence::presence_is_active() {
+                    if !crate::presence::presence_is_active() && !crate::presence::refresh_pending() {
                         continue;
                     }
-                    if let Err(e) = crate::presence::renew_presence(&session).await {
-                        debug!("presence renewal failed: {e}");
+                    let renewed = if crate::presence::refresh_pending() {
+                        crate::presence::refresh_consents().await
+                    } else {
+                        crate::presence::renew_presence(&session).await
+                    };
+                    if let Err(e) = renewed {
+                        warn!("presence renewal failed: {e}");
                     }
                 }
             }

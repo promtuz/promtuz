@@ -890,6 +890,13 @@ fn import_as(
         crate::data::media::unlink_orphaned(core(), &conn, orphans);
     }
     drop(conn);
+    if payload.prefs.iter().any(|(key, _)| key == "privacy_presence") {
+        core().spawn(async {
+            if let Err(error) = crate::presence::refresh_consents().await {
+                log::warn!("BACKUP: activity visibility refresh deferred: {error}");
+            }
+        });
+    }
 
     let identity = db.identity().lock();
     let current: Option<(String, bool)> =

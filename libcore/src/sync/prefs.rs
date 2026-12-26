@@ -6,7 +6,10 @@ use rusqlite::Connection;
 
 use crate::data::app_prefs;
 
-pub(super) const SETTINGS: [&str; 2] = ["message_requests", crate::p2p::consent::RELAY_ONLY];
+pub(super) const SETTINGS: [&str; 5] = [
+    "message_requests", crate::p2p::consent::RELAY_ONLY,
+    "privacy_presence", "privacy_typing", "privacy_receipts",
+];
 
 pub(crate) fn collection(key: &str) -> Option<Collection> {
     if key.starts_with("nickname:") || key.starts_with("blocked:")
@@ -64,6 +67,13 @@ pub(super) fn applied(e: &Entry) {
     }
     if e.key == crate::p2p::consent::RELAY_ONLY.as_bytes() {
         crate::p2p::drop_refused();
+    }
+    if e.key == b"privacy_presence" {
+        crate::state::core().spawn(async {
+            if let Err(error) = crate::presence::refresh_consents().await {
+                log::warn!("PRESENCE: synced visibility deferred: {error}");
+            }
+        });
     }
     if let Some(who) = peer(&e.key).filter(|_| e.key.starts_with(b"profile-peer:")) {
         crate::profile_sync::store::invalidate(who);

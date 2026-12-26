@@ -396,9 +396,12 @@ pub(crate) fn read(conv: &[u8; 16], upto: &[u8; 16]) -> Result<()> {
 pub(super) fn read_tx(conn: &Connection, conv: &[u8; 16], upto: &[u8; 16], now: u64) -> Result<()> {
     // The UI anchor is arrival order, not a comparison between different
     // authors' clocks. Only messages actually present on this device are read.
-    conn.execute("UPDATE incoming_receipts SET is_read=1,read_at=?3,pending=1 WHERE is_read=0 AND message_id IN
+    // A read made while receipts are off has no time, so turning them on later never tells it.
+    conn.execute("UPDATE incoming_receipts SET is_read=1,read_at=CASE WHEN ?4 THEN ?3 ELSE read_at END,
+        pending=CASE WHEN ?4 THEN 1 ELSE pending END WHERE is_read=0 AND message_id IN
         (SELECT id FROM messages WHERE conversation_id=?1 AND outgoing=0 AND deleted=0 AND system=0
-         AND rowid<=(SELECT rowid FROM messages WHERE conversation_id=?1 AND dispatch_id=?2 AND outgoing=0))",(conv.as_slice(),upto.as_slice(),now))?;
+         AND rowid<=(SELECT rowid FROM messages WHERE conversation_id=?1 AND dispatch_id=?2 AND outgoing=0))",
+        (conv.as_slice(),upto.as_slice(),now,crate::disclosure::read_receipts_tx(conn)))?;
     // Keep the old projection for older backup readers. New unread counts use
     // the exact local ledger so late arrivals cannot become automatically read.
     conn.execute("INSERT INTO read_state VALUES (?1,?2) ON CONFLICT(conversation_id) DO UPDATE SET upto_dispatch_id=MAX(upto_dispatch_id,excluded.upto_dispatch_id)",
@@ -442,6 +445,7 @@ pub(crate) struct Receipts {
     flush:     tokio::sync::Mutex<()>,
     requested: std::sync::atomic::AtomicBool,
     running:   std::sync::atomic::AtomicBool,
+    wake:      tokio::sync::Notify,
 }
 
 pub(crate) fn schedule() {
@@ -449,14 +453,29 @@ pub(crate) fn schedule() {
     let receipts = &core().receipts;
     receipts.requested.store(true, SeqCst);
     if receipts.running.swap(true, SeqCst) {
+        receipts.wake.notify_one();
         return;
     }
     core().spawn(async move {
-        while receipts.requested.swap(false, SeqCst) {
-            if let Err(e) = flush().await {
-                log::debug!("RECEIPTS: deferred: {e}");
+        let mut delay = std::time::Duration::from_secs(5);
+        let mut deferred = false;
+        loop {
+            if receipts.requested.swap(false, SeqCst) {
+                delay = std::time::Duration::from_secs(5);
+            } else if deferred && core().session().is_some() {
+                // Connecting schedules again, so nothing waits here while offline.
+                let _ = tokio::time::timeout(delay, receipts.wake.notified()).await;
+                delay = (delay * 2).min(std::time::Duration::from_secs(60));
+            } else {
                 break;
             }
+            deferred = match flush().await {
+                Ok(deferred) => deferred,
+                Err(e) => {
+                    log::debug!("RECEIPTS: deferred: {e}");
+                    true
+                },
+            };
         }
         receipts.running.store(false, SeqCst);
         if receipts.requested.load(SeqCst) {
@@ -464,15 +483,17 @@ pub(crate) fn schedule() {
         }
     });
 }
-pub(crate) async fn flush() -> Result<()> {
+pub(crate) async fn flush() -> Result<bool> {
     let _guard = core().receipts.flush.lock().await;
     let mut failed = std::collections::HashSet::new();
+    let mut deferred = false;
     loop {
         let rows = pending(&failed)?;
-        let Some(first) = rows.first() else { return Ok(()) };
+        let Some(first) = rows.first() else { return Ok(deferred) };
         if let Err(e) = send_batch(&rows).await {
             log::debug!("RECEIPTS: chat deferred: {e}");
             failed.insert((first.conv, first.author));
+            deferred = true;
             continue;
         }
         let mut conn = core().db.messages().lock();
@@ -491,15 +512,31 @@ fn finish_batch_tx(conn: &Connection, rows: &[Pending]) -> Result<()> {
     Ok(())
 }
 
+fn outbound_entries(rows: &[Pending], show_reads: bool) -> Vec<ReceiptEntry> {
+    rows.iter()
+        .filter_map(|r| {
+            let read_at = show_reads.then_some(r.entry.read_at).flatten();
+            (r.entry.delivered_at.is_some() || read_at.is_some()).then(|| ReceiptEntry {
+                message_id: r.entry.message_id,
+                delivered_at: r.entry.delivered_at,
+                read_at,
+            })
+        })
+        .collect()
+}
+
 async fn send_batch(rows: &[Pending]) -> Result<()> {
     let first = &rows[0];
-    // Persisted event times survive offline encryption failure/restart.
-    // Each control is itself outboxed before awaiting the relay.
+    let show_reads = crate::disclosure::read_receipts();
+    let entries = outbound_entries(rows, show_reads);
+    if entries.is_empty() {
+        return Ok(());
+    }
+    // Persisted event times survive offline encryption failure/restart. Receipt controls are
+    // sent once and retried from this ledger, never replayed from an outbox after the policy flips.
     crate::messaging::send_control_to(
         first.conv,
-        AppPayload::ReceiptDetails(ReceiptDetails {
-            entries: rows.iter().map(|r| r.entry.clone()).collect(),
-        }),
+        AppPayload::ReceiptDetails(ReceiptDetails { entries: entries.clone() }),
         first.author,
     )
     .await?;
@@ -509,15 +546,16 @@ async fn send_batch(rows: &[Pending]) -> Result<()> {
         return Ok(());
     }
     for kind in [ReceiptKind::Delivered, ReceiptKind::Read] {
-        let upto = rows
+        if matches!(kind, ReceiptKind::Read) && !show_reads {
+            continue;
+        }
+        let upto = entries
             .iter()
-            .filter(|r| match kind {
-                ReceiptKind::Delivered => {
-                    r.entry.delivered_at.is_some() || r.entry.read_at.is_some()
-                },
-                ReceiptKind::Read => r.entry.read_at.is_some(),
+            .filter(|entry| match kind {
+                ReceiptKind::Delivered => entry.delivered_at.is_some(),
+                ReceiptKind::Read => entry.read_at.is_some(),
             })
-            .map(|r| r.entry.message_id)
+            .map(|entry| entry.message_id)
             .max();
         if let Some(upto) = upto {
             crate::messaging::send_control_to(
@@ -792,6 +830,30 @@ mod tests {
     }
 
     #[test]
+    fn hiding_read_receipts_still_reports_delivery() {
+        let entry = ReceiptEntry { message_id: [7; 16], delivered_at: Some(10), read_at: Some(11) };
+        let rows = [Pending { id: "m".into(), conv: [1; 16], author: [2; 32], entry }];
+        let hidden = outbound_entries(&rows, false);
+        assert_eq!((hidden[0].delivered_at, hidden[0].read_at), (Some(10), None));
+        let shown = outbound_entries(&rows, true);
+        assert_eq!((shown[0].delivered_at, shown[0].read_at), (Some(10), Some(11)));
+    }
+
+    #[test]
+    fn hiding_read_receipts_drops_entries_with_nothing_left_to_report() {
+        let delivered = ReceiptEntry { message_id: [7; 16], delivered_at: Some(10), read_at: None };
+        let read_only = ReceiptEntry { message_id: [8; 16], delivered_at: None, read_at: Some(12) };
+        let rows = [
+            Pending { id: "a".into(), conv: [1; 16], author: [2; 32], entry: delivered },
+            Pending { id: "b".into(), conv: [1; 16], author: [2; 32], entry: read_only },
+        ];
+        let hidden = outbound_entries(&rows, false);
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(hidden[0].delivered_at, Some(10));
+        assert_eq!(outbound_entries(&rows, true).len(), 2);
+    }
+
+    #[test]
     fn a_receipt_for_a_preparing_message_waits_until_it_is_sent() {
         let (conn, conv) = db();
         let (id, did) = post(&conn, conv);
@@ -938,5 +1000,18 @@ mod tests {
         assert!(!read_at(3).2);
         read_tx(&conn, &conv, &[1; 16], 150).unwrap();
         assert_eq!(read_at(3).1, Some(130));
+    }
+
+    /// Every other test uses a bare connection, where a second lock on the same database can't show.
+    #[tokio::test]
+    async fn a_chat_is_read_without_waiting_for_its_own_lock() {
+        let scope = crate::test_support::ScopedCore::new();
+        let core = scope.core;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            crate::state::SCOPED.set(Some(core));
+            tx.send(read(&[1; 16], &[2; 16]).is_ok()).ok();
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).expect("read never came back"));
     }
 }
