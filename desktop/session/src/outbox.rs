@@ -73,6 +73,25 @@ pub enum Quality {
     File,
 }
 
+impl Quality {
+    pub fn preferred() -> Self {
+        match pz::data::app_prefs::get("send_quality").as_deref() {
+            Some("HD") => Self::High,
+            Some("Original") => Self::File,
+            _ => Self::Standard,
+        }
+    }
+
+    pub fn remember(self) -> Result<(), CoreError> {
+        let value = match self {
+            Self::Standard => "Standard",
+            Self::High => "HD",
+            Self::File => "Original",
+        };
+        Ok(pz::data::app_prefs::set("send_quality", value)?)
+    }
+}
+
 #[derive(Clone)]
 pub struct Item {
     pub source:  Source,
@@ -178,7 +197,7 @@ impl Item {
         let mime = mime_guess::from_path(&name).first_or_octet_stream().essence_str().to_string();
         let photo = mime.starts_with("image/") && bytes <= LARGEST;
         let size = if photo { size(&source.read()?) } else { None };
-        Ok(Self { source, name, mime, bytes, size, quality: Quality::Standard })
+        Ok(Self { source, name, mime, bytes, size, quality: Quality::preferred() })
     }
 }
 

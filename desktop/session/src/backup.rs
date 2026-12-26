@@ -145,7 +145,7 @@ impl Backups {
     fn tick(&mut self, cx: &mut Context<Self>) {
         let rested = self.tried.is_none_or(|tried| tried.elapsed() > HOUR);
         let due = self.size.is_none() || self.age() > if presence_is_active() { DAY } else { HOUR };
-        if self.changed && rested && due && !restore::is_held() {
+        if self.changed && rested && due && !restore::is_held() && crate::settings::automatic_backup() {
             self.make(cx);
         }
     }

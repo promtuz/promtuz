@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use gpui::App;
 use gpui::Bounds;
+use gpui::ClickEvent;
 use gpui::Context;
 use gpui::Div;
 use gpui::Entity;
@@ -156,13 +157,18 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("About you", Overview, "bio profile edit"),
     ("Devices", Devices, "phone computer linked main"),
     ("Remove a device", Devices, "sign out unlink"),
+    ("Remove all other devices", Devices, "sign out unlink"),
     ("Recovery phrase", Recovery, "words seed restore"),
     ("Backup", Recovery, "copy restore icloud"),
+    ("Automatic backups", Recovery, "schedule background"),
     ("Who can write to you", Reaching, "message requests strangers everyone contacts"),
     ("Blocked people", Reaching, "unblock"),
     ("Who sees your name", Others, "profile privacy"),
     ("Who sees your photo", Others, "profile privacy picture"),
     ("Who sees what's about you", Others, "bio profile privacy"),
+    ("Last seen and online", Others, "activity presence status"),
+    ("Typing indicators", Others, "activity typing"),
+    ("Read receipts", Others, "activity read"),
     #[cfg(not(target_os = "linux"))]
     ("Limit screen capture", Others, "screenshots screen sharing recording"),
     ("Encryption", Encryption, "quantum safe keys x-wing mls security"),
@@ -171,6 +177,7 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("Relays", Connections, "server latency network ping"),
     ("This computer's name", General, "device rename"),
     ("Open at login", General, "start startup launch"),
+    ("Default send quality", General, "photo video file hd original standard"),
     ("Notifications", Notifications, "alerts"),
     ("Chat notifications", Notifications, "alerts"),
     ("Group notifications", Notifications, "alerts"),
@@ -181,7 +188,13 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("Color", Appearance, "accent colour tint"),
     ("Text size", Appearance, "font bigger smaller"),
     ("Storage", Storage, "space disk size"),
+    ("Download files automatically", Storage, "media auto download unmetered wifi"),
+    ("Largest automatic download", Storage, "limit size cap"),
+    ("Download Saved Messages automatically", Storage, "saved messages"),
+    ("Keep sent files available", Storage, "retention expiry download sent files"),
     ("Clear photos and files", Storage, "delete media videos voice space"),
+    ("Review chat files", Storage, "delete media videos voice messages"),
+    ("Sticker cache", Storage, "stickers downloads clear space"),
     ("About Promtuz", About, "app"),
     ("Version", About, "update"),
     ("Source code", About, "github open"),
@@ -233,6 +246,13 @@ pub struct Settings {
     facts:    Option<Facts>,
     /// The largest first, and `None` until it was added up.
     stored:   Option<Vec<Stored>>,
+    /// Bytes of cached sticker pictures, once read on the Storage page.
+    stickers: Option<u64>,
+    stickers_reading: bool,
+    stickers_again: bool,
+    stickers_failed: bool,
+    /// The chat whose files are open in Storage, and how many of them are listed.
+    open_files: Option<(Vec<u8>, usize)>,
     weighing: bool,
     weigh_again: bool,
     storage_failed: bool,
@@ -308,9 +328,21 @@ impl Settings {
         .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        Self {
+        // What had the keyboard is gone, and Escape has to go somewhere.
+        cx.on_focus_lost(window, |this, window, cx| {
+            if !this.closing {
+                this.focus(window, cx);
+            }
+        })
+        .detach();
+        let mut this = Self {
             facts: None,
             stored: None,
+            stickers: None,
+            stickers_reading: false,
+            stickers_again: false,
+            stickers_failed: false,
+            open_files: None,
             weighing: false,
             weigh_again: false,
             storage_failed: false,
@@ -336,7 +368,10 @@ impl Settings {
             clock: 0.,
             mixing: false,
             drawn: None,
-        }
+        };
+        this.weigh(cx);
+        this.count_stickers(cx);
+        this
     }
 
     /// Whether nothing behind it can be seen.
@@ -406,6 +441,27 @@ impl Settings {
         }));
     }
 
+    fn count_stickers(&mut self, cx: &mut Context<Self>) {
+        if self.stickers_reading {
+            self.stickers_again = true;
+            return;
+        }
+        self.stickers_reading = true;
+        self.stickers_failed = false;
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async { session::settings::sticker_cache_bytes() }).await;
+            this.update(cx, |this, cx| {
+                this.stickers_reading = false;
+                if std::mem::take(&mut this.stickers_again) {
+                    return this.count_stickers(cx);
+                }
+                this.stickers_failed = result.is_err();
+                this.stickers = result.ok();
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
     /// Adds up what the chats keep here.
     fn weigh(&mut self, cx: &mut Context<Self>) {
         if self.weighing {
@@ -423,6 +479,9 @@ impl Settings {
                 }
                 this.storage_failed = result.is_err();
                 this.stored = result.ok();
+                if this.stored.as_ref().is_some_and(|all| !all.iter().any(|stored| this.open_files.as_ref().is_some_and(|(chat, _)| *chat == stored.chat))) {
+                    this.open_files = None;
+                }
                 cx.notify();
             }).ok();
         })
@@ -449,6 +508,7 @@ impl Settings {
                 this.read(cx);
                 if this.page == Storage {
                     this.weigh(cx);
+                    this.count_stickers(cx);
                 }
                 if let Some(text) = trouble {
                     this.dialog("That didn't work", text, vec![Choice::new("OK", |_, _| ())], window, cx);
@@ -467,10 +527,16 @@ impl Settings {
         cx.emit(Event::Open(popup));
     }
 
+    fn menu(&self, event: &ClickEvent, choices: Vec<Choice>, window: &mut Window, cx: &mut Context<Self>) {
+        let menu = cx.new(|cx| Popup::menu(event.position(), choices, window, cx));
+        cx.emit(Event::Open(menu));
+    }
+
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         self.inside = true;
         if self.page != page {
             let turn = self.turn.get();
+            self.open_files = None;
             if turn > 0.25 {
                 self.last = Some(self.page);
                 self.turn.jump((1. - turn).max(0.) / 1.5);
@@ -480,12 +546,13 @@ impl Settings {
             self.scrolls[0].set_offset(Default::default());
             self.clock = 0.;
             self.mixing = false;
-            if page == Storage {
-                self.weigh(cx);
-            }
-            if page == General {
-                AtLogin::ask(None, cx);
-            }
+        }
+        if page == Storage {
+            self.weigh(cx);
+            self.count_stickers(cx);
+        }
+        if page == General {
+            AtLogin::ask(None, cx);
         }
         cx.notify();
     }
@@ -495,11 +562,18 @@ impl Settings {
             return;
         }
         let by = match event.keystroke.key.as_str() {
-            "down" => 1,
-            "up" => -1,
+            "down" if self.query.is_empty() => 1,
+            "up" if self.query.is_empty() => -1,
+            "enter" if !self.inside && is_narrow(window) && self.focus.is_focused(window) => {
+                self.go(self.page, cx);
+                return cx.stop_propagation();
+            },
             "escape" => {
                 match self.inside && is_narrow(window) {
-                    true => self.inside = false,
+                    true => {
+                        self.inside = false;
+                        self.focus(window, cx);
+                    },
                     false => self.close(cx),
                 }
                 cx.notify();
@@ -512,6 +586,8 @@ impl Settings {
             let inside = self.inside;
             self.go(page, cx);
             self.inside = inside;
+            // Or Enter would go back to the row that was clicked.
+            self.focus(window, cx);
         }
         cx.stop_propagation();
     }
@@ -522,8 +598,17 @@ impl Settings {
             let all = format!("{} {more} {}", title.to_lowercase(), page.look().1.to_lowercase());
             self.query.split_whitespace().all(|word| all.contains(word))
         };
+        let backup = Backups::get(cx).read(cx).file.is_some();
+        let downloads = platform::watches_network();
+        let auto_downloads = self.facts.as_ref().is_some_and(|facts| facts.downloads.auto);
         if self.query.is_empty() { vec![] } else {
-            FINDS.iter().copied().filter(has).filter(|(title, _, _)| *title != "Open at login" || AtLogin::get(cx).is_some()).collect()
+            FINDS.iter().copied().filter(has).filter(|(title, _, _)| match *title {
+                "Open at login" => AtLogin::get(cx).is_some(),
+                "Automatic backups" => backup,
+                "Download files automatically" | "Download Saved Messages automatically" => downloads,
+                "Largest automatic download" => downloads && auto_downloads,
+                _ => true,
+            }).collect()
         }
     }
 
@@ -571,7 +656,10 @@ impl Settings {
                 None => "System",
             }
             .into(),
-            Storage => self.stored.as_ref().map_or(SharedString::default(), |all| ui::amount(storage::total(all)).into()),
+            Storage => self.stored.as_ref().map_or(SharedString::default(), |all| {
+                let stickers = self.stickers.unwrap_or(0);
+                ui::amount(storage::total(all).saturating_add(stickers)).into()
+            }),
             _ => SharedString::default(),
         }
     }
@@ -579,7 +667,8 @@ impl Settings {
     fn line(&self, page: Page, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let (path, label) = page.look();
         let chosen = self.page == page;
-        let ring = focus(label, window, cx);
+        // A page may have a control of the same name.
+        let ring = focus(&format!("{label} page"), window, cx);
         let (over, accent, edge) = (theme.card_high, theme.accent, ring.clone());
         div()
             .id(label)
@@ -612,7 +701,12 @@ impl Settings {
                     .child(label),
             )
             .child(div().relative().flex_none().text_size(px(13.)).text_color(theme.muted).child(self.value(page)))
-            .on_click(cx.listener(move |this, _, _, cx| this.go(page, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.go(page, cx);
+                if is_narrow(window) {
+                    this.focus(window, cx);
+                }
+            }))
     }
 
     fn own_row(&self, flying: bool, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -818,8 +912,9 @@ impl Settings {
                 (if hovered { over } else { clear(over) }, mix(clear(accent), accent, focused(&back, window)))
             }))
             .child(symbol(icon::CHEVRON_LEFT, 20., theme.text))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.inside = false;
+                this.focus(window, cx);
                 cx.notify();
             }));
         let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { 84. } else { 8. };
@@ -836,10 +931,6 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (width, narrow) = (f32::from(window.viewport_size().width), is_narrow(window));
         self.step(narrow, window, cx);
-        // What had the keyboard is gone, and Escape has to go somewhere.
-        if !self.closing && window.focused(cx).is_none() {
-            cx.defer_in(window, |this, window, cx| this.focus(window, cx));
-        }
         let theme = Theme::of(window);
         let t = self.shown.get().clamp(0., 1.);
         // What was there goes before this comes, or both would be read at once.

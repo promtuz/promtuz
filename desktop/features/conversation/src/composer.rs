@@ -131,7 +131,7 @@ impl Composer {
             before,
             idle: None,
             attached: vec![],
-            quality: Quality::Standard,
+            quality: Quality::preferred(),
             scroll: ScrollHandle::new(),
             strip: Motion::smooth(0., 0.3),
             looking: 0,

@@ -4,6 +4,7 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use gpui::AnyElement;
+use gpui::ClickEvent;
 use gpui::App;
 use gpui::Bounds;
 use gpui::Context;
@@ -21,20 +22,28 @@ use gpui::prelude::*;
 use gpui::px;
 use gpui::size;
 use session::backup::Backups;
+use session::outbox::Quality;
 use session::settings::Facts;
 use session::settings::OwnDevice;
 use session::settings::ProfileField;
 use session::settings::ProfileSharing;
 use session::settings::RelayCircuit;
 use session::settings::RelayStat;
-use session::settings::connect_relay;
+use session::settings::forget_relay;
+use session::settings::prefer_relay;
+use session::settings::retry_relay;
 use session::settings::remove_device;
 use session::settings::rename_device;
+use session::settings::remove_other_devices;
+use session::settings::set_automatic_backup;
 use session::settings::set_message_requests_enabled;
 use session::settings::set_notice;
 use session::settings::set_profile_details;
 use session::settings::update_profile_sharing;
 use session::settings::set_relay_only;
+use session::settings::set_presence_visible;
+use session::settings::set_read_receipts;
+use session::settings::set_typing_visible;
 use session::settings::unblock;
 use ui::Answer;
 use ui::Ask;
@@ -67,6 +76,7 @@ use crate::kit::section;
 use crate::kit::segments;
 use crate::kit::slider;
 use crate::kit::small;
+use crate::kit::tool;
 use crate::kit::switch;
 use crate::kit::symbol;
 use crate::look;
@@ -145,16 +155,16 @@ impl Settings {
         let Some(facts) = &self.facts else { return head };
         let parts = match page {
             Overview => self.overview(facts, wide, theme, window, cx),
-            Devices => self.devices(facts, theme, window, cx),
+            Devices => self.devices(facts, wide, theme, window, cx),
             Recovery => self.recovery(facts, theme, window, cx),
             Reaching => self.reaching(facts, theme, window, cx),
             Others => self.others(facts, wide, theme, window, cx),
             Encryption => self.encryption(wide, theme),
             Connections => self.connections(facts, wide, theme, window, cx),
-            General => self.general(facts, theme, window, cx),
+            General => self.general(facts, wide, theme, window, cx),
             Notifications => self.notifications(facts, theme, window, cx),
             Appearance => self.appearance(wide, theme, window, cx),
-            Storage => self.storage(theme, window, cx),
+            Storage => self.storage(wide, theme, window, cx),
             About => self.about(theme, window, cx),
         };
         head.children(parts)
@@ -262,7 +272,7 @@ impl Settings {
         cx.emit(Event::Open(popup));
     }
 
-    fn devices(&self, facts: &Facts, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn devices(&self, facts: &Facts, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (this, others): (Vec<_>, Vec<_>) = facts.devices.iter().partition(|device| device.this);
         let mut line = |device: &OwnDevice| {
             let place = if device.main { "Main device" } else { "Linked device" };
@@ -301,7 +311,19 @@ impl Settings {
         let note = if facts.main { "" } else { "Your main device can rename and remove them." };
         let mut parts = vec![section("This one", this, if others.is_empty() { note } else { "" }, theme).into_any_element()];
         if !others.is_empty() {
-            parts.push(section("Your others", others, note, theme).into_any_element());
+            let mut rows = others;
+            if facts.main && rows.len() > 1 {
+                let remove_all = small("Remove all other devices", "Remove all", true, theme, window, cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_to_remove_others(window, cx)));
+                let note = "They'll be signed out once the updated list reaches them.";
+                let line = match wide < 520. {
+                    true => div().py(px(10.)).flex().flex_col().items_start().gap(px(8.))
+                        .child(row("Remove all other devices", note, theme)).child(remove_all).into_any_element(),
+                    false => row("Remove all other devices", note, theme).child(remove_all).into_any_element(),
+                };
+                rows.push(line);
+            }
+            parts.push(section("Your others", rows, note, theme).into_any_element());
         }
         parts
     }
@@ -317,6 +339,66 @@ impl Settings {
         })
         .detach();
         self.view(ask, window, cx);
+    }
+
+    fn relay_menu(
+        &mut self, event: &ClickEvent, id: String, host: String, [connected, failing, preferred]: [bool; 3], window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        let retry = failing.then(|| {
+            let (this, id) = (this.clone(), id.clone());
+            Choice::new("Try it now", move |window, cx| {
+                this.update(cx, |this, cx| this.change(|_| (), async move { retry_relay(id) }, window, cx)).ok();
+            })
+            .icon(icon::REFRESH)
+        });
+        let next = (!preferred).then(|| id.clone());
+        let label = if preferred { "Choose automatically" } else { "Always try this first" };
+        let prefer = {
+            let this = this.clone();
+            Choice::new(label, move |window, cx| {
+                let shown = next.clone();
+                this.update(cx, |this, cx| {
+                    this.change(|facts| facts.preferred = shown, async move { prefer_relay(next) }, window, cx);
+                })
+                .ok();
+            })
+            .icon(if preferred { icon::UNPIN } else { icon::PIN })
+        };
+        let forget = Choice::new("Forget", move |window, cx| {
+            this.update(cx, |this, cx| this.ask_to_forget_relay(id, host, connected, window, cx)).ok();
+        });
+        let choices = retry.into_iter().chain([prefer, forget.icon(icon::TRASH).danger()]).collect();
+        self.menu(event, choices, window, cx);
+    }
+
+    fn ask_to_forget_relay(&mut self, id: String, host: String, connected: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let forget = Choice::new("Forget", move |window, cx| {
+            this.update(cx, |this, cx| {
+                let (remove, forget) = (id.clone(), id.clone());
+                this.change(move |facts| facts.relays.retain(|it| it.id != remove), async move { forget_relay(forget) }, window, cx);
+            }).ok();
+        });
+        let text = if connected {
+            "You're connected through it now, so you will be connected through another. It may come back to the list later."
+        } else {
+            "It may come back to the list later."
+        };
+        self.dialog(format!("Forget {host}?"), text, vec![Choice::new("Cancel", |_, _| ()), forget.danger()], window, cx);
+    }
+
+    fn ask_to_remove_others(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let remove = Choice::new("Remove all", move |window, cx| {
+            this.update(cx, |this, cx| {
+                this.change(|facts| facts.devices.retain(|device| device.main), remove_other_devices(), window, cx);
+            })
+            .ok();
+        });
+        let text = "They may still receive messages until you reconnect and your contacts get the updated device list. Removing them won't erase their history.";
+        self.dialog("Remove all other devices?", text, vec![Choice::new("Cancel", |_, _| ()), remove.danger()], window, cx);
     }
 
     fn ask_to_remove(&mut self, id: u32, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -339,20 +421,35 @@ impl Settings {
         let show = facts.main.then(|| {
             small("Show the recovery phrase", "Show", false, theme, window, cx).on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Phrase)))
         });
-        let backups = Backups::get(cx).read(cx);
-        let (note, label) = match (&backups.file, backups.made) {
-            _ if backups.is_busy() => ("Backing up…".into(), "Manage"),
-            _ if backups.trouble.is_some() => ("Couldn't back up. Check your backup location.".into(), "Manage"),
-            (Some(_), _) if backups.size.is_none() => ("Can't find your backup.".into(), "Manage"),
-            (Some(_), Some(made)) => (format!("Last copy: {}. Kept up to date while Promtuz is open.", session::when(seconds(made))), "Manage"),
-            (Some(_), None) => ("The last copy can't be found.".into(), "See"),
-            (None, _) => ("Your messages and contacts, sealed before they leave this computer.".into(), "Set up"),
+        let (has_file, made, size, busy, trouble) = {
+            let backups = Backups::get(cx).read(cx);
+            (backups.file.is_some(), backups.made, backups.size, backups.is_busy(), backups.trouble)
+        };
+        let (note, label) = match (has_file, made) {
+            _ if busy => ("Backing up…".into(), "Manage"),
+            _ if trouble.is_some() => ("Couldn't back up. Check your backup location.".into(), "Manage"),
+            (true, _) if size.is_none() => ("Can't find your backup.".into(), "Manage"),
+            (true, Some(made)) => {
+                let up = if facts.auto_backup { " Kept up to date while Promtuz is open." } else { "" };
+                (format!("Last copy: {}.{up}", session::when(seconds(made))), "Manage")
+            },
+            (true, None) => ("The last copy can't be found.".into(), "See"),
+            (false, _) => ("Your messages and contacts, sealed before they leave this computer.".into(), "Set up"),
         };
         let manage = small("Manage the backup", label, false, theme, window, cx).on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Backup)));
         let phrase = row("Recovery phrase", phrase, theme).children(show).into_any_element();
         let backup = row("Backup", note, theme).child(manage).into_any_element();
+        let mut rows = vec![phrase, backup];
+        if has_file {
+            let auto = facts.auto_backup;
+            let automatic = switch("Automatic backups", "Keeps the backup file up to date while Promtuz is open.", auto, theme, window, cx)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.change(|facts| facts.auto_backup = !auto, async move { set_automatic_backup(!auto) }, window, cx);
+                }));
+            rows.push(automatic.into_any_element());
+        }
         let note = "You need the phrase to open a backup. Nobody can restore either of them for you.";
-        vec![section("", vec![phrase, backup], note, theme).into_any_element()]
+        vec![section("", rows, note, theme).into_any_element()]
     }
 
     fn reaching(&self, facts: &Facts, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -418,6 +515,24 @@ impl Settings {
         });
         let rows = rows.collect();
         let mut parts = vec![section("Your profile", rows, "People who already saw something may remember it.", theme).into_any_element()];
+        let activity = vec![
+            switch("Last seen and online", "Contacts can see when you're online and when you were last active.", facts.last_seen, theme, window, cx)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let on = !this.facts.as_ref().is_some_and(|facts| facts.last_seen);
+                    this.change(|facts| facts.last_seen = on, async move { set_presence_visible(on) }, window, cx);
+                })).into_any_element(),
+            switch("Typing indicators", "Contacts can see that you're typing to them.", facts.typing, theme, window, cx)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let on = !this.facts.as_ref().is_some_and(|facts| facts.typing);
+                    this.change(|facts| facts.typing = on, async move { set_typing_visible(on) }, window, cx);
+                })).into_any_element(),
+            switch("Read receipts", "Others can see when you've read their messages. Your chats still track what you haven't read.", facts.receipts, theme, window, cx)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let on = !this.facts.as_ref().is_some_and(|facts| facts.receipts);
+                    this.change(|facts| facts.receipts = on, async move { set_read_receipts(on) }, window, cx);
+                })).into_any_element(),
+        ];
+        parts.push(section("Activity", activity, "", theme).into_any_element());
         if cfg!(not(target_os = "linux")) {
             let hidden = look::is_hidden(cx);
             let hide = switch("Limit screen capture", "Ask the system to hide Promtuz. Some screenshots and recordings can still show it.", hidden, theme, window, cx)
@@ -485,21 +600,31 @@ impl Settings {
             choice("Always go through a relay", "Contacts never see your address. Files and calls can be slower.", true),
         ];
         let relays = facts.relays.iter().map(|relay| {
+            let preferred = facts.preferred.as_ref() == Some(&relay.id);
             let state = match relay.circuit_state {
                 _ if relay.is_connected => "Connected",
+                RelayCircuit::Open => "Doesn't answer. Trying again later.",
+                RelayCircuit::HalfOpen => "Checking whether it answers…",
+                RelayCircuit::Closed if relay.consecutive_failures > 0 => "Didn't answer last time.",
                 RelayCircuit::Closed if relay.last_connect.is_none() => "Not used yet",
-                RelayCircuit::Open => "Doesn't answer. It is tried again later.",
-                _ => "Ready if the first one fails",
+                RelayCircuit::Closed if preferred => "It is tried first.",
+                RelayCircuit::Closed => "Ready if the first one fails",
             };
+            let state = if preferred { format!("Your choice. {state}") } else { state.into() };
+            let same = facts.relays.iter().filter(|other| other.host == relay.host).count() > 1;
+            let shown = if same { format!("{}:{}", relay.host, relay.port) } else { relay.host.clone() };
             let speed = relay.last_latency.map(|ms| div().flex_none().min_w(px(52.)).text_right().text_color(theme.muted).child(format!("{ms} ms")));
-            let use_it = (!relay.is_connected).then(|| {
-                let id = relay.id.clone();
-                small(format!("Use {}", relay.host), "Use", false, theme, window, cx).on_click(cx.listener(move |this, _, window, cx| {
-                    let id = id.clone();
-                    this.change(|_| (), async move { connect_relay(id) }, window, cx);
-                }))
-            });
-            row(relay.host.clone(), state, theme).child(bars(relay, theme)).children(speed).children(use_it).into_any_element()
+            let failing = !matches!(relay.circuit_state, RelayCircuit::Closed | RelayCircuit::HalfOpen) || relay.consecutive_failures > 0;
+            let (id, host, connected) = (relay.id.clone(), shown.clone(), relay.is_connected);
+            let more = tool(format!("More for {shown}"), icon::MORE, theme, window, cx).on_click(cx.listener(move |this, event, window, cx| {
+                this.relay_menu(event, id.clone(), host.clone(), [connected, failing && !connected, preferred], window, cx);
+            }));
+            match wide < 520. {
+                true => div().py(px(10.)).child(row(shown, state, theme))
+                    .child(div().flex().items_center().gap(px(10.)).child(bars(relay, theme)).children(speed).child(more))
+                    .into_any_element(),
+                false => row(shown, state, theme).child(bars(relay, theme)).children(speed).child(more).into_any_element(),
+            }
         });
         let relays: Vec<_> = relays.collect();
         let mut parts = vec![
@@ -512,7 +637,7 @@ impl Settings {
         parts
     }
 
-    fn general(&self, facts: &Facts, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn general(&self, facts: &Facts, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = vec![];
         if let Some(this) = facts.devices.iter().find(|device| device.this) {
             let (id, name) = (this.id, this.name.clone());
@@ -527,7 +652,21 @@ impl Settings {
             let login = switch("Open at login", "In the background, so that messages keep coming.", on, theme, window, cx);
             rows.push(login.on_click(|_, window, cx| window.dispatch_action(Box::new(crate::OpenAtLogin), cx)).into_any_element());
         }
-        vec![section("", rows, "", theme).into_any_element()]
+        let this = cx.weak_entity();
+        let at = facts.quality as usize;
+        let note = "Until you pick another in a chat.";
+        let quality = segments("Default send quality", &["Standard", "High", "Files"], at, 84., window, cx, move |at, window, cx| {
+            let quality = [Quality::Standard, Quality::High, Quality::File][at.min(2)];
+            this.update(cx, |this, cx| this.change(|facts| facts.quality = quality, async move { quality.remember() }, window, cx)).ok();
+        });
+        let quality = match wide < 520. {
+            true => div().py(px(10.)).child(row("Default send quality", note, theme)).child(quality).into_any_element(),
+            false => row("Default send quality", note, theme).child(quality).into_any_element(),
+        };
+        vec![
+            section("", rows, "", theme).into_any_element(),
+            section("Photos and files", vec![quality], "", theme).into_any_element(),
+        ]
     }
 
     fn notifications(&self, facts: &Facts, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -566,6 +705,7 @@ impl Settings {
                 .role(Role::RadioButton)
                 .aria_label(format!("{title} theme"))
                 .aria_selected(on)
+                .aria_toggled(on.into())
                 .track_focus(&ring)
                 .w(px(each))
                 .flex()
@@ -599,6 +739,7 @@ impl Settings {
                 .role(Role::RadioButton)
                 .aria_label(name)
                 .aria_selected(on)
+                .aria_toggled(on.into())
                 .track_focus(&ring)
                 .relative()
                 .size(px(34.))
@@ -630,7 +771,8 @@ impl Settings {
         if self.mixing || own {
             let at = look.color.map_or(0.72, ui::hue_of);
             let hue = slider("Hue", at, 120., Some(ui::hue), window, cx, |at, done, _, cx| {
-                look::try_out(Look { color: Some(ui::hue(at)), ..Look::get() }, cx);
+                // Both ends are the same red, and the knob would jump between them.
+                look::try_out(Look { color: Some(ui::hue(at.clamp(0.005, 0.995))), ..Look::get() }, cx);
                 if done {
                     look::keep(cx);
                 }
@@ -655,7 +797,8 @@ impl Settings {
 }
 
 fn is_ready(relay: &RelayStat) -> bool {
-    !relay.is_connected && relay.last_connect.is_some() && !matches!(relay.circuit_state, RelayCircuit::Open)
+    !relay.is_connected && relay.last_connect.is_some() && relay.consecutive_failures == 0
+        && matches!(relay.circuit_state, RelayCircuit::Closed)
 }
 
 fn seconds(at: SystemTime) -> u64 {

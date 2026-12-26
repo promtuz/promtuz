@@ -3,7 +3,19 @@
 use std::collections::HashMap;
 
 use gpui::SharedString;
+pub use pz::api::downloads::DownloadPolicy;
+pub use pz::api::downloads::download_policy;
+pub use pz::api::downloads::set_download_policy;
+pub use pz::api::retention::sent_file_retention_days;
+pub use pz::api::retention::set_sent_file_retention_days;
+pub use pz::api::disclosure::presence_visible;
+pub use pz::api::disclosure::read_receipts;
+pub use pz::api::disclosure::set_presence_visible;
+pub use pz::api::disclosure::set_read_receipts;
+pub use pz::api::disclosure::set_typing_visible;
+pub use pz::api::disclosure::typing_visible;
 pub use pz::api::link::own_devices;
+pub use pz::api::link::remove_other_devices;
 pub use pz::api::link::remove_device;
 pub use pz::api::link::rename_device;
 use pz::api::messaging;
@@ -15,7 +27,11 @@ pub use pz::api::profile::update_profile_sharing;
 use pz::api::relays;
 pub use pz::api::relays::RelayCircuit;
 pub use pz::api::relays::RelayStat;
-pub use pz::api::relays::connect_relay;
+pub use pz::api::relays::forget_relay;
+pub use pz::api::relays::retry_relay;
+pub use pz::api::stickers::clear_sticker_cache;
+pub use pz::api::stickers::sticker_cache_bytes;
+pub use pz::api::relays::prefer_relay;
 pub use pz::api::relays::set_relay_only;
 use pz::api::storage;
 pub use pz::api::storage::StorageTarget;
@@ -31,6 +47,8 @@ pub use pz::requests::BlockedPerson;
 pub use pz::requests::set_message_requests_enabled;
 pub use pz::requests::unblock;
 
+use crate::outbox::Quality;
+
 /// What notifications there are, and last whether they say from whom and what.
 pub const NOTICES: [&str; 5] = ["notif_enabled", "notif_chats", "notif_groups", "notif_requests", "notif_preview"];
 
@@ -42,6 +60,8 @@ pub struct Facts {
     pub devices:    Vec<OwnDevice>,
     /// The one in use first, then by how fast they answer.
     pub relays:     Vec<RelayStat>,
+    /// The one to try first, by its id.
+    pub preferred:  Option<String>,
     pub relay_only: bool,
     /// Whether people we haven't added can write.
     pub strangers:  bool,
@@ -50,12 +70,55 @@ pub struct Facts {
     pub sharing:    [ProfileSharing; 3],
     pub contacts:   Vec<Person>,
     pub notices:    [bool; 5],
+    pub auto_backup: bool,
+    pub last_seen:   bool,
+    pub typing:      bool,
+    pub receipts:    bool,
+    pub downloads:   DownloadPolicy,
+    pub keep_sent_days: u32,
+    pub quality:     Quality,
 }
 
 #[derive(Clone)]
 pub struct Person {
     pub key:  Vec<u8>,
     pub name: SharedString,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StoredKind {
+    Photo,
+    Video,
+    File,
+    Voice,
+}
+
+impl StoredKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Photo => "Photo",
+            Self::Video => "Video",
+            Self::File => "File",
+            Self::Voice => "Voice message",
+        }
+    }
+
+    pub fn slot(self) -> usize {
+        match self {
+            Self::Photo | Self::Video => 0,
+            Self::File => 1,
+            Self::Voice => 2,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct StoredItem {
+    pub dispatch: Vec<u8>,
+    pub name:     String,
+    pub kind:     StoredKind,
+    pub bytes:    u64,
+    pub at:       u64,
 }
 
 /// What a chat keeps on this computer.
@@ -65,7 +128,7 @@ pub struct Stored {
     pub saved: bool,
     /// Bytes of photos and videos, of files, and of voice messages.
     pub bytes: [u64; 3],
-    pub items: Vec<Vec<u8>>,
+    pub items: Vec<StoredItem>,
     pub chat:  Vec<u8>,
 }
 
@@ -88,18 +151,34 @@ impl Facts {
             main: device::is_main(),
             devices: own_devices(),
             relays,
+            preferred: relays::preferred_relay(),
             relay_only: relays::relay_only(),
             strangers: requests::message_requests_enabled(),
             blocked: requests::blocked_people(),
             sharing: sharing.map(|field| profile::profile_sharing(field).unwrap_or(ProfileSharing { accepted_contacts: true, excluded: vec![] })),
             contacts,
             notices: NOTICES.map(|key| app_prefs::get(key).is_none_or(|value| value != "false")),
+            auto_backup: automatic_backup(),
+            last_seen: presence_visible(),
+            typing: typing_visible(),
+            receipts: read_receipts(),
+            downloads: download_policy(),
+            keep_sent_days: sent_file_retention_days(),
+            quality: Quality::preferred(),
         }
     }
 }
 
 pub fn set_notice(which: usize, on: bool) -> Result<(), CoreError> {
     Ok(app_prefs::set(NOTICES[which], if on { "true" } else { "false" })?)
+}
+
+pub fn automatic_backup() -> bool {
+    app_prefs::get("backup_automatic").is_none_or(|value| value != "false")
+}
+
+pub fn set_automatic_backup(on: bool) -> Result<(), CoreError> {
+    Ok(app_prefs::set("backup_automatic", if on { "true" } else { "false" })?)
 }
 
 /// What the chats keep here, the largest first. Blocks, and looks at every file. Locked chats aren't in it.
@@ -109,29 +188,33 @@ pub fn stored() -> Result<Vec<Stored>, CoreError> {
     let mut names: HashMap<_, _> = names.collect();
     for item in storage::storage_media()? {
         let kind = match item.kind {
-            3 => 2,
-            2 if !is_picture(&item.name) => 1,
-            _ => 0,
+            4 => continue,
+            1 => StoredKind::Photo,
+            3 => StoredKind::Voice,
+            _ if item.mime.starts_with("image/") => StoredKind::Photo,
+            _ if item.mime.starts_with("video/") => StoredKind::Video,
+            _ => StoredKind::File,
         };
-        let stored = chats.entry(item.conversation_id.clone()).or_insert_with(|| {
-            let chat = names.remove(&item.conversation_id);
+        let conversation_id = item.conversation_id;
+        let dispatch_id = item.dispatch_id;
+        let name = item.name;
+        let timestamp = item.timestamp;
+        let local_bytes = item.local_bytes;
+        let stored = chats.entry(conversation_id.clone()).or_insert_with(|| {
+            let chat = names.remove(&conversation_id);
             Stored {
                 name: chat.as_ref().map_or("Another chat".into(), |chat| chat.display_name.clone().into()),
                 saved: chat.as_ref().is_some_and(|chat| chat.kind == KIND_SELF),
-                key: chat.and_then(|chat| chat.peer).unwrap_or_else(|| item.conversation_id.clone()),
+                key: chat.and_then(|chat| chat.peer).unwrap_or_else(|| conversation_id.clone()),
                 bytes: [0; 3],
                 items: vec![],
-                chat: item.conversation_id,
+                chat: conversation_id,
             }
         });
-        stored.bytes[kind] += item.local_bytes;
-        stored.items.push(item.dispatch_id);
+        stored.bytes[kind.slot()] += local_bytes;
+        stored.items.push(StoredItem { dispatch: dispatch_id, name, kind, bytes: local_bytes, at: timestamp });
     }
     let mut chats: Vec<_> = chats.into_values().collect();
     chats.sort_by_key(|chat| std::cmp::Reverse(chat.bytes.iter().sum::<u64>()));
     Ok(chats)
-}
-
-fn is_picture(name: &str) -> bool {
-    mime_guess::from_path(name).first().is_some_and(|mime| ["image", "video"].contains(&mime.type_().as_str()))
 }

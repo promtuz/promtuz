@@ -36,6 +36,7 @@ pub struct Ask {
     /// The first field may stay empty.
     empty:   bool,
     fields:  Vec<Entity<TextField>>,
+    labels:  Vec<&'static str>,
     buttons: [FocusHandle; 2],
 }
 
@@ -52,6 +53,7 @@ impl Ask {
     pub fn new(
         title: &'static str, note: &'static str, empty: bool, blanks: Vec<Blank>, window: &mut Window, cx: &mut Context<Self>,
     ) -> Self {
+        let labels = blanks.iter().map(|(label, ..)| *label).collect();
         let fields = blanks.into_iter().map(|(label, text, most)| {
             let field = cx.new(|cx| TextField::new(label, most, window, cx));
             field.update(cx, |field, cx| field.set_text(text, cx));
@@ -66,7 +68,7 @@ impl Ask {
             field
         });
         let fields = fields.collect();
-        Self { title, note, empty, fields, buttons: [0; 2].map(|_| cx.focus_handle().tab_stop(true)) }
+        Self { title, note, empty, fields, labels, buttons: [0; 2].map(|_| cx.focus_handle().tab_stop(true)) }
     }
 
     fn turn(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -91,16 +93,19 @@ impl Render for Ask {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window);
         let (page, edge) = (if theme.card == theme.page { theme.grouped_page } else { theme.page }, theme.divider);
-        let fields = self.fields.iter().map(|field| {
-            div()
+        // The title says enough of one alone.
+        let many = self.fields.len() > 1;
+        let fields = self.fields.iter().zip(&self.labels).map(|(field, label)| {
+            let label = many.then(|| div().mb(px(5.)).text_size(px(12.)).text_color(theme.muted).child(*label));
+            let line = div()
                 .relative()
-                .mt(px(12.))
                 .h(px(40.))
                 .px(px(12.))
                 .flex()
                 .items_center()
                 .child(surface(15., move |_, _| (page, edge)))
-                .child(div().relative().flex_1().min_w_0().child(field.clone()))
+                .child(div().relative().flex_1().min_w_0().child(field.clone()));
+            div().mt(px(12.)).children(label).child(line)
         });
         let [cancel, save] = &self.buttons;
         let cancel = button("Cancel", false, cancel, theme).flex_1().on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)));

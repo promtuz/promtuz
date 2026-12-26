@@ -138,9 +138,6 @@ impl Conversation {
         if self.composer.about.as_ref().is_some_and(|about| about.edit) {
             self.end_about(cx);
         }
-        if !self.composer.has_items() {
-            self.composer.quality = Quality::Standard;
-        }
         self.focus(window, cx);
         self.composer.looking += 1;
         let unsent = self.unsent.clone();
@@ -154,8 +151,9 @@ impl Conversation {
                 }
                 this.update(cx, |this, cx| {
                     if !this.left {
-                        let quality = this.composer.quality;
-                        this.put_items(late.drain(..).map(|it| Item { quality, ..it }).collect(), cx);
+                        // The first goes as Settings says, the others like it.
+                        let picked = this.composer.attached.iter().any(|it| !it.gone).then_some(this.composer.quality);
+                        this.put_items(late.drain(..).map(|it| Item { quality: picked.unwrap_or(it.quality), ..it }).collect(), cx);
                     }
                 })
                 .ok();
@@ -373,6 +371,7 @@ impl Conversation {
                     let choice = Choice::new(label(quality), move |_, cx| {
                         weak.update(cx, |this, cx| {
                             this.composer.quality = quality;
+                            quality.remember().ok();
                             cx.notify();
                         })
                         .ok();

@@ -77,7 +77,7 @@ impl Except {
             .id(SharedString::from(id))
             .role(Role::CheckBox)
             .aria_label(person.name.clone())
-            .aria_selected(out)
+            .aria_toggled(out.into())
             .track_focus(&ring)
             .relative()
             .h(px(46.))

@@ -14,6 +14,7 @@ pub struct StoredMedia {
     pub dispatch_id: Vec<u8>,
     pub kind: u8,
     pub name: String,
+    pub mime: String,
     pub caption: String,
     pub timestamp: u64,
     /// Logical local bytes. Shared files can appear in more than one message;
@@ -29,7 +30,7 @@ pub fn storage_media() -> Result<Vec<StoredMedia>, CoreError> {
 fn inventory(c: &Core) -> anyhow::Result<Vec<StoredMedia>> {
     let db = c.db.messages().lock();
     let rows = all(&db,
-        "SELECT mm.conversation_id, mm.dispatch_id, mm.kind, mm.name,
+        "SELECT mm.conversation_id, mm.dispatch_id, mm.kind, mm.name, mm.mime,
                 substr(m.content, 1, 120), m.timestamp,
                 coalesce(length(mm.blob), 0) + coalesce(length(mm.thumb), 0)
          FROM message_media mm JOIN messages m
@@ -38,7 +39,7 @@ fn inventory(c: &Core) -> anyhow::Result<Vec<StoredMedia>> {
            AND NOT EXISTS(SELECT 1 FROM private_conversations pc WHERE pc.conversation_id=m.conversation_id)",
         [], |r| Ok(StoredMedia {
             conversation_id: r.get(0)?, dispatch_id: r.get(1)?, kind: r.get(2)?,
-            name: r.get(3)?, caption: r.get(4)?, timestamp: r.get(5)?, local_bytes: r.get(6)?,
+            name: r.get(3)?, mime: r.get(4)?, caption: r.get(5)?, timestamp: r.get(6)?, local_bytes: r.get(7)?,
         }))?;
     let mut result = Vec::new();
     for mut item in rows {

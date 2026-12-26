@@ -11,7 +11,6 @@ use gpui::Rgba;
 use gpui::Role;
 use gpui::SharedString;
 use gpui::Stateful;
-use gpui::Toggled;
 use gpui::Window;
 use gpui::canvas;
 use gpui::div;
@@ -40,8 +39,16 @@ struct Glide {
 
 /// `to`, on its way there. It starts out where it first is.
 pub fn glide(id: &str, to: f32, motion: fn(f32, f32) -> Motion, seconds: f32, window: &mut Window, cx: &mut App) -> f32 {
+    follow(id, to, false, motion, seconds, window, cx)
+}
+
+/// `stuck` to `to`, as to the pointer, it is there at once.
+fn follow(id: &str, to: f32, stuck: bool, motion: fn(f32, f32) -> Motion, seconds: f32, window: &mut Window, cx: &mut App) -> f32 {
     let id = SharedString::from(format!("{id} glide"));
     let glide = window.use_keyed_state(id, cx, |_, _| Glide { motion: motion(to, seconds), drawn: None });
+    if stuck {
+        glide.update(cx, |glide, _| glide.motion.jump(to));
+    }
     let (at, moving) = glide.update(cx, |glide, cx| {
         let moving = glide.motion.step(to, frame_time(glide.drawn, cx));
         glide.drawn = moving.then(|| cx.background_executor().now());
@@ -108,7 +115,7 @@ pub fn switch(
         .id(title)
         .role(Role::Switch)
         .aria_label(title)
-        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .aria_toggled(on.into())
         .track_focus(&ring)
         .cursor_pointer()
         .child(div().relative().flex_none().w(px(40.)).h(px(24.)).child(track).child(knob))
@@ -131,6 +138,7 @@ pub fn pick(title: &'static str, note: &'static str, on: bool, theme: Theme, win
         .role(Role::RadioButton)
         .aria_label(title)
         .aria_selected(on)
+        .aria_toggled(on.into())
         .track_focus(&ring)
         .cursor_pointer()
         .child(mark.size(px(20.)).flex_none())
@@ -163,6 +171,7 @@ pub fn segments(
             .role(Role::RadioButton)
             .aria_label(name)
             .aria_selected(i == at)
+            .aria_toggled((i == at).into())
             .track_focus(&ring)
             .relative()
             .w(px(wide))
@@ -183,9 +192,18 @@ pub fn segments(
 }
 
 pub fn small(id: impl Into<SharedString>, label: &'static str, danger: bool, theme: Theme, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-    let id = id.into();
+    let color = if danger { theme.danger } else { theme.text };
+    button(id.into(), theme.card_high, theme, window, cx).px(px(13.)).text_color(color).child(div().relative().child(label))
+}
+
+/// Only an icon, quiet until the pointer is on it.
+pub fn tool(id: impl Into<SharedString>, path: &'static str, theme: Theme, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    button(id.into(), clear(theme.card_high), theme, window, cx).w(px(30.)).justify_center().child(symbol(path, 18., theme.muted).relative())
+}
+
+fn button(id: SharedString, fill: Rgba, theme: Theme, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let ring = focus(&id, window, cx);
-    let (fill, over, accent, edge) = (theme.card_high, theme.divider, theme.accent, ring.clone());
+    let (over, accent, edge) = (theme.divider, theme.accent, ring.clone());
     div()
         .id(id.clone())
         .role(Role::Button)
@@ -194,18 +212,15 @@ pub fn small(id: impl Into<SharedString>, label: &'static str, danger: bool, the
         .relative()
         .flex_none()
         .h(px(30.))
-        .px(px(13.))
         .flex()
         .items_center()
         .cursor_pointer()
         .hover(|style| style)
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if danger { theme.danger } else { theme.text })
         .child(surface(11., move |hovered, window| {
             (if hovered { over } else { fill }, mix(clear(accent), accent, focused(&edge, window)))
         }))
-        .child(div().relative().child(label))
 }
 
 /// From 0 to 1. `set` hears where it is while it moves, and whether that was the end of it.
@@ -216,7 +231,9 @@ pub fn slider(
     let theme = Theme::of(window);
     let ring = focus(id, window, cx);
     let held = window.use_keyed_state(SharedString::from(format!("{id} held")), cx, |_, _| false);
-    let shown = glide(id, at, Motion::smooth, if *held.read(cx) { 0.08 } else { 0.25 }, window, cx);
+    // With only a few places to stop, it glides between them.
+    let stuck = *held.read(cx) && steps > 30.;
+    let shown = follow(id, at, stuck, Motion::smooth, 0.25, window, cx);
     let big = glide(&format!("{id} knob"), *held.read(cx) as u8 as f32, Motion::bouncy, 0.25, window, cx);
     let (keys, by) = (set.clone(), 1. / steps);
     let focus = ring.clone();
@@ -284,8 +301,8 @@ pub fn slider(
         .child(line.size_full())
         .on_key_down(move |event, window, cx| {
             let to = match event.keystroke.key.as_str() {
-                "left" => at - by,
-                "right" => at + by,
+                "left" | "down" => at - by,
+                "right" | "up" => at + by,
                 _ => return,
             };
             keys(to.clamp(0., 1.), true, window, cx);

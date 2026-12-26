@@ -141,4 +141,13 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_hue_slider_stays_where_it_is_put() {
+        for i in 0..=120 {
+            let at = (i as f32 / 120.).clamp(0.005, 0.995);
+            let kept = rgb(u32::from(hue(at)) >> 8);
+            assert!((hue_of(kept) - at).abs() < 0.01, "{at} {}", hue_of(kept));
+        }
+    }
 }
