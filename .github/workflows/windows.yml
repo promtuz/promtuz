@@ -21,9 +21,9 @@ jobs:
           echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
       - name: Build
         shell: bash
-        run: |
-          export OPENSSL_SRC_PERL="$(cygpath -w "$(command -v perl)")"
-          desktop/pkg/build-windows.sh
+        env:
+          OPENSSL_SRC_PERL: C:\Strawberry\perl\bin\perl.exe
+        run: desktop/pkg/build-windows.sh
       - uses: actions/upload-artifact@v4
         with:
           name: promtuz-windows
