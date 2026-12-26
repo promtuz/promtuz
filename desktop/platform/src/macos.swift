@@ -198,7 +198,7 @@ public func setAtLogin(_ on: Bool) {
     if !on { return (try? app.unregister()) ?? () }
     try? app.register()
     // The person turned it off in System Settings before, and only they can turn it on again.
-    if app.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    if app.status == .requiresApproval { DispatchQueue.main.async { SMAppService.openSystemSettingsLoginItems() } }
 }
 
 /// Only while the app finishes launching.

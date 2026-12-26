@@ -10,6 +10,7 @@ mod storage;
 use std::time::Duration;
 use std::time::Instant;
 
+use gpui::App;
 use gpui::Bounds;
 use gpui::Context;
 use gpui::Div;
@@ -18,6 +19,7 @@ use gpui::EventEmitter;
 use gpui::FocusHandle;
 use gpui::Focusable as _;
 use gpui::FontWeight;
+use gpui::Global;
 use gpui::KeyDownEvent;
 use gpui::Pixels;
 use gpui::Render;
@@ -109,6 +111,45 @@ const GROUPS: [(&str, &[Page]); 5] = [
 
 gpui::actions!(settings, [OpenAtLogin]);
 
+/// What the system last said, since it takes far longer than a frame to say.
+#[derive(Default)]
+pub struct AtLogin {
+    on:     Option<bool>,
+    asking: bool,
+}
+
+impl Global for AtLogin {}
+
+impl AtLogin {
+    pub fn get(cx: &App) -> Option<bool> {
+        cx.try_global::<Self>()?.on
+    }
+
+    /// With `to`, turns it on or off first.
+    pub fn ask(to: Option<bool>, cx: &mut App) {
+        let this = cx.default_global::<Self>();
+        if std::mem::replace(&mut this.asking, true) {
+            return;
+        }
+        this.on = to.or(this.on);
+        cx.refresh_windows();
+        let answer = cx.background_spawn(async move {
+            if let Some(on) = to {
+                platform::open_at_login(on);
+            }
+            platform::opens_at_login()
+        });
+        cx.spawn(async move |cx| {
+            let on = answer.await;
+            cx.update(|cx| {
+                cx.set_global(Self { on, asking: false });
+                cx.refresh_windows();
+            })
+        })
+        .detach();
+    }
+}
+
 const FINDS: &[(&str, Page, &str)] = &[
     ("Your Promtuz", Overview, "account overview"),
     ("Name", Overview, "profile edit"),
@@ -186,7 +227,7 @@ impl Page {
 #[derive(Default)]
 struct Writes(Option<Task<()>>);
 
-impl gpui::Global for Writes {}
+impl Global for Writes {}
 
 pub struct Settings {
     facts:    Option<Facts>,
@@ -241,7 +282,7 @@ impl Settings {
         cx.subscribe_in(&field, window, |this, field, event, window, cx| match event {
             // Losing the keyboard submits too.
             FieldEvent::Submit if field.focus_handle(cx).is_focused(window) => {
-                if let Some((_, page, _)) = this.found().first() {
+                if let Some((_, page, _)) = this.found(cx).first() {
                     this.go(*page, cx);
                     this.end_search(window, cx);
                 }
@@ -442,6 +483,9 @@ impl Settings {
             if page == Storage {
                 self.weigh(cx);
             }
+            if page == General {
+                AtLogin::ask(None, cx);
+            }
         }
         cx.notify();
     }
@@ -473,13 +517,13 @@ impl Settings {
     }
 
     /// Settings with every word that was typed.
-    fn found(&self) -> Vec<(&'static str, Page, &'static str)> {
+    fn found(&self, cx: &App) -> Vec<(&'static str, Page, &'static str)> {
         let has = |(title, page, more): &(&str, Page, &str)| {
             let all = format!("{} {more} {}", title.to_lowercase(), page.look().1.to_lowercase());
             self.query.split_whitespace().all(|word| all.contains(word))
         };
         if self.query.is_empty() { vec![] } else {
-            FINDS.iter().copied().filter(has).filter(|(title, _, _)| *title != "Open at login" || platform::opens_at_login().is_some()).collect()
+            FINDS.iter().copied().filter(has).filter(|(title, _, _)| *title != "Open at login" || AtLogin::get(cx).is_some()).collect()
         }
     }
 
@@ -604,7 +648,7 @@ impl Settings {
     }
 
     fn results(&self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let found = self.found();
+        let found = self.found(cx);
         if found.is_empty() {
             return div().pt(px(40.)).text_center().text_color(theme.muted).child("Nothing found");
         }

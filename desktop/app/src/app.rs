@@ -22,6 +22,7 @@ use gpui::size;
 use notices::Notices;
 use session::Session;
 use session::backup::Backups;
+use settings::AtLogin;
 use settings::OpenAtLogin;
 use ui::Assets;
 use ui::FocusNext;
@@ -67,10 +68,11 @@ pub fn run(dir: PathBuf) {
             cx.bind_keys([shortcut("cmd-h", Hide, cx), shortcut("cmd-m", Minimize, cx)]);
         }
         cx.on_action(|_: &OpenAtLogin, cx| {
-            platform::open_at_login(platform::opens_at_login() == Some(false));
-            set_menus(cx);
-            cx.refresh_windows();
+            let on = AtLogin::get(cx) == Some(false);
+            AtLogin::ask(Some(on), cx);
         });
+        cx.observe_global::<AtLogin>(set_menus).detach();
+        AtLogin::ask(None, cx);
         set_menus(cx);
         if !platform::was_opened_at_login() && !std::env::args().any(|arg| arg == "--background") {
             open_window(cx);
@@ -80,7 +82,7 @@ pub fn run(dir: PathBuf) {
 }
 
 fn set_menus(cx: &mut App) {
-    let login = platform::opens_at_login().map(|on| {
+    let login = AtLogin::get(cx).map(|on| {
         [MenuItem::action("Open at Login", OpenAtLogin).checked(on), MenuItem::separator()]
     });
     let end = [

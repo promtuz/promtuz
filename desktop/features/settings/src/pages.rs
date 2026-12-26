@@ -523,7 +523,7 @@ impl Settings {
             let note = if facts.main { "Your other devices show it by this name." } else { "Your main device can change this name." };
             rows.push(row(this.name.clone(), note, theme).children(rename).into_any_element());
         }
-        if let Some(on) = platform::opens_at_login() {
+        if let Some(on) = crate::AtLogin::get(cx) {
             let login = switch("Open at login", "In the background, so that messages keep coming.", on, theme, window, cx);
             rows.push(login.on_click(|_, window, cx| window.dispatch_action(Box::new(crate::OpenAtLogin), cx)).into_any_element());
         }
