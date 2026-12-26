@@ -30,6 +30,7 @@ pub fn claim() -> Result<Option<PathBuf>> {
     unsafe { std::env::set_var("PROMTUZ_DATA_DIR", &dir) };
     // Held until the process ends.
     std::mem::forget(lock);
+    crate::logs::init();
     Ok(Some(dir))
 }
 

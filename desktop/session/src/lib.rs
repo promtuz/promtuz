@@ -2,6 +2,7 @@
 
 pub mod backup;
 mod folder;
+pub mod logs;
 mod photos;
 pub mod outbox;
 mod restore;
@@ -90,7 +91,7 @@ impl Session {
                     });
                 };
                 if let Err(error) = start_core(dir, tx, cx).await {
-                    eprintln!("core did not start: {error:#}");
+                    logs::note(format_args!("core did not start: {error:#}"));
                     return set(Self::Failed(error.to_string().into()), cx);
                 }
                 set(Self::Running(ConnectionState::Disconnected), cx);
@@ -161,7 +162,7 @@ impl Session {
 /// restore may still replace the list.
 pub fn name_device(name: &str) {
     if let Err(error) = app_prefs::set(NAME, name) {
-        eprintln!("the name of this computer wasn't kept: {error:#}");
+        logs::note(format_args!("the name of this computer wasn't kept: {error:#}"));
     }
 }
 
@@ -171,7 +172,7 @@ async fn give_name() {
     if let (Some(device), Some(name)) = (unnamed, name) {
         match link::rename_device(device.id, name).await {
             Ok(()) => drop(app_prefs::remove(NAME)),
-            Err(error) => eprintln!("this computer has no name on the account: {error}"),
+            Err(error) => logs::note(format_args!("this computer has no name on the account: {error}")),
         }
     }
 }
@@ -197,8 +198,8 @@ async fn start_core(dir: PathBuf, tx: Sender<Event>, cx: &mut AsyncApp) -> Resul
         .map_err(|_| anyhow!("Your chats couldn't be opened"))??;
         match std::panic::catch_unwind(restore::finish) {
             Ok(Ok(())) => {},
-            Ok(Err(error)) => eprintln!("the backup isn't restored yet: {error:#}"),
-            Err(_) => eprintln!("the backup isn't restored yet"),
+            Ok(Err(error)) => logs::note(format_args!("the backup isn't restored yet: {error:#}")),
+            Err(_) => logs::note("the backup isn't restored yet"),
         }
         platform::watch_network(network_status);
         let watch = netwatcher::watch_interfaces_with_callback(|update| {
@@ -209,7 +210,7 @@ async fn start_core(dir: PathBuf, tx: Sender<Event>, cx: &mut AsyncApp) -> Resul
         outbox::resume();
         match watch {
             Ok(handle) => std::mem::forget(handle),
-            Err(error) => eprintln!("network changes won't be noticed: {error}"),
+            Err(error) => logs::note(format_args!("network changes won't be noticed: {error}")),
         }
         Ok(())
     })
@@ -250,7 +251,7 @@ extern "C" fn network_status(unmetered: bool) {
 pub async fn run(act: impl Future<Output = Result<(), CoreError>> + Send + 'static) -> Option<String> {
     // `None` is core stopping.
     let Ok(Some(Err(error))) = pz::state::core().spawn(act).await else { return None };
-    eprintln!("core refused: {error}");
+    logs::note(format_args!("core refused: {error}"));
     Some(match error {
         CoreError::Refused { msg } => msg,
         CoreError::Internal { .. } => "Try again in a moment.".into(),

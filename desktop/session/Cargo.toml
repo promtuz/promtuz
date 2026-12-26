@@ -26,6 +26,7 @@ dirs = "7.0.0"
 gpui.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 mime_guess = "2.0.5"
+log.workspace = true
 netwatcher = "0.8.0"
 rand.workspace = true
 zeroize.workspace = true

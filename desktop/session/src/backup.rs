@@ -174,7 +174,7 @@ impl Backups {
                         this.trouble = None;
                     },
                     Err(error) => {
-                        eprintln!("no backup was made: {error:#}");
+                        crate::logs::note(format_args!("no backup was made: {error:#}"));
                         (this.changed, this.trouble) = (true, Some(why(&error)));
                     },
                 }
@@ -215,7 +215,7 @@ impl Backups {
         (self.file, self.made, self.size, self.trouble) = (None, None, None, None);
         (self.quiet, self.known, self.reading) = (true, true, None);
         if let Err(error) = data_dir().and_then(|dir| Ok(fs::write(dir.join(KEPT), "")?)) {
-            eprintln!("backups start again next time: {error:#}");
+            crate::logs::note(format_args!("backups start again next time: {error:#}"));
         }
         cx.notify();
     }
@@ -268,7 +268,7 @@ pub fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
         std::io::Result::Ok(blob)
     };
     let blob = read().map_err(|error| {
-        eprintln!("the backup can't be read: {error}");
+        crate::logs::note(format_args!("the backup can't be read: {error}"));
         "That file couldn't be read."
     })?;
     if !blob.starts_with(MARK) {
@@ -284,7 +284,7 @@ pub fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
 /// Adds what is missing here. Nothing here is replaced.
 pub fn merge(path: &Path) -> Result<BackupMergeReport, &'static str> {
     recovery::backup_import_merge(read(path)?).map_err(|error| {
-        eprintln!("the backup wasn't added: {error}");
+        crate::logs::note(format_args!("the backup wasn't added: {error}"));
         "It couldn't be added. It may be damaged or from another account."
     })
 }

@@ -8606,6 +8606,7 @@ dependencies = [
  "dirs 7.0.0",
  "gpui",
  "image",
+ "log",
  "mime_guess",
  "netwatcher",
  "platform",

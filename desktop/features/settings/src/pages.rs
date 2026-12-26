@@ -789,10 +789,16 @@ impl Settings {
         };
         let source = link("Source code", "Everything that runs here can be read and checked.", "Open", SOURCE.into());
         let license = link("License", "AGPL-3.0. Anyone can use it, change it and pass it on.", "Read", format!("{SOURCE}/blob/main/LICENSE"));
+        let show = small("Show: Logs", "Show", false, theme, window, cx).on_click(|_, _, cx: &mut App| {
+            if let Some(dir) = session::logs::folder() {
+                cx.open_with_system(&dir);
+            }
+        });
+        let logs = row("Logs", "What the app did lately, kept only on this computer.", theme).child(show).into_any_element();
         let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
         let head = div().py(px(16.)).flex().items_center().gap(px(16.)).child(gpui::img(ui::LOGO).w(px(40.)).h(px(42.)));
         let head = head.child(row("Promtuz", version, theme).flex_1());
-        vec![section("", vec![head.into_any_element(), source, license], "", theme).into_any_element()]
+        vec![section("", vec![head.into_any_element(), source, license, logs], "", theme).into_any_element()]
     }
 }
 
