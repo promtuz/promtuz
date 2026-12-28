@@ -18,11 +18,18 @@ Dependencies point down that list, and one feature never uses another.
 ```sh
 cargo run -p desktop           # plain binary
 ./desktop/pkg/bundle-mac.sh    # target/Promtuz.app at the repo root, with its icon and name
+./desktop/pkg/bundle-mac.sh --dmg  # target/Promtuz-<version>-macOS-<arch>.dmg
 ./desktop/pkg/build-linux.sh   # target/promtuz-linux-x86_64.tar.gz
 ./desktop/pkg/build-windows.sh # target/Promtuz-Setup-<version>.exe and target/promtuz-windows-x86_64.zip
 ```
 
-The last two also run on a Mac, with `zig` and `cargo-zigbuild` for Linux, and `llvm`, `cargo-xwin` and `makensis` for Windows. Windows' shaders only compile on Windows: a build there leaves them in `target/windows-shaders`. The gpui 0.3.0 shaders are checked in at `desktop/pkg/windows/shaders`, and `GPUI_SHADERS_DIR` can name another folder.
+On macOS, install [uv](https://docs.astral.sh/uv/) for the disk image builder. The first run of `uvx` can download Python and dmgbuild. The `--dmg` option packages a release build for the build machine’s architecture. It leaves the local `target/Promtuz.app` alone. Open the DMG and drag Promtuz into Applications. Eject the image before launching the installed copy.
+
+`pkg/macos/Installer.swift` draws the pixel background at 1× and 2×. Keep its arrow and label positions aligned with the native Finder icons in `pkg/macos/dmg.py`.
+
+The default signature is ad hoc for testing. Set `SIGN_IDENTITY` to select an installed signing identity. The script does not notarize the image. Gatekeeper may block a downloaded test build on another Mac.
+
+The Linux and Windows builders also run on a Mac, with `zig` and `cargo-zigbuild` for Linux, and `llvm`, `cargo-xwin` and `makensis` for Windows. Windows' shaders only compile on Windows: a build there leaves them in `target/windows-shaders`. The gpui 0.3.0 shaders are checked in at `desktop/pkg/windows/shaders`, and `GPUI_SHADERS_DIR` can name another folder.
 
 On macOS, GPUI's guide asks for Xcode. Windows needs the MSVC tools and SDK. Linux needs the development packages for Wayland, xkbcommon, XCB, Fontconfig and Vulkan. Off macOS the database encryption also builds OpenSSL, which needs Perl, and NASM on Windows. Only the Mac app has been run so far. See the [GPUI installation guide](https://gpui.rs/docs/installation/).
 
