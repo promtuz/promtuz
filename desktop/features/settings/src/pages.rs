@@ -109,16 +109,16 @@ fn this_computer() -> &'static str {
 fn device_icon(device: &OwnDevice) -> &'static str {
     let (laptop, system) = (device.system.contains("laptop"), device.system.as_str());
     match (device.platform.as_str(), device.kind) {
-        ("iOS", 1) => icon::IPAD,
-        ("iOS", _) => icon::IPHONE,
-        ("Android", 1) => icon::ANDROID_TABLET,
-        ("Android", _) => icon::ANDROID_PHONE,
-        ("macOS", _) if system.contains("MacBook") => icon::MACBOOK,
-        ("macOS", _) if system.contains("iMac") => icon::IMAC,
-        ("Windows", _) => if laptop { icon::WINDOWS_LAPTOP } else { icon::WINDOWS_PC },
-        ("Linux", _) => if laptop { icon::LINUX_LAPTOP } else { icon::LINUX_PC },
-        (_, 0 | 1) => icon::SMARTPHONE,
-        _ => icon::DESKTOP,
+        ("iOS", 1) => icon::devices::filled::IPAD,
+        ("iOS", _) => icon::devices::filled::IPHONE,
+        ("Android", 1) => icon::devices::filled::ANDROID_TABLET,
+        ("Android", _) => icon::devices::filled::ANDROID_PHONE,
+        ("macOS", _) if system.contains("MacBook") => icon::devices::filled::MACBOOK,
+        ("macOS", _) if system.contains("iMac") => icon::devices::filled::IMAC,
+        ("Windows", _) => if laptop { icon::devices::filled::WINDOWS_LAPTOP } else { icon::devices::filled::WINDOWS_PC },
+        ("Linux", _) => if laptop { icon::devices::filled::LINUX_LAPTOP } else { icon::devices::filled::LINUX_PC },
+        (_, 0 | 1) => icon::devices::filled::SMARTPHONE,
+        _ => icon::devices::filled::DESKTOP,
     }
 }
 
@@ -173,7 +173,7 @@ impl Settings {
     }
 
     fn travel(&self, facts: &Facts, wide: f32, theme: Theme) -> AnyElement {
-        let this = facts.devices.iter().find(|device| device.this).map_or(icon::DESKTOP, device_icon);
+        let this = facts.devices.iter().find(|device| device.this).map_or(icon::devices::filled::DESKTOP, device_icon);
         art::travel(wide, self.detour.get().clamp(0., 1.), connected(facts).is_some(), self.clock, this, theme).into_any_element()
     }
 
@@ -207,12 +207,12 @@ impl Settings {
         };
         let phrase = if facts.main { "The only way back in if you lose every device" } else { "Kept on your main device" };
         let cards: [(&str, String, String, Page); 6] = [
-            (icon::ENCRYPTED, "Quantum-safe encryption".into(), "On for every chat. It can't be turned off.".into(), Encryption),
-            (icon::CONNECTIONS, relay.0, relay.1, Connections),
-            (icon::DEVICES, devices.0, devices.1, Devices),
-            (icon::REACH, reach.0.into(), reach.1.into(), Reaching),
-            (icon::KEY, "Recovery phrase".into(), phrase.into(), Recovery),
-            (icon::BACKUP, backup.0, backup.1, Recovery),
+            (icon::privacy::filled::ENCRYPTED, "Quantum-safe encryption".into(), "On for every chat. It can't be turned off.".into(), Encryption),
+            (icon::settings::filled::CONNECTIONS, relay.0, relay.1, Connections),
+            (icon::devices::filled::DEVICES, devices.0, devices.1, Devices),
+            (icon::settings::filled::REACH, reach.0.into(), reach.1.into(), Reaching),
+            (icon::privacy::filled::KEY, "Recovery phrase".into(), phrase.into(), Recovery),
+            (icon::settings::filled::BACKUP, backup.0, backup.1, Recovery),
         ];
         let two = wide > 560.;
         let each = if two { (wide - 12.) / 2. } else { wide };
@@ -246,7 +246,7 @@ impl Settings {
                         .child(div().truncate().font_weight(FontWeight::MEDIUM).text_color(theme.text).child(title))
                         .child(div().truncate().text_size(px(13.)).line_height(px(18.)).text_color(theme.muted).child(note)),
                 )
-                .child(symbol(icon::CHEVRON_RIGHT, 16., theme.muted))
+                .child(symbol(icon::morph::outlined::CHEVRON_RIGHT, 16., theme.muted))
                 .on_click(cx.listener(move |this, _, _, cx| this.go(page, cx)))
         });
         let cards: Vec<_> = cards.collect();
@@ -357,7 +357,7 @@ impl Settings {
             Choice::new("Try it now", move |window, cx| {
                 this.update(cx, |this, cx| this.change(|_| (), async move { retry_relay(id) }, window, cx)).ok();
             })
-            .icon(icon::REFRESH)
+            .icon(icon::actions::outlined::REFRESH)
         });
         let next = (!preferred).then(|| id.clone());
         let label = if preferred { "Choose automatically" } else { "Always try this first" };
@@ -370,12 +370,12 @@ impl Settings {
                 })
                 .ok();
             })
-            .icon(if preferred { icon::UNPIN } else { icon::PIN })
+            .icon(if preferred { icon::chat::outlined::UNPIN } else { icon::chat::outlined::PIN })
         };
         let forget = Choice::new("Forget", move |window, cx| {
             this.update(cx, |this, cx| this.ask_to_forget_relay(id, host, connected, window, cx)).ok();
         });
-        let choices = retry.into_iter().chain([prefer, forget.icon(icon::TRASH).danger()]).collect();
+        let choices = retry.into_iter().chain([prefer, forget.icon(icon::actions::outlined::TRASH).danger()]).collect();
         self.menu(event, choices, window, cx);
     }
 
@@ -670,7 +670,7 @@ impl Settings {
             let speed = relay.last_latency.map(|ms| div().flex_none().min_w(px(52.)).text_right().text_color(theme.muted).child(format!("{ms} ms")));
             let failing = !matches!(relay.circuit_state, RelayCircuit::Closed | RelayCircuit::HalfOpen) || relay.consecutive_failures > 0;
             let (id, host, connected) = (relay.id.clone(), shown.clone(), relay.is_connected);
-            let more = tool(format!("More for {shown}"), icon::MORE, theme, window, cx).on_click(cx.listener(move |this, event, window, cx| {
+            let more = tool(format!("More for {shown}"), icon::actions::filled::MORE, theme, window, cx).on_click(cx.listener(move |this, event, window, cx| {
                 this.relay_menu(event, id.clone(), host.clone(), [connected, failing && !connected, preferred], window, cx);
             }));
             match wide < 520. {
@@ -809,7 +809,7 @@ impl Settings {
         let given: Vec<_> = colors.into_iter().zip(NAMES).map(|(color, name)| swatch(name, color.unwrap_or(BLUE), look.color == color)).collect();
         let shown = look.color.filter(|_| own).unwrap_or(theme.card_high);
         let ink = if own { gpui::rgb(0xFFFFFF) } else { theme.text };
-        let pen = div().absolute().size_full().flex().items_center().justify_center().child(symbol(icon::EDIT, 15., ink));
+        let pen = div().absolute().size_full().flex().items_center().justify_center().child(symbol(icon::actions::outlined::EDIT, 15., ink));
         let pen = swatch("Your own color", shown, own).child(pen).on_click(cx.listener(|this, _, _, cx| {
             this.mixing = !this.mixing;
             cx.notify();

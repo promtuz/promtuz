@@ -179,7 +179,7 @@ impl Picker {
                 .items_center()
                 .justify_center()
                 .child(surface(size / 2.6, move |_, _| (blue, card)))
-                .child(svg().path(icon::CHECK).relative().size(px(size * 0.65)).text_color(rgb(0xFFFFFF)))
+                .child(svg().path(icon::actions::outlined::CHECK).relative().size(px(size * 0.65)).text_color(rgb(0xFFFFFF)))
         });
         let line = (!chat.line.is_empty()).then(|| {
             div().truncate().text_color(if chat.here { theme.accent } else { theme.muted }).text_size(px(13.)).child(chat.line.clone())

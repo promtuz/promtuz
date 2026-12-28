@@ -381,11 +381,11 @@ impl Conversation {
         let tool = |name, icon, place| button(name, icon, place, shown, true, theme);
         let [copy, forward] = [0, 1].map(|i: usize| picks.can[i].get().clamp(0., 1.));
         let copy = (copy > 0.).then(|| {
-            let copies = tool("Copy", icon::COPY, 3.).on_click(cx.listener(|this, _, _, cx| this.copy_picks(cx)));
+            let copies = tool("Copy", icon::actions::outlined::COPY, 3.).on_click(cx.listener(|this, _, _, cx| this.copy_picks(cx)));
             div().opacity(copy).child(copies)
         });
         let forward = (forward > 0.).then(|| {
-            let forwards = tool("Forward", icon::FORWARD, 2.).on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+            let forwards = tool("Forward", icon::chat::outlined::FORWARD, 2.).on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                 if event.click_count() < 2 {
                     this.forward(this.picked(), cx);
                 }
@@ -402,8 +402,8 @@ impl Conversation {
             .child(count)
             .children(copy)
             .children(forward)
-            .child(tool("Delete", icon::TRASH, 1.).on_click(cx.listener(|this, _, window, cx| this.delete_picks(window, cx))))
-            .child(tool("Cancel", icon::CLOSE, 0.).on_click(cx.listener(|this, _, _, cx| {
+            .child(tool("Delete", icon::actions::outlined::TRASH, 1.).on_click(cx.listener(|this, _, window, cx| this.delete_picks(window, cx))))
+            .child(tool("Cancel", icon::morph::outlined::CLOSE, 0.).on_click(cx.listener(|this, _, _, cx| {
                 this.end_picks(cx);
             })))
     }
@@ -419,13 +419,13 @@ impl Conversation {
         let any = |can: fn(&Message) -> bool| self.picks.chosen.values().any(|it| can(it));
         let mut choices = vec![];
         if any(says_something) {
-            choices.push(choice("Copy", icon::COPY, |this, _, cx| this.copy_picks(cx)));
+            choices.push(choice("Copy", icon::actions::outlined::COPY, |this, _, cx| this.copy_picks(cx)));
         }
         if any(can_forward) {
-            choices.push(choice("Forward", icon::FORWARD, |this, _, cx| this.forward(this.picked(), cx)));
+            choices.push(choice("Forward", icon::chat::outlined::FORWARD, |this, _, cx| this.forward(this.picked(), cx)));
         }
-        choices.push(choice("Cancel selection", icon::CLOSE, |this, _, cx| _ = this.end_picks(cx)));
-        choices.push(choice("Delete", icon::TRASH, |this, window, cx| this.delete_picks(window, cx)).danger());
+        choices.push(choice("Cancel selection", icon::morph::outlined::CLOSE, |this, _, cx| _ = this.end_picks(cx)));
+        choices.push(choice("Delete", icon::actions::outlined::TRASH, |this, window, cx| this.delete_picks(window, cx)).danger());
         let menu = cx.new(|cx| Popup::menu(at, choices, window, cx));
         cx.emit(Event::Open(menu));
     }

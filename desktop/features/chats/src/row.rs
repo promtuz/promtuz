@@ -100,7 +100,7 @@ impl ChatsScreen {
                 name.font_weight(if chat.unread > 0 { FontWeight::BOLD } else { FontWeight::MEDIUM })
                     .child(chat.name.clone()),
             )
-            .children(chat.muted.then(|| small(icon::VOLUME_OFF_FILLED)))
+            .children(chat.muted.then(|| small(icon::media::filled::VOLUME_OFF)))
             .children(chat.sent.filter(|_| typing.is_none()).map(|sent| ticks(sent, theme)))
             .child(
                 div()
@@ -125,7 +125,7 @@ impl ChatsScreen {
                     .text_color(color(tone))
                     .child(line.clone()),
             )
-            .children(chat.pinned.then(|| small(icon::PIN_FILLED)))
+            .children(chat.pinned.then(|| small(icon::chat::filled::PIN)))
             .children((badge > 0.).then(|| self::badge(count, chat.muted, badge, theme)));
         let start = 0.4 + delay(row.place);
         let shown = frame.part(start + 0.05, 0.25) * (1. - frame.shut * 1.6).max(0.);
@@ -236,7 +236,7 @@ pub(crate) fn badge(count: u32, muted: bool, size: f32, theme: Theme) -> Div {
 
 fn ticks(sent: Sent, theme: Theme) -> AnyElement {
     let color = match sent {
-        Sent::Waiting => return svg().path(icon::CLOCK).size(px(13.)).flex_none().text_color(theme.muted).into_any_element(),
+        Sent::Waiting => return svg().path(icon::chat::outlined::CLOCK).size(px(13.)).flex_none().text_color(theme.muted).into_any_element(),
         Sent::Failed => theme.danger,
         Sent::Read => theme.accent,
         Sent::Sent | Sent::Delivered => theme.muted,

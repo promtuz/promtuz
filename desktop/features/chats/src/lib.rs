@@ -906,7 +906,7 @@ impl ChatsScreen {
             .cursor_text()
             .opacity(frame.part(0.45, 0.25))
             .child(surface(14., move |_, _| (page, mix(clear(accent), accent, focus * (1. - shut)))))
-            .child(svg().path(icon::SEARCH).size(px(18.)).flex_none().text_color(theme.muted))
+            .child(svg().path(icon::actions::outlined::SEARCH).size(px(18.)).flex_none().text_color(theme.muted))
             .when(shut < 1., |search| search.child(field))
             .on_click(cx.listener(|this, _, window, cx| this.search_all(window, cx)))
     }

@@ -73,7 +73,7 @@ pub fn saved_avatar(side: Pixels) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(svg().path(icon::BOOKMARK_FILLED).size(side * 0.46).text_color(rgb(0xFFFFFF)))
+        .child(svg().path(icon::chat::filled::BOOKMARK).size(side * 0.46).text_color(rgb(0xFFFFFF)))
 }
 
 fn filled(side: Pixels, paint: impl Fn(&Squircle, &mut Window) + 'static) -> Div {

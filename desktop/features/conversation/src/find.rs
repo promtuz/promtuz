@@ -209,7 +209,7 @@ impl Conversation {
             .overflow_hidden()
             .hover(|style| style)
             .child(surface(13., move |over, _| (mix(if over { high } else { clear(high) }, page, shown), edge)))
-            .child(gpui::svg().path(icon::SEARCH).absolute().left(px(8.)).top(px(8.)).size(px(18.)).text_color(mix(theme.text, theme.muted, shown)))
+            .child(gpui::svg().path(icon::actions::outlined::SEARCH).absolute().left(px(8.)).top(px(8.)).size(px(18.)).text_color(mix(theme.text, theme.muted, shown)))
             .children(self.find.as_ref().map(|find| self.inside(find, theme)))
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| match &this.find {
                 Some(find) if find.open => find.field.focus_handle(cx).focus(window, cx),
@@ -221,9 +221,9 @@ impl Conversation {
         let some = self.find.as_ref().is_some_and(|find| find.hits.len() > 1);
         let buttons = self.find.is_some().then(|| {
             [
-                button("Earlier", icon::CHEVRON_UP, 2., shown, some, theme).on_click(cx.listener(|this, _, _, cx| this.next(false, cx))),
-                button("Later", icon::CHEVRON_DOWN, 1., shown, some, theme).on_click(cx.listener(|this, _, _, cx| this.next(true, cx))),
-                button("Close search", icon::CLOSE, 0., shown, true, theme).on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                button("Earlier", icon::morph::outlined::CHEVRON_UP, 2., shown, some, theme).on_click(cx.listener(|this, _, _, cx| this.next(false, cx))),
+                button("Later", icon::morph::outlined::CHEVRON_DOWN, 1., shown, some, theme).on_click(cx.listener(|this, _, _, cx| this.next(true, cx))),
+                button("Close search", icon::morph::outlined::CLOSE, 0., shown, true, theme).on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
                     // The second click of two on the magnifier lands here.
                     match this.find.as_ref().is_some_and(|find| find.open) {
                         true if event.click_count() > 1 => {},

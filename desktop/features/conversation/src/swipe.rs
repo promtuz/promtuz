@@ -123,7 +123,7 @@ impl Conversation {
         let middle = bounds.right() + px(pull / 2. + 6.);
         let (rest, lit) = (theme.card, theme.accent_fill);
         let t = ready.clamp(0., 1.);
-        let arrow = svg().path(icon::REPLY).size(ui::half(side * 0.6)).text_color(ui::mix(theme.muted, gpui::rgb(0xFFFFFF), t));
+        let arrow = svg().path(icon::chat::outlined::REPLY).size(ui::half(side * 0.6)).text_color(ui::mix(theme.muted, gpui::rgb(0xFFFFFF), t));
         let mark = div()
             .absolute()
             .left(middle - px(side / 2.))

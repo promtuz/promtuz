@@ -179,7 +179,7 @@ impl Conversation {
         let editing = self.composer.about.as_ref().is_some_and(|about| about.edit);
         let there = ((1. - self.composer.full.get() * 2.) * (1. - self.composer.taking.get())).clamp(0., 1.);
         (Mic::HERE && !editing && there > 0.01).then(|| {
-            tool("Record a voice message", icon::MIC, 4., theme, cx.listener(|this, _: &ClickEvent, window, cx| this.record(window, cx))).opacity(there)
+            tool("Record a voice message", icon::media::outlined::MIC, 4., theme, cx.listener(|this, _: &ClickEvent, window, cx| this.record(window, cx))).opacity(there)
         })
     }
 
@@ -225,7 +225,7 @@ impl Conversation {
             .child(dot)
             .child(time)
             .child(div().flex_1().h(px(22.)).child(wave.size_full()));
-        let (mark, label) = if on { (icon::PAUSE, "Pause") } else { (icon::MIC, "Go on recording") };
+        let (mark, label) = if on { (icon::media::filled::PAUSE, "Pause") } else { (icon::media::outlined::MIC, "Go on recording") };
         let strip = div()
             .id("recording")
             .role(Role::Group)
@@ -239,7 +239,7 @@ impl Conversation {
             .occlude()
             .on_mouse_down(MouseButton::Left, stay)
             .child(line)
-            .child(tool("Delete the recording", icon::TRASH, 0., theme, cx.listener(|this, _: &ClickEvent, window, cx| this.drop_take(window, cx))).left(px(4.)))
+            .child(tool("Delete the recording", icon::actions::outlined::TRASH, 0., theme, cx.listener(|this, _: &ClickEvent, window, cx| this.drop_take(window, cx))).left(px(4.)))
             .children((!full).then(|| tool(label, mark, 4. + BUTTON, theme, cx.listener(|this, _: &ClickEvent, window, cx| this.record(window, cx)))));
         Some(strip)
     }

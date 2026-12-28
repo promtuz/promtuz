@@ -105,7 +105,7 @@ impl ChatsScreen {
 
     pub(crate) fn reminder(&self, frame: &Frame, cx: &mut Context<Self>) -> Option<Div> {
         let need = self.need;
-        let arrow = svg().path(icon::CHEVRON_RIGHT).size(px(18.)).flex_none().text_color(frame.theme.muted);
+        let arrow = svg().path(icon::morph::outlined::CHEVRON_RIGHT).size(px(18.)).flex_none().text_color(frame.theme.muted);
         let (title, text) = need.words();
         let click = cx.listener(move |this, _, window, cx| match need {
             Need::Clock(_) => platform::open_clock_settings(cx),

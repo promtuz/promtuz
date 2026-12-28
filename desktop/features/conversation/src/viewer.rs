@@ -515,7 +515,7 @@ impl Viewer {
             .hover(|style| style)
             .child(surface(12., move |over, _| {
                 // The arrows lie on the picture.
-                let rest = if matches!(path, icon::CHEVRON_LEFT | icon::CHEVRON_RIGHT) { SHADE } else { clear(SHADE) };
+                let rest = if matches!(path, icon::morph::outlined::CHEVRON_LEFT | icon::morph::outlined::CHEVRON_RIGHT) { SHADE } else { clear(SHADE) };
                 (if over { rgb(0x3A3C40) } else { rest }, clear(SHADE))
             }))
             .child(div().relative().child(svg().path(path).size(px(21.)).text_color(rgb(0xFFFFFF))))
@@ -551,12 +551,12 @@ impl Render for Viewer {
             .when(self.shots.len() > 1, |head| {
                 head.child(div().px(px(8.)).text_size(px(12.)).text_color(Rgba { a: 0.6, ..rgb(0xFFFFFF) }).child(count))
             })
-            .when(!self.is_film(), |head| head.child(self.tool("Copy", icon::COPY, Self::copy, cx)))
-            .child(self.tool("Save to Downloads", icon::DOWNLOAD, Self::save, cx))
-            .child(self.tool("Close", icon::CLOSE, Self::close, cx));
+            .when(!self.is_film(), |head| head.child(self.tool("Copy", icon::actions::outlined::COPY, Self::copy, cx)))
+            .child(self.tool("Save to Downloads", icon::actions::outlined::DOWNLOAD, Self::save, cx))
+            .child(self.tool("Close", icon::morph::outlined::CLOSE, Self::close, cx));
         let side = |button: AnyElement| div().absolute().top_0().bottom_0().flex().items_center().child(button);
-        let back = (self.at > 0).then(|| side(self.tool("Previous", icon::CHEVRON_LEFT, |this, _, cx| this.go(-1, cx), cx)).left(px(10.)));
-        let next = (self.at + 1 < self.shots.len()).then(|| side(self.tool("Next", icon::CHEVRON_RIGHT, |this, _, cx| this.go(1, cx), cx)).right(px(10.)));
+        let back = (self.at > 0).then(|| side(self.tool("Previous", icon::morph::outlined::CHEVRON_LEFT, |this, _, cx| this.go(-1, cx), cx)).left(px(10.)));
+        let next = (self.at + 1 < self.shots.len()).then(|| side(self.tool("Next", icon::morph::outlined::CHEVRON_RIGHT, |this, _, cx| this.go(1, cx), cx)).right(px(10.)));
         let words = (!shot.words.is_empty()).then(|| {
             let words = div().relative().max_w(px(640.)).max_h(px(60.)).px(px(12.)).py(px(6.)).overflow_hidden().line_clamp(3);
             let back = surface(14., |_, _| (Rgba { a: 0.55, ..rgb(0) }, clear(rgb(0))));

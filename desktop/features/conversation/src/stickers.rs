@@ -174,7 +174,7 @@ impl Grid {
             let cover = pack.all.first().and_then(|it| self.pictures.get(&it.item)).and_then(|it| it.image.clone());
             let cover = match cover.filter(|_| pack.title != "Recent") {
                 Some(image) => gpui::img(image).size(px(24.)).object_fit(gpui::ObjectFit::Contain).into_any_element(),
-                None => svg().path(if pack.title == "Recent" { icon::CLOCK } else { icon::STICKER }).size(px(17.)).text_color(theme.text).into_any_element(),
+                None => svg().path(if pack.title == "Recent" { icon::chat::outlined::CLOCK } else { icon::chat::outlined::STICKER }).size(px(17.)).text_color(theme.text).into_any_element(),
             };
             div()
                 .id(("pack", i))

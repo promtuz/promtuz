@@ -233,7 +233,7 @@ impl Conversation {
             .cursor_pointer()
             .hover(|style| style)
             .child(surface(BUTTON / 2.6, move |over, _| (if over { high } else { clear(high) }, clear(high))))
-            .child(div().relative().child(svg().path(icon::PAPERCLIP).size(px(19.)).text_color(theme.muted)))
+            .child(div().relative().child(svg().path(icon::media::outlined::PAPERCLIP).size(px(19.)).text_color(theme.muted)))
             .on_mouse_down(MouseButton::Left, stay)
             .on_click(cx.listener(|this, _, window, cx| this.choose_files(window, cx)))
     }
@@ -357,7 +357,7 @@ impl Conversation {
             .child(surface(6., move |_, _| (Rgba { a: high, ..edge }, edge)))
             .child(div().relative().child("HD"));
         let files = div().absolute().size_full().flex().items_center().justify_center().opacity(file);
-        let files = files.child(svg().path(icon::FILE).size(px(19.)).text_color(lit));
+        let files = files.child(svg().path(icon::media::outlined::FILE).size(px(19.)).text_color(lit));
         let over = theme.card_high;
         let button = div()
             .id("quality")
@@ -386,7 +386,7 @@ impl Conversation {
                         })
                         .ok();
                     });
-                    if quality == this.composer.quality { choice.icon(icon::CHECK) } else { choice }
+                    if quality == this.composer.quality { choice.icon(icon::actions::outlined::CHECK) } else { choice }
                 });
                 let above = event.position() - point(px(0.), px(20.));
                 let menu = cx.new(|cx| Popup::menu(above, choices.into(), window, cx));
@@ -406,7 +406,7 @@ impl Conversation {
                 frame.fill(Rgba { a: 0.1, ..accent }, window);
                 frame.trace(px(2.5), seen, accent, window);
             });
-            let clip = svg().path(icon::PAPERCLIP).size(px(22.)).text_color(accent);
+            let clip = svg().path(icon::media::outlined::PAPERCLIP).size(px(22.)).text_color(accent);
             let label = div()
                 .relative()
                 .top(px((1. - shown) * 30.))

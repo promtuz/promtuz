@@ -235,7 +235,7 @@ impl Forward {
             .hover(|style| style)
             .opacity(if self.busy { 0.6 } else { 1. })
             .child(surface(14., move |over, _| (if over { mix(blue, white, 0.12) } else { blue }, clear(blue))))
-            .child(svg().path(icon::SEND).relative().size(px(18.)).text_color(white))
+            .child(svg().path(icon::chat::filled::SEND).relative().size(px(18.)).text_color(white))
             .children(count)
             .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
     }

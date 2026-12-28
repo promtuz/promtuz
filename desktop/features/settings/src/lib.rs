@@ -205,18 +205,18 @@ const FINDS: &[(&str, Page, &str)] = &[
 impl Page {
     fn look(self) -> (&'static str, &'static str) {
         match self {
-            Overview => (icon::USERS, "Your Promtuz"),
-            Devices => (icon::DEVICES, "Devices"),
-            Recovery => (icon::KEY, "Recovery and backup"),
-            Reaching => (icon::REACH, "Reaching you"),
-            Others => (icon::EYE, "What others see"),
-            Encryption => (icon::ENCRYPTED, "Encryption"),
-            Connections => (icon::CONNECTIONS, "Connections"),
-            General => (icon::GEAR, "General"),
-            Notifications => (icon::BELL, "Notifications"),
-            Appearance => (icon::PALETTE, "Appearance"),
-            Storage => (icon::STORAGE, "Storage"),
-            About => (icon::CODE, "About and source code"),
+            Overview => (icon::people::filled::USERS, "Your Promtuz"),
+            Devices => (icon::devices::filled::DEVICES, "Devices"),
+            Recovery => (icon::privacy::filled::KEY, "Recovery and backup"),
+            Reaching => (icon::settings::filled::REACH, "Reaching you"),
+            Others => (icon::privacy::filled::EYE, "What others see"),
+            Encryption => (icon::privacy::filled::ENCRYPTED, "Encryption"),
+            Connections => (icon::settings::filled::CONNECTIONS, "Connections"),
+            General => (icon::settings::filled::GEAR, "General"),
+            Notifications => (icon::settings::filled::BELL, "Notifications"),
+            Appearance => (icon::settings::filled::PALETTE, "Appearance"),
+            Storage => (icon::settings::filled::STORAGE, "Storage"),
+            About => (icon::settings::filled::CODE, "About and source code"),
         }
     }
 
@@ -806,7 +806,7 @@ impl Settings {
                 .gap(px(8.))
                 .cursor_text()
                 .child(surface(14., move |_, window| (page, mix(clear(accent), accent, focused(&handle, window)))))
-                .child(symbol(icon::SEARCH, 18., theme.muted))
+                .child(symbol(icon::actions::outlined::SEARCH, 18., theme.muted))
                 .child(div().relative().flex_1().min_w_0().text_color(theme.text).child(self.field.clone()))
                 .on_click(cx.listener(|this, _, window, cx| this.field.focus_handle(cx).focus(window, cx)))
         };
@@ -912,7 +912,7 @@ impl Settings {
             .child(surface(11., move |hovered, window| {
                 (if hovered { over } else { clear(over) }, mix(clear(accent), accent, focused(&back, window)))
             }))
-            .child(symbol(icon::CHEVRON_LEFT, 20., theme.text))
+            .child(symbol(icon::morph::outlined::CHEVRON_LEFT, 20., theme.text))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.inside = false;
                 this.focus(window, cx);

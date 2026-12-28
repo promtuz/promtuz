@@ -278,23 +278,23 @@ impl ChatsScreen {
         if self.people.names.contains_key(&who) {
             let screen = cx.weak_entity();
             let write = move |_: &mut Window, cx: &mut App| drop(screen.update(cx, |this, cx| this.write_to(who, cx)));
-            choices.push(Choice::new("Write a message", write).icon(icon::MESSAGE_TEXT));
+            choices.push(Choice::new("Write a message", write).icon(icon::chat::outlined::MESSAGE_TEXT));
         }
         if appoints && theirs == 0 {
-            choices.push(Choice::new("Make admin", role(1)).icon(icon::USER_SHIELD));
+            choices.push(Choice::new("Make admin", role(1)).icon(icon::people::outlined::USER_SHIELD));
         }
         if free && owner && theirs < 2 {
             let text = format!("{name} will be able to change everything in this group and remove anyone, you too.");
             let sure = asks("Make them an owner?", text, Choice::new("Make owner", role(2)));
-            choices.push(Choice::new("Make owner", sure).icon(icon::USER_CROWN));
+            choices.push(Choice::new("Make owner", sure).icon(icon::people::outlined::USER_CROWN));
         }
         if appoints && theirs > 0 {
-            choices.push(Choice::new(if theirs == 2 { "Dismiss as owner" } else { "Dismiss as admin" }, role(0)).icon(icon::USER_DOWN));
+            choices.push(Choice::new(if theirs == 2 { "Dismiss as owner" } else { "Dismiss as admin" }, role(0)).icon(icon::people::outlined::USER_DOWN));
         }
         if free {
             let text = format!("{name} won't receive new messages from this group.");
             let sure = Choice::new("Remove", change(GroupChange::Remove { who: key.into() })).danger();
-            choices.push(Choice::new("Remove from group", asks("Remove them from the group?", text, sure)).icon(icon::USER_MINUS).danger());
+            choices.push(Choice::new("Remove from group", asks("Remove them from the group?", text, sure)).icon(icon::people::outlined::USER_MINUS).danger());
         }
         if choices.is_empty() {
             return;
@@ -312,14 +312,14 @@ impl ChatsScreen {
             move |window: &mut Window, cx: &mut App| drop(screen.update(cx, |this, cx| act(this, window, cx)))
         };
         let mut choices = vec![
-            Choice::new("Rename", act(Self::rename_group)).icon(icon::EDIT),
-            Choice::new(if photo { "Change photo" } else { "Add a photo" }, act(Self::new_group_photo)).icon(icon::CAMERA),
+            Choice::new("Rename", act(Self::rename_group)).icon(icon::actions::outlined::EDIT),
+            Choice::new(if photo { "Change photo" } else { "Add a photo" }, act(Self::new_group_photo)).icon(icon::media::outlined::CAMERA),
         ];
         if photo {
             let clear = move |window: &mut Window, cx: &mut App| {
                 screen.update(cx, |this, cx| this.run(profile::clear_group_picture(id), window, cx)).ok();
             };
-            choices.push(Choice::new("Remove photo", clear).icon(icon::TRASH).danger());
+            choices.push(Choice::new("Remove photo", clear).icon(icon::actions::outlined::TRASH).danger());
         }
         self.close_popup(window, cx);
         let menu = cx.new(|cx| Popup::menu(at, choices, window, cx));
@@ -394,11 +394,11 @@ impl ChatsScreen {
     fn about(&self, info: &Info, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let chat = &info.chat;
         let bar = div().h(px(BAR)).px(px(10.)).flex().items_center().justify_between();
-        let shut = kit::tool("Close", icon::CLOSE, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+        let shut = kit::tool("Close", icon::morph::outlined::CLOSE, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
             this.leave_panel(window, cx);
         }));
         let edit = (chat.can_edit && chat.am_member).then(|| {
-            kit::tool("Edit name and photo", icon::EDIT, theme, window, cx)
+            kit::tool("Edit name and photo", icon::actions::outlined::EDIT, theme, window, cx)
                 .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.edit_menu(event.position(), window, cx)))
         });
         let here = self.members_here();
@@ -417,18 +417,18 @@ impl ChatsScreen {
             .child(div().text_size(px(13.)).text_color(theme.muted).child(count));
         let mut actions = div().mt(px(14.)).flex().gap(px(8.));
         if chat.can_add && chat.rules.is_some() {
-            actions = actions.child(tile("add people", "Add", icon::USER_ADD, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+            actions = actions.child(tile("add people", "Add", icon::people::outlined::USER_ADD, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
                 let id = this.group.info.as_ref().map(|info| info.chat.id.clone());
                 this.gather(id, window, cx);
             })));
         }
-        let (label, path) = if chat.muted { ("Unmute", icon::VOLUME) } else { ("Mute", icon::VOLUME_OFF) };
+        let (label, path) = if chat.muted { ("Unmute", icon::media::outlined::VOLUME) } else { ("Mute", icon::media::outlined::VOLUME_OFF) };
         actions = actions.child(tile("mute", label, path, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
             let Some(info) = &this.group.info else { return };
             let (id, muted) = (info.chat.id.clone(), !info.chat.muted);
             this.run(async move { messaging::set_conversation_muted(id, muted) }, window, cx);
         })));
-        actions = actions.child(tile("search here", "Search", icon::SEARCH, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+        actions = actions.child(tile("search here", "Search", icon::actions::outlined::SEARCH, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
             this.find_here(&Find, window, cx);
         })));
         let joining = info.joining();
@@ -462,7 +462,7 @@ impl ChatsScreen {
         let rules = (chat.can_manage && chat.rules.is_some()).then(|| {
             line("Permissions", theme.text, theme, window, cx)
                 .child(div().relative().flex_1().child("Permissions"))
-                .child(kit::symbol(icon::CHEVRON_RIGHT, 16., theme.muted))
+                .child(kit::symbol(icon::morph::outlined::CHEVRON_RIGHT, 16., theme.muted))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.group.rules = true;
                     this.settle(window, cx);
@@ -514,7 +514,7 @@ impl ChatsScreen {
             .cursor_pointer()
             .hover(|style| style)
             .child(surface(16., move |hovered, window| (if hovered { over } else { clear(over) }, mix(clear(accent), accent, focused(&edge, window)))))
-            .child(row.child(kit::symbol(icon::MORE, 16., theme.muted)))
+            .child(row.child(kit::symbol(icon::actions::filled::MORE, 16., theme.muted)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| this.member_menu(who.clone(), event.position(), window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
@@ -524,7 +524,7 @@ impl ChatsScreen {
     }
 
     fn permissions(&self, info: &Info, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let back = kit::tool("Back to the group", icon::CHEVRON_LEFT, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+        let back = kit::tool("Back to the group", icon::morph::outlined::CHEVRON_LEFT, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
             this.leave_panel(window, cx);
         }));
         let title = div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child("Permissions");

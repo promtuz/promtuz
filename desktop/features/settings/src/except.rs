@@ -71,7 +71,7 @@ impl Except {
         let picture = picture.when(t > 0.01, |it| {
             let side = 18. * t;
             let mark = div().absolute().left(px(28. - side / 2.)).top(px(28. - side / 2.)).size(px(side)).flex().items_center().justify_center();
-            it.child(mark.child(surface(side / 2., move |_, _| (badge, card))).child(symbol(icon::CHECK, 11. * t, rgb(0xFFFFFF)).relative()))
+            it.child(mark.child(surface(side / 2., move |_, _| (badge, card))).child(symbol(icon::actions::outlined::CHECK, 11. * t, rgb(0xFFFFFF)).relative()))
         });
         div()
             .id(SharedString::from(id))

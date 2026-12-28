@@ -177,7 +177,7 @@ impl Render for Calendar {
                 .child(gpui::svg().path(icon).relative().size(px(17.)).text_color(theme.text))
                 .on_click(cx.listener(move |this, _, _, cx| if on { this.months(by, cx) }))
         };
-        let steps = [step("Previous month", icon::CHEVRON_LEFT, -1, cx), step("Next month", icon::CHEVRON_RIGHT, 1, cx)];
+        let steps = [step("Previous month", icon::morph::outlined::CHEVRON_LEFT, -1, cx), step("Next month", icon::morph::outlined::CHEVRON_RIGHT, 1, cx)];
         // Any week that starts where weeks start here.
         let first = Date::constant(2023, 1, 1).saturating_add((platform::first_weekday() as i32).days());
         let week = first.series(1.day()).take(7).map(|day| {

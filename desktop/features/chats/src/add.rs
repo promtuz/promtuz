@@ -35,8 +35,8 @@ impl ChatsScreen {
         let screen = cx.weak_entity();
         let someone = screen.clone();
         let choices = vec![
-            Choice::new("Add someone", move |window, cx| drop(someone.update(cx, |this, cx| this.add_someone(window, cx)))).icon(icon::USER_ADD),
-            Choice::new("New group", move |window, cx| drop(screen.update(cx, |this, cx| this.gather(None, window, cx)))).icon(icon::USERS_OUTLINED),
+            Choice::new("Add someone", move |window, cx| drop(someone.update(cx, |this, cx| this.add_someone(window, cx)))).icon(icon::people::outlined::USER_ADD),
+            Choice::new("New group", move |window, cx| drop(screen.update(cx, |this, cx| this.gather(None, window, cx)))).icon(icon::people::outlined::USERS),
         ];
         self.close_popup(window, cx);
         let menu = cx.new(|cx| Popup::menu(at, choices, window, cx));
@@ -61,7 +61,7 @@ impl ChatsScreen {
             .child(surface(13., move |hovered, window| {
                 (if hovered { over } else { clear(over) }, mix(clear(edge), edge, ui::focused(&ring, window)))
             }))
-            .child(svg().path(icon::USER_ADD).relative().size(px(20.)).text_color(theme.text))
+            .child(svg().path(icon::people::outlined::USER_ADD).relative().size(px(20.)).text_color(theme.text))
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.add_menu(event.position(), window, cx)))
     }
 }

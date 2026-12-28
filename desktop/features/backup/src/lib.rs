@@ -82,10 +82,10 @@ enum Do {
 impl Do {
     fn look(self) -> (&'static str, &'static str) {
         match self {
-            Self::Save => ("Save a copy", icon::EXPORT),
-            Self::Restore => ("Restore from a file", icon::DOWNLOAD),
-            Self::Stop => ("Stop backing up", icon::CLOSE),
-            Self::Quiet => ("Don't remind me", icon::VOLUME_OFF),
+            Self::Save => ("Save a copy", icon::actions::outlined::EXPORT),
+            Self::Restore => ("Restore from a file", icon::actions::outlined::DOWNLOAD),
+            Self::Stop => ("Stop backing up", icon::morph::outlined::CLOSE),
+            Self::Quiet => ("Don't remind me", icon::media::outlined::VOLUME_OFF),
             Self::Now => ("Back up now", ""),
             Self::Choose => ("Choose a folder", ""),
             Self::Cloud => ("", ""),

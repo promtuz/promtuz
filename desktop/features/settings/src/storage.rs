@@ -197,7 +197,7 @@ impl Settings {
             let picture = if chat.saved { saved_avatar(px(32.)) } else { avatar(&chat.name, &chat.key, px(32.)) };
             let shown = self.open_files.as_ref().filter(|(open, _)| *open == chat.chat).map(|(_, shown)| *shown);
             let (id, name) = (chat.chat.clone(), chat.name.clone());
-            let more = tool(format!("More for {} {}", chat.name, hex(&chat.chat)), icon::MORE, theme, window, cx)
+            let more = tool(format!("More for {} {}", chat.name, hex(&chat.chat)), icon::actions::filled::MORE, theme, window, cx)
                 .aria_label(format!("More for {}", chat.name))
                 .on_click(cx.listener(move |this, event, window, cx| {
                     cx.stop_propagation();
@@ -205,7 +205,7 @@ impl Settings {
                     let clear = Choice::new("Clear", move |window, cx| {
                         this_chat.update(cx, |this, cx| this.ask_to_clear(id, &name, window, cx)).ok();
                     });
-                    this.menu(event, vec![clear.icon(icon::TRASH).danger()], window, cx);
+                    this.menu(event, vec![clear.icon(icon::actions::outlined::TRASH).danger()], window, cx);
                 }));
             let key = format!("files of {}", hex(&chat.chat));
             let ring = focus(&key, window, cx);
@@ -233,7 +233,7 @@ impl Settings {
                     .child(picture)
                     .child(div().flex_1().min_w_0().truncate().text_color(theme.text).child(chat.name.clone()))
                     .child(div().flex_none().text_color(theme.muted).child(amount(chat.bytes.iter().sum())))
-                    .child(symbol(if shown.is_some() { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 16., theme.muted))
+                    .child(symbol(if shown.is_some() { icon::morph::outlined::CHEVRON_UP } else { icon::morph::outlined::CHEVRON_DOWN }, 16., theme.muted))
                     .child(more)
                     .into_any_element(),
             );
@@ -243,7 +243,7 @@ impl Settings {
                 let note = if date.is_empty() { amount(item.bytes) } else { format!("{date} · {}", amount(item.bytes)) };
                 let (chat_id, dispatch) = (chat.chat.clone(), item.dispatch.clone());
                 let title = format!("Delete {what} from {}?", chat.name);
-                let delete = tool(format!("delete {}", hex(&item.dispatch)), icon::TRASH, theme, window, cx)
+                let delete = tool(format!("delete {}", hex(&item.dispatch)), icon::actions::outlined::TRASH, theme, window, cx)
                     .aria_label(format!("Delete {what} from {}, {note}", chat.name))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.ask_to_delete_item(chat_id.clone(), dispatch.clone(), title.clone(), window, cx);

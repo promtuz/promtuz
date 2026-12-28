@@ -274,7 +274,7 @@ pub fn strip(theme: Theme, cx: &mut App) -> Option<Div> {
     };
     let (play, faster, stop) = (voice.clone(), voice.clone(), voice);
     let play = button("voice-play", if on { "Pause" } else { "Play" }.into())
-        .child(svg().path(if on { icon::PAUSE } else { icon::PLAY }).size(px(16.)).text_color(theme.text))
+        .child(svg().path(if on { icon::media::filled::PAUSE } else { icon::media::filled::PLAY }).size(px(16.)).text_color(theme.text))
         .on_click(move |_, _, cx| {
             play.update(cx, |this, cx| {
                 if let Some((chat, item)) = this.now.as_ref().map(|now| (now.chat.clone(), now.item.clone())) {
@@ -289,7 +289,7 @@ pub fn strip(theme: Theme, cx: &mut App) -> Option<Div> {
         .child(div().relative().text_size(px(12.)).child(speed))
         .on_click(move |_, _, cx| faster.update(cx, |this, cx| this.faster(cx)));
     let stop = button("voice-stop", "Stop".into())
-        .child(svg().path(icon::CLOSE).size(px(16.)).text_color(theme.muted))
+        .child(svg().path(icon::morph::outlined::CLOSE).size(px(16.)).text_color(theme.muted))
         .on_click(move |_, _, cx| stop.update(cx, |this, cx| this.stop(cx)));
     let line = canvas(|_, _, _| (), move |bounds: Bounds<Pixels>, _, window, _| {
         window.paint_quad(fill(Bounds::new(bounds.origin, size(bounds.size.width * far, bounds.size.height)), theme.accent));
@@ -328,8 +328,8 @@ pub fn button(turn: f32, back: Rgba) -> Div {
         .flex_none()
         .size(px(BOX))
         .child(surface(BOX / 2.875, move |_, _| (back, clear(back))))
-        .child(mark(icon::PLAY, 1. - turn))
-        .child(mark(icon::PAUSE, turn))
+        .child(mark(icon::media::filled::PLAY, 1. - turn))
+        .child(mark(icon::media::filled::PAUSE, turn))
 }
 
 const BOX: f32 = 40.;

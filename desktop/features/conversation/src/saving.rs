@@ -49,16 +49,16 @@ impl Conversation {
         let mut choices = vec![];
         if let Some(one) = one {
             if one.sort == Sort::Photo {
-                choices.push(Choice::new("Copy photo", act(|this, media, window, cx| this.copy_photo(&media[0], window, cx), vec![one.clone()])).icon(icon::COPY));
+                choices.push(Choice::new("Copy photo", act(|this, media, window, cx| this.copy_photo(&media[0], window, cx), vec![one.clone()])).icon(icon::actions::outlined::COPY));
             }
             match self.saved_at(&one) {
-                Some(_) => choices.push(Choice::new(REVEAL, act(Self::save, vec![one.clone()])).icon(icon::EXTERNAL_LINK)),
-                None => choices.push(Choice::new("Save to Downloads", act(Self::save, vec![one.clone()])).icon(icon::DOWNLOAD)),
+                Some(_) => choices.push(Choice::new(REVEAL, act(Self::save, vec![one.clone()])).icon(icon::actions::outlined::EXTERNAL_LINK)),
+                None => choices.push(Choice::new("Save to Downloads", act(Self::save, vec![one.clone()])).icon(icon::actions::outlined::DOWNLOAD)),
             }
-            choices.push(Choice::new("Save as…", act(|this, media, window, cx| this.save_as(&media[0], window, cx), vec![one])).icon(icon::EXPORT));
+            choices.push(Choice::new("Save as…", act(|this, media, window, cx| this.save_as(&media[0], window, cx), vec![one])).icon(icon::actions::outlined::EXPORT));
         }
         if here.len() > 1 {
-            choices.push(Choice::new("Save all to Downloads", act(Self::save, here)).icon(icon::DOWNLOAD));
+            choices.push(Choice::new("Save all to Downloads", act(Self::save, here)).icon(icon::actions::outlined::DOWNLOAD));
         }
         choices
     }

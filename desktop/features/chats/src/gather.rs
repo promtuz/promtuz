@@ -312,7 +312,7 @@ impl Gather {
             .absolute()
             .size_full()
         });
-        let camera = photo.is_none().then(|| svg().path(icon::CAMERA).relative().size(px(24.)).text_color(theme.muted));
+        let camera = photo.is_none().then(|| svg().path(icon::media::outlined::CAMERA).relative().size(px(24.)).text_color(theme.muted));
         let photo = div()
             .id("photo")
             .role(Role::Button)

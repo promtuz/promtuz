@@ -274,8 +274,8 @@ impl Viewer {
         let time = |secs: f32, faint: f32| {
             div().flex_none().min_w(px(34.)).text_size(px(12.)).text_color(Rgba { a: faint, ..white }).child(clock(secs as u32))
         };
-        let (mark, label) = if now.on || now.dragged == Some(true) { (icon::PAUSE, "Pause") } else { (icon::PLAY, "Play") };
-        let (sound, says) = if self.films.muted { (icon::VOLUME_OFF, "Sound on") } else { (icon::VOLUME, "Sound off") };
+        let (mark, label) = if now.on || now.dragged == Some(true) { (icon::media::filled::PAUSE, "Pause") } else { (icon::media::filled::PLAY, "Play") };
+        let (sound, says) = if self.films.muted { (icon::media::outlined::VOLUME_OFF, "Sound on") } else { (icon::media::outlined::VOLUME, "Sound off") };
         let row = div()
             .relative()
             .flex()
@@ -288,7 +288,7 @@ impl Viewer {
             .child(line)
             .child(time(now.long, 0.6).ml(px(4.)))
             .child(tool(says, sound, |this, _, cx| this.mute(cx)))
-            .child(tool("Full screen", icon::EXPAND, Self::grow));
+            .child(tool("Full screen", icon::actions::outlined::EXPAND, Self::grow));
         let bar = div()
             .id("film-bar")
             .relative()

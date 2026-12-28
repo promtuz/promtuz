@@ -194,7 +194,7 @@ impl Conversation {
         }
         if media.sort == Sort::Video && state == State::Here && away <= 0.01 {
             let disc = div().relative().size(px(BUTTON)).flex().items_center().justify_center().child(surface(BUTTON / 2.875, |_, _| (SHADE, clear(SHADE))));
-            let disc = disc.child(div().relative().child(svg().path(icon::PLAY).size(px(22.)).text_color(rgb(0xFFFFFF))));
+            let disc = disc.child(div().relative().child(svg().path(icon::media::filled::PLAY).size(px(22.)).text_color(rgb(0xFFFFFF))));
             parts.push(div().absolute().size_full().flex().items_center().justify_center().child(disc).into_any_element());
         }
         let label = match media.sort {
@@ -206,7 +206,7 @@ impl Conversation {
         // On the small ones of an album there is no room.
         if there > 0. && tile.bounds.size.width > px(110.) && tile.bounds.size.height > px(80.) {
             let pill = div().absolute().left(px(7.)).top(px(7.)).px(px(7.)).py(px(2.)).opacity(there).text_size(px(11.)).line_height(px(15.)).text_color(rgb(0xFFFFFF));
-            let mark = (media.sort == Sort::Video).then(|| svg().path(icon::VIDEO_FILLED).size(px(12.)).text_color(rgb(0xFFFFFF)));
+            let mark = (media.sort == Sort::Video).then(|| svg().path(icon::media::filled::VIDEO).size(px(12.)).text_color(rgb(0xFFFFFF)));
             let label = div().relative().flex().items_center().gap(px(4.)).children(mark).child(label);
             parts.push(pill.child(surface(8., |_, _| (SHADE, clear(SHADE)))).child(label).into_any_element());
         }
@@ -219,7 +219,7 @@ impl Conversation {
         let kind = media.name.rsplit_once('.').map(|(_, end)| end.to_uppercase()).filter(|it| (1..=4).contains(&it.chars().count()));
         let what = match kind {
             Some(kind) => div().relative().text_size(px(if kind.len() > 3 { 11. } else { 12.5 })).font_weight(FontWeight::BOLD).text_color(tint).child(kind),
-            None => div().relative().child(svg().path(icon::FILE).size(px(20.)).text_color(tint)),
+            None => div().relative().child(svg().path(icon::media::outlined::FILE).size(px(20.)).text_color(tint)),
         };
         let what = div().absolute().size_full().flex().items_center().justify_center().opacity(1. - away).child(what);
         self.badge(state, picture, Rgba { a: tint.a * away, ..tint }, Rgba { a: 0.13, ..tint }).child(what)
@@ -229,9 +229,9 @@ impl Conversation {
     fn badge(&self, state: State, picture: &Picture, ink: Rgba, back: Rgba) -> Div {
         let far = picture.far.get().clamp(0., 1.);
         let path = match state {
-            State::Held => icon::CLOCK,
-            State::Preparing(_) => icon::EXPORT,
-            _ => icon::DOWNLOAD,
+            State::Held => icon::chat::outlined::CLOCK,
+            State::Preparing(_) => icon::actions::outlined::EXPORT,
+            _ => icon::actions::outlined::DOWNLOAD,
         };
         let fall = if state == State::Connecting { (self.clock * 1.1).fract() } else { 0.5 };
         let ease = ((fall - 0.5) * 2.).powi(3);

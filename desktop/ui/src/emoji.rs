@@ -230,7 +230,7 @@ impl EmojiPicker {
         let tab = |(line, title): (usize, &'static str)| {
             let (on, high) = (now == Some(line), theme.card_high);
             let cover = GROUPS.iter().find(|(_, name, _)| *name == title).map(|(.., cover)| *cover);
-            let clock = cover.is_none().then(|| svg().path(icon::CLOCK).size(px(17.)).text_color(theme.text));
+            let clock = cover.is_none().then(|| svg().path(icon::chat::outlined::CLOCK).size(px(17.)).text_color(theme.text));
             div()
                 .id(title)
                 .role(Role::Tab)

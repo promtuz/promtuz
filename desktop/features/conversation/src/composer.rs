@@ -582,7 +582,7 @@ impl Conversation {
             .cursor_pointer()
             .hover(|style| style)
             .child(surface(BUTTON / 2.6, move |over, _| (if over { high } else { clear(high) }, clear(high))))
-            .child(svg().relative().path(icon::SMILE).size(px(20.)).text_color(theme.muted))
+            .child(svg().relative().path(icon::chat::outlined::SMILE).size(px(20.)).text_color(theme.muted))
             .on_mouse_down(MouseButton::Left, stay)
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 let above = event.position() - point(px(0.), px(20.));
@@ -612,7 +612,7 @@ impl Conversation {
                 let fill = if over { mix(blue, gpui::rgb(0xFFFFFF), 0.12) } else { blue };
                 (fill, clear(blue))
             }))
-            .child(svg().relative().path(icon::SEND).size(px(side * 0.5)).text_color(gpui::rgb(0xFFFFFF)))
+            .child(svg().relative().path(icon::chat::filled::SEND).size(px(side * 0.5)).text_color(gpui::rgb(0xFFFFFF)))
             .when(full > 0.5, |button| {
                 button.cursor_pointer().hover(|style| style).on_mouse_down(MouseButton::Left, stay).on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
             })
@@ -624,7 +624,7 @@ impl Conversation {
         let (aside, up) = (46. * t * t - 14. * (t * std::f32::consts::PI).sin(), 74. * t * t - 4. * (t * std::f32::consts::PI).sin());
         let side = BUTTON * 0.5 * (1. + 0.25 * t);
         let ink = mix(gpui::rgb(0xFFFFFF), theme.accent_fill, (t * 5.).min(1.));
-        let plane = svg().path(icon::SEND).size(ui::half(side)).text_color(ink);
+        let plane = svg().path(icon::chat::filled::SEND).size(ui::half(side)).text_color(ink);
         let plane = plane.with_transformation(gpui::Transformation::rotate(gpui::radians(-0.9 * t)));
         let place = 4. + (BUTTON - side) / 2.;
         (t < 0.99).then(|| div().absolute().right(px(place - aside)).bottom(px(place + up)).opacity(((1. - t) * 1.6).clamp(0., 1.)).child(plane))

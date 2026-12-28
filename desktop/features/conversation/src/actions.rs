@@ -91,35 +91,35 @@ impl Conversation {
                         this.react(&message, emoji.into(), cx);
                     }
                 });
-            }))).icon(icon::PLUS).emoji(false));
+            }))).icon(icon::morph::outlined::PLUS).emoji(false));
             if again {
-                choices.push(Choice::new("Send again", act(Box::new(|this, message, window, cx| this.send_again(&message, window, cx)))).icon(icon::REFRESH));
+                choices.push(Choice::new("Send again", act(Box::new(|this, message, window, cx| this.send_again(&message, window, cx)))).icon(icon::actions::outlined::REFRESH));
             }
-            choices.push(Choice::new("Reply", act(Box::new(|this, message, window, cx| this.begin(this.about(false, &message), window, cx)))).icon(icon::REPLY));
+            choices.push(Choice::new("Reply", act(Box::new(|this, message, window, cx| this.begin(this.about(false, &message), window, cx)))).icon(icon::chat::outlined::REPLY));
         }
         if message.says_something() {
             let part = self.part(&message.id);
             let (label, text) = if part.is_empty() { ("Copy", &*message.text) } else { ("Copy selected", &message.text[part]) };
             let text = text.to_string();
-            choices.push(Choice::new(label, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text))).icon(icon::COPY));
+            choices.push(Choice::new(label, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text))).icon(icon::actions::outlined::COPY));
         }
         let under = if let Some(Hit::Tile(i)) = self.hit(event.position, window) { message.media.get(i) } else { None };
         choices.extend(self.media_choices(&message.media, under, cx));
         if let Some(Hit::Text { link: Some(link), .. }) = self.hit(event.position, window) {
-            choices.push(Choice::new("Copy link", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(link))).icon(icon::LINK));
+            choices.push(Choice::new("Copy link", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(link))).icon(icon::actions::outlined::LINK));
         }
         if self.closed.is_none() && !self.records() && message.editable() {
-            choices.push(Choice::new("Edit", act(Box::new(|this, message, window, cx| this.begin(this.about(true, &message), window, cx)))).icon(icon::EDIT));
+            choices.push(Choice::new("Edit", act(Box::new(|this, message, window, cx| this.begin(this.about(true, &message), window, cx)))).icon(icon::actions::outlined::EDIT));
         }
         if can_forward(&message) {
-            choices.push(Choice::new("Forward", act(Box::new(|this, message, _, cx| this.forward(vec![message], cx)))).icon(icon::FORWARD));
+            choices.push(Choice::new("Forward", act(Box::new(|this, message, _, cx| this.forward(vec![message], cx)))).icon(icon::chat::outlined::FORWARD));
         }
         // Saved Messages have no `sent`.
         if message.kind != Kind::Call && message.sent.is_some_and(|sent| !matches!(sent, Sent::Waiting | Sent::Failed)) {
-            choices.push(Choice::new("Info", act(Box::new(|this, message, window, cx| this.info(&message, window, cx)))).icon(icon::INFO));
+            choices.push(Choice::new("Info", act(Box::new(|this, message, window, cx| this.info(&message, window, cx)))).icon(icon::settings::outlined::INFO));
         }
-        choices.push(Choice::new("Select", act(Box::new(|this, message, window, cx| this.pick(&message, window, cx)))).icon(icon::CHECK_CIRCLE));
-        choices.push(Choice::new("Delete", act(Box::new(|this, message, window, cx| this.ask_delete(vec![message], window, cx)))).icon(icon::TRASH).danger());
+        choices.push(Choice::new("Select", act(Box::new(|this, message, window, cx| this.pick(&message, window, cx)))).icon(icon::actions::outlined::CHECK_CIRCLE));
+        choices.push(Choice::new("Delete", act(Box::new(|this, message, window, cx| this.ask_delete(vec![message], window, cx)))).icon(icon::actions::outlined::TRASH).danger());
         let menu = cx.new(|cx| Popup::menu(event.position, choices, window, cx));
         self.menu = Some((message.id.clone(), menu.downgrade()));
         cx.emit(Event::Open(menu));

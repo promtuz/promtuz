@@ -46,26 +46,26 @@ impl ChatsScreen {
         let mut choices = if chat.request { Self::answers(&id, cx) } else { vec![] };
         if !chat.locked && !chat.request {
             choices.push(match chat.pinned {
-                true => Choice::new("Unpin", act(|id| messaging::set_conversation_pinned(id, false))).icon(icon::UNPIN),
-                false => Choice::new("Pin", act(|id| messaging::set_conversation_pinned(id, true))).icon(icon::PIN),
+                true => Choice::new("Unpin", act(|id| messaging::set_conversation_pinned(id, false))).icon(icon::chat::outlined::UNPIN),
+                false => Choice::new("Pin", act(|id| messaging::set_conversation_pinned(id, true))).icon(icon::chat::outlined::PIN),
             });
         }
         if !chat.request {
             choices.push(match chat.muted {
-                true => Choice::new("Unmute", act(|id| messaging::set_conversation_muted(id, false))).icon(icon::VOLUME),
-                false => Choice::new("Mute", act(|id| messaging::set_conversation_muted(id, true))).icon(icon::VOLUME_OFF),
+                true => Choice::new("Unmute", act(|id| messaging::set_conversation_muted(id, false))).icon(icon::media::outlined::VOLUME),
+                false => Choice::new("Mute", act(|id| messaging::set_conversation_muted(id, true))).icon(icon::media::outlined::VOLUME_OFF),
             });
         }
         if self.people.names.contains_key(&chat.key) && !chat.locked && !chat.request {
-            choices.push(Choice::new("Nickname", ask(Self::ask_nickname)).icon(icon::EDIT));
+            choices.push(Choice::new("Nickname", ask(Self::ask_nickname)).icon(icon::actions::outlined::EDIT));
         }
         if !chat.locked && !chat.request {
             if chat.unread > 0 {
-                choices.push(Choice::new("Mark read", act(messaging::mark_conversation_read)).icon(icon::MESSAGE_CHECK));
+                choices.push(Choice::new("Mark read", act(messaging::mark_conversation_read)).icon(icon::chat::outlined::MESSAGE_CHECK));
             }
-            choices.push(Choice::new("Clear history", ask(Self::ask_clear)).icon(icon::BROOM));
+            choices.push(Choice::new("Clear history", ask(Self::ask_clear)).icon(icon::actions::outlined::BROOM));
             if !chat.saved {
-                choices.push(Choice::new("Delete chat", ask(Self::ask_delete)).icon(icon::TRASH).danger());
+                choices.push(Choice::new("Delete chat", ask(Self::ask_delete)).icon(icon::actions::outlined::TRASH).danger());
             }
         }
         self.close_popup(window, cx);

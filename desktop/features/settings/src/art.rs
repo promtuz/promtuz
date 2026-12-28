@@ -141,8 +141,8 @@ pub fn travel(wide: f32, detour: f32, online: bool, clock: f32, this: &'static s
     let here = if cfg!(target_os = "macos") { "This Mac" } else { "This computer" };
     picture(TALL, theme, dot)
         .child(sign(this, from, high, theme))
-        .child(sign(icon::RELAY, relay, low, theme))
-        .child(sign(icon::USERS, to, high, theme))
+        .child(sign(icon::settings::filled::RELAY, relay, low, theme))
+        .child(sign(icon::people::filled::USERS, to, high, theme))
         .child(label(here, from, high + 43., theme))
         .child(label("Relay", relay, low - 61.5, theme))
         .child(label("Your people", to, high + 43., theme))
@@ -181,7 +181,7 @@ pub fn sealed(wide: f32, clock: f32, theme: Theme) -> Div {
     };
     let (middle, scale) = (centre(wide), (wide / COLUMN).min(1.));
     picture(TALL, theme, dot)
-        .child(sign(icon::LOCK_FILLED, middle, row, theme))
+        .child(sign(icon::privacy::filled::LOCK, middle, row, theme))
         .child(label("What you write", middle - 250. * scale, 95., theme))
         .child(label(if scale < 0.7 { "Anyone else" } else { "What anyone else sees" }, middle, 95., theme))
         .child(label("What they read", middle + 250. * scale, 95., theme))

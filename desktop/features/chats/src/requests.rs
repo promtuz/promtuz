@@ -70,7 +70,7 @@ impl ChatsScreen {
             .child(surface(13., move |hovered, window| {
                 (if hovered { over } else { clear(over) }, mix(clear(edge), edge, ui::focused(&ring, window)))
             }))
-            .child(svg().path(icon::CHEVRON_LEFT).relative().size(px(20.)).text_color(theme.text))
+            .child(svg().path(icon::morph::outlined::CHEVRON_LEFT).relative().size(px(20.)).text_color(theme.text))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.show_requests(false, cx);
                 this.settle(window, cx);
@@ -86,9 +86,9 @@ impl ChatsScreen {
             Choice::new(label, run).icon(path)
         };
         vec![
-            choice("Accept", icon::CHECK, Answer::Accept),
-            choice("Delete", icon::TRASH, Answer::Delete).danger(),
-            choice("Block", icon::USER_SLASH, Answer::Block).danger(),
+            choice("Accept", icon::actions::outlined::CHECK, Answer::Accept),
+            choice("Delete", icon::actions::outlined::TRASH, Answer::Delete).danger(),
+            choice("Block", icon::people::outlined::USER_SLASH, Answer::Block).danger(),
         ]
     }
 

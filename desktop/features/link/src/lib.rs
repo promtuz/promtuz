@@ -639,15 +639,15 @@ impl LinkScreen {
             .line_height(px(20.))
             .overflow_hidden()
             .child(back)
-            .child(glyph(icon::LAPTOP, theme.muted).size(px(20.)));
+            .child(glyph(icon::devices::outlined::LAPTOP, theme.muted).size(px(20.)));
         let name_style = div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM);
         let end = div()
             .id("save")
             .relative()
             .flex_none()
             .size(px(18.))
-            .child(glyph(icon::EDIT, theme.muted).absolute().opacity(1. - edit))
-            .child(glyph(icon::CHECK, theme.text).absolute().opacity(edit));
+            .child(glyph(icon::actions::outlined::EDIT, theme.muted).absolute().opacity(1. - edit))
+            .child(glyph(icon::actions::outlined::CHECK, theme.text).absolute().opacity(edit));
         if self.editing {
             return row
                 .on_mouse_down_out(cx.listener(|this, _, window, cx| this.finish_editing(true, window, cx)))
