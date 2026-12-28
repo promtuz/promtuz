@@ -38,8 +38,7 @@ const ASKS: f32 = 84.;
 pub const ABOVE: f32 = 8.;
 const ROWS: usize = 9;
 pub const BUTTON: f32 = 32.;
-/// Everything the text field may hold.
-pub const MOST: usize = 16_000;
+
 /// What is above the text while a message is answered or edited.
 pub const BANNER: f32 = 44.;
 /// Core forgets that we type unless it is told again.
@@ -93,9 +92,12 @@ pub struct Composer {
 }
 
 impl Composer {
-    pub fn new(draft: SharedString, about: Option<About>, before: (SharedString, Option<About>), window: &mut Frame, cx: &mut Context<Conversation>) -> Self {
+    pub fn new(
+        draft: SharedString, about: Option<About>, before: (SharedString, Option<About>), window: &mut Frame,
+        cx: &mut Context<Conversation>,
+    ) -> Self {
         let field = cx.new(|cx| {
-            let mut field = TextField::new("Message", MOST, window, cx).rows(ROWS);
+            let mut field = TextField::new("Message", long::DRAFT_LIMIT, window, cx).rows(ROWS).reject_overflow();
             field.set_text(draft.clone(), cx);
             field.deselect(cx);
             field
@@ -115,8 +117,18 @@ impl Composer {
             cx.notify();
         })
         .detach();
-        cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
-            FieldEvent::Submit => this.send(cx),
+        cx.subscribe_in(&field, window, |this, _, _: &ui::Overflow, window, cx| {
+            this.length_dialog(
+                "Text not inserted",
+                "A draft can contain up to 160,000 characters. Try a smaller selection or attach a text file.",
+                None,
+                window,
+                cx,
+            );
+        })
+        .detach();
+        cx.subscribe_in(&field, window, |this, _, event: &FieldEvent, window, cx| match event {
+            FieldEvent::Submit => this.send(window, cx),
             FieldEvent::Cancel => this.cancel(cx),
             FieldEvent::Paste(item) => this.paste(item, window, cx),
         })
@@ -199,7 +211,60 @@ impl Composer {
 }
 
 impl Conversation {
-    pub(crate) fn send(&mut self, cx: &mut Context<Self>) {
+    fn length_dialog(
+        &self, title: impl Into<SharedString>, body: impl Into<SharedString>, parts: Option<usize>, window: &mut Frame,
+        cx: &mut Context<Self>,
+    ) {
+        let mut choices = vec![ui::Choice::new("Back to draft", |_, _| {})];
+        if let Some(count) = parts {
+            let screen = cx.weak_entity();
+            let text = self.composer.text.clone();
+            let reply = self.composer.about.as_ref().map(|it| it.dispatch.clone());
+            choices.push(ui::Choice::new(format!("Send {count} messages"), move |_, cx| {
+                screen
+                    .update(cx, |this, cx| {
+                        if !this.left
+                            && this.composer.text == text
+                            && !this.composer.has_items()
+                            && this.composer.looking == 0
+                            && !this.records()
+                            && !this.composer.about.as_ref().is_some_and(|it| it.edit)
+                            && this.composer.about.as_ref().map(|it| &it.dispatch) == reply.as_ref()
+                        {
+                            this.send_ready(cx);
+                        }
+                    })
+                    .ok();
+            }));
+        }
+        let dialog = cx.new(|cx| Popup::dialog(title, body, choices, window, cx));
+        cx.emit(Event::Open(dialog));
+    }
+
+    pub(crate) fn send(&mut self, window: &mut Frame, cx: &mut Context<Self>) {
+        let text = self.composer.text.trim();
+        let count = text.chars().count();
+        if self.records() || count <= long::LIMIT {
+            return self.send_ready(cx);
+        }
+        let count = format!("{},{:03}", count / 1000, count % 1000);
+        let limit = format!("Your message has {count} characters. Each message can have up to 16,000.");
+        let reply = self.composer.about.as_ref();
+        let (title, action) = if reply.is_some_and(|it| it.edit) {
+            ("Edit too long", "Shorten the edit or send it as a new message.")
+        } else if self.composer.has_items() || self.composer.looking > 0 {
+            ("Caption too long", "Shorten the caption or send the text separately.")
+        } else if let Some(parts) = long::split(text) {
+            let count = parts.len();
+            let note = if reply.is_some() { " Only the first message will quote the original." } else { "" };
+            return self.length_dialog(format!("Split into {count} messages?"), format!("{limit}{note}"), Some(count), window, cx);
+        } else {
+            ("Message too long", "Shorten the text or attach it as a file.")
+        };
+        self.length_dialog(title, format!("{limit} {action}"), None, window, cx);
+    }
+
+    fn send_ready(&mut self, cx: &mut Context<Self>) {
         // Where the message starts its flight.
         let space = self.composer.space();
         let lift = self.composer.lift();
@@ -549,7 +614,7 @@ impl Conversation {
             }))
             .child(svg().relative().path(icon::SEND).size(px(side * 0.5)).text_color(gpui::rgb(0xFFFFFF)))
             .when(full > 0.5, |button| {
-                button.cursor_pointer().hover(|style| style).on_mouse_down(MouseButton::Left, stay).on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+                button.cursor_pointer().hover(|style| style).on_mouse_down(MouseButton::Left, stay).on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
             })
     }
 

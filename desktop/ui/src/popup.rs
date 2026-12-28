@@ -47,7 +47,7 @@ type Run = Box<dyn FnOnce(&mut Window, &mut App)>;
 pub struct Choice {
     /// Menus only. Stands in for the label among the emoji.
     icon:   Option<&'static str>,
-    label:  &'static str,
+    label:  SharedString,
     danger: bool,
     /// An emoji, in the row above a menu's items. `Some(true)` for one that is already given.
     emoji:  Option<bool>,
@@ -57,8 +57,15 @@ pub struct Choice {
 }
 
 impl Choice {
-    pub fn new(label: &'static str, run: impl FnOnce(&mut Window, &mut App) + 'static) -> Self {
-        Self { icon: None, label, danger: false, emoji: None, grown: Motion::bouncy(0., 0.25), run: Some(Box::new(run)) }
+    pub fn new(label: impl Into<SharedString>, run: impl FnOnce(&mut Window, &mut App) + 'static) -> Self {
+        Self {
+            icon:   None,
+            label:  label.into(),
+            danger: false,
+            emoji:  None,
+            grown:  Motion::bouncy(0., 0.25),
+            run:    Some(Box::new(run)),
+        }
     }
 
     pub fn icon(self, path: &'static str) -> Self {
@@ -224,7 +231,8 @@ impl Popup {
         let item = |(i, choice): (usize, &Choice)| {
             let (over, picked) = (theme.card_high, self.picked == Some(i));
             let color = if choice.danger { theme.danger } else { theme.text };
-            let item = div().id(choice.label).role(Role::MenuItem).aria_label(choice.label).aria_selected(picked).relative();
+            let item =
+                div().id(choice.label.clone()).role(Role::MenuItem).aria_label(choice.label.clone()).aria_selected(picked).relative();
             let item = match choice.emoji {
                 Some(given) => {
                     let (grown, side) = (choice.grown.get(), px(38.));
@@ -234,7 +242,7 @@ impl Popup {
                     let face = div().relative().top(px(late - grown * 3.)).text_size(crate::half(22. + grown * 7.)).line_height(side);
                     let face = match choice.icon {
                         Some(path) => face.h_full().flex().items_center().child(svg().path(path).size(px(18. + grown * 2.)).text_color(theme.muted)),
-                        None => face.child(choice.label),
+                        None => face.child(choice.label.clone()),
                     };
                     item.size(side).flex().justify_center().child(back).child(face)
                 },
@@ -247,7 +255,7 @@ impl Popup {
                     .text_color(color)
                     .child(surface(10., move |_, _| (if picked { over } else { clear(over) }, clear(over))))
                     .children(choice.icon.map(|path| svg().path(path).size(px(18.)).flex_none().text_color(color)))
-                    .child(div().relative().child(choice.label)),
+                    .child(div().relative().child(choice.label.clone())),
             };
             item
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| {
@@ -270,9 +278,9 @@ impl Popup {
             let (fill, over, accent) = (theme.card_high, theme.divider, theme.accent);
             let ring = focus.clone();
             div()
-                .id(choice.label)
+                .id(choice.label.clone())
                 .role(Role::Button)
-                .aria_label(choice.label)
+                .aria_label(choice.label.clone())
                 .track_focus(focus)
                 .relative()
                 .h(px(36.))
@@ -286,7 +294,7 @@ impl Popup {
                 .child(surface(14., move |hovered, window| {
                     (if hovered { over } else { fill }, mix(clear(accent), accent, focused(&ring, window)))
                 }))
-                .child(div().relative().child(choice.label))
+                .child(div().relative().child(choice.label.clone()))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     // Not by the second click of the two that opened it.
                     if event.click_count() < 2 {

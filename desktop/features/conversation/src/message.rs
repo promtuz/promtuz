@@ -35,7 +35,7 @@ use pz::db::messages::SYSTEM_RULES;
 use pz::db::messages::SYSTEM_TITLED;
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::composer;
+use crate::long;
 use crate::media::Media;
 use crate::media::Sort;
 use crate::media::State;
@@ -153,9 +153,9 @@ impl Message {
         }
     }
 
-    /// Longer ones aren't loaded whole.
+    /// An edit must fit in a single message.
     pub fn editable(&self) -> bool {
-        self.ours && self.origin.is_none() && self.says_something() && self.items.len() < 2 && self.text.chars().count() <= composer::MOST
+        self.ours && self.origin.is_none() && self.says_something() && self.items.len() < 2 && self.text.chars().count() <= long::LIMIT
     }
 
     /// Whether there are words to copy.

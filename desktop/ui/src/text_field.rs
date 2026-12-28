@@ -120,6 +120,7 @@ pub enum FieldEvent {
 pub struct TextField {
     label:     SharedString,
     max_chars: usize,
+    reject_overflow: bool,
     /// The most it grows to before it scrolls. Enter still submits.
     max_rows:  usize,
     focus:     FocusHandle,
@@ -154,6 +155,9 @@ struct Edit {
 
 impl EventEmitter<FieldEvent> for TextField {}
 
+pub struct Overflow;
+impl EventEmitter<Overflow> for TextField {}
+
 impl Focusable for TextField {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -173,6 +177,7 @@ impl TextField {
         Self {
             label: label.into(),
             max_chars,
+            reject_overflow: false,
             max_rows: 1,
             focus,
             text: SharedString::default(),
@@ -191,6 +196,12 @@ impl TextField {
             caret: [0, 1].map(|_| Motion::smooth(0., 0.15)),
             drawn: None,
         }
+    }
+
+    /// Reject a whole insertion rather than silently dropping its tail.
+    pub fn reject_overflow(mut self) -> Self {
+        self.reject_overflow = true;
+        self
     }
 
     /// Grows with its text up to `rows`.
@@ -327,7 +338,13 @@ impl TextField {
         let many = !self.is_single();
         let new = new.replace("\r\n", "\n").replace('\t', "    ");
         let new = new.chars().filter(|&c| !c.is_control() || many && c == '\n');
-        let new: String = new.take(self.max_chars.saturating_sub(rest)).collect();
+        let available = self.max_chars.saturating_sub(rest);
+        let mut input = new;
+        let new: String = input.by_ref().take(available).collect();
+        if self.reject_overflow && input.next().is_some() {
+            cx.emit(Overflow);
+            return 0;
+        }
         if range.is_empty() && new.is_empty() {
             return 0;
         }

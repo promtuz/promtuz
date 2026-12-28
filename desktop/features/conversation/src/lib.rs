@@ -9,6 +9,7 @@ mod emoji;
 mod film;
 mod find;
 mod info;
+mod long;
 mod media;
 mod message;
 mod picks;
@@ -439,6 +440,11 @@ impl Conversation {
                             match (from.is_some(), to) {
                                 (_, to) if all > 0 => outbox::send(&chat, items, &words, to),
                                 (false, Some(id)) => messaging::edit_message(chat, id, words).map_err(|_| vec![]),
+                                (_, to) if words.chars().count() > long::LIMIT => {
+                                    let parts = long::split(&words).ok_or_else(Vec::new)?;
+                                    let parts = parts.into_iter().map(str::to_owned).collect();
+                                    messaging::send_message_parts(chat, parts, to).map_err(|_| vec![])
+                                }
                                 (_, to) => messaging::send_message(chat, words, to).map_err(|_| vec![]),
                             }
                         });
@@ -626,7 +632,7 @@ impl Conversation {
             "pagedown" => self.stage.glide(-page),
             "end" => self.go_down(cx),
             "escape" => self.cancel(cx),
-            "enter" if self.records() => self.send(cx),
+            "enter" if self.records() => self.send(window, cx),
             "space" if self.records() => self.record(window, cx),
             "up" if self.picks.on() => self.stage.glide(48.),
             "down" if self.picks.on() => self.stage.glide(-48.),
@@ -916,7 +922,32 @@ impl Conversation {
                     canvas(|_, _, _| (), move |bounds, _, window, cx| time.paint_time(bounds, window, cx)).size_full(),
                 ),
             );
-        let bubble = bubble.children(self.chips(row, cx));
+        let fold = laid.fold_at.filter(|_| !self.picks.on() && !row.leaving).map(|top| {
+            let id = message.id.clone();
+            let label = if row.expanded { "Show less" } else { "Read more" };
+            let color = if message.ours { laid.theme.on_bubble_out } else { laid.theme.accent };
+            div()
+                .id(("read more", i))
+                .role(Role::Button)
+                .aria_label(label)
+                .absolute()
+                .left(px(bubble::PAD.0))
+                .top(px(top))
+                .h(px(24.))
+                .text_size(px(13.))
+                .line_height(px(24.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(color)
+                .opacity(settled)
+                .cursor_pointer()
+                .child(label)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.stage.toggle_text(&id, y);
+                    cx.notify();
+                }))
+        });
+        let bubble = bubble.children(fold).children(self.chips(row, cx));
         let mut parts = self.pick_box(row, bounds, come);
         parts.extend(self.swipe_mark(row, bounds));
         parts.push(bubble.into_any_element());

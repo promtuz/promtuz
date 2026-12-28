@@ -174,7 +174,7 @@ impl Conversation {
                     this.composer.waits = false;
                     this.complain("Couldn’t attach everything", &error, window, cx);
                 } else if this.composer.looking == 0 && std::mem::take(&mut this.composer.waits) && !this.left {
-                    this.send(cx);
+                    this.send(window, cx);
                 }
             })
             .ok();

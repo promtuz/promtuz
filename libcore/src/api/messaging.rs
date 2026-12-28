@@ -185,16 +185,43 @@ pub fn send_message(
     let _access = crate::privacy::require_access(&conv)?;
     let reply = reply_to.as_deref().map(|b| fixed::<16>(b, "dispatch_id")).transpose()?;
     let msg = Message::save_outgoing(conv, &content, reply)?;
+    dispatch_text(conv, vec![msg]);
+    Ok(())
+}
+
+/// Queue a confirmed multipart draft atomically. Only the first part quotes
+/// the original message. Network failures retain the ordinary per-row status.
+pub fn send_message_parts(
+    conversation_id: Vec<u8>, parts: Vec<String>, reply_to: Option<Vec<u8>>,
+) -> Result<(), CoreError> {
+    let conv = fixed::<16>(&conversation_id, "conversation id")?;
+    let _access = crate::privacy::require_access(&conv)?;
+    let mut reply = reply_to.as_deref().map(|b| fixed::<16>(b, "dispatch_id")).transpose()?;
+    let me = crate::data::identity::Identity::local_ipk();
+    let mut db = core().db.messages().lock();
+    let tx = db.transaction().map_err(anyhow::Error::from)?;
+    let mut rows = Vec::with_capacity(parts.len());
+    for text in parts {
+        rows.push(Message::save_outgoing_tx(&tx, conv, &text, reply.take(), me)?);
+    }
+    tx.commit().map_err(anyhow::Error::from)?;
+    drop(db);
+    dispatch_text(conv, rows);
+    Ok(())
+}
+
+fn dispatch_text(conv: [u8; 16], rows: Vec<Message>) {
     core().spawn(async move {
-        let sent = async {
-            let payload = crate::messaging::body::rebuild_pending_payload(&conv, &msg)?;
-            crate::messaging::send_prepared(conv, &msg, payload).await
-        };
-        if let Err(e) = sent.await {
-            log::error!("MESSAGE: send failed: {e}");
+        for msg in rows {
+            let sent = async {
+                let payload = crate::messaging::body::rebuild_pending_payload(&conv, &msg)?;
+                crate::messaging::send_prepared(conv, &msg, payload).await
+            };
+            if let Err(e) = sent.await {
+                log::error!("MESSAGE: send failed: {e}");
+            }
         }
     });
-    Ok(())
 }
 
 #[derive(uniffi::Record)]
@@ -1079,6 +1106,27 @@ mod tests {
     use crate::data::message::Message;
     use crate::test_support::ScopedCore;
     use crate::test_support::data::identity;
+
+    #[tokio::test]
+    async fn a_failed_part_rolls_back_the_entire_draft() {
+        let scope = ScopedCore::new();
+        let me = identity(&scope.core.db.identity().lock(), 7).verifying_key().to_bytes();
+        let peer = [2; 32];
+        let conv = Conversation::join_group(&peer, &[peer, me]).unwrap();
+        let db = scope.core.db.messages();
+        db.lock().execute_batch(
+            "CREATE TEMP TRIGGER fail_part BEFORE INSERT ON messages
+             WHEN NEW.content='last' BEGIN SELECT RAISE(ABORT, 'full'); END;",
+        ).unwrap();
+        let error = super::send_message_parts(
+            conv.to_vec(), vec!["first".into(), "last".into()], Some(vec![1; 16]),
+        ).unwrap_err();
+        assert!(error.to_string().contains("full"), "{error}");
+        let saved: usize = db.lock().query_row(
+            "SELECT count(*) FROM messages WHERE conversation_id=?1", [conv], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(saved, 0);
+    }
 
     #[tokio::test]
     async fn a_forward_of_a_forward_still_names_the_original_author() {

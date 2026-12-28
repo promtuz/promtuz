@@ -21,9 +21,6 @@ mod theme;
 
 use std::time::Duration;
 
-use gpui::App;
-use gpui::actions;
-
 pub use ask::Answer;
 pub use ask::Ask;
 pub use assets::Assets;
@@ -45,6 +42,8 @@ pub use emoji::EmojiPicker;
 pub use emoji::Picked;
 pub use emoji::RECENT;
 pub use faces::Faces;
+use gpui::App;
+use gpui::actions;
 pub use motion::Motion;
 pub use motion::frame_time;
 pub use motion::half;
@@ -66,10 +65,16 @@ pub use squircle::clear;
 pub use squircle::focused;
 pub use squircle::surface;
 pub use text_field::Copy;
+pub use text_field::Cut;
 pub use text_field::Down;
 pub use text_field::FieldEvent;
 pub use text_field::NewLine;
+pub use text_field::Overflow;
+pub use text_field::Paste;
+pub use text_field::Redo;
+pub use text_field::SelectAll;
 pub use text_field::TextField;
+pub use text_field::Undo;
 pub use text_field::Up;
 pub use theme::Look;
 pub use theme::Theme;

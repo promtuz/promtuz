@@ -57,26 +57,27 @@ pub const SHADE: Rgba = Rgba { r: 0., g: 0., b: 0., a: 0.5 };
 
 /// A message laid out for a width.
 pub struct Laid {
-    pub within: f32,
-    pub named:  bool,
-    pub theme:  Theme,
-    pub left:   f32,
-    pub size:   (f32, f32),
-    pub text:   Paragraph,
+    pub within:  f32,
+    pub named:   bool,
+    pub theme:   Theme,
+    pub left:    f32,
+    pub size:    (f32, f32),
+    pub text:    Paragraph,
+    pub fold_at: Option<f32>,
     /// From the bubble's corner, like the others.
-    pub at:     Point<Pixels>,
-    name:       Option<Paragraph>,
-    origin:     Option<(Paragraph, f32)>,
-    quote:      Option<(Paragraph, Paragraph, f32)>,
-    time:       Option<(Paragraph, Point<Pixels>)>,
+    pub at:      Point<Pixels>,
+    name:        Option<Paragraph>,
+    origin:      Option<(Paragraph, f32)>,
+    quote:       Option<(Paragraph, Paragraph, f32)>,
+    time:        Option<(Paragraph, Point<Pixels>)>,
     /// The reactions, from the bubble's corner.
-    pub chips:  Vec<Bounds<Pixels>>,
+    pub chips:   Vec<Bounds<Pixels>>,
     /// What it holds, in the order of its media.
-    pub tiles:  Vec<Tile>,
+    pub tiles:   Vec<Tile>,
     /// The time lies on the last picture.
-    over:       bool,
-    kind:       Kind,
-    ours:       bool,
+    over:        bool,
+    kind:        Kind,
+    ours:        bool,
 }
 
 /// How large the text is, and how tall a line of it.
@@ -101,7 +102,7 @@ fn words(text: SharedString, font: f32, color: Rgba, weight: FontWeight, window:
 }
 
 impl Laid {
-    pub fn new(message: &Message, named: bool, within: f32, window: &Window) -> Self {
+    pub fn new(message: &Message, named: bool, within: f32, expanded: bool, window: &Window) -> Self {
         let theme = Theme::of(window);
         let kind = message.kind;
         let ink = match kind {
@@ -151,11 +152,25 @@ impl Laid {
         }
         runs.push(plain(message.text.len() - from));
         runs.retain(|run| run.len > 0);
-        let text = Paragraph::new(message.text.clone(), px(font), px(row), &runs, Some(px(most)), window);
+        let mut text = Paragraph::new(message.text.clone(), px(font), px(row), &runs, Some(px(most)), window);
+        let fold = matches!(kind, Kind::Text | Kind::Media) && text.rows() > 10;
+        if fold && !expanded {
+            // Shape just the visible prefix for painting, selection and hit tests.
+            // The original stays intact for copy, search, forwarding and editing.
+            let end = text.index_at(point(px(0.), px(row * 8.)));
+            let prefix = message.text[..end].trim_end_matches('\n');
+            let mut left = prefix.len();
+            for run in &mut runs {
+                run.len = run.len.min(left);
+                left -= run.len;
+            }
+            runs.retain(|it| it.len != 0);
+            text = Paragraph::new(prefix.to_owned().into(), px(font), px(row), &runs, Some(px(most)), window);
+        }
         let (wide, tall) = (f32::from(text.size().width), f32::from(text.size().height));
 
         let mut this = Self {
-            within, named, theme, left: 0., size: (0., 0.), text, at: point(px(PAD.0), px(PAD.1)), name: None, origin: None, quote: None,
+            within, named, theme, fold_at: None, left: 0., size: (0., 0.), text, at: point(px(PAD.0), px(PAD.1)), name: None, origin: None, quote: None,
             time: None, chips: vec![], tiles: vec![], over: false, kind, ours: message.ours,
         };
         if kind == Kind::Event {
@@ -215,6 +230,12 @@ impl Laid {
             this.time = Some((time(rgb(0xFFFFFF)), at));
             this.left = if message.ours { within - this.size.0 } else { indent };
             return this;
+        }
+        if fold {
+            this.fold_at = Some(bottom + 2.);
+            bottom += 25.;
+            inner = inner.max(80.);
+            end = 86. + meta;
         }
         if !message.given.is_empty() {
             let mut x = 0.;

@@ -39,6 +39,7 @@ pub struct Row {
     /// Whether the one before and the one after are from the same author.
     pub joined:  (bool, bool),
     pub laid:    Option<Rc<Laid>>,
+    pub expanded: bool,
     /// The height it takes, on the way to the one it needs. `None` before it was on screen.
     tall:        Option<Motion>,
     /// The part of it above the bubble.
@@ -77,6 +78,7 @@ impl Row {
             line: Motion::smooth(0., 0.4),
             joined: (false, false),
             laid: None,
+            expanded: false,
             tall: None,
             head: Motion::smooth(0., 0.4),
             size: [0, 1].map(|_| Motion::smooth(0., 0.35)),
@@ -121,18 +123,20 @@ fn ticks_of(sent: Option<Sent>) -> [f32; 3] {
 
 #[derive(Default)]
 pub struct Stage {
-    pub rows: Vec<Row>,
+    pub rows:   Vec<Row>,
     /// The lowest row in view, and how much of it is below the view.
-    at:       usize,
-    pub hang: f32,
+    at:         usize,
+    pub hang:   f32,
     /// Where the top of row `at` has to be, until the next frame.
-    show_at:  Option<f32>,
+    show_at:    Option<f32>,
+    /// Hold the top still while the expanded text grows downwards.
+    folding:    Option<(String, f32)>,
     /// How far there is still to scroll, up into the past.
-    glide:    Option<Motion>,
+    glide:      Option<Motion>,
     /// The glide goes to the newest message, also when that is another one by then.
-    to_end:   bool,
+    to_end:     bool,
     /// Moved towards the newest last, not into the past.
-    pub down: bool,
+    pub down:   bool,
     /// The rows in view and their tops, from the top of the view.
     pub placed: Vec<(usize, f32)>,
 }
@@ -180,6 +184,9 @@ impl Stage {
                 Some(mut row) => {
                     passed += 1;
                     if *row.message != message {
+                        if row.message.text != message.text {
+                            row.expanded = false;
+                        }
                         row.message = Rc::new(message);
                         row.laid = None;
                     }
@@ -259,9 +266,17 @@ impl Stage {
         (self.at, self.hang) = (self.rows.partition_point(|row| row.message.id.as_str() <= id).max(1) - 1, hang);
     }
 
-    /// Puts the top of a row this far below the top of the view, flying there when `fly` says how
-    /// high the view is.
+    pub fn toggle_text(&mut self, id: &str, y: f32) {
+        let Some(row) = self.rows.iter_mut().find(|row| row.message.id == id) else { return };
+        row.expanded = !row.expanded;
+        row.laid = None;
+        self.show(id, y.max(0.), None);
+        self.folding = Some((id.to_string(), y.max(0.)));
+    }
+
+    /// Puts the top of a row this far below the top of the view.
     pub fn show(&mut self, id: &str, below_top: f32, fly: Option<f32>) {
+        self.folding = None;
         let Some(to) = self.rows.iter().position(|row| row.message.id == id) else { return };
         self.glide = fly.map(|height| {
             let seen = self.placed.iter().find(|(i, _)| *i == to).map(|(_, y)| below_top - y);
@@ -273,12 +288,14 @@ impl Stage {
 
     /// By so many pixels, up into the past.
     pub fn scroll(&mut self, by: f32) {
+        self.folding = None;
         self.hang += by;
         self.glide = None;
         self.down = by < 0.;
     }
 
     pub fn glide(&mut self, by: f32) {
+        self.folding = None;
         let left = self.glide.as_ref().map_or(0., Motion::get);
         self.glide = Some(Motion::smooth(left + by, 0.5));
         (self.down, self.to_end) = (by < 0., false);
@@ -322,6 +339,20 @@ impl Stage {
             }
             rows[i].tall.as_ref().map_or(0., Motion::get)
         };
+        if let Some((id, y)) = &self.folding {
+            if let Some(i) = self.rows.iter().position(|row| !row.leaving && row.message.id == *id) {
+                self.at = i;
+                let h = tall(&mut self.rows, i);
+                // Keep the new lines in view until the bubble fills the viewport.
+                self.show_at = Some(y.min((height - h - 8.).max(0.)));
+                let row = &self.rows[i];
+                if row.laid.as_ref().is_none_or(|layout| (h - row.above() - layout.size.1).abs() < 0.5) {
+                    self.folding = None;
+                }
+            } else {
+                self.folding = None;
+            }
+        }
         if let Some(below_top) = self.show_at.take() {
             self.hang = tall(&mut self.rows, self.at) + below_top - height - self.glide.as_ref().map_or(0., Motion::get);
         }
@@ -430,7 +461,7 @@ fn step(row: &mut Row, width: f32, dt: f32, window: &Window) -> bool {
     let still = !row.leaving && row.laid.as_ref().is_some_and(|laid| laid.within != width);
     let fits = |laid: &Rc<Laid>| laid.within == width && laid.named == named && laid.theme == theme;
     if !row.laid.as_ref().is_some_and(fits) {
-        row.laid = Some(Rc::new(Laid::new(&row.message, named, width, window)));
+        row.laid = Some(Rc::new(Laid::new(&row.message, named, width, row.expanded, window)));
     }
     let size = row.laid.as_ref().map_or((0., 0.), |laid| laid.size);
     let needs = if row.leaving { 0. } else { row.above() + size.1 };
