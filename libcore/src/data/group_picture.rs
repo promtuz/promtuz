@@ -24,23 +24,57 @@ pub(crate) fn receive(
         crate::data::conversation::Conversation::may_edit(&conv, &author),
         "they may not change the group's photo"
     );
-    receive_authorized(conv, revision, avif)
+    receive_authorized(conv, author, revision, avif, revision / 1000, true)
 }
 
 /// Called after MLS checked the author's permission at the message's epoch.
 pub(crate) fn receive_authorized(
-    conv: [u8; 16], revision: u64, avif: Option<Vec<u8>>,
+    conv: [u8; 16], author: [u8; 32], revision: u64, avif: Option<Vec<u8>>, timestamp: u64,
+    outgoing: bool,
 ) -> anyhow::Result<()> {
-    let db = core().db.messages().lock();
-    store(&db, &conv, revision, avif)?;
+    use crate::data::message::Message;
+    use crate::db::messages::SYSTEM_PICTURE;
+    use crate::events::messaging::MessageEv;
+    use crate::events::Emittable;
+
+    let mut db = core().db.messages().lock();
+    let tx = db.transaction()?;
+    let detail = if avif.is_some() { "set" } else { "removed" };
+    if !store(&tx, &conv, revision, avif)? {
+        return Ok(());
+    }
+    // New members also receive the current picture. A snapshot predating this
+    // conversation is not a new edit by the member who supplied it.
+    let created: u64 = tx.query_row(
+        "SELECT created_at FROM conversations WHERE id=?1", [conv.as_slice()], |r| r.get(0),
+    )?;
+    let row = if outgoing || revision / 1000 >= created {
+        let mut dispatch = *b"picture:00000000";
+        dispatch[8..].copy_from_slice(&revision.to_be_bytes());
+        Message::save_system_tx(
+            &tx, conv, author, &dispatch, SYSTEM_PICTURE, detail, timestamp, outgoing, None,
+        )?
+    } else {
+        None
+    };
+    tx.commit()?;
     drop(db);
+    if let Some(row) = row {
+        MessageEv::Received {
+            id: row.inner.id,
+            conversation: conv,
+            sender: author,
+            content: detail.into(),
+            timestamp,
+        }.emit();
+    }
     crate::data::peer_avatar::notify_changed();
     Ok(())
 }
 
 fn store(
     db: &rusqlite::Connection, conv: &[u8; 16], revision: u64, avif: Option<Vec<u8>>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     use crate::data::conversation::KIND_GROUP;
     let kind: u8 =
         db.query_row("SELECT kind FROM conversations WHERE id=?1", [conv.as_slice()], |r| {
@@ -52,13 +86,13 @@ fn store(
     }
     let avif = avif.map(|bytes| crate::privacy::seal_bytes_tx(db, conv, &bytes)).transpose()?;
     let revision = i64::try_from(revision)?;
-    db.execute(
+    let changed = db.execute(
         "INSERT INTO group_pictures(conversation_id, revision, avif) VALUES (?1, ?2, ?3)
         ON CONFLICT(conversation_id) DO UPDATE SET revision=excluded.revision, avif=excluded.avif
         WHERE excluded.revision > group_pictures.revision",
         (conv.as_slice(), revision, avif),
     )?;
-    Ok(())
+    Ok(changed != 0)
 }
 
 /// Runs inside the history conversion transaction, so a failed photo conversion rolls back
@@ -117,11 +151,33 @@ pub fn restore_tx(conn: &rusqlite::Connection, rows: &[Backup]) -> anyhow::Resul
 mod privacy_tests {
     use super::*;
     #[tokio::test]
+    async fn photo_history_follows_accepted_revisions_atomically() {
+        let scope = crate::test_support::ScopedCore::new();
+        let conv = crate::data::conversation::Conversation::create_group("Group", &[]).unwrap();
+        let photo = b"\x00\x00\x00\x14ftypavif-photo".to_vec();
+        let set = |revision, image| receive_authorized(conv, [1; 32], revision, image, 10, true);
+        set(10, Some(photo.clone())).unwrap();
+        set(10, None).unwrap();
+        set(9, None).unwrap();
+        assert_eq!(snapshot(&conv), Some((10, Some(photo))));
+        let db = scope.core.db.messages();
+        db.lock().execute_batch("CREATE TEMP TRIGGER fail_history BEFORE INSERT ON messages
+            BEGIN SELECT RAISE(ABORT, 'full'); END;").unwrap();
+        assert!(set(11, None).is_err());
+        assert_eq!(snapshot(&conv).unwrap().0, 10);
+        db.lock().execute_batch("DROP TRIGGER fail_history").unwrap();
+        set(11, None).unwrap();
+        let n: usize = db.lock().query_row("SELECT count(*) FROM messages WHERE system=?1",
+            [crate::db::messages::SYSTEM_PICTURE], |row| row.get(0)).unwrap();
+        assert_eq!(n, 2);
+    }
+
+    #[tokio::test]
     async fn locked_group_photo_is_code_protected_in_storage_and_backups() {
         let scope=crate::test_support::ScopedCore::new();
         let conv=crate::data::conversation::Conversation::create_group("Group", &[]).unwrap();
         let photo=b"\x00\x00\x00\x14ftypavif-private-photo".to_vec();
-        receive_authorized(conv,1,Some(photo.clone())).unwrap();
+        receive_authorized(conv, [1; 32], 1, Some(photo.clone()), 1, false).unwrap();
         crate::privacy::lock(&conv,"photo-secret-code").unwrap();
         let raw:Vec<u8>=scope.core.db.messages().lock().query_row("SELECT avif FROM group_pictures WHERE conversation_id=?1",[conv],|r|r.get(0)).unwrap();
         assert_ne!(raw,photo);
@@ -144,7 +200,7 @@ mod privacy_tests {
         let scope=crate::test_support::ScopedCore::new();
         let conv=crate::data::conversation::Conversation::create_group("Group", &[]).unwrap();
         let photo=b"\x00\x00\x00\x14ftypavif-private-photo".to_vec();
-        receive_authorized(conv,1,Some(photo.clone())).unwrap();
+        receive_authorized(conv, [1; 32], 1, Some(photo.clone()), 1, false).unwrap();
         crate::data::message::Message::save_incoming(conv,[151;32],&[152;16],"still ordinary",1,None).unwrap();
         scope.core.db.messages().lock().execute_batch("CREATE TRIGGER refuse_photo_conversion BEFORE UPDATE ON group_pictures BEGIN SELECT RAISE(ABORT,'injected photo storage failure'); END").unwrap();
         assert!(crate::privacy::lock(&conv,"photo-secret-code").is_err());

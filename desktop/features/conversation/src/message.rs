@@ -26,6 +26,7 @@ use pz::data::reaction::Reaction as Reactions;
 use pz::db::messages::SYSTEM_ADDED;
 use pz::db::messages::SYSTEM_CALL;
 use pz::db::messages::SYSTEM_DECLINED;
+use pz::db::messages::SYSTEM_PICTURE;
 use pz::db::messages::SYSTEM_LEFT;
 use pz::db::messages::SYSTEM_NONE;
 use pz::db::messages::SYSTEM_REMOVED;
@@ -552,6 +553,8 @@ pub fn event_line(message: &MessageRecord, me: &[u8]) -> String {
             };
             format!("{who} let {allowed}")
         },
+        SYSTEM_PICTURE if target == "removed" => format!("{who} removed the group photo"),
+        SYSTEM_PICTURE => format!("{who} changed the group photo"),
         SYSTEM_DECLINED => format!("{who} declined your message request"),
         SYSTEM_TITLED => format!("{who} named the group \"{target}\""),
         _ => String::new(),

@@ -31,6 +31,7 @@ object BubbleTextLayouts {
             SystemEventKind.Added -> "${c.actor} added $target"
             SystemEventKind.Removed -> "${c.actor} removed $target"
             SystemEventKind.Left -> "${c.target} left"
+            SystemEventKind.Picture -> if (c.target == "removed") "${c.actor} removed the group photo" else "${c.actor} changed the group photo"
             SystemEventKind.Declined -> "${c.actor} declined your message request"
             SystemEventKind.Titled -> "${c.actor} named the group \"${c.target}\""
             SystemEventKind.Role -> when (c.detail) {

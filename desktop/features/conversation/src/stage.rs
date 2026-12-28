@@ -93,7 +93,11 @@ impl Row {
     pub fn bounds(&self, y: f32) -> Bounds<Pixels> {
         let Some(laid) = &self.laid else { return Bounds::default() };
         let (wide, tall) = (self.size[0].get(), self.size[1].get());
-        let left = if self.message.ours { laid.within - wide } else { laid.left };
+        let left = match self.message.kind {
+            Kind::Event => (laid.within - wide) / 2.,
+            _ if self.message.ours => laid.within - wide,
+            _ => laid.left,
+        };
         let to = Bounds::new(point(px(left), px(y + self.head.get())), size(px(wide), px(tall)));
         let Some(from) = self.from.map(|from| from.bounds) else { return to };
         let t = self.come.get();

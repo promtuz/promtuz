@@ -111,7 +111,7 @@ fun MessageContent.previewLine(): String = when (this) {
     is MessageContent.System, is MessageContent.Call -> ""
 }
 
-enum class SystemEventKind { Added, Left, Removed, Titled, Role, Rules, Declined }
+enum class SystemEventKind { Added, Left, Removed, Titled, Role, Rules, Declined, Picture }
 
 /**
  * [target] is a member hex for membership events, the new name for a rename,
@@ -128,10 +128,11 @@ fun systemContent(code: Int, actorHex: String?, target: String, names: Map<Strin
             6 -> SystemEventKind.Role
             7 -> SystemEventKind.Rules
             8 -> SystemEventKind.Declined
+            9 -> SystemEventKind.Picture
             else -> SystemEventKind.Titled
         },
         actor = actorHex?.let { names[it] } ?: "Someone",
-        target = if (code == 4 || code == 7) subject else names[subject] ?: "someone",
+        target = if (code == 4 || code == 7 || code == 9) subject else names[subject] ?: "someone",
         detail = detail,
     )
 }

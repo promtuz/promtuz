@@ -440,7 +440,7 @@ impl Message {
         )
     }
 
-    fn save_system_tx(
+    pub(super) fn save_system_tx(
         conn: &rusqlite::Connection, conversation_id: [u8; 16], actor: [u8; 32],
         dispatch_id: &[u8; 16], system: u8, target: &str, timestamp: u64, outgoing: bool,
         group_change: Option<&[u8; 32]>,

@@ -950,7 +950,7 @@ fn receive_content(
             | AppPayload::ProfileDetailsSync { .. } | AppPayload::ProfileDetailsAck { .. }
             | AppPayload::Avatar { .. } | AppPayload::AvatarSync { .. } | AppPayload::AvatarAck { .. }) => {},
         Ok(AppPayload::GroupPicture { revision, avif }) => {
-            if let Err(e) = crate::data::group_picture::receive_authorized(conv, revision, avif) {
+            if let Err(e) = crate::data::group_picture::receive_authorized(conv, author, revision, avif, accepted_at_secs(accepted_at_ms), false) {
                 log::warn!("GROUP: picture rejected: {e}");
             }
         },

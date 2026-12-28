@@ -50,6 +50,8 @@ pub const SYSTEM_ROLE: u8 = 6;
 pub const SYSTEM_RULES: u8 = 7;
 /// `sender_ipk` declined our message request.
 pub const SYSTEM_DECLINED: u8 = 8;
+/// A group photo revision. Content is "set" or "removed", never the image itself.
+pub const SYSTEM_PICTURE: u8 = 9;
 
 impl MessageRow {
     pub fn from_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
