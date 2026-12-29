@@ -18,6 +18,7 @@ use windows::Win32::Globalization::GetTimeFormatEx;
 use windows::Win32::Globalization::LOCALE_IFIRSTDAYOFWEEK;
 use windows::Win32::Globalization::LOCALE_SMONTHDAY;
 use windows::Win32::Globalization::TIME_NOSECONDS;
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Security::Cryptography::*;
 use windows::Win32::System::Power::GetSystemPowerStatus;
 use windows::Win32::System::Power::SYSTEM_POWER_STATUS;
@@ -224,4 +225,22 @@ pub(crate) fn hide_windows(hidden: bool) {
     }
     // SAFETY: `set` runs only during the call, on this thread's own windows.
     unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(set), LPARAM(hidden as isize)) }.ok().ok();
+}
+
+/// The title bar, its words and the edge of the window, as `0xRRGGBB`. Windows 10 keeps its own.
+pub fn paint_frame(card: u32, text: u32, edge: u32) {
+    unsafe extern "system" fn set(window: HWND, colors: LPARAM) -> BOOL {
+        // SAFETY: a window of this thread, and `colors` outlives the call.
+        unsafe {
+            let colors = &*(colors.0 as *const [(DWMWINDOWATTRIBUTE, u32); 3]);
+            for (what, color) in colors {
+                DwmSetWindowAttribute(window, *what, (color as *const u32).cast(), 4).ok();
+            }
+        }
+        true.into()
+    }
+    let color = |rgb: u32| u32::from_be(rgb << 8);
+    let colors = [(DWMWA_CAPTION_COLOR, color(card)), (DWMWA_TEXT_COLOR, color(text)), (DWMWA_BORDER_COLOR, color(edge))];
+    // SAFETY: `set` runs only during the call, on this thread's own windows.
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(set), LPARAM(&raw const colors as isize)) }.ok().ok();
 }

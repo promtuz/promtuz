@@ -37,6 +37,7 @@ use crate::Frame;
 use crate::PICTURE;
 use crate::chat::Chat;
 use crate::ease;
+use crate::INSET;
 use crate::list::ROW;
 
 /// Above the first of them.
@@ -204,7 +205,7 @@ impl ChatsScreen {
                 .child(div().flex_none().text_size(px(12.)).text_color(theme.muted).child(when(hit.at)));
             let text = div()
                 .absolute()
-                .left(px(68.))
+                .left(px(72.))
                 .right(px(18.))
                 .top(px(11.))
                 .child(first)
@@ -221,7 +222,7 @@ impl ChatsScreen {
                 .h(px(ROW))
                 .opacity(come * shown)
                 .child(div().absolute().left(px(8.)).right(px(8.)).h_full().child(back))
-                .child(div().absolute().left(px(frame.picture_left())).top(px(10.)).child(picture))
+                .child(div().absolute().left(px(INSET)).top(px(10.)).child(picture))
                 .child(text)
                 .hover(|style| style)
                 .on_click(cx.listener(move |this, _, window, cx| {

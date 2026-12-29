@@ -32,6 +32,9 @@ pub struct Root {
     past:  bool,
     /// Until we count as away.
     away:  Option<Task<()>>,
+    /// The color of the title bar.
+    #[cfg(windows)]
+    painted: Option<gpui::Rgba>,
 }
 
 impl Root {
@@ -49,7 +52,7 @@ impl Root {
             Session::in_use(false, cx);
         })
         .detach();
-        let mut root = Self { link: None, chats: None, gone: None, past: false, away: None };
+        let mut root = Self { link: None, chats: None, gone: None, past: false, away: None, #[cfg(windows)] painted: None };
         root.follow(Session::get(cx).clone(), window, cx);
         root
     }
@@ -151,6 +154,11 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window);
+        #[cfg(windows)]
+        if self.painted.replace(theme.card) != Some(theme.card) {
+            let hex = |color: gpui::Rgba| u32::from(color) >> 8;
+            platform::paint_frame(hex(theme.card), hex(theme.text), hex(theme.divider));
+        }
         let page = div().size_full().bg(theme.grouped_page).text_color(theme.text);
         if self.gone.is_some() {
             return page.children(self.gone.clone());

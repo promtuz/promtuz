@@ -36,6 +36,7 @@ use crate::PICTURE;
 use crate::chat::Sent;
 use crate::chat::Tone;
 use crate::list::Live;
+use crate::INSET;
 use crate::list::ROW;
 use crate::list::Row;
 
@@ -82,7 +83,7 @@ impl ChatsScreen {
         } else if chat.saved { saved_avatar(side) } else { avatar(&chat.name, &chat.key, side) };
         let picture = div()
             .absolute()
-            .left(px(frame.picture_left()))
+            .left(px(INSET))
             .top(px(10.))
             .opacity(if flying { 0. } else { come })
             .child(picture);
@@ -134,7 +135,7 @@ impl ChatsScreen {
         let shown = frame.part(start + 0.05, 0.25) * (1. - frame.shut * 1.6).max(0.);
         let text = div()
             .absolute()
-            .left(px(68. + (1. - frame.part(start, 0.35)) * 10.))
+            .left(px(72. + (1. - frame.part(start, 0.35)) * 10.))
             .right(px(18.))
             .top(px(11.))
             .opacity(shown)
@@ -146,7 +147,7 @@ impl ChatsScreen {
         let corner = (corner > 0. && badge > 0.).then(|| {
             div()
                 .absolute()
-                .right(px(frame.side - 1. - frame.picture_left() - PICTURE - 8.))
+                .right(px(frame.side - 1. - INSET - PICTURE - 8.))
                 .top(px(36.))
                 .p(px(2.))
                 .opacity(corner)
@@ -162,7 +163,7 @@ impl ChatsScreen {
             let (side, success) = (14. * here, theme.success);
             div()
                 .absolute()
-                .left(px(frame.picture_left() + PICTURE - 5. - side / 2.))
+                .left(px(INSET + PICTURE - 5. - side / 2.))
                 .top(px(49. - side / 2.))
                 .size(px(side))
                 .p(px(2.5 * here))

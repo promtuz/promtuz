@@ -43,6 +43,7 @@ use gpui::FontWeight;
 use gpui::KeyDownEvent;
 use gpui::MouseButton;
 use gpui::MouseMoveEvent;
+use gpui::Pixels;
 use gpui::Render;
 use gpui::Role;
 use gpui::SharedString;
@@ -72,6 +73,7 @@ use ui::avatar;
 use ui::button;
 use ui::clear;
 use ui::frame_time;
+use ui::glide;
 use ui::icon;
 use ui::mix;
 use ui::saved_avatar;
@@ -108,8 +110,11 @@ const PICTURE: f32 = 44.;
 const OWN_PICTURE: f32 = 30.;
 
 const SIDE: f32 = 300.;
-/// The sidebar with only the pictures.
-const STRIP: f32 = 88.;
+/// The sidebar with only the pictures, which stay where they are in the full list.
+const STRIP: f32 = PICTURE + 2. * INSET + 1.;
+const INSET: f32 = 20.;
+/// What the strip needs above the search for our picture, below the window's buttons.
+const LOWER: f32 = 40.;
 /// The least that both the sidebar and the open chat get.
 const LEAST: f32 = 240.;
 /// Dragged below this it snaps to the strip.
@@ -212,6 +217,8 @@ struct Frame {
     clock: f32,
     /// Where the list starts.
     top:   f32,
+    /// How much lower the search is than in the full list.
+    lower: f32,
 }
 
 impl Frame {
@@ -220,10 +227,18 @@ impl Frame {
         ease((self.clock - from) / long)
     }
 
-    /// Of a row's picture, from the left of the sidebar.
-    fn picture_left(&self) -> f32 {
-        16. + ((self.side - 1. - PICTURE) / 2. - 16.) * self.shut
+    /// Our own picture: at the end of the title, or over the others in the strip.
+    fn own(&self) -> Bounds<Pixels> {
+        let end = self.side - 12. - OWN_PICTURE;
+        let left = end + ((self.side - 1. - OWN_PICTURE) / 2. - end) * self.shut;
+        let top = (HEADER - OWN_PICTURE) / 2. + self.lower * 1.1;
+        Bounds::new(point(px(left), px(top)), size(px(OWN_PICTURE), px(OWN_PICTURE)))
     }
+}
+
+/// Only macOS draws them over our own page.
+fn has_buttons(window: &Window) -> bool {
+    cfg!(target_os = "macos") && !window.is_fullscreen()
 }
 
 /// Unlike what the title says of the connection.
@@ -706,7 +721,9 @@ impl ChatsScreen {
         moving |= self.apart.step(self.list.requests as u8 as f32, dt);
         let side = self.side.as_ref().map_or(want, Motion::get);
         let shut = 1. - ease((side - 100.) / 120.);
-        let top = LIST_TOP + REMINDER * (self.remind.get() + self.asked.get()) * (1. - shut);
+        let buttons = has_buttons(window) as u8 as f32;
+        let lower = LOWER * shut * glide("window buttons", buttons, Motion::smooth, 0.3, window, cx);
+        let top = LIST_TOP + lower + REMINDER * (self.remind.get() + self.asked.get()) * (1. - shut);
         self.list.height = (f32::from(window.viewport_size().height) - top).max(ROW);
         // Nothing new is asked for while something is looked for.
         let compose = self.account.is_some() && !self.list.is_empty() && !self.list.requests && self.query.is_empty();
@@ -753,9 +770,9 @@ impl ChatsScreen {
             window.request_animation_frame();
         }
         // The strip hides these, and the first chat takes the last.
-        let gone = !self.list.requests && self.back.is_focused(window) || !asks && self.request.is_focused(window);
+        let gone = if self.list.requests { self.own.is_focused(window) } else { self.back.is_focused(window) } || !asks && self.request.is_focused(window);
         let gone = gone || !compose && self.add[0].is_focused(window) || self.chat.is_none() && self.more.is_focused(window);
-        let gone = gone || shut >= 1. && [&self.own, &self.reminder, &self.request, &self.back].iter().any(|it| it.is_focused(window));
+        let gone = gone || shut >= 1. && [&self.reminder, &self.request, &self.back].iter().any(|it| it.is_focused(window));
         if gone || (shut >= 1. || !self.list.is_empty()) && self.add[1].is_focused(window) {
             cx.defer_in(window, |this, window, cx| this.settle(window, cx));
         }
@@ -763,7 +780,7 @@ impl ChatsScreen {
         if want == STRIP && shut >= 1. && (!self.query.is_empty() || self.field.focus_handle(cx).is_focused(window)) {
             cx.defer_in(window, Self::end_search);
         }
-        Frame { theme: Theme::of(window), side, shut, clock, top }
+        Frame { theme: Theme::of(window), side, shut, clock, top, lower }
     }
 }
 
@@ -781,14 +798,14 @@ impl Render for ChatsScreen {
         let theme = frame.theme;
         let settings = self.settings.clone();
         if let Some(settings) = &settings {
-            let own = Bounds::new(point(px(frame.side - 12. - OWN_PICTURE), px((HEADER - OWN_PICTURE) / 2.)), size(px(OWN_PICTURE), px(OWN_PICTURE)));
-            settings.update(cx, |settings, _| settings.from = (frame.side, (frame.shut <= 0. && !self.list.requests).then_some(own)));
+            settings.update(cx, |settings, _| settings.from = (frame.side, (!self.list.requests).then(|| frame.own())));
         }
         // Nothing of it can be seen, nor counts as read.
         if settings.as_ref().is_some_and(|settings| settings.read(cx).covers()) {
             return self.commands(page, cx).children(settings).children(self.popups.clone());
         }
         let slid = frame.side * (frame.part(0., 0.6) - 1.);
+        let own = self.account.as_ref().filter(|_| self.apart.get() < 1. && frame.part(0., 0.6) >= 1.);
         let sidebar = div()
             .absolute()
             .top_0()
@@ -800,6 +817,7 @@ impl Render for ChatsScreen {
             .border_r_1()
             .border_color(theme.divider)
             .child(self.header(&frame, window, cx))
+            .children(own.map(|account| self.own_picture(account, &frame, cx)))
             .child(self.search(&frame, window, cx))
             .children(self.reminder(&frame, cx))
             .children(self.requests_card(&frame, cx))
@@ -859,15 +877,15 @@ impl ChatsScreen {
         let own = frame.part(0., 0.6);
         let mut flying = vec![];
         if own < 1. {
-            let to = (frame.side - 12. - OWN_PICTURE, (HEADER - OWN_PICTURE) / 2.);
-            flying.push(portrait(&arrival.account, own, to, OWN_PICTURE).opacity(1. - frame.shut * own));
+            let to = frame.own().origin;
+            flying.push(portrait(&arrival.account, own, (to.x.into(), to.y.into()), OWN_PICTURE));
         }
         for it in &arrival.chats {
             let place = self.list.rows.iter().position(|&i| self.list.chats[i].key == it.key);
             match place.filter(|&place| (place as f32) * ROW < self.list.height) {
                 Some(place) => {
                     let t = frame.part(row::delay(place), 0.6);
-                    let to = (frame.picture_left(), frame.top + place as f32 * ROW + 10.);
+                    let to = (INSET, frame.top + place as f32 * ROW + 10.);
                     flying.extend((t < 1.).then(|| portrait(it, t, to, PICTURE)));
                 },
                 None => flying.push(portrait(it, 0., (0., 0.), 0.).opacity(1. - frame.part(0., 0.3))),
@@ -909,18 +927,16 @@ impl ChatsScreen {
     }
 
     fn header(&self, frame: &Frame, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let buttons = cfg!(target_os = "macos") && !window.is_fullscreen();
         let shown = 1. - (frame.shut * 1.6).min(1.);
         let apart = self.apart.get().clamp(0., 1.);
-        let own = self.account.as_ref().filter(|_| shown > 0. && apart < 1. && frame.part(0., 0.6) >= 1.);
         div()
             .absolute()
             .top_0()
             .left_0()
             .right_0()
             .h(px(HEADER))
-            .pl(px(if buttons { STRIP } else { 16. }))
-            .pr(px(12.))
+            .pl(px(if has_buttons(window) { STRIP } else { INSET }))
+            .pr(px(20. + OWN_PICTURE * (1. - apart)))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -928,10 +944,6 @@ impl ChatsScreen {
             .children((shown > 0. && apart > 0.).then(|| self.back_button(apart, frame.theme, cx)))
             // Left out once invisible: a screen reader would still read it.
             .when(shown > 0., |header| header.child(div().flex_1().min_w_0().opacity(frame.part(0.45, 0.25)).child(self.title(frame.theme))))
-            .children(own.map(|account| {
-                let place = div().flex_none().opacity(1. - apart).when(apart > 0., |it| it.w(px(OWN_PICTURE * (1. - apart))).overflow_hidden());
-                place.child(self.own_picture(account, frame, cx))
-            }))
     }
 
     fn search(&self, frame: &Frame, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -947,16 +959,16 @@ impl ChatsScreen {
             .opacity(1. - shut)
             .text_color(theme.text)
             .child(self.field.clone());
-        let inset = 11. + ((frame.side - 25. - 18.) / 2. - 11.) * shut;
         div()
             .id("search")
             .role(Role::Search)
             .absolute()
-            .top(px(54.))
+            .top(px(54. + frame.lower))
             .left(px(12.))
             .right(px(12.))
             .h(px(36.))
-            .pl(px(inset))
+            // Its middle is that of the pictures below.
+            .pl(px(INSET + PICTURE / 2. - 12. - 9.))
             .pr(px(11. * (1. - shut)))
             .flex()
             .items_center()

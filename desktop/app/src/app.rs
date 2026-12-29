@@ -166,7 +166,7 @@ fn open_window(cx: &mut App) {
                 title: Some(NAME.into()),
                 // Only macOS still draws the window's buttons over our own page.
                 appears_transparent: cfg!(target_os = "macos"),
-                traffic_light_position: Some(point(px(20.), px(20.))),
+                traffic_light_position: Some(point(px(12.), px(19.))),
             }),
             app_id: Some(session::ID.into()),
             ..Default::default()

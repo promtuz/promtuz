@@ -89,15 +89,18 @@ impl ChatsScreen {
 
     pub(crate) fn own_picture(&self, account: &Account, frame: &Frame, cx: &mut Context<Self>) -> Stateful<Div> {
         let (ring, accent) = (self.own.clone(), frame.theme.accent);
-        let at = point(px(frame.side - 12. - OWN_PICTURE), px(HEADER - 5.));
+        let own = frame.own();
+        let at = own.bottom_left() + point(px(0.), px(6.));
         let edge = canvas(|_, _, _| (), move |bounds, _, window, _| {
             let shape = ui::Squircle::new(bounds.extend(gpui::Edges::all(px(3.))), ui::avatar_radius(bounds.size.width) + px(3.));
             shape.stroke(px(2.), mix(clear(accent), accent, ui::focused(&ring, window)), window);
         });
         div()
             .id("account")
-            .flex_none()
-            .relative()
+            .absolute()
+            .left(own.left())
+            .top(own.top())
+            .opacity(1. - self.apart.get().clamp(0., 1.))
             .child(avatar(&account.name, &account.key, px(OWN_PICTURE)))
             .role(Role::Button)
             .aria_label("Your account")
@@ -175,7 +178,7 @@ impl ChatsScreen {
                 .child(end)
                 .on_click(click);
             let opacity = ((shown - 0.4) / 0.6).clamp(0., 1.) * frame.part(0.45, 0.25);
-            let top = LIST_TOP + below * (1. - frame.shut) - (1. - shown) * 12.;
+            let top = LIST_TOP + frame.lower + below * (1. - frame.shut) - (1. - shown) * 12.;
             div().absolute().top(px(top)).left(px(12.)).right(px(12.)).opacity(opacity).child(card)
         })
     }
