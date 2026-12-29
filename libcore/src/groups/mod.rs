@@ -687,10 +687,13 @@ pub(crate) fn changed(conversation: [u8; 16], changed: &Changed, ts: u64) -> Res
                 rows.push((SYSTEM_LEFT, hex::encode(request.who.0)));
             }
         },
+        // A removed device's keys still open recent epochs, so its messages are refused by this list.
+        GroupChange::Devices { list, .. } => {
+            crate::devices::store_peer_list(list)?;
+        },
         GroupChange::Handover { .. }
         | GroupChange::Takeover
         | GroupChange::Upgrade
-        | GroupChange::Devices { .. }
         | GroupChange::Lease { .. } => {},
     }
     let id: [u8; 32] = Sha256::digest(postcard::to_allocvec(&changed.signed)?).into();

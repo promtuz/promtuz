@@ -466,4 +466,20 @@ mod tests {
         crate::devices::store_peer_list(&list(&alice, 3, &[laptop.device.auth])).unwrap();
         assert!(wanted(&gb, &bob.ipk, &bobs_view, true).is_empty(), "a member leaves eviction to the committer");
     }
+
+    /// Everyone in the chat refuses a removed device, not only who heard it from a relay.
+    #[tokio::test]
+    async fn a_commit_that_removes_a_device_ends_its_messages() {
+        let _scope = ScopedCore::new();
+        let (alice, laptop, bob) = (Party::new(1), Party::device(1, 2), Party::new(2));
+        crate::test_support::data::identity(&crate::state::core().db.identity().lock(), 2);
+        let meta = GroupMeta::founded("g".into(), alice.ipk);
+        let (ga, _) = found(&alice, [0xDE; 32], Some(&meta), [&bob]);
+        crate::devices::store_peer_list(&list(&alice, 2, &[alice.device.auth, laptop.device.auth])).unwrap();
+        assert_eq!(crate::devices::listed(&laptop.device.auth), Some(true));
+        let change = GroupChange::Devices { list: list(&alice, 3, &[alice.device.auth]), add: vec![], remove: vec![2] };
+        let merged = crate::mls::Changed { signed: alice.sign(&ga, change), before: meta.effective() };
+        super::super::changed(Conversation::for_peer(&alice.ipk).unwrap(), &merged, 0).unwrap();
+        assert_eq!(crate::devices::listed(&laptop.device.auth), Some(false));
+    }
 }
