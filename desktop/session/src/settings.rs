@@ -24,6 +24,7 @@ use pz::api::messaging;
 use pz::api::profile;
 pub use pz::api::profile::ProfileField;
 pub use pz::api::profile::ProfileSharing;
+pub use pz::api::profile::clear_profile_picture;
 pub use pz::api::profile::set_profile_details;
 pub use pz::api::profile::update_profile_sharing;
 use pz::api::relays;
@@ -58,6 +59,7 @@ pub struct Facts {
     pub name:       SharedString,
     pub about:      SharedString,
     pub key:        Vec<u8>,
+    pub photo:      bool,
     pub main:       bool,
     pub devices:    Vec<OwnDevice>,
     /// The one in use first, then by how fast they answer.
@@ -150,6 +152,7 @@ impl Facts {
             name: profile::profile_name().into(),
             about: profile::profile_bio().into(),
             key: profile::profile_identity(),
+            photo: profile::profile_picture().is_some(),
             main: device::is_main(),
             devices: own_devices(),
             relays,

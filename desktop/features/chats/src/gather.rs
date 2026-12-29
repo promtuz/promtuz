@@ -1,6 +1,5 @@
 //! Picks the people for a new group, or more for one that exists.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -15,12 +14,13 @@ use gpui::FocusHandle;
 use gpui::Focusable;
 use gpui::FontWeight;
 use gpui::MouseButton;
-use gpui::PathPromptOptions;
 use gpui::Render;
 use gpui::RenderImage;
 use gpui::Role;
 use gpui::ScrollHandle;
 use gpui::SharedString;
+use gpui::Task;
+use gpui::WeakEntity;
 use gpui::Window;
 use gpui::canvas;
 use gpui::div;
@@ -32,7 +32,6 @@ use pz::api::messaging;
 use pz::api::profile;
 use pz::mls::MAX_GROUP_MEMBERS;
 use pz::platform::CoreError;
-use session::outbox;
 use ui::FieldEvent;
 use ui::FocusNext;
 use ui::FocusPrevious;
@@ -73,12 +72,13 @@ pub const NAME: usize = 64;
 pub struct Made(Result<Option<Id>, SharedString>);
 
 pub struct Gather {
+    screen: WeakEntity<ChatsScreen>,
+    choosing: Task<()>,
     /// The group they join.
     into:   Option<Id>,
     name:   Entity<TextField>,
     /// As core takes it, and as it is drawn.
     photo:  Option<(Vec<u8>, Arc<RenderImage>)>,
-    choosing: bool,
     picker: Entity<Picker>,
     /// How far the row of who was picked is open.
     strip:  Motion,
@@ -114,7 +114,8 @@ impl ChatsScreen {
                     let status = this.status_of(person);
                     (person.line, person.here) = (status.text, status.here);
                 }
-                let gather = cx.new(|cx| Gather::new(into, people, most, window, cx));
+                let screen = cx.weak_entity();
+                let gather = cx.new(|cx| Gather::new(into, people, most, screen, window, cx));
                 let popup = cx.new(|cx| Popup::view(None, gather.clone(), window, cx));
                 let at = popup.downgrade();
                 cx.subscribe_in(&gather, window, move |this, _, Made(made), window, cx| {
@@ -138,31 +139,8 @@ impl ChatsScreen {
     }
 }
 
-/// A photo from the disk, as core takes it for a group. `None` when none was chosen.
-pub fn choose_photo(cx: &mut App) -> impl Future<Output = Result<Option<Vec<u8>>, &'static str>> + use<> {
-    let options = PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) };
-    let chosen = cx.prompt_for_paths(options);
-    let (chosen, work) = (conversation::choosing(chosen, cx), cx.background_executor().clone());
-    async move {
-        let paths = match chosen.await {
-            Ok(Ok(paths)) => paths,
-            Ok(Err(_)) => return Err("Your files couldn't be opened."),
-            Err(_) => return Ok(None),
-        };
-        let Some(path) = paths.and_then(|paths| paths.into_iter().next()) else { return Ok(None) };
-        work.spawn(async move { read_photo(path).map(Some) }).await
-    }
-}
-
-fn read_photo(path: PathBuf) -> Result<Vec<u8>, &'static str> {
-    outbox::portrait(path).map_err(|error| {
-        eprintln!("no picture from a file: {error:#}");
-        "This photo can't be used."
-    })
-}
-
 impl Gather {
-    fn new(into: Option<Id>, people: Vec<Chat>, most: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(into: Option<Id>, people: Vec<Chat>, most: usize, screen: WeakEntity<ChatsScreen>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let picker = cx.new(|cx| {
             let empty = if into.is_some() { "Everyone you know is here" } else { "Add someone first" };
             let mut picker = Picker::new(people, empty, window, cx);
@@ -189,10 +167,11 @@ impl Gather {
         })
         .detach();
         Self {
+            screen,
+            choosing: Task::ready(()),
             into,
             name,
             photo: None,
-            choosing: false,
             picker,
             strip: Motion::smooth(0., 0.3),
             faces: ScrollHandle::new(),
@@ -213,34 +192,29 @@ impl Gather {
         all[(at + if back { all.len() - 1 } else { 1 }) % all.len()].focus(window, cx);
     }
 
-    fn choose(&mut self, cx: &mut Context<Self>) {
-        let chosen = choose_photo(cx);
-        self.choosing = true;
-        cx.spawn(async move |this, cx| {
-            let photo = chosen.await;
-            let drawn = cx.background_spawn(async move {
-                let Some(photo) = photo? else { return Ok(None) };
-                let side = PHOTO * 2.;
-                let image = session::photo(&photo).and_then(|all| ui::cut(all, (side as u32, side as u32), [avatar_radius(px(side)).into(); 4]));
-                image.map(|image| Some((photo, Arc::new(image)))).ok_or("This photo can't be used.")
-            });
-            let photo = drawn.await;
-            this.update(cx, |this, cx| {
-                (this.choosing, this.error) = (false, None);
-                match photo {
-                    Ok(None) => {},
-                    Ok(photo) => {
-                        if let Some((_, old)) = std::mem::replace(&mut this.photo, photo) {
-                            cx.drop_image(old, None);
-                        }
-                    },
-                    Err(error) => this.error = Some(error.into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+    fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let of = this.clone();
+        let done = move |_: &mut ChatsScreen, photo, _: &mut Window, cx: &mut Context<ChatsScreen>| {
+            this.update(cx, |this, cx| this.take(photo, cx)).ok();
+        };
+        // It reads this one, which is lent out until later.
+        let screen = self.screen.clone();
+        window.defer(cx, move |window, cx| {
+            if let Ok(task) = screen.update(cx, |screen, cx| screen.choose_photo(window, cx, done)) {
+                of.update(cx, |this, _| this.choosing = task).ok();
+            }
+        });
+    }
+
+    fn take(&mut self, photo: Vec<u8>, cx: &mut Context<Self>) {
+        let side = PHOTO * 2.;
+        let image = session::photo(&photo).and_then(|all| ui::cut(all, (side as u32, side as u32), [avatar_radius(px(side)).into(); 4]));
+        self.error = image.is_none().then(|| "This photo can't be used.".into());
+        if let Some(image) = image && let Some((_, old)) = self.photo.replace((photo, Arc::new(image))) {
+            cx.drop_image(old, None);
+        }
+        cx.notify();
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -254,7 +228,7 @@ impl Gather {
             self.name.focus_handle(cx).focus(window, cx);
             return cx.notify();
         }
-        if self.choosing {
+        if !self.choosing.is_ready() {
             self.error = Some("The photo isn't ready yet".into());
             return cx.notify();
         }
@@ -337,7 +311,7 @@ impl Gather {
                 }
             }))
             .children(camera)
-            .on_click(cx.listener(|this, _, _, cx| this.choose(cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx)));
         let name = field(&self.name, theme, window, cx).flex_1().min_w_0();
         div().h(px(HEAD)).px(px(6.)).pt(px(8.)).flex().gap(px(12.)).child(photo).child(name.mt(px(10.)))
     }

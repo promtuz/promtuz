@@ -4,6 +4,7 @@ mod actions;
 mod add;
 mod chat;
 mod commands;
+mod crop;
 mod forward;
 mod found;
 mod gather;
@@ -167,6 +168,8 @@ pub struct ChatsScreen {
     group:    Group,
     /// Where to go once it is listed.
     wanted:   Option<Id>,
+    /// Opens when the settings are left, which ask first about what isn't saved.
+    after:    Option<Id>,
     /// What the pane says fading in.
     opened:   Motion,
     /// 1 while a chat is open.
@@ -338,6 +341,7 @@ impl ChatsScreen {
             kept: HashMap::new(),
             group: Group::new(),
             wanted: None,
+            after: None,
             opened: Motion::smooth(1., 0.35),
             open: Motion::smooth(0., 0.3),
             voice: Motion::snappy(0., 0.3),
@@ -553,7 +557,7 @@ impl ChatsScreen {
     }
 
     pub fn go_to(&mut self, id: Id, cx: &mut Context<Self>) {
-        self.wanted = Some(id);
+        (self.wanted, self.after) = (Some(id), None);
         cx.notify();
     }
 
@@ -776,9 +780,17 @@ impl ChatsScreen {
         if self.opened.get() >= 1. && open || self.open.get() <= 0. {
             self.last = None;
         }
+        // They stayed in the settings.
+        if self.popups.is_empty() && self.settings.as_ref().is_some_and(|it| !it.read(cx).may_leave()) {
+            self.after = None;
+        }
         if self.account.is_some() && let Some(id) = self.wanted.take_if(|id| self.list.chats.iter().any(|chat| chat.id == *id)) {
             cx.defer_in(window, |this, window, cx| {
                 this.close_popup(window, cx);
+                if let Some(settings) = this.settings.clone().filter(|it| !it.read(cx).is_closing() && it.read(cx).unsaved(cx)) {
+                    this.after = Some(id);
+                    return settings.update(cx, |settings, cx| settings.close(window, cx));
+                }
                 this.close_settings(window, cx);
                 this.select(id, window, cx);
                 this.end_search(window, cx);

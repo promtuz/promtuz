@@ -96,6 +96,13 @@ impl Squircle {
         self.paint(PathBuilder::fill(), color, window);
     }
 
+    /// All of `around` but what is inside.
+    pub fn shade(&self, around: Bounds<Pixels>, color: Rgba, window: &mut Window) {
+        let mut path = PathBuilder::fill();
+        path.add_polygon(&[around.origin, around.top_right(), around.bottom_right(), around.bottom_left()], true);
+        self.paint(path, color, window);
+    }
+
     pub fn stroke(&self, width: Pixels, color: Rgba, window: &mut Window) {
         self.paint(PathBuilder::stroke(width), color, window);
     }

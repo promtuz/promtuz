@@ -1,5 +1,7 @@
 //! Opening Settings over the chats, and going back.
 
+use pz::api::profile;
+
 use super::*;
 
 impl ChatsScreen {
@@ -19,9 +21,16 @@ impl ChatsScreen {
         let settings = cx.new(|cx| Settings::new(window, cx));
         cx.subscribe_in(&settings, window, |this, _, event, window, cx| match event {
             settings::Event::Leave => cx.notify(),
-            settings::Event::Gone => this.close_settings(window, cx),
+            settings::Event::Gone => {
+                this.close_settings(window, cx);
+                this.wanted = this.after.take();
+            },
             settings::Event::Open(popup) => this.open(popup.clone(), cx),
             settings::Event::Phrase => this.open_phrase(false, window, cx),
+            settings::Event::Photo => this.choose_photo(window, cx, |this, photo, window, cx| {
+                this.run(async move { profile::set_profile_picture_encoded(photo) }, window, cx);
+            }).detach(),
+            settings::Event::Code => this.add_someone(window, cx),
             settings::Event::ResetLocks => this.reset_options(None, window, cx),
             settings::Event::Backup => this.open_backup(window, cx),
         })

@@ -27,7 +27,6 @@ use ui::segments;
 
 use super::*;
 use crate::gather::NAME;
-use crate::gather::choose_photo;
 use crate::person::Person;
 
 pub(super) const PANEL: f32 = 300.;
@@ -376,7 +375,10 @@ impl ChatsScreen {
         ];
         if photo {
             let clear = move |window: &mut Window, cx: &mut App| {
-                screen.update(cx, |this, cx| this.run(profile::clear_group_picture(id), window, cx)).ok();
+                screen.update(cx, |this, cx| {
+                    let remove = Self::sure("Remove", profile::clear_group_picture(id), cx);
+                    this.dialog("Remove the photo?", "Everyone in the group sees its letters instead.".into(), vec![Choice::new("Cancel", |_, _| ()), remove], window, cx);
+                }).ok();
             };
             choices.push(Choice::new("Remove photo", clear).icon(icon::actions::outlined::TRASH).danger());
         }
@@ -401,17 +403,7 @@ impl ChatsScreen {
 
     fn new_group_photo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.group.info.as_ref().map(|info| info.chat.id.clone()) else { return };
-        let chosen = choose_photo(cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let photo = chosen.await;
-            this.update_in(cx, |this, window, cx| match photo {
-                Ok(Some(photo)) => this.run(profile::set_group_picture_encoded(id, photo), window, cx),
-                Ok(None) => {},
-                Err(text) => this.failed(text.into(), window, cx),
-            })
-            .ok();
-        })
-        .detach();
+        self.choose_photo(window, cx, |this, photo, window, cx| this.run(profile::set_group_picture_encoded(id, photo), window, cx)).detach();
     }
 
     /// `wide` is the panel's width once it is in.

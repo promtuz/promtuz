@@ -5,6 +5,7 @@ mod devices;
 mod except;
 pub mod kit;
 mod look;
+mod me;
 mod pages;
 mod storage;
 
@@ -83,12 +84,17 @@ pub enum Event {
     Open(Entity<Popup>),
     Phrase,
     Backup,
+    /// Another photo of ours is to be picked.
+    Photo,
+    /// The code others write to us with.
+    Code,
     ResetLocks,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Overview,
+    Profile,
     Devices,
     Recovery,
     Reaching,
@@ -105,7 +111,7 @@ enum Page {
 use Page::*;
 
 const GROUPS: [(&str, &[Page]); 5] = [
-    ("You", &[Devices, Recovery]),
+    ("You", &[Profile, Devices, Recovery]),
     ("Privacy", &[Reaching, Others, Encryption]),
     ("Network", &[Connections]),
     ("This computer", &[General, Notifications, Appearance, Storage]),
@@ -155,8 +161,10 @@ impl AtLogin {
 
 const FINDS: &[(&str, Page, &str)] = &[
     ("Your Promtuz", Overview, "account overview"),
-    ("Name", Overview, "profile edit"),
-    ("About you", Overview, "bio profile edit"),
+    ("Name", Profile, "profile edit"),
+    ("About you", Profile, "bio profile edit"),
+    ("Photo", Profile, "picture avatar profile edit"),
+    ("Your code", Profile, "qr code link invite address share"),
     ("Devices", Devices, "phone computer linked main"),
     ("Link a device", Devices, "qr code scan pair"),
     ("Remove a device", Devices, "sign out unlink"),
@@ -210,6 +218,7 @@ impl Page {
     fn look(self) -> (&'static str, &'static str) {
         match self {
             Overview => (icon::people::filled::USERS, "Your Promtuz"),
+            Profile => (icon::people::filled::USER, "Your profile"),
             Devices => (icon::devices::filled::DEVICES, "Devices"),
             Recovery => (icon::privacy::filled::KEY, "Recovery and backup"),
             Reaching => (icon::settings::filled::REACH, "Reaching you"),
@@ -280,6 +289,7 @@ pub struct Settings {
     list:     ScrollHandle,
     /// The top and height of the highlight in the list.
     mark:     [Motion; 2],
+    me:       me::Me,
     field:    Entity<TextField>,
     query:    SharedString,
     focus:    FocusHandle,
@@ -367,6 +377,7 @@ impl Settings {
             scrolls: [0; 2].map(|_| ScrollHandle::new()),
             list: ScrollHandle::new(),
             mark: [0., OWN_ROW].map(|it| Motion::snappy(it, 0.3)),
+            me: me::Me::new(window, cx),
             field,
             query: SharedString::default(),
             focus,
@@ -392,12 +403,24 @@ impl Settings {
         self.closing
     }
 
-    pub fn close(&mut self, cx: &mut Context<Self>) {
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.closing && self.unsaved(cx) {
+            return self.ask_unsaved(window, cx);
+        }
+        self.leave(cx);
+    }
+
+    fn leave(&mut self, cx: &mut Context<Self>) {
         if !std::mem::replace(&mut self.closing, true) {
             self.linking.cancel();
             cx.emit(Event::Leave);
             cx.notify();
         }
+    }
+
+    /// Whether it is on its way out, or saving first.
+    pub fn may_leave(&self) -> bool {
+        self.closing || self.writing > 0
     }
 
     /// Asked for again while it closes.
@@ -436,6 +459,7 @@ impl Settings {
                     if this.facts.is_none() {
                         this.detour.jump(facts.relay_only as u8 as f32);
                     }
+                    this.me.follow(this.facts.as_ref(), &facts, cx);
                     this.facts = Some(facts);
                     cx.notify();
                 }
@@ -521,8 +545,12 @@ impl Settings {
                     this.weigh(cx);
                     this.count_stickers(cx);
                 }
+                let leaving = this.writing == 0 && std::mem::take(&mut this.me.leaving);
                 if let Some(text) = trouble {
+                    this.me.sent = None;
                     this.dialog("That didn't work", text, vec![Choice::new("OK", |_, _| ())], window, cx);
+                } else if leaving {
+                    this.leave(cx);
                 }
             })
             .ok();
@@ -587,7 +615,7 @@ impl Settings {
                         self.inside = false;
                         self.focus(window, cx);
                     },
-                    false => self.close(cx),
+                    false => self.close(window, cx),
                 }
                 cx.notify();
                 return cx.stop_propagation();
@@ -655,9 +683,10 @@ impl Settings {
     }
 
     /// A value the list shows beside a page's name.
-    fn value(&self, page: Page) -> SharedString {
+    fn value(&self, page: Page, cx: &App) -> SharedString {
         let Some(facts) = &self.facts else { return SharedString::default() };
         match page {
+            Profile if self.unsaved(cx) => "Not saved".into(),
             Devices if facts.devices.len() > 1 => facts.devices.len().to_string().into(),
             Reaching => if facts.strangers { "Everyone" } else { "My contacts" }.into(),
             Connections => match facts.relays.first().filter(|relay| relay.is_connected) {
@@ -715,7 +744,7 @@ impl Settings {
                     .when(chosen, |it| it.font_weight(FontWeight::MEDIUM))
                     .child(label),
             )
-            .child(div().relative().flex_none().text_size(px(13.)).text_color(theme.muted).child(self.value(page)))
+            .child(div().relative().flex_none().text_size(px(13.)).text_color(theme.muted).child(self.value(page, cx)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.go(page, cx);
                 if is_narrow(window) {
@@ -842,7 +871,7 @@ impl Settings {
             .text_color(theme.accent)
             .child(surface(11., move |_, window| (clear(accent), mix(clear(accent), accent, focused(&ring, window)))))
             .child(div().relative().child("Done"))
-            .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
         let list = match self.query.is_empty() {
             true => {
                 let fill = theme.card_high;

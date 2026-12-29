@@ -39,7 +39,6 @@ use session::settings::rename_device;
 use session::settings::set_automatic_backup;
 use session::settings::set_message_requests_enabled;
 use session::settings::set_notice;
-use session::settings::set_profile_details;
 use session::settings::update_profile_sharing;
 use session::settings::set_relay_only;
 use session::settings::set_presence_visible;
@@ -133,6 +132,7 @@ impl Settings {
     pub(crate) fn page(&self, page: Page, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let text = match page {
             Overview => "No phone number, no email. Your account is a key that lives on your devices.",
+            Profile => "How the people you talk to see you.",
             Devices => "Each device has its own keys. Removals take effect as contacts receive the updated list.",
             Recovery => "Two ways to never lose your account or your chats.",
             Reaching => "Who can start a chat with you.",
@@ -150,12 +150,13 @@ impl Settings {
         let head = div().px(px(16.)).flex().items_center().gap(px(12.)).child(head);
         let edit = (page == Overview).then(|| {
             small("Edit profile", "Edit profile", false, theme, window, cx)
-                .on_click(cx.listener(|this, _, window, cx| this.edit_profile(window, cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.go(Profile, cx)))
         });
         let head = div().child(head.children(edit));
         let Some(facts) = &self.facts else { return head };
         let parts = match page {
             Overview => self.overview(facts, wide, theme, window, cx),
+            Profile => self.me(facts, wide, theme, window, cx),
             Devices => self.devices(facts, wide, theme, window, cx),
             Recovery => self.recovery(facts, theme, window, cx),
             Reaching => self.reaching(facts, theme, window, cx),
@@ -250,20 +251,6 @@ impl Settings {
         });
         let cards: Vec<_> = cards.collect();
         vec![self.travel(facts, wide, theme), div().mt(px(20.)).flex().flex_wrap().gap(px(12.)).children(cards).into_any_element()]
-    }
-
-    fn edit_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(facts) = &self.facts else { return };
-        let blanks = vec![("Name", facts.name.clone(), 32), ("About you", facts.about.clone(), 160)];
-        let ask = cx.new(|cx| Ask::new("Your profile", "The people you talk to see this.", false, blanks, window, cx));
-        cx.subscribe_in(&ask, window, |this, _, Answer(words), window, cx| {
-            let [name, about] = [0, 1].map(|i| words[i].clone());
-            let show = (name.clone(), about.clone());
-            let show = |facts: &mut Facts| (facts.name, facts.about) = (show.0.into(), show.1.into());
-            this.change(show, async move { set_profile_details(name, about) }, window, cx);
-        })
-        .detach();
-        self.view(ask, window, cx);
     }
 
     fn view<V: gpui::Render + gpui::Focusable + gpui::EventEmitter<gpui::DismissEvent>>(

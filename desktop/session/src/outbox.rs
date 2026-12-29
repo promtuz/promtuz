@@ -23,6 +23,7 @@ use anyhow::ensure;
 use async_channel::Sender;
 use image::ImageDecoder as _;
 use image::ImageReader;
+pub use image::RgbaImage;
 use image::metadata::Orientation;
 use platform::VideoPlan;
 use pz::api::media::DecodedImageFrameRecord;
@@ -50,6 +51,7 @@ use pz::api::staging::staged_items;
 use pz::media::MediaRequest;
 use pz::media::NormalizedCrop;
 use pz::media::image::DecodedStill;
+use pz::media::image::crop_still;
 use pz::media::image::decode_avif_sdr;
 use pz::media::image::decode_sdr_still;
 use pz::media::image::prepare_image;
@@ -299,10 +301,29 @@ fn png(still: DecodedStill) -> Result<Vec<u8>> {
     Ok(png.into_inner())
 }
 
-/// The middle of a photo, as core takes it for the picture of a person or a group. Blocks.
-pub fn portrait(path: PathBuf) -> Result<Vec<u8>> {
-    let middle = NormalizedCrop { center_x: 0.5, center_y: 0.5, zoom: 1. };
-    Ok(prepare_image(&png(Source::Path(path).pixels(1024)?)?, MediaRequest::Avatar { crop: middle })?.bytes)
+/// Large enough to make a picture of a person or a group from. Blocks.
+pub fn open_photo(path: PathBuf) -> Result<RgbaImage> {
+    let source = Source::Path(path);
+    ensure!(Reader::open(&source)?.length()?.is_some_and(|bytes| bytes <= LARGEST), "This photo is too large");
+    let read = || {
+        let still = source.pixels(2048)?;
+        let photo = RgbaImage::from_raw(still.width, still.height, still.rgba).context("This photo can’t be read")?;
+        // Not every kind is decoded smaller.
+        let (wide, tall) = photo.dimensions();
+        let less = 2048. / wide.max(tall) as f32;
+        let part = |side: u32| ((side as f32 * less) as u32).max(1);
+        Ok(if less < 1. { image::imageops::thumbnail(&photo, part(wide), part(tall)) } else { photo })
+    };
+    catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(|_| bail!("This photo can’t be read"))
+}
+
+/// The square around `at`, which goes from 0 to 1, as core takes it for a picture. Blocks.
+pub fn portrait(photo: &RgbaImage, at: [f32; 2], zoom: f32) -> Result<Vec<u8>> {
+    let (width, height) = photo.dimensions();
+    let still = DecodedStill { rgba: photo.as_raw().clone(), width, height };
+    let part = crop_still(still, NormalizedCrop { center_x: at[0], center_y: at[1], zoom })?;
+    let whole = NormalizedCrop { center_x: 0.5, center_y: 0.5, zoom: 1. };
+    Ok(prepare_image(&png(part)?, MediaRequest::Avatar { crop: whole })?.bytes)
 }
 
 /// As core takes it for a pack of stickers. Blocks.
@@ -496,4 +517,20 @@ fn probe(path: &Path) -> Result<VideoProbeRecord, CoreError> {
         bit_depth: None,
         hdr_static_metadata: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_photo_is_made_smaller() {
+        let path = std::env::temp_dir().join(format!("pz-large-{}.png", std::process::id()));
+        RgbaImage::from_fn(3000, 1500, |x, y| image::Rgba([(x * y) as u8, (x ^ y) as u8, x as u8, 255])).save(&path).unwrap();
+        let photo = open_photo(path.clone());
+        std::fs::remove_file(path).unwrap();
+        let photo = photo.unwrap();
+        assert_eq!(photo.dimensions(), (2048, 1024));
+        assert!(!portrait(&photo, [0.9, 0.5], 3.).unwrap().is_empty());
+    }
 }
