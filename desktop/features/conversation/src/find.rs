@@ -183,6 +183,12 @@ impl Conversation {
         self.jump(hit, cx);
     }
 
+    /// Where a message first says what is searched for.
+    pub(crate) fn word(&self, id: &str) -> Option<usize> {
+        let query = self.find.as_ref().filter(|find| find.open).map_or(&self.sought, |find| &find.query);
+        found(&self.text(id), &query.trim().to_lowercase(), 0).map(|part| part.start)
+    }
+
     /// The words to mark in a message, in small letters, and how strongly.
     pub(crate) fn mark(&self, message: &Message) -> (SharedString, f32) {
         let find = self.find.as_ref().filter(|_| matches!(message.kind, Kind::Text | Kind::Emoji));

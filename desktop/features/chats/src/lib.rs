@@ -546,7 +546,11 @@ impl ChatsScreen {
         self.select(chat.clone(), window, cx);
         // It may be gone.
         let Some(open) = self.chat.as_ref().filter(|open| open.read(cx).chat == chat) else { return };
-        open.update(cx, |open, cx| open.jump(message, cx));
+        let sought = self.query.clone();
+        open.update(cx, |open, cx| {
+            open.sought = sought;
+            open.jump(message, cx);
+        });
         self.uncover(window);
         self.write(window, cx);
     }

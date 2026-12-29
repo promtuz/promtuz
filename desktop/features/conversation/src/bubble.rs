@@ -278,6 +278,8 @@ impl Laid {
 #[derive(Clone)]
 pub struct Look {
     pub laid:     Rc<Laid>,
+    /// The words it shows are of this one.
+    pub text:     Rc<Laid>,
     pub near:     [f32; 2],
     /// How far the first and the second tick are drawn, and how blue they are.
     pub ticks:    [f32; 3],
@@ -387,7 +389,7 @@ impl Look {
                 part.origin += origin + laid.at;
                 window.paint_quad(fill(part, Rgba { a: 0.3, ..theme.accent }));
             }
-            laid.text.paint(origin + laid.at, window, cx);
+            self.text.text.paint(origin + laid.at, window, cx);
         });
     }
 

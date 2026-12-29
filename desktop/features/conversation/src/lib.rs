@@ -244,6 +244,8 @@ pub struct Conversation {
     pressed:   Option<String>,
     /// Lights up after it was jumped to, and when that was.
     lit:       Option<(String, Instant)>,
+    /// The words that led here from the list of chats.
+    pub sought: SharedString,
     /// The message whose menu is open, and how lit it is.
     menu:      Option<(String, WeakEntity<Popup>)>,
     held:      Motion,
@@ -342,6 +344,7 @@ impl Conversation {
             drop: Motion::bouncy(0., 0.3),
             pressed: None,
             lit: None,
+            sought: Default::default(),
             menu: None,
             held: Motion::smooth(0., 0.3),
             burst: None,
@@ -617,6 +620,8 @@ impl Conversation {
             true => {
                 let fly = (self.came.get() > 0.).then(|| self.height());
                 self.stage.show(&id, SHOWN, fly);
+                self.stage.word = self.word(&id);
+                self.sought = Default::default();
                 self.lit = Some((id, cx.background_executor().now()));
             },
             false => {
@@ -905,6 +910,7 @@ impl Conversation {
             query,
             mark,
             laid: laid.clone(),
+            text: row.was.as_ref().unwrap_or(laid).clone(),
             near: [0, 1].map(|i: usize| row.near[i].get()),
             ticks: [0, 1, 2].map(|i: usize| row.ticks[i].get()),
             sent: message.sent,

@@ -40,6 +40,8 @@ pub struct Row {
     pub joined:  (bool, bool),
     pub laid:    Option<Rc<Laid>>,
     pub expanded: bool,
+    /// What it still shows while it folds.
+    pub was:     Option<Rc<Laid>>,
     /// The height it takes, on the way to the one it needs. `None` before it was on screen.
     tall:        Option<Motion>,
     /// The part of it above the bubble.
@@ -79,9 +81,10 @@ impl Row {
             joined: (false, false),
             laid: None,
             expanded: false,
+            was: None,
             tall: None,
             head: Motion::smooth(0., 0.4),
-            size: [0, 1].map(|_| Motion::smooth(0., 0.35)),
+            size: [0.35, 0.4].map(|seconds| Motion::smooth(0., seconds)),
             come: Motion::smooth(come, 0.4),
             from: None,
             leaving: false,
@@ -129,6 +132,8 @@ pub struct Stage {
     pub hang:   f32,
     /// Where the top of row `at` has to be, until the next frame.
     show_at:    Option<f32>,
+    /// The place in the text of row `at` that has to be in view with it.
+    pub word:   Option<usize>,
     /// Hold the top still while the expanded text grows downwards.
     folding:    Option<(String, f32)>,
     /// How far there is still to scroll, up into the past.
@@ -269,7 +274,11 @@ impl Stage {
     pub fn toggle_text(&mut self, id: &str, y: f32) {
         let Some(row) = self.rows.iter_mut().find(|row| row.message.id == id) else { return };
         row.expanded = !row.expanded;
-        row.laid = None;
+        row.was = row.laid.take().filter(|_| !row.expanded);
+        // What is below it stays when its top isn't in view.
+        if !row.expanded && y < 0. {
+            return;
+        }
         self.show(id, y.max(0.), None);
         self.folding = Some((id.to_string(), y.max(0.)));
     }
@@ -353,7 +362,16 @@ impl Stage {
                 self.folding = None;
             }
         }
-        if let Some(below_top) = self.show_at.take() {
+        if let Some(mut below_top) = self.show_at.take() {
+            tall(&mut self.rows, self.at);
+            if let (Some(word), Some(row)) = (self.word.take(), self.rows.get_mut(self.at)) {
+                if row.laid.as_ref().is_some_and(|laid| laid.fold_at.is_some() && word >= laid.text.text.len()) {
+                    (row.expanded, row.laid, row.tall) = (true, None, None);
+                    step(row, width, 0., window);
+                }
+                let line = row.laid.as_ref().and_then(|laid| Some(laid.at.y + laid.text.boxes(&(word..word + 1)).first()?.top()));
+                below_top -= (line.map_or(0., f32::from) - height * 0.4).max(0.);
+            }
             self.hang = tall(&mut self.rows, self.at) + below_top - height - self.glide.as_ref().map_or(0., Motion::get);
         }
         let last = self.rows.len() - 1;
@@ -474,6 +492,8 @@ fn step(row: &mut Row, width: f32, dt: f32, window: &Window) -> bool {
         tall.jump(needs);
     }
     let mut moving = tall.step(needs, dt);
+    // The last line gives way to the button.
+    row.was.take_if(|_| still || tall.get() - needs < 24.);
     moving |= row.come.step(!row.leaving as u8 as f32, dt);
     if row.come.get() >= 1. {
         row.from = None;
