@@ -563,15 +563,11 @@ impl Conversation {
                 }
             }
         }
-        let wait = |it: &Media| match it.state {
-            State::Coming(_) if it.file.is_none() && it.local.is_none() => Some(500),
-            State::Held if it.file.is_none() => Some(3000),
-            _ => None,
-        };
-        // Nothing says how these go on.
-        self.follow = messages.iter().flat_map(|message| &message.media).filter_map(wait).min().map(|wait| {
+        let grows = |it: &Media| it.file.is_none() && it.local.is_none() && matches!(it.state, State::Coming(_));
+        // Nothing says when one of these stops. What comes of it changes the database.
+        self.follow = messages.iter().flat_map(|message| &message.media).any(grows).then(|| {
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_millis(wait)).await;
+                cx.background_executor().timer(Duration::from_secs(1)).await;
                 this.update(cx, |this, _| this.ask(Ask::Again)).ok();
             })
         });

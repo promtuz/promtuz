@@ -308,6 +308,8 @@ async fn run(c: &'static Core, key: [u8; 32]) {
     loop {
         if !*alive.lock() { return; }
         let Some(row) = follow_row(c, &key) else { return };
+        // It was locked meanwhile, and this is written as it is.
+        if crate::privacy::is_private(&row.conversation) { return forget(c, &key); }
         if preparing_author(c, &row.conversation, &row.target).is_none() {
             // Complete hands the row to the download first, so only a deleted message is left here.
             let gone = c.db.messages().lock().query_row(
@@ -412,6 +414,7 @@ pub(crate) fn seed(author: &[u8; 32], target: &[u8; 16], file_id: [u8; 32], size
     let alive = c.transfers.streams.follows.lock().get(&key).cloned();
     let stopped = alive.as_ref().map(|a| { let mut g = a.lock(); *g = false; g });
     let Some(row) = follow_row(c, &key) else { return };
+    if crate::privacy::is_private(&row.conversation) { return forget(c, &key); }
     let _ = c.db.transfers().lock().execute("DELETE FROM stream_follows WHERE key = ?1", [key.as_slice()]);
     drop(stopped);
     let chunks = size.div_ceil(CHUNK) as u32;
