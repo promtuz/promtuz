@@ -102,6 +102,8 @@ enum LinkMsg {
     Declined,
     /// The new device stored the grant.
     Linked,
+    /// It couldn't, and why.
+    Failed(String),
 }
 
 impl std::fmt::Debug for AccountSecrets {
@@ -191,6 +193,20 @@ fn keys(code: &LinkCode, shared: &[u8; 32], pq: &[u8; 32], eph: &[u8; 32]) -> [C
     ]
 }
 
+fn decode(mut plain: Zeroizing<Vec<u8>>) -> Result<LinkMsg> {
+    postcard::from_bytes(&plain).or_else(|err| {
+        // A main from before hidden chats grants no key for them, the last thing in a grant.
+        // Reserved first, or growing would leave the secrets behind.
+        let mut padded = Zeroizing::new(Vec::with_capacity(plain.len() + 32));
+        padded.append(&mut plain);
+        padded.extend([0; 32]);
+        match postcard::from_bytes(&padded) {
+            Ok(grant @ LinkMsg::Grant { .. }) => Ok(grant),
+            _ => Err(err.into()),
+        }
+    })
+}
+
 impl Channel {
     async fn send(&mut self, msg: &LinkMsg) -> Result<()> {
         let plain = Zeroizing::new(postcard::to_allocvec(msg)?);
@@ -210,7 +226,7 @@ impl Channel {
         self.rx.read_exact(&mut sealed).await?;
         let plain = self.open.decrypt(&nonce(self.opened), sealed.as_slice()).map_err(|_| anyhow!("open"))?;
         self.opened += 1;
-        Ok(postcard::from_bytes(&Zeroizing::new(plain))?)
+        decode(Zeroizing::new(plain))
     }
 
     /// Dropping the connection right away would discard what was just sent.
@@ -413,10 +429,17 @@ pub async fn await_grant() -> Result<()> {
     let Some(NewSide::Introduced { mut channel, device, ipk }) = side else {
         bail!("wait for the other device first");
     };
-    let msg = unless_cancelled(&cancel, async {
-        channel.recv().await.map_err(|_| anyhow!("lost the connection to your other device"))
-    })
-    .await?;
+    let taken = take_grant(&mut channel, &device, ipk, &cancel).await;
+    if let Err(err) = &taken {
+        log::warn!("LINK: not linked: {err}");
+        channel.send(&LinkMsg::Failed(err.to_string())).await.ok();
+    }
+    channel.close().await;
+    taken
+}
+
+async fn take_grant(channel: &mut Channel, device: &SigningKey, ipk: Bytes<32>, cancel: &CancellationToken) -> Result<()> {
+    let msg = unless_cancelled(cancel, channel.recv()).await?;
     let LinkMsg::Grant { auth, list, name, bio, avatar, secrets } = msg else {
         bail!("linking was declined");
     };
@@ -427,7 +450,7 @@ pub async fn await_grant() -> Result<()> {
     );
     ensure!(list.ipk == auth.ipk && list.verify() && list.lists(&auth), "the device list doesn't name this device");
     ensure!(!cancel.is_cancelled(), "linking was cancelled");
-    install(&auth, &device, &list, name, bio, avatar, &secrets)?;
+    install(&auth, device, &list, name, bio, avatar, &secrets)?;
     crate::sync::snapshot::expect_history();
     // Main takes the device back off the list unless this arrives.
     if let Err(err) = channel.send(&LinkMsg::Linked).await {
@@ -435,7 +458,6 @@ pub async fn await_grant() -> Result<()> {
         core().channel_state.lock().take();
         bail!("lost the connection to your other device: {err}");
     }
-    channel.close().await;
     crate::data::peer_avatar::notify_changed();
     log::info!("DEVICES: linked as device {}", auth.device_id);
     core().spawn(crate::device_channel::tick());
@@ -611,7 +633,11 @@ pub async fn decide_request(pending: Pending, approve: bool) -> Result<()> {
         channel.send(&grant).await?;
         match tokio::time::timeout(ACK_WAIT, channel.recv()).await {
             Ok(Ok(LinkMsg::Linked)) => Ok(()),
-            _ => bail!("the other device didn't finish linking"),
+            Ok(Ok(LinkMsg::Failed(why))) => {
+                bail!("the other device couldn't finish: {}", why.chars().take(200).collect::<String>())
+            },
+            Err(_) => bail!("the other device stopped answering"),
+            _ => bail!("the other device closed the link early, update Promtuz on both and try again"),
         }
     })
     .await
@@ -930,6 +956,32 @@ mod tests {
         assert!(!leaving_valid(&list, 1, &sign(&phone, 2)));
         assert!(!leaving_valid(&list, 0, &sign(&main, 0)));
         assert!(!leaving_valid(&list, 7, &sign(&phone, 7)));
+    }
+
+    #[test]
+    fn a_grant_from_before_hidden_chats_still_links() {
+        let device = crate::test_support::device(7, 2);
+        let grant = LinkMsg::Grant {
+            auth: device.auth.clone(),
+            list: DeviceList {
+                ipk: device.auth.ipk,
+                version: 1,
+                devices: vec![],
+                max_id: 1,
+                issued_at: 1,
+                sig: Bytes([0; 64]),
+            },
+            name: "Dana".into(),
+            bio: String::new(),
+            avatar: None,
+            secrets: AccountSecrets { backup_key: [5; 32], generation: 2, hidden_key: [6; 32] },
+        };
+        let mut plain = postcard::to_allocvec(&grant).unwrap();
+        plain.truncate(plain.len() - 32);
+        let LinkMsg::Grant { secrets, .. } = decode(plain.clone().into()).unwrap() else { panic!() };
+        assert_eq!((secrets.backup_key, secrets.generation, secrets.hidden_key), ([5; 32], 2, [0; 32]));
+        plain.truncate(plain.len() - 10);
+        assert!(decode(plain.into()).is_err());
     }
 
     /// The code survives its text form, and main and the new device derive the same keys only
