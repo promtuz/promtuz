@@ -11,6 +11,8 @@ mod group;
 mod list;
 mod nickname;
 mod packs;
+mod people;
+mod person;
 mod pick;
 mod presence;
 mod private;
@@ -24,6 +26,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use async_channel::Receiver;
+use async_channel::Sender;
 use common::proto::client_rel::ACTIVITY_TYPING;
 use conversation::Conversation;
 use conversation::Event;
@@ -91,6 +94,7 @@ use crate::presence::People;
 use crate::remind::Need;
 use crate::remind::REMINDER;
 
+pub use commands::AddSomeone;
 pub use commands::Attach;
 pub use commands::Find;
 pub use commands::FindAll;
@@ -190,11 +194,13 @@ pub struct ChatsScreen {
     making:   Vec<(Entity<PackMaker>, WeakEntity<Popup>)>,
     /// Our own picture.
     own:      FocusHandle,
+    /// Has the chats read again.
+    wake:     Sender<()>,
     /// The button that starts something new, and the one under an empty list.
     add:      [FocusHandle; 2],
     /// 1 while the first of them shows.
     compose:  Motion,
-    /// Its menu, and the page of shortcuts.
+    /// The contacts it opens, and the page of shortcuts.
     new:      WeakEntity<Popup>,
     guide:    WeakEntity<Popup>,
     more:     FocusHandle,
@@ -260,11 +266,12 @@ impl ChatsScreen {
         let session = Session::get(cx).clone();
         let (wake, changes) = async_channel::bounded(1);
         wake.try_send(()).ok();
+        let read = wake.clone();
         cx.subscribe(&session, move |this, _, change, cx| match change {
             Change::Data(tables) if tables.iter().any(|table| table != "partials") => {
                 this.lock_changed(tables, cx);
                 // Full means it reads again anyway.
-                wake.try_send(()).ok();
+                read.try_send(()).ok();
             },
             Change::Data(_) => {},
             Change::Activity { chat, person, bits } => this.activity(chat, person, *bits, cx),
@@ -272,6 +279,13 @@ impl ChatsScreen {
         })
         .detach();
         cx.observe(&session, |this, _, cx| this.follow_connection(cx)).detach();
+        // What had it is gone, such as the row of someone who was just blocked.
+        cx.on_focus_lost(window, |this, window, cx| {
+            if this.popups.is_empty() && this.settings.is_none() {
+                this.settle(window, cx);
+            }
+        })
+        .detach();
         // "Today" becomes "Yesterday".
         cx.spawn(async move |this, cx| {
             while this.update(cx, |_, cx| cx.notify()).is_ok() {
@@ -338,6 +352,7 @@ impl ChatsScreen {
             back: cx.focus_handle().tab_stop(true),
             settings: None,
             making: vec![],
+            wake: wake.clone(),
             own: cx.focus_handle().tab_stop(true),
             add: [0; 2].map(|_| cx.focus_handle().tab_stop(true)),
             compose: Motion::bouncy(0., 0.35),
@@ -369,9 +384,12 @@ impl ChatsScreen {
             }
             while changes.recv().await.is_ok() {
                 let start = Instant::now();
-                let Ok(revision) = this.read_with(cx, |this, _| this.private.revision) else { return };
-                let ((account, chats, known), has_codes) = cx.background_spawn(async {
-                    (chat::load(), pz::api::privacy::private_conversation_ids().is_ok_and(|ids| !ids.is_empty()))
+                let Ok((revision, keep)) = this.read_with(cx, |this, _| {
+                    let drafts = this.kept.iter().filter(|(_, kept)| !kept.is_empty()).map(|(id, _)| id);
+                    (this.private.revision, drafts.chain(&this.wanted).chain(&this.list.selected).cloned().collect())
+                }) else { return };
+                let ((account, chats, known), has_codes) = cx.background_spawn(async move {
+                    (chat::load(keep), pz::api::privacy::private_conversation_ids().is_ok_and(|ids| !ids.is_empty()))
                 }).await;
                 let rest = (start.elapsed() * 3).max(Duration::from_millis(60));
                 let shown = this.update(cx, |this, cx| {
@@ -403,7 +421,7 @@ impl ChatsScreen {
             return;
         }
         let invalid: Vec<_> = self.list.chats.iter().filter(|old| {
-            !old.locked && !chats.iter().any(|it| it.id == old.id && !it.locked)
+            !old.locked && !old.bare && !chats.iter().any(|it| it.id == old.id && !it.locked)
         }).map(|it| it.id.clone()).collect();
         for id in invalid {
             self.hide_content(&id, cx);
@@ -509,6 +527,7 @@ impl ChatsScreen {
                 Event::Open(popup) => this.open(popup.clone(), cx),
                 Event::Answer(answer) => this.answer(chat.read(cx).chat.clone(), *answer, window, cx),
                 Event::Forward(items, subject) => this.forward(items.clone(), subject.clone(), window, cx),
+                Event::Person(who, name) => this.see_person(who.clone(), name.clone(), window, cx),
                 Event::MakePack(into) => this.make_pack(into.clone(), window, cx),
             })
             .detach();
@@ -543,6 +562,10 @@ impl ChatsScreen {
         if self.list.selected.as_ref().is_some_and(|id| self.private.allows(id)) { return self.relock(cx) }
         if let Some(chat) = self.chat.take() {
             let (id, kept) = chat.update(cx, |chat, cx| (chat.chat.clone(), chat.keep(cx)));
+            if self.list.chats.iter().any(|it| it.id == id && it.bare) {
+                // It goes if nothing was written.
+                self.wake.try_send(()).ok();
+            }
             self.kept.insert(id, kept);
             self.last = Some(chat);
         }
@@ -1043,13 +1066,13 @@ impl ChatsScreen {
         let name = self.list.marked().filter(|_| open > 0.).map(|chat| {
             let picture = if chat.saved { saved_avatar(px(32.)) } else { avatar(&chat.name, &chat.key, px(32.)) };
             let name = div().relative().flex().items_center().gap(px(10.)).child(picture).child(div().flex_1().min_w_0().child(self.name(chat, theme)));
-            let name = if self.group.id.as_ref() == Some(&chat.id) {
+            let name = if self.group.is_there() && self.list.selected.as_ref() == Some(&chat.id) {
                 let ring = ui::focus("about the group", window, cx);
                 let (accent, edge) = (theme.accent, ring.clone());
                 let around = surface(12., move |_, window| (clear(accent), mix(clear(accent), accent, ui::focused(&edge, window))));
                 name.id("about the group")
                     .role(Role::Button)
-                    .aria_label("About this group")
+                    .aria_label(if chat.is_group() { "About this group" } else { "About this person" })
                     .track_focus(&ring)
                     .cursor_pointer()
                     .child(around)

@@ -102,7 +102,8 @@ fn set_menus(cx: &mut App) {
     cx.set_menus([
         Menu::new(NAME).items(login.into_iter().flatten().chain(end)),
         Menu::new("File").items([
-            MenuItem::action("Add Someone…", chats::NewChat),
+            MenuItem::action("New Message…", chats::NewChat),
+            MenuItem::action("Add Someone…", chats::AddSomeone),
             MenuItem::action("New Group…", chats::NewGroup),
             MenuItem::separator(),
             MenuItem::action("Attach Files…", chats::Attach),
@@ -126,7 +127,7 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Next Chat", chats::NextChat),
             MenuItem::action("Previous Chat", chats::PreviousChat),
             MenuItem::separator(),
-            MenuItem::action("Group Info", chats::GroupInfo),
+            MenuItem::action("Chat Info", chats::GroupInfo),
             MenuItem::separator(),
             MenuItem::action("Actions for the Message Before", chats::MessageBefore),
             MenuItem::action("Actions for the Message After", chats::MessageAfter),

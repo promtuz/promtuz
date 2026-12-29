@@ -46,6 +46,8 @@ pub struct Chat {
     pub locked: bool,
     /// From someone who isn't a contact, and not accepted yet.
     pub request: bool,
+    /// Nothing was written in it, and it is with someone who isn't a contact.
+    pub bare:   bool,
     /// Of a group, with us.
     pub members: usize,
     /// The other person has the app open.
@@ -75,7 +77,8 @@ pub struct Known {
 
 /// Blocks, a few hundred milliseconds with thousands of chats. Core puts them in order.
 // ponytail: core runs several queries per chat here. One query for the whole list if it ever shows.
-pub fn load() -> (Account, Vec<Chat>, Known) {
+/// `keep` are listed even if nothing was written in them yet.
+pub fn load(keep: Vec<Id>) -> (Account, Vec<Chat>, Known) {
     let account = Account { name: profile::profile_name().into(), key: profile::profile_identity(), main: device::is_main() };
     let mut newest: HashMap<_, _> =
         messaging::get_conversations().into_iter().map(|m| (m.conversation_id.clone(), m)).collect();
@@ -91,9 +94,10 @@ pub fn load() -> (Account, Vec<Chat>, Known) {
         if chat.hidden { return None }
         let newest = newest.remove(&chat.id).filter(|_| !chat.locked);
         let contact = chat.peer.as_ref().and_then(|peer| contacts.get(peer));
-        // Opened once and never written in. Saved Messages joins with its first message.
+        // Opened before and never written in. Saved Messages joins with its first message.
         let started = newest.is_some() || chat.locked || chat.request;
-        if !started && (chat.kind == KIND_SELF || chat.kind == KIND_DIRECT && contact.is_none()) {
+        let bare = !started && chat.kind == KIND_DIRECT && contact.is_none();
+        if !started && chat.kind == KIND_SELF || bare && !keep.contains(&chat.id) {
             return None;
         }
         let status = contact.map(|c| c.status);
@@ -122,6 +126,7 @@ pub fn load() -> (Account, Vec<Chat>, Known) {
             muted: chat.muted,
             locked: chat.locked,
             request: chat.request,
+            bare,
             members: members(chat.kind, chat.others.len()),
             here: false,
             id: chat.id,

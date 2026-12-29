@@ -1,4 +1,4 @@
-//! The panel beside a group's chat: who is in it, what they may do, and what can be changed.
+//! The panel beside a chat: who a group is, what they may do and what can be changed, or one person.
 
 mod leave;
 
@@ -28,10 +28,11 @@ use ui::segments;
 use super::*;
 use crate::gather::NAME;
 use crate::gather::choose_photo;
+use crate::person::Person;
 
 pub(super) const PANEL: f32 = 300.;
 const BAR: f32 = 48.;
-const PHOTO: f32 = 88.;
+pub(crate) const PHOTO: f32 = 88.;
 const MEMBER: f32 = 50.;
 const TOP: f32 = 224.;
 const AROUND: usize = 4;
@@ -49,15 +50,21 @@ pub struct Info {
 pub struct Group {
     /// The open chat, if it is a group.
     pub id:   Option<Id>,
+    /// Who the open chat is with, if it isn't.
+    with:     Option<Id>,
     /// Stays while the panel leaves.
     info:     Option<Info>,
     /// Also for the next group.
     pub open: bool,
     /// 1 when the panel is in.
     pub shown: Motion,
-    rules:    bool,
-    /// 1 when the permissions are in.
+    /// The person, or else the permissions, is over the group.
+    deep:     bool,
+    /// 1 when that is in.
     turn:     Motion,
+    person:   Option<Entity<Person>>,
+    /// The person without the group below.
+    lone:     bool,
     all:      bool,
     scroll:   ScrollHandle,
     /// Whether the chat is under it.
@@ -126,11 +133,14 @@ impl Group {
     pub fn new() -> Self {
         Self {
             id: None,
+            with: None,
             info: None,
             open: false,
             shown: Motion::smooth(0., 0.35),
-            rules: false,
+            deep: false,
             turn: Motion::smooth(0., 0.35),
+            person: None,
+            lone: false,
             all: false,
             scroll: ScrollHandle::new(),
             covers: false,
@@ -143,11 +153,22 @@ impl Group {
         info.members.iter().map(|member| member.ipk.clone()).chain(info.joining()).collect()
     }
 
-    pub fn step(&mut self, dt: f32) -> bool {
-        self.shown.step((self.open && self.id.is_some()) as u8 as f32, dt)
-            | self.turn.step(self.rules as u8 as f32, dt)
+    /// Whether there is something to tell about the open chat.
+    pub fn is_there(&self) -> bool {
+        self.id.is_some() || self.with.is_some()
     }
 
+    pub fn step(&mut self, dt: f32) -> bool {
+        self.shown.step((self.open && self.is_there()) as u8 as f32, dt) | self.turn.step(self.deep as u8 as f32, dt)
+    }
+
+    /// The group itself, or the permissions over it.
+    fn show_group(&mut self, deep: bool) {
+        (self.deep, self.lone) = (deep, false);
+        if deep {
+            self.person = None;
+        }
+    }
 }
 
 /// Whether the panel fits beside a chat.
@@ -162,23 +183,30 @@ fn first(name: &str) -> &str {
 impl ChatsScreen {
     /// The chat that was just opened, or none.
     pub(crate) fn follow_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.list.current()
-            .filter(|chat| chat.is_group() && (!chat.locked || self.private.allows(&chat.id)))
-            .map(|chat| chat.id.clone());
+        let chat = self.list.current().filter(|chat| !chat.saved && (!chat.locked || self.private.allows(&chat.id)));
+        let id = chat.filter(|chat| chat.is_group()).map(|chat| chat.id.clone());
+        let with = chat.filter(|chat| !chat.is_group()).map(|chat| (chat.key.clone(), chat.name.clone()));
         if self.popups.is_empty() && self.group.covers != self.covered(window) {
             self.group.covers = !self.group.covers;
             self.settle(window, cx);
         }
-        if self.group.id == id {
+        if self.group.id == id && self.group.with.as_ref() == with.as_ref().map(|(who, _)| who) {
             return;
         }
         self.group.open &= !self.covers(window);
         if id.is_some() {
             self.group.info = None;
-            (self.group.rules, self.group.all) = (false, false);
+            self.group.all = false;
+            self.group.show_group(false);
+            self.group.turn.jump(0.);
             self.group.scroll.set_offset(Point::default());
         }
         self.group.id = id;
+        self.group.with = with.as_ref().map(|(who, _)| who.clone());
+        if let Some((who, name)) = with {
+            self.group.person = Some(self.person(who, name, cx));
+            self.group.lone = true;
+        }
         self.read_group(cx);
     }
 
@@ -188,7 +216,7 @@ impl ChatsScreen {
         self.group.reading = cx.spawn(async move |this, cx| {
             let info = info.await;
             this.update(cx, |this, cx| {
-                this.group.rules &= info.as_ref().is_some_and(|info| info.chat.can_manage && info.chat.rules.is_some());
+                this.group.deep &= this.group.person.is_some() || info.as_ref().is_some_and(|info| info.chat.can_manage && info.chat.rules.is_some());
                 this.group.info = info;
                 cx.notify();
             })
@@ -197,19 +225,43 @@ impl ChatsScreen {
     }
 
     pub(crate) fn toggle_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.group.lone && self.group.id.is_some() {
+            // From one of them to all.
+            self.group.turn.jump(self.group.open as u8 as f32);
+            self.group.show_group(false);
+            self.group.open = true;
+            return cx.notify();
+        }
         self.group.open = !self.group.open;
-        self.group.rules = false;
+        self.group.deep = false;
         if !self.group.open {
             self.settle(window, cx);
         }
         cx.notify();
     }
 
-    /// Leaves the permissions, or the panel. `false` when it isn't open.
+    fn person(&self, who: Id, name: SharedString, cx: &mut Context<Self>) -> Entity<Person> {
+        let (screen, beside) = (cx.weak_entity(), self.group.with.as_ref() == Some(&who));
+        cx.new(|cx| Person::new(who, name, (beside, false), screen, cx))
+    }
+
+    /// Over the group if that is open, and else alone.
+    pub(crate) fn see_person(&mut self, who: Id, name: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        if self.account.as_ref().is_some_and(|account| account.key == who) {
+            return;
+        }
+        self.group.lone |= !self.group.open;
+        self.group.person = Some(self.person(who, name, cx));
+        (self.group.open, self.group.deep) = (true, true);
+        self.settle(window, cx);
+        cx.notify();
+    }
+
+    /// Leaves the permissions or the person, or the panel. `false` when it isn't open.
     pub(crate) fn leave_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let on = self.group.open && self.group.id.is_some();
+        let on = self.group.open && self.group.is_there();
         if on {
-            self.group.open = std::mem::take(&mut self.group.rules);
+            self.group.open = !self.group.lone && std::mem::take(&mut self.group.deep);
             // What had the keyboard may be gone.
             self.settle(window, cx);
             cx.notify();
@@ -284,8 +336,8 @@ impl ChatsScreen {
         let mut choices = vec![];
         if self.people.names.contains_key(&who) {
             let screen = cx.weak_entity();
-            let write = move |_: &mut Window, cx: &mut App| drop(screen.update(cx, |this, cx| this.write_to(who, cx)));
-            choices.push(Choice::new("Write a message", write).icon(icon::chat::outlined::MESSAGE_TEXT));
+            let write = move |window: &mut Window, cx: &mut App| drop(screen.update(cx, |this, cx| this.write_to(who, window, cx)));
+            choices.push(Choice::new("Message", write).icon(icon::chat::outlined::MESSAGE_TEXT));
         }
         if appoints && theirs == 0 {
             choices.push(Choice::new("Make admin", role(1)).icon(icon::people::outlined::USER_SHIELD));
@@ -371,8 +423,17 @@ impl ChatsScreen {
         let info = self.group.info.as_ref();
         let turn = self.group.turn.get().clamp(0., 1.);
         let page = |left: f32, shown: f32| div().absolute().top_0().left(px(left * wide)).w(px(wide)).h_full().opacity(shown);
-        let about = info.filter(|_| turn < 1.).map(|info| page(turn * -0.3, 1. - turn).child(self.about(info, theme, window, cx)));
-        let rules = info.filter(|_| turn > 0.).map(|info| page(1. - turn, turn).child(self.permissions(info, theme, window, cx)));
+        let lone = self.group.lone;
+        let about = info.filter(|_| turn < 1. && !lone).map(|info| page(turn * -0.3, 1. - turn).child(self.about(info, theme, window, cx)));
+        let person = self.group.person.as_ref().filter(|_| turn > 0. || lone).map(|person| {
+            let (label, path) = if lone { ("Close", icon::morph::outlined::CLOSE) } else { ("Back to the group", icon::morph::outlined::CHEVRON_LEFT) };
+            let shut = kit::tool(label, path, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+                this.leave_panel(window, cx);
+            }));
+            let page = if lone { page(0., 1.) } else { page(1. - turn, turn) };
+            page.child(div().h(px(BAR)).px(px(10.)).flex().items_center().child(shut)).child(div().absolute().top(px(BAR)).bottom_0().w_full().child(person.clone()))
+        });
+        let rules = info.filter(|_| turn > 0. && person.is_none()).map(|info| page(1. - turn, turn).child(self.permissions(info, theme, window, cx)));
         Some(
             div()
                 .absolute()
@@ -387,7 +448,8 @@ impl ChatsScreen {
                 // Not to the chat below it, if there is one.
                 .occlude()
                 .children(about)
-                .children(rules),
+                .children(rules)
+                .children(person),
         )
     }
 
@@ -464,7 +526,7 @@ impl ChatsScreen {
                 .child(div().relative().flex_1().child("Permissions"))
                 .child(kit::symbol(icon::morph::outlined::CHEVRON_RIGHT, 16., theme.muted))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.group.rules = true;
+                    this.group.show_group(true);
                     this.settle(window, cx);
                     cx.notify();
                 }))
@@ -503,10 +565,18 @@ impl ChatsScreen {
         let who = member.ipk.clone();
         let menu = !member.me && (self.people.names.contains_key(&who) || info.removes(member));
         let row = person(name, &member.name, &member.ipk, under.clone(), color, tag, theme);
-        if !menu {
+        if member.me {
             return row.pr(px(34.)).into_any_element();
         }
         let id = format!("member {who:?}");
+        let more = menu.then(|| {
+            let who = who.clone();
+            kit::tool(format!("What to do with {}", member.name), icon::actions::outlined::MORE, theme, window, cx).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.member_menu(who.clone(), event.position(), window, cx);
+            }))
+        });
+        let name = SharedString::from(member.name.clone());
         let (ring, over, accent, at) = (focus(&id, window, cx), theme.card_high, theme.accent, who.clone());
         let edge = ring.clone();
         div()
@@ -518,8 +588,8 @@ impl ChatsScreen {
             .cursor_pointer()
             .hover(|style| style)
             .child(surface(16., move |hovered, window| (if hovered { over } else { clear(over) }, mix(clear(accent), accent, focused(&edge, window)))))
-            .child(row.child(kit::symbol(icon::actions::outlined::MORE, 16., theme.muted)))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| this.member_menu(who.clone(), event.position(), window, cx)))
+            .child(row.when(!menu, |it| it.pr(px(48.))).children(more))
+            .on_click(cx.listener(move |this, _, window, cx| this.see_person(who.clone(), name.clone(), window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 this.member_menu(at.clone(), event.position, window, cx);
@@ -570,7 +640,7 @@ impl ChatsScreen {
     }
 
     pub(crate) fn covered(&self, window: &Window) -> bool {
-        self.group.open && self.group.id.is_some() && self.covers(window)
+        self.group.open && self.group.is_there() && self.covers(window)
     }
 
     /// Whether the panel would hide the chat.
@@ -579,12 +649,12 @@ impl ChatsScreen {
     }
 }
 
-fn card(theme: Theme, rows: Vec<AnyElement>) -> Div {
+pub(crate) fn card(theme: Theme, rows: Vec<AnyElement>) -> Div {
     let fill = theme.card;
     div().relative().p(px(4.)).child(surface(20., move |_, _| (fill, clear(fill)))).children(rows)
 }
 
-fn tile(id: &'static str, label: &'static str, path: &'static str, theme: Theme, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+pub(crate) fn tile(id: &'static str, label: &'static str, path: &'static str, theme: Theme, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let ring = focus(id, window, cx);
     let (fill, over, accent, edge) = (theme.card, theme.card_high, theme.accent, ring.clone());
     div()
@@ -627,7 +697,7 @@ fn person(name: &str, letters: &str, key: &[u8], under: SharedString, color: gpu
 }
 
 /// A row that does something.
-fn line(label: &'static str, color: gpui::Rgba, theme: Theme, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+pub(crate) fn line(label: &'static str, color: gpui::Rgba, theme: Theme, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let ring = focus(label, window, cx);
     let (over, accent, edge) = (theme.card_high, theme.accent, ring.clone());
     div()

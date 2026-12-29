@@ -103,6 +103,13 @@ pub(crate) fn with_siblings(mut recipients: Vec<[u8; 32]>, me: [u8; 32]) -> Vec<
 /// One seating pass at a time, or two would commit the same device twice.
 static SEATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Seating a device tells everyone in the chat about it, which someone blocked needn't hear unless
+/// we share a group with them anyway.
+fn is_hushed(conversation: &[u8; 16], group: &MlsGroupHandle) -> bool {
+    group.roster().iter().any(crate::requests::is_blocked)
+        && Conversation::get(conversation).is_none_or(|c| c.kind != KIND_GROUP)
+}
+
 /// A chat this device just founded holds none of our other devices, so the founder seats them.
 /// A sibling that hasn't published a KeyPackage yet is tried again a few times.
 pub(crate) async fn seat_siblings(gid: [u8; 32]) {
@@ -126,8 +133,7 @@ async fn seat_once(gid: [u8; 32]) -> bool {
         return true;
     }
     let Ok(Some(group)) = MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid) else { return true };
-    // Seating a device tells everyone in the chat about it.
-    if group.roster().iter().any(crate::requests::is_blocked) {
+    if is_hushed(&conversation, &group) {
         return true;
     }
     let ours = wanted(&group, &me, &own, true)
@@ -170,8 +176,7 @@ pub(crate) async fn reconcile() {
             continue;
         };
         let changes = match MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid) {
-            // Seating a device tells everyone in the chat about it.
-            Ok(Some(group)) if !group.roster().iter().any(crate::requests::is_blocked) => {
+            Ok(Some(group)) if !is_hushed(&row.id, &group) => {
                 wanted(&group, &me, &own, main)
             },
             _ => continue,

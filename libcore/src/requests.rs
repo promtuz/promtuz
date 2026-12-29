@@ -15,7 +15,7 @@ fn blocked_key(ipk: &[u8; 32]) -> String {
     format!("blocked:{}", hex::encode(ipk))
 }
 
-pub(crate) fn is_blocked(ipk: &[u8; 32]) -> bool {
+pub fn is_blocked(ipk: &[u8; 32]) -> bool {
     app_prefs::get(&blocked_key(ipk)).is_some()
 }
 
@@ -81,14 +81,13 @@ pub async fn delete_message_request(ipk: Vec<u8>) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Delete the request and drop anything they send us directly from now on. The requester sees it
-/// declined, not blocked.
+/// Forget them and drop anything they send us directly from now on. A requester sees it declined,
+/// not blocked.
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn block_message_request(ipk: Vec<u8>) -> Result<(), CoreError> {
     let peer = fixed::<32>(&ipk, "ipk")?;
-    ensure_request(&peer)?;
     app_prefs::set(&blocked_key(&peer), &crate::data::peer_name::resolve(&peer))?;
-    let group = pair_group(&peer);
+    let group = if is_request(&peer) { pair_group(&peer) } else { None };
     crate::api::messaging::forget_contact(ipk).await?;
     decline(peer, group);
     Ok(())

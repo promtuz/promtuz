@@ -1,13 +1,9 @@
 //! The way to add someone, and into the chat with them.
 
-use gpui::Action as _;
-use gpui::Pixels;
-use gpui::Point;
 use gpui::Stateful;
 use gpui::rgb;
 use invite::AddSomeone;
 use pz::api::messaging;
-use ui::Choice;
 use ui::Tooltip;
 
 use super::*;
@@ -15,41 +11,40 @@ use super::*;
 /// What the list leaves below its last chat.
 pub(super) const ROOM: f32 = 72.;
 const SIDE: f32 = 48.;
-/// Of the menu above the button.
-const MENU: (f32, f32) = (222., 80.);
 
 impl ChatsScreen {
     pub(crate) fn add_someone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popup(window, cx);
         self.settle(window, cx);
         let adding = cx.new(|cx| AddSomeone::new(window, cx));
-        cx.subscribe(&adding, |this, _, chat: &invite::Chat, cx| this.write_to(chat.0.clone(), cx)).detach();
+        cx.subscribe_in(&adding, window, |this, _, chat: &invite::Chat, window, cx| this.write_to(chat.0.clone(), window, cx)).detach();
         let popup = cx.new(|cx| Popup::view(None, adding, window, cx));
         self.open(popup, cx);
     }
 
-    pub(crate) fn write_to(&mut self, person: Id, cx: &mut Context<Self>) {
-        let chat = cx.background_spawn(async move { messaging::conversation_with(person) });
-        cx.spawn(async move |this, cx| match chat.await {
-            Ok(id) => drop(this.update(cx, |this, cx| this.go_to(id, cx))),
-            Err(error) => eprintln!("no chat with them: {error}"),
+    pub(crate) fn write_to(&mut self, person: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let chat = cx.background_spawn(async move {
+            let id = messaging::conversation_with(person).ok()?;
+            (!messaging::list_conversations().iter().any(|chat| chat.id == id && chat.hidden)).then_some(id)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let chat = chat.await;
+            this.update_in(cx, |this, window, cx| match chat {
+                Some(id) => {
+                    this.go_to(id, cx);
+                    this.wake.try_send(()).ok();
+                },
+                None => this.failed("Try again in a moment.".into(), window, cx),
+            })
+            .ok();
         })
         .detach();
     }
 
-    fn add_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let screen = cx.weak_entity();
-        let someone = screen.clone();
-        let choices = vec![
-            Choice::new("Add someone", move |window, cx| drop(someone.update(cx, |this, cx| this.add_someone(window, cx))))
-                .icon(icon::people::outlined::USER_ADD).keys(NewChat.name(), cx),
-            Choice::new("New group", move |window, cx| drop(screen.update(cx, |this, cx| this.gather(None, window, cx))))
-                .icon(icon::people::outlined::USERS).keys(NewGroup.name(), cx),
-        ];
-        self.close_popup(window, cx);
-        let menu = cx.new(|cx| Popup::menu(at, choices, window, cx));
-        self.new = menu.downgrade();
-        self.open(menu, cx);
+    /// Theirs, if it is listed, and whether it is locked now.
+    pub(crate) fn chat_with(&self, person: &Id) -> Option<(crate::chat::Chat, bool)> {
+        let chat = self.list.chats.iter().find(|chat| chat.key == *person && !chat.saved)?;
+        Some((chat.clone(), chat.locked && !self.private.allows(&chat.id)))
     }
 
     /// Over the end of the list, which leaves `ROOM` for it.
@@ -64,9 +59,9 @@ impl ChatsScreen {
             div()
                 .id("compose")
                 .role(Role::Button)
-                .aria_label("New chat or group")
+                .aria_label("New message")
                 .track_focus(&self.add[0])
-                .when(!open, |it| it.tooltip(|_, cx| cx.new(|_| Tooltip("New chat or group".into())).into()))
+                .when(!open, |it| it.tooltip(|_, cx| cx.new(|_| Tooltip("New message".into())).into()))
                 .absolute()
                 .right(px(right + (SIDE - side) / 2.))
                 .bottom(px(16. + (SIDE - side) / 2.))
@@ -81,12 +76,7 @@ impl ChatsScreen {
                     (if hovered || open { over } else { fill }, mix(theme.card, theme.text, ui::focused(&ring, window)))
                 }))
                 .child(svg().path(icon::actions::outlined::COMPOSE).relative().size(px(side * 0.46)).text_color(rgb(0xFFFFFF)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let view = window.viewport_size();
-                    let at = f32::from(view.height) - 16. - SIDE - 8. - MENU.1;
-                    let left = this.side.as_ref().map_or(0., Motion::get) - right - MENU.0;
-                    this.add_menu(point(px(left.max(8.)), px(at)), window, cx);
-                }))
+                .on_click(cx.listener(|this, _, window, cx| this.directory(window, cx)))
         })
     }
 }

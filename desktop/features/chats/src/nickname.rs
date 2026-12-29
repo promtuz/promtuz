@@ -3,20 +3,19 @@
 use gpui::Context;
 use gpui::Window;
 use gpui::prelude::*;
-use pz::api::messaging::ConversationRecord;
 use pz::api::profile;
 use ui::Answer;
 use ui::Ask;
 use ui::Popup;
 
 use crate::ChatsScreen;
+use crate::chat::Id;
 
 /// Core takes no more.
 const CHARS: usize = 32;
 
 impl ChatsScreen {
-    pub(crate) fn ask_nickname(&mut self, chat: ConversationRecord, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(peer) = chat.peer else { return };
+    pub(crate) fn ask_nickname(&mut self, peer: Id, window: &mut Window, cx: &mut Context<Self>) {
         let who = peer.clone();
         let old = cx.background_executor().spawn(async { profile::person_profile(who).map(|it| it.nickname).unwrap_or_default() });
         cx.spawn_in(window, async move |this, cx| {
@@ -29,7 +28,7 @@ impl ChatsScreen {
                     this.run(async move { profile::set_contact_nickname(peer, name) }, window, cx);
                 })
                 .detach();
-                this.close_popup(window, cx);
+                this.make_room(window, cx);
                 let popup = cx.new(|cx| Popup::view(None, view, window, cx));
                 this.open(popup, cx);
             })

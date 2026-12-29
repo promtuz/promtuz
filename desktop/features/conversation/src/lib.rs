@@ -149,11 +149,13 @@ pub enum Event {
     Answer(Answer),
     /// These, said in short.
     Forward(Vec<Id>, SharedString),
+    /// Who wrote a message, and their name.
+    Person(Vec<u8>, SharedString),
     /// To make a pack of stickers, or to add to one.
     MakePack(Option<StickerPackRecord>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Answer {
     Accept,
     Delete,
@@ -173,6 +175,12 @@ pub struct Kept {
     unsent: Unsent,
     take:   Option<Take>,
     unheard: Unheard,
+}
+
+impl Kept {
+    pub fn is_empty(&self) -> bool {
+        self.draft.trim().is_empty() && self.items.is_empty() && self.take.is_none()
+    }
 }
 
 /// Its text, what it is about, and what is attached.
@@ -969,7 +977,21 @@ impl Conversation {
         parts.push(bubble.into_any_element());
         if let Some(from) = message.from.as_ref().filter(|_| !row.joined.1) {
             let top = bounds.bottom() - px(PICTURE);
-            let picture = div().absolute().left(px(room)).top(top).opacity(come).child(avatar(&from.name, &from.key, px(PICTURE)));
+            let (key, name) = (from.key.clone(), from.name.clone());
+            let picture = div()
+                .id(("about", i))
+                .role(Role::Button)
+                .aria_label(format!("About {name}"))
+                .absolute()
+                .left(px(room))
+                .top(top)
+                .opacity(come)
+                .child(avatar(&from.name, &from.key, px(PICTURE)))
+                .when(!self.picks.on(), |it| {
+                    it.cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, composer::stay)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::Person(key.clone(), name.clone()))))
+                });
             parts.push(picture.into_any_element());
         }
         let mut top = y + 10.;

@@ -44,7 +44,7 @@ use ui::surface;
 use crate::ChatsScreen;
 use crate::chat::Id;
 
-actions!(chats, [Find, FindAll, OpenSettings, NewChat, NewGroup, NextChat, PreviousChat, GroupInfo, Attach, MessageBefore, MessageAfter, Shortcuts]);
+actions!(chats, [Find, FindAll, OpenSettings, NewChat, AddSomeone, NewGroup, NextChat, PreviousChat, GroupInfo, Attach, MessageBefore, MessageAfter, Shortcuts]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -53,6 +53,7 @@ pub fn bind_keys(cx: &mut App) {
         shortcut("secondary-,", OpenSettings, cx),
         shortcut("secondary-n", NewChat, cx),
         shortcut("secondary-shift-n", NewGroup, cx),
+        shortcut("secondary-shift-a", AddSomeone, cx),
         shortcut("ctrl-tab", NextChat, cx),
         shortcut("ctrl-shift-tab", PreviousChat, cx),
         shortcut("secondary-i", GroupInfo, cx),
@@ -69,7 +70,8 @@ type Line = (&'static str, &'static str);
 
 const GROUPS: [(&str, &[Line]); 4] = [
     ("Chats", &[
-        ("Add someone", "chats::NewChat"),
+        ("New message", "chats::NewChat"),
+        ("Add someone", "chats::AddSomeone"),
         ("New group", "chats::NewGroup"),
         ("Search all chats", "chats::FindAll"),
         ("Next chat", "chats::NextChat"),
@@ -78,7 +80,7 @@ const GROUPS: [(&str, &[Line]); 4] = [
     ]),
     ("In a chat", &[
         ("Search this chat", "chats::Find"),
-        ("Group info", "chats::GroupInfo"),
+        ("About the chat", "chats::GroupInfo"),
         ("Attach files", "chats::Attach"),
         ("Edit your last message", "up"),
         ("Actions for a message", "chats::MessageBefore"),
@@ -130,7 +132,8 @@ impl ChatsScreen {
             .when(free, |page| page.on_action(cx.listener(Self::find_here)))
             .when(here, |page| {
                 page.on_action(cx.listener(|this, _: &FindAll, window, cx| this.search_all(window, cx)))
-                    .on_action(cx.listener(|this, _: &NewChat, window, cx| this.add_someone(window, cx)))
+                    .on_action(cx.listener(|this, _: &NewChat, window, cx| this.directory(window, cx)))
+                    .on_action(cx.listener(|this, _: &AddSomeone, window, cx| this.add_someone(window, cx)))
                     .on_action(cx.listener(|this, _: &NewGroup, window, cx| this.gather(None, window, cx)))
                     .on_action(cx.listener(|this, _: &NextChat, window, cx| this.go_by(1, window, cx)))
                     .on_action(cx.listener(|this, _: &PreviousChat, window, cx| this.go_by(-1, window, cx)))
@@ -139,7 +142,7 @@ impl ChatsScreen {
                 page.on_action(cx.listener(|this, _: &MessageBefore, window, cx| this.step_menu(true, window, cx)))
                     .on_action(cx.listener(|this, _: &MessageAfter, window, cx| this.step_menu(false, window, cx)))
             })
-            .when(here && self.group.id.is_some(), |page| page.on_action(cx.listener(|this, _: &GroupInfo, window, cx| this.toggle_group(window, cx))))
+            .when(here && self.group.is_there(), |page| page.on_action(cx.listener(|this, _: &GroupInfo, window, cx| this.toggle_group(window, cx))))
             .when(here && writes && !self.group.covers, |page| {
                 page.on_action(cx.listener(|this, _: &Attach, window, cx| {
                     if let Some(chat) = &this.chat {

@@ -297,6 +297,7 @@ mod tests {
             muted: false,
             locked: false,
             request: false,
+            bare: false,
             members: 0,
             here: false,
         }

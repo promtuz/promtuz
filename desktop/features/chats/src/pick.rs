@@ -18,6 +18,7 @@ use gpui::prelude::*;
 use gpui::px;
 use gpui::rgb;
 use gpui::svg;
+use settings::kit;
 use ui::FieldEvent;
 use ui::Motion;
 use ui::TextField;
@@ -44,6 +45,9 @@ const TOP: f32 = 44.;
 
 pub enum Pick {
     Changed,
+    /// Where only one is wanted.
+    One(Id),
+    About(Id),
     Cancel,
 }
 
@@ -53,6 +57,9 @@ pub struct Picker {
     pub field:  Entity<TextField>,
     query:      SharedString,
     pub picked: Vec<Id>,
+    pub one:    bool,
+    /// Between the search and the list.
+    pub gap:    f32,
     /// No more than these.
     pub most:   usize,
     /// How far each check mark is out, in the order they came.
@@ -112,6 +119,8 @@ impl Picker {
             field,
             query: SharedString::default(),
             picked: vec![],
+            one: false,
+            gap: 0.,
             most: usize::MAX,
             marks: vec![],
             busy: false,
@@ -121,7 +130,19 @@ impl Picker {
         }
     }
 
+    /// Others, in the same place.
+    pub fn show(&mut self, chats: Vec<Chat>, cx: &mut Context<Self>) {
+        self.list.set(chats, &self.query, false);
+        if self.list.current().is_none() {
+            self.list.go(0).into_iter().for_each(|id| self.list.select(id));
+        }
+        cx.notify();
+    }
+
     pub fn pick(&mut self, id: Id, cx: &mut Context<Self>) {
+        if self.one {
+            return cx.emit(Pick::One(id));
+        }
         let at = self.picked.iter().position(|it| *it == id);
         if self.busy || at.is_none() && self.picked.len() >= self.most {
             return;
@@ -162,7 +183,7 @@ impl Picker {
         }
     }
 
-    fn row(&self, row: Row, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn row(&self, row: Row, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (chat, side) = (row.chat, px(PICTURE));
         let mark = self.marks.iter().find(|(id, _)| *id == chat.id).map_or(0., |(_, mark)| mark.get());
         let picture = if chat.saved { saved_avatar(side) } else { avatar(&chat.name, &chat.key, side) };
@@ -182,6 +203,14 @@ impl Picker {
         });
         let line = (!chat.line.is_empty()).then(|| {
             div().truncate().text_color(if chat.here { theme.accent } else { theme.muted }).text_size(px(13.)).child(chat.line.clone())
+        });
+        let about = self.one.then(|| {
+            let (id, label) = (chat.id.clone(), format!("About {}", chat.name));
+            let button = kit::tool(label, icon::settings::outlined::INFO, theme, window, cx).on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(Pick::About(id.clone()));
+            }));
+            div().absolute().right(px(10.)).top(px((ROW - 32.) / 2.)).child(button)
         });
         let id = chat.id.clone();
         div()
@@ -204,7 +233,7 @@ impl Picker {
                 div()
                     .absolute()
                     .left(px(64.))
-                    .right(px(10.))
+                    .right(px(if self.one { 48. } else { 10. }))
                     .h_full()
                     .flex()
                     .flex_col()
@@ -212,6 +241,7 @@ impl Picker {
                     .child(div().truncate().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(chat.name.clone()))
                     .children(line),
             )
+            .children(about)
             .on_click(cx.listener(move |this, _, _, cx| {
                 // Not one that is fading out.
                 if this.list.place(&id).is_some() {
@@ -226,8 +256,9 @@ impl Picker {
 impl Render for Picker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step(window, cx);
-        if self.list.height != self.height - TOP {
-            self.list.height = self.height - TOP;
+        let top = TOP + self.gap;
+        if self.list.height != self.height - top {
+            self.list.height = self.height - top;
             // What was picked stays in view.
             self.list.go(0);
         }
@@ -236,7 +267,7 @@ impl Render for Picker {
         let highlight = self.list.highlight().map(|y| {
             div().absolute().top(px(y)).left_0().w_full().h(px(ROW)).child(surface(18., move |_, _| (over, clear(over))))
         });
-        let rows: Vec<_> = self.list.visible().into_iter().map(|row| self.row(row, theme, cx).into_any_element()).collect();
+        let rows: Vec<_> = self.list.visible().into_iter().map(|row| self.row(row, theme, window, cx).into_any_element()).collect();
         let empty = self.list.rows.is_empty().then(|| {
             let text = if self.list.is_empty() { self.empty } else { "Nothing found" };
             div().absolute().top(px(60.)).w_full().text_center().text_color(theme.muted).child(text)
@@ -255,7 +286,7 @@ impl Render for Picker {
                     .role(Role::ListBox)
                     .aria_label("Choices")
                     .absolute()
-                    .top(px(TOP))
+                    .top(px(top))
                     .left_0()
                     .w_full()
                     .h(px(self.list.height))
@@ -264,6 +295,6 @@ impl Render for Picker {
                     .child(div().relative().w_full().h(px(self.list.rows.len() as f32 * ROW)).children(highlight).children(rows))
                     .children(empty),
             )
-            .child(div().absolute().top(px(TOP)).left_0().w_full().h(px(self.list.height)).child(scroll))
+            .child(div().absolute().top(px(top)).left_0().w_full().h(px(self.list.height)).child(scroll))
     }
 }

@@ -137,6 +137,7 @@ impl Forward {
                 cx.notify();
             },
             Pick::Cancel => cx.emit(DismissEvent),
+            Pick::One(_) | Pick::About(_) => {},
         })
         .detach();
         let comment = cx.new(|cx| TextField::new("Add a comment", 4096, window, cx));

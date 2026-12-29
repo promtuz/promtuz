@@ -178,6 +178,7 @@ impl Gather {
                 cx.notify();
             },
             Pick::Cancel => cx.emit(DismissEvent),
+            Pick::One(_) | Pick::About(_) => {},
         })
         .detach();
         let name = cx.new(|cx| TextField::new("Group name", NAME, window, cx));

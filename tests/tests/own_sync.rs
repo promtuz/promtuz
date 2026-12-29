@@ -330,6 +330,15 @@ fn requests_and_blocks_reach_every_device() {
         for (dev, who) in [(&mut alice, "the phone"), (&mut laptop, "the laptop")] {
             assert!(direct(dev, &c)?.is_none(), "{who} let a blocked person back in");
         }
+        // A contact can be blocked too, and is gone from both.
+        alice.call(json!({ "cmd": "block_request", "peer": d }))?;
+        eventually(WAIT, "the laptop drops Dave", || Ok(direct(&mut laptop, &d)?.is_none().then_some(())))?;
+        dave.send(&dave_chat, "still dave")?;
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        for (dev, who) in [(&mut alice, "the phone"), (&mut laptop, "the laptop")] {
+            assert!(direct(dev, &d)?.is_none(), "{who} let a blocked contact back in");
+        }
+        laptop.call(json!({ "cmd": "unblock", "peer": d }))?;
         laptop.call(json!({ "cmd": "unblock", "peer": c }))?;
         eventually(WAIT, "the phone unblocks Carol", || {
             let blocked = alice.call(json!({ "cmd": "blocked" }))?;

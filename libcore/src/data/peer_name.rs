@@ -28,13 +28,13 @@ pub fn get(who: &[u8; 32]) -> Option<String> {
 }
 
 /// The name to show, and whether it is only their own claim. Precedence: local nickname, then
-/// [`named`], then the key's head.
+/// [`named`]. A key is no name.
 pub fn resolve_claimed(who: &[u8; 32]) -> (String, bool) {
     let nickname = crate::data::app_prefs::get(&format!("nickname:{}", hex::encode(who)));
     if let Some(nickname) = nickname.filter(|s| !s.is_empty()) {
         return (nickname, false);
     }
-    named(who).unwrap_or_else(|| (hex::encode(&who[..4]), false))
+    named(who).unwrap_or_else(|| ("Unknown".into(), false))
 }
 
 /// Their profile name, the address book, then a group-asserted name, and whether it is only their

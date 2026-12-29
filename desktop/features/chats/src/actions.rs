@@ -36,6 +36,7 @@ use crate::HEADER;
 use crate::chat::Id;
 
 pub(crate) type Done = Result<(), CoreError>;
+type Question = fn(&mut ChatsScreen, ConversationRecord, &mut Window, &mut Context<ChatsScreen>);
 
 impl ChatsScreen {
     /// Of the open chat, in its header.
@@ -75,18 +76,9 @@ impl ChatsScreen {
                 screen.update(cx, |this, cx| this.run(async move { act(id) }, window, cx)).ok();
             }
         };
-        let ask = |ask: fn(&mut Self, ConversationRecord, &mut Window, &mut Context<Self>)| {
+        let ask = |ask: Question| {
             let (screen, id) = (cx.weak_entity(), id.clone());
-            move |window: &mut Window, cx: &mut App| {
-                let window = window.window_handle();
-                cx.spawn(async move |cx| {
-                    let chat = cx.background_spawn(async { messaging::get_conversation(id) }).await;
-                    if let Ok(Some(chat)) = chat {
-                        window.update(cx, |_, window, cx| screen.update(cx, |this, cx| ask(this, chat, window, cx))).ok();
-                    }
-                })
-                .detach();
-            }
+            move |window: &mut Window, cx: &mut App| drop(screen.update(cx, |this, cx| this.ask_about(id, ask, window, cx)))
         };
         let mut choices = if chat.request { Self::answers(&id, cx) } else { vec![] };
         if !chat.locked && !chat.request {
@@ -102,7 +94,9 @@ impl ChatsScreen {
             });
         }
         if self.people.names.contains_key(&chat.key) && !chat.locked && !chat.request {
-            choices.push(Choice::new("Nickname", ask(Self::ask_nickname)).icon(icon::actions::outlined::EDIT));
+            let (screen, peer) = (cx.weak_entity(), chat.key.clone());
+            let nickname = move |window: &mut Window, cx: &mut App| drop(screen.update(cx, |this, cx| this.ask_nickname(peer, window, cx)));
+            choices.push(Choice::new("Nickname", nickname).icon(icon::actions::outlined::EDIT));
         }
         self.private_choices(chat, &mut choices, cx);
         if !chat.locked && !chat.request {
@@ -114,10 +108,14 @@ impl ChatsScreen {
                 choices.push(Choice::new("Delete chat", ask(Self::ask_delete)).icon(icon::actions::outlined::TRASH).danger());
             }
         }
-        if whole && self.group.id.as_ref() == Some(&id) {
+        if whole && self.group.is_there() {
             let screen = cx.weak_entity();
-            let info = Choice::new("Group info", move |window, cx| drop(screen.update(cx, |this, cx| this.toggle_group(window, cx))));
-            choices.insert(0, info.icon(icon::people::outlined::USERS).keys(GroupInfo.name(), cx));
+            let (label, path) = match self.group.id {
+                Some(_) => ("Group info", icon::people::outlined::USERS),
+                None => ("Contact info", icon::people::outlined::USER),
+            };
+            let info = Choice::new(label, move |window, cx| drop(screen.update(cx, |this, cx| this.toggle_group(window, cx))));
+            choices.insert(0, info.icon(path).keys(GroupInfo.name(), cx));
         }
         self.close_popup(window, cx);
         self.menu_of = (!whole).then_some(id);
@@ -146,6 +144,24 @@ impl ChatsScreen {
         self.menu_of = None;
     }
 
+    /// As `close_popup`, but the contacts stay below what asks about one of them.
+    pub(crate) fn make_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popups.last().is_none_or(|top| self.new.upgrade().as_ref() != Some(top)) {
+            self.close_popup(window, cx);
+        }
+    }
+
+    /// Reads the chat first.
+    pub(crate) fn ask_about(&mut self, id: Id, ask: Question, window: &mut Window, cx: &mut Context<Self>) {
+        let chat = cx.background_spawn(async { messaging::get_conversation(id) });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Some(chat)) = chat.await {
+                this.update_in(cx, |this, window, cx| ask(this, chat, window, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn failed(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog("That didn't work", text, vec![Choice::new("OK", |_, _| ())], window, cx);
     }
@@ -153,7 +169,7 @@ impl ChatsScreen {
     pub(crate) fn dialog(
         &mut self, title: &'static str, text: String, choices: Vec<Choice>, window: &mut Window, cx: &mut Context<Self>,
     ) {
-        self.close_popup(window, cx);
+        self.make_room(window, cx);
         let dialog = cx.new(|cx| Popup::dialog(title, text, choices, window, cx));
         self.open(dialog, cx);
     }
@@ -188,7 +204,7 @@ impl ChatsScreen {
         self.dialog("Clear history?", text, vec![Choice::new("Cancel", |_, _| ()), clear], window, cx);
     }
 
-    fn ask_delete(&mut self, chat: ConversationRecord, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ask_delete(&mut self, chat: ConversationRecord, window: &mut Window, cx: &mut Context<Self>) {
         let cancel = Choice::new("Cancel", |_, _| ());
         let id = chat.id;
         if chat.kind != KIND_GROUP {

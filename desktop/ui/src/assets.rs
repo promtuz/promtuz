@@ -128,10 +128,12 @@ icons! {
     }
     people {
         filled {
+            USER = "i_user",
             USERS = "i_users",
         }
         outlined {
             USERS = "oi_users",
+            USER = "oi_user",
             USER_ADD = "oi_user_add",
             USER_CROWN = "oi_user_crown",
             USER_DOWN = "oi_user_arrow_down",
