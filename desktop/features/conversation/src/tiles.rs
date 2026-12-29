@@ -104,7 +104,7 @@ impl Conversation {
             let base = div()
                 .id(("tile", i))
                 .role(Role::Button)
-                .aria_label(if media.sort == Sort::Sticker { "Sticker".into() } else { format!("{}, {note}", media.word()) })
+                .aria_label(if media.sort == Sort::Sticker { "Sticker".into() } else { format!("{}, {note}{}", media.word(), if media.fresh { ", not played yet" } else { "" }) })
                 .absolute()
                 .left(bounds.left())
                 .top(bounds.top())

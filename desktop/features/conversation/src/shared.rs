@@ -7,6 +7,7 @@ use gpui::StyledText;
 use pz::api::media::SharedMediaItem;
 use pz::api::media::get_message_media;
 use pz::api::media::shared_media;
+use pz::data::media::unplayed;
 use pz::data::message::Message as Stored;
 use ui::Choice;
 use ui::Tooltip;
@@ -21,9 +22,7 @@ use ui::scrollbar;
 use ui::segments;
 
 use super::*;
-use crate::media::Media;
 use crate::media::Sort;
-use crate::media::State;
 use crate::media::file_name;
 use crate::message::day;
 use crate::message::one_line;
@@ -128,7 +127,11 @@ impl Shows for Shared {
 
 /// Blocks.
 fn read(chat: &Id, item: &Id, private: bool) -> Option<Media> {
-    Media::of(get_message_media(chat.clone(), item.clone()).ok()??, private)
+    let mut media = Media::of(get_message_media(chat.clone(), item.clone()).ok()??, private)?;
+    if media.sort == Sort::Voice {
+        media.arrived(&unplayed(chat).unwrap_or_default());
+    }
+    Some(media)
 }
 
 /// Blocks.
@@ -286,7 +289,7 @@ impl Shared {
         let old = std::mem::take(&mut self.old);
         let due = |it: &&Id| match self.held.get(*it) {
             None => true,
-            Some(it) => old && it.as_ref().is_none_or(|it| it.state != State::Here),
+            Some(it) => old && it.as_ref().is_none_or(|it| it.fresh || it.state != State::Here),
         };
         let due: Vec<Id> = seen.iter().filter(due).cloned().collect();
         if due.is_empty() {

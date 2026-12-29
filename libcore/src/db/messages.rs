@@ -722,6 +722,13 @@ const MIGRATION_ARRAY: &[M] = &[
            ALTER TABLE private_conversations ADD COLUMN wrap_aad BLOB;")
         .down("ALTER TABLE private_conversations DROP COLUMN wrap_aad;
                ALTER TABLE private_conversations DROP COLUMN sync_key;"),
+    // Voice messages that arrived and weren't played on this device.
+    M::up("CREATE TABLE voices_unplayed (
+        conversation_id BLOB NOT NULL,
+        dispatch_id     BLOB NOT NULL,
+        PRIMARY KEY (conversation_id, dispatch_id),
+        FOREIGN KEY (conversation_id, dispatch_id) REFERENCES messages(conversation_id, dispatch_id) ON DELETE CASCADE
+    ) WITHOUT ROWID;").down("DROP TABLE voices_unplayed;"),
 ];
 /// A migration's index is its schema version, so the array is append-only: an insert shifts every
 /// later version, and a device already past it runs the wrong statements.
@@ -738,6 +745,7 @@ pub(super) const WATCHED: &[&str] = &[
     "message_media",
     "message_media_renditions",
     "message_media_preparations",
+    "voices_unplayed",
     "conversations",
     "conversation_members",
     "peer_names",

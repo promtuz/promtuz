@@ -82,6 +82,7 @@ impl Media {
             sticker: None,
             thumb: item.thumb.clone().map(Into::into),
             state: State::Here,
+            fresh: false,
             local: Some(item.source.clone()),
         }
     }

@@ -95,6 +95,7 @@ fn media(sticker: StickerRecord) -> Media {
         thumb: None,
         sticker: Some(sticker),
         state: State::Here,
+        fresh: false,
         local: None,
     }
 }

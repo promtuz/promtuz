@@ -1,5 +1,6 @@
 //! What a message holds besides its words, and where that goes in its bubble.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::Bounds;
@@ -56,6 +57,8 @@ pub struct Media {
     pub thumb: Option<Arc<[u8]>>,
     pub sticker: Option<StickerRecord>,
     pub state: State,
+    /// A voice message that wasn’t played yet.
+    pub fresh: bool,
     /// Ours, before core has it.
     pub local: Option<Source>,
 }
@@ -108,8 +111,14 @@ impl Media {
             thumb: it.thumb.map(Into::into),
             sticker: it.sticker,
             state,
+            fresh: false,
             local: out.map(|out| out.source),
         })
+    }
+
+    /// What only the chat it came to knows: whether it was played.
+    pub fn arrived(&mut self, unplayed: &HashSet<Id>) {
+        self.fresh = self.sort == Sort::Voice && unplayed.contains(&self.item);
     }
 
     pub fn is_picture(&self) -> bool {

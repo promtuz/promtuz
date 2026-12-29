@@ -293,9 +293,23 @@ pub fn save_incoming_with_media(
     )?;
     if saved.is_some() {
         save_tx(&tx, conv, dispatch_id, r)?;
+        if r.kind == KIND_VOICE {
+            tx.execute("INSERT OR IGNORE INTO voices_unplayed VALUES (?1, ?2)", (conv.as_slice(), dispatch_id.as_slice()))?;
+        }
     }
     tx.commit()?;
     Ok(saved)
+}
+
+// ponytail: each device counts for itself; share it through `sync` once the phone shows it too.
+pub fn unplayed(conv: &[u8]) -> Result<std::collections::HashSet<Vec<u8>>> {
+    let rows = all(&core().db.messages().lock(), "SELECT dispatch_id FROM voices_unplayed WHERE conversation_id = ?1", [conv], |r| r.get(0))?;
+    Ok(rows.into_iter().collect())
+}
+
+pub fn played(conv: &[u8], dispatch_id: &[u8]) -> Result<()> {
+    core().db.messages().lock().execute("DELETE FROM voices_unplayed WHERE conversation_id = ?1 AND dispatch_id = ?2", (conv, dispatch_id))?;
+    Ok(())
 }
 
 pub fn save_outgoing_with_media(
@@ -773,6 +787,28 @@ mod tests {
         let conn = scope.core.db.messages().lock();
         let removed = drop_row_tx(&conn, &conv, &did).unwrap(); unlink_orphaned(scope.core, &conn, removed);
         assert!(!std::path::Path::new(&path).exists(), "the last private owner releases its own ciphertext");
+    }
+
+    #[tokio::test]
+    async fn a_voice_message_is_unplayed_from_when_it_comes_until_it_is_played() {
+        let scope = crate::test_support::ScopedCore::new();
+        let conv = [4; 16];
+        scope.core.db.messages().lock().execute("INSERT INTO conversations(id) VALUES(?1)", [conv]).unwrap();
+        let voice = MediaRow {
+            kind: KIND_VOICE, group_id: None, mime: "audio/ogg".into(), name: String::new(), size: 3, width: 0, height: 0,
+            duration_ms: 1000, blob: Some(vec![1; 3]), thumb: None, file_id: None, sticker: None, hd: None,
+        };
+        let come = |id: u8, row: &MediaRow| save_incoming_with_media(&conv, &[6; 32], &[id; 16], "", 10, None, row).unwrap();
+        come(1, &voice);
+        come(2, &voice);
+        come(3, &MediaRow { kind: KIND_IMAGE, ..voice.clone() });
+        save_outgoing_with_media(&conv, "", None, &voice).unwrap();
+        save(&conv, &[1; 16], &voice).unwrap();
+        assert_eq!(unplayed(&conv).unwrap(), [vec![1; 16], vec![2; 16]].into());
+        played(&conv, &[1; 16]).unwrap();
+        scope.core.db.messages().lock().execute("DELETE FROM messages WHERE dispatch_id = ?1", [[2u8; 16]]).unwrap();
+        assert!(come(1, &voice).is_none());
+        assert_eq!(unplayed(&conv).unwrap(), Default::default());
     }
 
     #[test]

@@ -26,6 +26,7 @@ use gpui::svg;
 use platform::Sound;
 use pz::api::media::get_message_media;
 use pz::api::media::shared_media;
+use pz::data::media::played;
 use session::Change;
 use session::ConnectionState;
 use session::Session;
@@ -191,6 +192,8 @@ impl Voice {
             this.update(cx, |this, cx| {
                 match read {
                     Some((name, mut sound)) => {
+                        let heard = (chat.clone(), item.clone());
+                        cx.background_spawn(async move { played(&heard.0, &heard.1) }).detach_and_log_err(cx);
                         let on = sound.play(this.speed);
                         this.now = Some(Playing { chat, item, name: name.into(), sound, at: 0., on });
                         this.tick(cx);
@@ -400,6 +403,9 @@ pub fn message(media: &crate::media::Media, turn: f32, ink: Rgba, tint: Rgba, ba
     let rest = Rgba { a: 0.3, ..ink };
     let wave = canvas(|_, _, _| (), move |bounds, _, window, _| wave(&loud, far, tint, rest, bounds, window));
     let note = div().text_size(px(12.)).line_height(px(16.)).whitespace_nowrap().text_color(Rgba { a: 0.6, ..ink }).child(note);
+    // It goes as the button turns.
+    let dot = media.fresh.then(|| div().flex_none().size(px(7.)).rounded_full().bg(tint).opacity(1. - turn.clamp(0., 1.)));
+    let note = div().flex().items_center().gap(px(6.)).child(note).children(dot);
     div()
         .size_full()
         .flex()
