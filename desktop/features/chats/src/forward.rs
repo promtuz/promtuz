@@ -78,10 +78,12 @@ impl Focusable for Forward {
 impl ChatsScreen {
     pub(crate) fn forward(&mut self, items: Vec<Id>, subject: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         let Some(from) = self.list.selected.clone() else { return };
+        let epoch = self.private.epoch;
         cx.spawn_in(window, async move |this, cx| {
             let chat = from.clone();
             let (mut chats, items) = cx.background_spawn(async move { (targets(), still_there(&chat, items)) }).await;
             this.update_in(cx, |this, window, cx| {
+                if this.private.epoch != epoch || this.list.selected.as_ref() != Some(&from) { return }
                 for chat in &mut chats {
                     let status = this.status_of(chat);
                     (chat.line, chat.here) = (status.text, status.here);

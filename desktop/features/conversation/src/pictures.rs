@@ -46,7 +46,7 @@ const AGAIN: Duration = Duration::from_secs(20);
 enum Source {
     /// In the database, by chat.
     Message(Id),
-    File([u8; 32]),
+    File(Id, [u8; 32]),
     Thumb(Arc<[u8]>),
     Local(outbox::Source),
     Sticker(StickerRecord),
@@ -165,7 +165,7 @@ impl Pictures {
                 None => return moving,
             },
             (Sort::Photo, _) if let Some(source) = &media.local => Source::Local(source.clone()),
-            (Sort::Photo, Some(file)) if media.state == State::Here && media.bytes <= LARGEST => Source::File(file),
+            (Sort::Photo, Some(file)) if media.state == State::Here && media.bytes <= LARGEST => Source::File(chat.clone(), file),
             (Sort::Photo, None) if media.state == State::Here => Source::Message(chat.clone()),
             _ => match &media.thumb {
                 Some(thumb) => Source::Thumb(thumb.clone()),
@@ -316,9 +316,9 @@ async fn draw(item: &Id, want: &Want, reel: Option<Reel>, still: bool) -> Result
         // Others can send anything, and this takes no large ones.
         (_, Source::Sticker(sticker)) => return Ok((cut(decode_avatar(&sticker_image(sticker.clone()).await?)?, want)?, None, None)),
         (_, Source::Message(chat)) => get_message_media(chat.clone(), item.clone())?.and_then(|it| it.blob).context("no picture")?,
-        (_, Source::File(file)) => {
+        (_, Source::File(chat, file)) => {
             let mut bytes = Small(vec![]);
-            pz::transfer::export(file, &mut bytes)?;
+            crate::saving::export(chat, *file, &mut bytes)?;
             bytes.0
         },
     };

@@ -59,6 +59,7 @@ impl ChatsScreen {
         if self.people.names.contains_key(&chat.key) && !chat.locked && !chat.request {
             choices.push(Choice::new("Nickname", ask(Self::ask_nickname)).icon(icon::actions::outlined::EDIT));
         }
+        self.private_choices(chat, &mut choices, cx);
         if !chat.locked && !chat.request {
             if chat.unread > 0 {
                 choices.push(Choice::new("Mark read", act(messaging::mark_conversation_read)).icon(icon::chat::outlined::MESSAGE_CHECK));

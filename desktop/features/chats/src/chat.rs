@@ -83,8 +83,13 @@ pub fn load() -> (Account, Vec<Chat>, Known) {
         messaging::unread_counts().into_iter().map(|u| (u.conversation_id, u.count)).collect();
     let contacts: HashMap<_, _> = messaging::get_contacts().into_iter().map(|c| (c.ipk.clone(), c)).collect();
 
+    let mut private = HashSet::new();
     let chats = messaging::list_conversations().into_iter().filter_map(|chat| {
-        let newest = newest.remove(&chat.id);
+        if chat.locked {
+            private.extend(chat.peer.clone());
+        }
+        if chat.hidden { return None }
+        let newest = newest.remove(&chat.id).filter(|_| !chat.locked);
         let contact = chat.peer.as_ref().and_then(|peer| contacts.get(peer));
         // Opened once and never written in. Saved Messages joins with its first message.
         let started = newest.is_some() || chat.locked || chat.request;
@@ -123,14 +128,15 @@ pub fn load() -> (Account, Vec<Chat>, Known) {
         })
     });
     let chats: Vec<_> = chats.collect();
-    let paired = |key: &&Vec<u8>| contacts.get(*key).is_some_and(|contact| contact.status == PAIR_STATUS_PAIRED);
+    let paired = |key: &&Vec<u8>| !private.contains(*key) && contacts.get(*key).is_some_and(|contact| contact.status == PAIR_STATUS_PAIRED);
     let ask = chats.iter().map(|chat| &chat.key).chain(contacts.keys()).filter(paired).cloned().collect();
-    (account, chats, Known { ask, names: contacts.into_values().map(|c| (c.ipk, c.name.into())).collect() })
+    (account, chats, Known { ask, names: contacts.into_values().filter(|c| !private.contains(&c.ipk)).map(|c| (c.ipk, c.name.into())).collect() })
 }
 
 /// Who can be in a group with us.
 pub fn contacts() -> Vec<Chat> {
-    let paired = messaging::get_contacts().into_iter().filter(|contact| contact.status == PAIR_STATUS_PAIRED);
+    let private: HashSet<_> = messaging::list_conversations().into_iter().filter(|c| c.locked).filter_map(|c| c.peer).collect();
+    let paired = messaging::get_contacts().into_iter().filter(|contact| contact.status == PAIR_STATUS_PAIRED && !private.contains(&contact.ipk));
     let mut people: Vec<_> = paired.map(|it| Chat { id: it.ipk.clone(), key: it.ipk, name: it.name.into(), ..Chat::default() }).collect();
     people.sort_by_cached_key(|person| person.name.to_lowercase());
     people

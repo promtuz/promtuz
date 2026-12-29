@@ -323,14 +323,19 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
     let saved = record.as_ref().is_some_and(|it| it.kind == KIND_SELF);
     let closed = match &record {
         _ if device::removal().is_some() => Some("This computer is no longer on your account"),
-        None => Some("Unlock this chat on your phone"),
+        None => Some("This chat is unavailable"),
         Some(it) if it.request => Some(UNTIL),
         Some(it) if group && !it.am_member => Some("You’re no longer in this group"),
         Some(it) if group && !it.can_send => Some("Only admins can send messages"),
         _ => None,
     };
-    let count = messaging::unread_counts().into_iter().find(|it| it.conversation_id == *chat);
-    let unread = count.map_or(0, |it| it.count);
+    let private = record.as_ref().is_some_and(|it| it.locked);
+    let unread = if private {
+        pz::api::privacy::private_conversation_unread_count(chat.clone()).unwrap_or(0)
+    } else {
+        let count = messaging::unread_counts().into_iter().find(|it| it.conversation_id == *chat);
+        count.map_or(0, |it| it.count)
+    };
     let ask = if let Ask::Open(_) = ask { Ask::Open(unread) } else { ask };
     let read = |before: &str, limit| messaging::get_messages(chat.clone(), limit as u32, before.into()).unwrap_or_default();
     let steps = |id: &str| chat.as_slice().try_into().map_or(vec![], |chat| Stored::steps_to(chat, id, PAGE));
@@ -400,7 +405,7 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
         let origin = origin.map(|from| if from.trim().is_empty() { "Forwarded".into() } else { format!("Forwarded from {}", one_line(&from)).into() });
         let event = !matches!(row.system, SYSTEM_NONE | SYSTEM_CALL);
         let spoken = held.first().map(said).unwrap_or_default();
-        let mut media: Vec<Media> = held.into_iter().filter_map(Media::of).collect();
+        let mut media: Vec<Media> = held.into_iter().filter_map(|it| Media::of(it, private)).collect();
         if sent == Some(Sent::Failed) {
             media.iter_mut().filter(|it| matches!(it.state, State::Preparing(_))).for_each(|it| it.state = State::Failed);
         }

@@ -52,7 +52,7 @@ impl ChatsScreen {
             Some(typing) => (format!("{typing}…").into(), Tone::Accent),
             None => (chat.line.clone(), chat.tone),
         };
-        let time = when(chat.at);
+        let time = if chat.locked { String::new() } else { when(chat.at) };
         let live = |of: fn(&Live) -> f32, rest: f32| row.live.map_or(rest, of);
         let fresh = live(|live| live.line.get(), 1.).clamp(0., 1.);
         let badge = live(|live| live.badge.get(), (chat.unread > 0) as u8 as f32).max(0.);
@@ -76,7 +76,10 @@ impl ChatsScreen {
         let come = frame.part(delay(row.place), 0.6);
         let flying = come < 1. && self.is_flying(&chat.key);
         let side = px(PICTURE);
-        let picture = if chat.saved { saved_avatar(side) } else { avatar(&chat.name, &chat.key, side) };
+        let picture = if chat.locked {
+            div().size(side).flex().items_center().justify_center()
+                .child(svg().path(icon::privacy::outlined::LOCK).size(px(22.)).text_color(theme.muted))
+        } else if chat.saved { saved_avatar(side) } else { avatar(&chat.name, &chat.key, side) };
         let picture = div()
             .absolute()
             .left(px(frame.picture_left()))

@@ -120,7 +120,7 @@ impl ChatsScreen {
             self.found = Found { nothing: true, ..Found::default() };
             return;
         }
-        let chats = self.list.chats.iter().filter(|chat| !chat.request).map(|chat| (chat.id.clone(), chat.clone()));
+        let chats = self.list.chats.iter().filter(|chat| !chat.request && !chat.locked).map(|chat| (chat.id.clone(), chat.clone()));
         let chats = Arc::new(chats.collect::<HashMap<_, _>>());
         self.found.stale = true;
         self.found.task = Some(cx.spawn(async move |this, cx| {

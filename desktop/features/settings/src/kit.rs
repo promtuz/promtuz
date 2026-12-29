@@ -65,19 +65,7 @@ pub fn switch(
     title: &'static str, note: &'static str, on: bool, theme: Theme, window: &mut Window, cx: &mut App,
 ) -> Stateful<Div> {
     let ring = focus(title, window, cx);
-    let t = glide(title, on as u8 as f32, Motion::snappy, 0.3, window, cx);
-    let (fill, knob, accent) = (mix(theme.switch_off, theme.accent_fill, t), mix(theme.thumb_off, rgb(0xFFFFFF), t), theme.text);
-    let side = 14. + 4. * t.clamp(0., 1.);
-    let track = {
-        let ring = ring.clone();
-        surface(12., move |_, window| (fill, mix(clear(accent), accent, focused(&ring, window))))
-    };
-    let knob = div()
-        .absolute()
-        .left(px(12. + 16. * t - side / 2.))
-        .top(px(12. - side / 2.))
-        .size(px(side))
-        .child(surface(side / 2., move |_, _| (knob, clear(knob))));
+    let track = ui::toggle(title, on, Some(ring.clone()), theme, window, cx);
     row(title, note, theme)
         .id(title)
         .role(Role::Switch)
@@ -85,7 +73,7 @@ pub fn switch(
         .aria_toggled(on.into())
         .track_focus(&ring)
         .cursor_pointer()
-        .child(div().relative().flex_none().w(px(40.)).h(px(24.)).child(track).child(knob))
+        .child(track)
 }
 
 /// One of several rows, of which one is picked.

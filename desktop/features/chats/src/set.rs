@@ -7,6 +7,7 @@ impl ChatsScreen {
         if self.account.is_none() {
             return;
         }
+        self.relock(cx);
         self.close_popup(window, cx);
         if let Some(settings) = &self.settings {
             return settings.update(cx, |settings, cx| settings.stay(window, cx));
@@ -21,6 +22,7 @@ impl ChatsScreen {
             settings::Event::Gone => this.close_settings(window, cx),
             settings::Event::Open(popup) => this.open(popup.clone(), cx),
             settings::Event::Phrase => this.open_phrase(false, window, cx),
+            settings::Event::ResetLocks => this.reset_options(None, window, cx),
             settings::Event::Backup => this.open_backup(window, cx),
         })
         .detach();

@@ -103,6 +103,8 @@ pub use crate::find::found;
 use crate::media::State;
 use crate::message::Ask;
 pub use crate::message::Id;
+pub use crate::saving::choosing;
+pub use crate::saving::is_choosing;
 use crate::message::Kind;
 use crate::message::Loaded;
 use crate::message::Message;

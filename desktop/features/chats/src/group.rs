@@ -160,7 +160,9 @@ fn first(name: &str) -> &str {
 impl ChatsScreen {
     /// The chat that was just opened, or none.
     pub(crate) fn follow_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.list.current().filter(|chat| chat.is_group() && !chat.locked).map(|chat| chat.id.clone());
+        let id = self.list.current()
+            .filter(|chat| chat.is_group() && (!chat.locked || self.private.allows(&chat.id)))
+            .map(|chat| chat.id.clone());
         if self.popups.is_empty() && self.group.covers != self.covered(window) {
             self.group.covers = !self.group.covers;
             self.settle(window, cx);

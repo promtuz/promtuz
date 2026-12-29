@@ -71,7 +71,7 @@ const STICKER: f32 = 176.;
 
 impl Media {
     /// `None` for what has no look of its own yet.
-    pub fn of(it: MediaRecord) -> Option<Self> {
+    pub fn of(it: MediaRecord, private: bool) -> Option<Self> {
         let pictured = it.width > 0 && it.height > 0 || it.thumb.is_some();
         let sort = match it.kind {
             1 => Sort::Photo,
@@ -86,7 +86,7 @@ impl Media {
         let state = match it.transfer_state {
             _ if it.kind != 2 => State::Here,
             _ if it.file_id.is_none() => State::Preparing(out.as_ref().map_or(0., |out| out.part)),
-            store::DONE if it.local_path.is_some() => State::Here,
+            store::DONE if private || it.local_path.is_some() => State::Here,
             store::ACTIVE => State::Coming(it.transfer_have as f32 / it.transfer_total.max(1) as f32),
             store::FAILED => State::Failed,
             store::HELD => State::Held,

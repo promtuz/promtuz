@@ -71,7 +71,15 @@ pub struct Films {
     grown:     bool,
 }
 
-fn open(file: [u8; 32], mime: &str) -> Option<Film> {
+fn open(chat: Id, file: [u8; 32], mime: &str) -> Option<Film> {
+    if pz::api::messaging::get_conversation(chat.clone()).ok()??.locked {
+        let reader = pz::api::media::open_private_media(chat, file.to_vec()).ok()?;
+        return Film::open(reader.size(), mime, move |at, out| {
+            let part = reader.read(at, out.len().min(1024 * 1024) as u32).ok()?;
+            out[..part.len()].copy_from_slice(&part);
+            Some(part.len())
+        });
+    }
     let mut reader = pz::transfer::Reader::open(&file).ok()?;
     Film::open(reader.size(), mime, move |at, out| {
         let part = reader.at(at).ok()?;
@@ -105,7 +113,8 @@ impl Viewer {
         if self.films.now.as_ref().map(|now| &now.item) != self.is_film().then_some(&media.item) {
             self.films.now = media.file.filter(|_| self.is_film()).map(|file| {
                 let (item, mime) = (media.item.clone(), media.mime.clone());
-                let film = cx.background_spawn(async move { open(file, &mime) });
+                let chat = self.id.clone();
+                let film = cx.background_spawn(async move { open(chat, file, &mime) });
                 let _open = cx.spawn({
                     let item = item.clone();
                     async move |this, cx| {

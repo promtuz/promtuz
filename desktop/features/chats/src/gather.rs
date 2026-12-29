@@ -139,9 +139,10 @@ impl ChatsScreen {
 }
 
 /// A photo from the disk, as core takes it for a group. `None` when none was chosen.
-pub fn choose_photo(cx: &App) -> impl Future<Output = Result<Option<Vec<u8>>, &'static str>> + use<> {
+pub fn choose_photo(cx: &mut App) -> impl Future<Output = Result<Option<Vec<u8>>, &'static str>> + use<> {
     let options = PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) };
-    let (chosen, work) = (cx.prompt_for_paths(options), cx.background_executor().clone());
+    let chosen = cx.prompt_for_paths(options);
+    let (chosen, work) = (conversation::choosing(chosen, cx), cx.background_executor().clone());
     async move {
         let paths = match chosen.await {
             Ok(Ok(paths)) => paths,

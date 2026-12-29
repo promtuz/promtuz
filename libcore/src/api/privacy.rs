@@ -30,7 +30,7 @@ pub fn lock_conversation(conversation_id: Vec<u8>, code: String) -> Result<(), C
     settings_changed();
     Ok(())
 }
-#[derive(uniffi::Record)]
+#[derive(Clone, PartialEq, uniffi::Record)]
 pub struct HiddenTag {
     pub code: String,
     /// An index into the client's tag palette.
@@ -243,7 +243,7 @@ pub fn private_conversation_unread_count(conversation_id: Vec<u8>) -> Result<u32
 }
 /// Deliberate privacy-settings entry for destructive reset. This exposes only current contact
 /// identities, never a preview, historical metadata, or an unlocked history capability.
-#[derive(uniffi::Record)]
+#[derive(Clone, PartialEq, uniffi::Record)]
 pub struct PrivateResetOption {
     pub conversation_id: Vec<u8>,
     pub name: String,
@@ -288,6 +288,18 @@ pub fn locked_conversation_reset_options() -> Result<Vec<PrivateResetOption>, Co
 }
 #[uniffi::export]
 pub fn reset_private_conversation(conversation_id: Vec<u8>) -> Result<(), CoreError> {
+    reset(conversation_id, None)
+}
+
+/// The lock or its reset policy may have changed during the system prompt.
+pub fn reset_private_conversation_checked(expected: PrivateResetOption, verified: bool) -> Result<(), CoreError> {
+    if expected.needs_screen_lock && !verified {
+        return Err(anyhow::anyhow!("Verification required").into());
+    }
+    reset(expected.conversation_id.clone(), Some(expected))
+}
+
+fn reset(conversation_id: Vec<u8>, expected: Option<PrivateResetOption>) -> Result<(), CoreError> {
     let _apply = crate::sync::private_chat::apply_lock();
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     let _configuration = core().private_configuration.lock();
@@ -295,7 +307,10 @@ pub fn reset_private_conversation(conversation_id: Vec<u8>) -> Result<(), CoreEr
     if !crate::privacy::is_private(&conv) {
         return Err(anyhow::anyhow!("Chat is not locked").into());
     }
-    if lock_settings(conversation_id.clone()).is_some_and(|s| !s.policy.reset_allowed) {
+    if expected.is_some() && !locked_conversation_reset_options()?.iter().any(|it| Some(it) == expected.as_ref()) {
+        return Err(CoreError::Refused { msg: "This lock changed. Review it again before resetting.".into() });
+    }
+    if lock_settings(conversation_id.clone()).is_none_or(|s| !s.policy.reset_allowed) {
         return Err(anyhow::anyhow!("This chat can't be reset").into());
     }
     let sync_key = crate::sync::private_chat::key_of(&conv);
@@ -434,6 +449,7 @@ pub(crate) fn settings_changed() {
 }
 #[uniffi::export]
 pub fn set_lock_policy(conversation_id: Vec<u8>, policy: LockPolicy) -> Result<(), CoreError> {
+    let _configuration = core().private_configuration.lock();
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     require_open(&conv)?;
     core().db.messages().lock().execute(

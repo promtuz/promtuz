@@ -60,6 +60,7 @@ impl People {
 
 impl ChatsScreen {
     pub(crate) fn know(&mut self, Known { names, ask }: Known) {
+        self.people.here.retain(|key, _| names.contains_key(key));
         self.people.names = names;
         let asked = Some(ask.iter().cloned().collect());
         if self.people.asked != asked {
@@ -69,6 +70,7 @@ impl ChatsScreen {
     }
 
     pub(crate) fn presence(&mut self, person: &Person, state: &Presence, cx: &mut Context<Self>) {
+        if !self.people.names.contains_key(person) { return }
         self.people.here.insert(person.clone(), state.clone());
         self.list.set_here(person, self.people.is_here(person));
         cx.notify();

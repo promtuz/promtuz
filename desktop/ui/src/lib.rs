@@ -37,6 +37,7 @@ pub use control::focus;
 pub use control::follow;
 pub use control::glide;
 pub use control::segments;
+pub use control::toggle;
 pub use cut::cut;
 pub use emoji::EmojiPicker;
 pub use emoji::Picked;

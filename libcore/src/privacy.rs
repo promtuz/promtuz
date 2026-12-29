@@ -660,6 +660,27 @@ mod tests {
         assert!(is_private(&conv));
     }
     #[tokio::test]
+    async fn reset_rechecks_the_selected_lock_and_verification_policy() {
+        let scope = crate::test_support::ScopedCore::new();
+        let conv = [87; 16];
+        scope.core.db.messages().lock().execute("INSERT INTO conversations(id) VALUES(?1)", [conv]).unwrap();
+        lock_open(&conv, "first code").unwrap();
+        let policy = |reset_auth| LockPolicy {
+            auto_lock_secs: 0, notify: false, ring: false, screenshots: false, reset_allowed: true, reset_auth,
+        };
+        set_lock_policy(conv.to_vec(), policy(false)).unwrap();
+        let previous = locked_conversation_reset_options().unwrap().pop().unwrap();
+        set_lock_policy(conv.to_vec(), policy(true)).unwrap();
+        let current = locked_conversation_reset_options().unwrap().pop().unwrap();
+        lock_private_conversations();
+        assert!(reset_private_conversation_checked(previous, false).is_err());
+        assert!(reset_private_conversation_checked(current.clone(), false).is_err());
+        assert!(is_private(&conv));
+        reset_private_conversation_checked(current, true).unwrap();
+        assert!(!is_private(&conv));
+    }
+
+    #[tokio::test]
     async fn history_arriving_while_locked_requires_code_and_reactions_survive() {
         let scope = crate::test_support::ScopedCore::new();
         let conv = [81; 16];

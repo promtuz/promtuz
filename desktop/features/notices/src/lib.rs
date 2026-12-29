@@ -18,6 +18,7 @@ use gpui::SystemNotification;
 use gpui::SystemNotificationAction;
 use pz::api::messaging;
 use pz::api::messaging::ConversationRecord;
+use pz::api::privacy;
 use pz::data::app_prefs;
 use pz::data::conversation::KIND_GROUP;
 use pz::data::message::Message;
@@ -33,6 +34,7 @@ const MOST: usize = 5;
 const MANY: &str = "many";
 /// The tag of the one for all message requests. It remembers the newest one's chat instead of a dispatch.
 const ASKS: &str = "requests";
+const PRIVATE: &str = "private";
 const REST: Duration = Duration::from_millis(150);
 
 /// By tag, the newest message a notice tells: its row and its dispatch. `None` for one from before
@@ -50,6 +52,8 @@ pub struct Notices {
     read:   Vec<(Id, Option<Id>)>,
     shown:  Option<Shown>,
     previews: bool,
+    revision: u64,
+    sealed: u32,
     wake:   Sender<()>,
 }
 
@@ -62,8 +66,16 @@ impl Notices {
         let (wake, wakes) = async_channel::bounded(1);
         let notices = cx.new(|cx| {
             let session = Session::get(cx).clone();
-            cx.observe(&session, |this: &mut Self, _, _| this.wake()).detach();
+            cx.observe(&session, |this: &mut Self, session, cx| {
+                if matches!(session.read(cx), Session::Running(ConnectionState::Removed)) {
+                    this.dismiss(cx);
+                }
+                this.wake();
+            }).detach();
             cx.subscribe(&session, |this, _, change, _| {
+                if matches!(change, Change::Data(tables) if tables.iter().any(|table| table == "private_conversations")) {
+                    this.revision += 1;
+                }
                 if matches!(change, Change::Data(tables) if tables.iter().any(|table| table != "partials")) {
                     this.wake();
                 }
@@ -80,12 +92,13 @@ impl Notices {
                 }
             })
             .detach();
-            Self { active: false, open: None, clicked: None, read: vec![], shown: None, previews: true, wake }
+            Self { active: false, open: None, clicked: None, read: vec![], shown: None, previews: true, revision: 0, sealed: 0, wake }
         });
         cx.on_system_notification_response({
             let notices = notices.clone();
             move |response, cx| {
                 notices.update(cx, |this, cx| {
+                    if matches!(Session::get(cx).read(cx), Session::Running(ConnectionState::Removed)) { return }
                     let chat = hex::decode(response.tag.as_str()).ok();
                     let told = this.shown.as_mut().and_then(|shown| shown.remove(response.tag.as_str())).flatten();
                     if response.action_id.is_some() {
@@ -132,34 +145,59 @@ impl Notices {
         self.wake.try_send(()).ok();
     }
 
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.revision += 1;
+        self.read.clear();
+        self.clicked = None;
+        self.sealed = 0;
+        for tag in self.shown.take().unwrap_or_default().keys() {
+            cx.dismiss_system_notification(tag).detach();
+        }
+    }
+
     fn pass(&mut self, cx: &mut Context<Self>) -> Option<gpui::Task<()>> {
         // What is still arriving is told once, at its end.
-        let settled = matches!(Session::get(cx).read(cx), Session::Running(state) if *state != ConnectionState::Syncing);
+        let settled = matches!(Session::get(cx).read(cx), Session::Running(state) if !matches!(state, ConnectionState::Syncing | ConnectionState::Removed));
         if !settled {
             return None;
         }
         if !Session::has_account() {
-            for tag in self.shown.take().unwrap_or_default().keys() {
-                cx.dismiss_system_notification(tag).detach();
-            }
+            self.dismiss(cx);
             return None;
         }
         let read = std::mem::take(&mut self.read);
         let open = self.open.clone().filter(|_| self.active);
         let (active, was) = (self.active, self.shown.clone());
         let had_previews = self.previews;
+        let revision = self.revision;
         Some(cx.spawn(async move |this, cx| {
             let look = async move {
                 for (chat, told) in read {
+                    if privacy::lock_settings(chat.clone()).is_some() { continue }
                     match told {
                         Some(message) => messaging::mark_read(chat, message).ok(),
                         None => messaging::mark_conversation_read(chat).ok(),
                     };
                 }
-                compare(was, active, open, had_previews)
+                let arrivals = if app_prefs::get("notif_enabled").as_deref() == Some("false") { 0 } else { privacy::locked_arrivals() };
+                (compare(was, active, open, had_previews), arrivals)
             };
-            let (new, gone, shown, previews) = cx.background_spawn(look).await;
+            let ((new, gone, mut shown, previews, told), arrivals) = cx.background_spawn(look).await;
             this.update(cx, |this, cx| {
+                if revision != this.revision || matches!(Session::get(cx).read(cx), Session::Running(ConnectionState::Removed)) {
+                    return;
+                }
+                if arrivals > this.sealed {
+                    cx.show_system_notification(notice(PRIVATE.into(), "Promtuz".into(), "New message".into(), vec![]));
+                    shown.insert(PRIVATE.into(), None);
+                }
+                this.sealed = arrivals;
+                if arrivals == 0 && shown.remove(PRIVATE).is_some() {
+                    cx.dismiss_system_notification(PRIVATE).detach();
+                }
+                if !told.is_empty() {
+                    cx.background_spawn(async move { Message::mark_notified(&told).ok() }).detach();
+                }
                 for tag in &gone {
                     cx.dismiss_system_notification(tag).detach();
                 }
@@ -175,13 +213,13 @@ impl Notices {
 }
 
 /// What to show, which to take away, and what is there after that.
-fn compare(was: Option<Shown>, active: bool, open: Option<Id>, had_previews: bool) -> (Vec<SystemNotification>, Vec<String>, Shown, bool) {
+fn compare(was: Option<Shown>, active: bool, open: Option<Id>, had_previews: bool) -> (Vec<SystemNotification>, Vec<String>, Shown, bool, Vec<String>) {
     let mut pending: HashMap<Id, Vec<String>> = HashMap::new();
     for (chat, message) in Message::all_pending_notifications() {
         pending.entry(chat.to_vec()).or_default().push(message);
     }
     if pending.is_empty() && was.as_ref().is_some_and(HashMap::is_empty) {
-        return (vec![], vec![], Shown::new(), had_previews);
+        return (vec![], vec![], Shown::new(), had_previews, vec![]);
     }
     let on = |key: &str| app_prefs::get(key).is_none_or(|value| value != "false");
     let (all, groups, chats) = (on("notif_enabled"), on("notif_groups"), on("notif_chats"));
@@ -189,12 +227,13 @@ fn compare(was: Option<Shown>, active: bool, open: Option<Id>, had_previews: boo
     let unread: HashMap<Id, u32> =
         messaging::unread_counts().into_iter().map(|it| (it.conversation_id, it.count)).collect();
     let silent = |chat: &ConversationRecord| {
-        !all || chat.muted || chat.request || open.as_ref() == Some(&chat.id) || !if chat.kind == KIND_GROUP { groups } else { chats }
+        !all || chat.locked || chat.hidden || chat.muted || chat.request || open.as_ref() == Some(&chat.id) || !if chat.kind == KIND_GROUP { groups } else { chats }
     };
 
     let mut shown = was.unwrap_or_else(|| {
         let tags = records.iter().map(|chat| hex::encode(&chat.id));
-        tags.chain([MANY.into(), ASKS.into()]).map(|tag| (tag, None)).collect()
+        let private = privacy::private_conversation_ids().unwrap_or_default().into_iter().map(hex::encode);
+        tags.chain(private).chain([MANY.into(), ASKS.into(), PRIVATE.into()]).map(|tag| (tag, None)).collect()
     });
     let asks = records.iter().filter(|chat| chat.request && all && on("notif_requests"));
     let asks: Vec<_> = asks.filter(|chat| unread.contains_key(&chat.id) && open.as_ref() != Some(&chat.id)).collect();
@@ -202,6 +241,7 @@ fn compare(was: Option<Shown>, active: bool, open: Option<Id>, had_previews: boo
     let waiting = records.iter().any(|chat| unread.contains_key(&chat.id) && !silent(chat));
     let previews = on("notif_preview");
     shown.retain(|tag, message| {
+        if tag == PRIVATE { return true }
         if had_previews && !previews && tag != MANY {
             gone.push(tag.clone());
             return false;
@@ -265,10 +305,7 @@ fn compare(was: Option<Shown>, active: bool, open: Option<Id>, had_previews: boo
         notices.push(notice(ASKS.into(), "Message request".into(), body, vec![]));
         shown.insert(ASKS.into(), Some((asks.len().to_string(), chat.id.clone())));
     }
-    if !told.is_empty() {
-        Message::mark_notified(&told).ok();
-    }
-    (notices, gone, shown, previews)
+    (notices, gone, shown, previews, told)
 }
 
 /// `None` once it was deleted.

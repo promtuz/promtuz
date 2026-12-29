@@ -541,6 +541,10 @@ impl Settings {
         });
         let blocked: Vec<_> = blocked.collect();
         let mut parts = vec![section("Who can write to you", who, "", theme).into_any_element()];
+        let reset = small("Forgot a chat code", "Review", false, theme, window, cx)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::ResetLocks)));
+        let row = row("Forgot a chat code?", "See which chats you can reset.", theme).child(reset);
+        parts.push(section("Locked chats", vec![row.into_any_element()], "", theme).into_any_element());
         if !blocked.is_empty() {
             parts.push(section("Blocked people", blocked, "They aren't told that you blocked them.", theme).into_any_element());
         }

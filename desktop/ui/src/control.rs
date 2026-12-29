@@ -99,3 +99,21 @@ pub fn segments(
     let choices: Vec<_> = choices.collect();
     div().relative().flex_none().p(px(2.)).flex().child(surface(12., move |_, _| (back, clear(back)))).child(pill).children(choices)
 }
+
+/// The switch at the end of a row that turns with it.
+pub fn toggle(id: &str, on: bool, ring: Option<FocusHandle>, theme: Theme, window: &mut Window, cx: &mut App) -> Div {
+    let t = glide(id, on as u8 as f32, Motion::snappy, 0.3, window, cx);
+    let (fill, knob, accent) = (mix(theme.switch_off, theme.accent_fill, t), mix(theme.thumb_off, gpui::rgb(0xFFFFFF), t), theme.text);
+    let side = 14. + 4. * t.clamp(0., 1.);
+    let track = surface(12., move |_, window| {
+        let near = ring.as_ref().map_or(0., |ring| focused(ring, window));
+        (fill, mix(clear(accent), accent, near))
+    });
+    let knob = div()
+        .absolute()
+        .left(px(12. + 16. * t - side / 2.))
+        .top(px(12. - side / 2.))
+        .size(px(side))
+        .child(surface(side / 2., move |_, _| (knob, clear(knob))));
+    div().relative().flex_none().w(px(40.)).h(px(24.)).child(track).child(knob)
+}

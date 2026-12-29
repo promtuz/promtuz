@@ -88,7 +88,7 @@ impl List {
     pub fn set(&mut self, chats: Vec<Chat>, query: &str, searched: bool) {
         let top = self.top();
         let query = query.trim().to_lowercase();
-        let found = |chat: &Chat| chat.request == self.requests && (query.is_empty() || chat.name.to_lowercase().contains(&query));
+        let found = |chat: &Chat| chat.request == self.requests && (query.is_empty() || !chat.locked && chat.name.to_lowercase().contains(&query));
         let rows = (0..chats.len()).filter(|&i| found(&chats[i])).collect();
         let old = std::mem::replace(&mut self.chats, chats);
         let old_rows = std::mem::replace(&mut self.rows, rows);
@@ -112,14 +112,15 @@ impl List {
         let new_top = new_top.min(self.most()).max(0.);
 
         let shows = |y: f32| y > -ROW && y < self.height;
-        self.gone.retain(|(chat, ..)| !now.contains_key(&chat.id));
+        let public = |id: &Id| self.chats.iter().any(|it| &it.id == id && !it.locked);
+        self.gone.retain(|(chat, ..)| !now.contains_key(&chat.id) && public(&chat.id));
         for (place, &i) in old_rows.iter().enumerate() {
             let y = place as f32 * ROW - top;
-            if shows(y) && !now.contains_key(&old[i].id) {
+            if shows(y) && !now.contains_key(&old[i].id) && public(&old[i].id) {
                 self.gone.push((old[i].clone(), y + new_top, Live::new(&old[i])));
             }
         }
-        self.live.retain(|id, _| now.contains_key(id));
+        self.live.retain(|id, _| now.get(id).is_some_and(|(_, chat)| !chat.locked));
         for (place, &i) in self.rows.iter().enumerate() {
             let chat = &self.chats[i];
             let y = place as f32 * ROW - new_top;
@@ -129,6 +130,7 @@ impl List {
                 }
                 continue;
             };
+            if chat.locked { continue }
             let from = was_at as f32 * ROW - top;
             let changed = from != y || before.line != chat.line || before.unread != chat.unread;
             if !changed || !shows(y) && !shows(from) {

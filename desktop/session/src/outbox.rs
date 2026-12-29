@@ -224,7 +224,8 @@ impl Item {
 
 /// Saves them as messages and starts on them. Gives back those that couldn't be saved.
 pub fn send(chat: &Id, mut items: Vec<Item>, words: &str, reply: Option<Id>) -> Result<(), Vec<Item>> {
-    let hidden = private_conversation_ids().is_ok_and(|it| it.contains(chat));
+    let Ok(private) = private_conversation_ids() else { return Err(items) };
+    let hidden = private.contains(chat);
     let mut words = words.to_string();
     let mut reply = reply;
     while !items.is_empty() {

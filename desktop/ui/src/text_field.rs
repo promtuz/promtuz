@@ -121,6 +121,7 @@ pub struct TextField {
     label:     SharedString,
     max_chars: usize,
     reject_overflow: bool,
+    secret: bool,
     /// The most it grows to before it scrolls. Enter still submits.
     max_rows:  usize,
     focus:     FocusHandle,
@@ -178,6 +179,7 @@ impl TextField {
             label: label.into(),
             max_chars,
             reject_overflow: false,
+            secret: false,
             max_rows: 1,
             focus,
             text: SharedString::default(),
@@ -202,6 +204,23 @@ impl TextField {
     pub fn reject_overflow(mut self) -> Self {
         self.reject_overflow = true;
         self
+    }
+
+    pub fn password(mut self) -> Self {
+        self.secret = true;
+        self.reject_overflow()
+    }
+
+    fn display(&self) -> SharedString {
+        if self.secret { "•".repeat(self.text.chars().count()).into() } else { self.text.clone() }
+    }
+
+    fn shown_at(&self, at: usize) -> usize {
+        if self.secret { self.text[..at].chars().count() * "•".len() } else { at }
+    }
+
+    fn shown_range(&self, range: Range<usize>) -> Range<usize> {
+        self.shown_at(range.start)..self.shown_at(range.end)
     }
 
     /// Grows with its text up to `rows`.
@@ -301,6 +320,7 @@ impl TextField {
 
     /// Its row's ends, or the text's while it isn't laid out.
     fn row(&self) -> Range<usize> {
+        if self.secret { return 0..self.text.len() }
         self.laid().map_or(0..self.text.len(), |laid| laid.row(self.head))
     }
 
@@ -350,7 +370,7 @@ impl TextField {
         }
         // A word is one step, and so is all that an input method composes.
         let goes_on = self.marked.is_some() || range.is_empty() && self.typed == Some(range.start);
-        if !goes_on {
+        if !self.secret && !goes_on {
             self.past.push(self.edit());
             self.past.drain(..self.past.len().saturating_sub(200));
         }
@@ -367,6 +387,7 @@ impl TextField {
     }
 
     fn copy(&self, cx: &mut Context<Self>) {
+        if self.secret { return }
         if self.head == self.anchor {
             // Whatever is around it may have something to copy.
             cx.propagate();
@@ -376,12 +397,17 @@ impl TextField {
     }
 
     fn index_at(&self, position: Point<Pixels>) -> usize {
-        self.laid().map_or(0, |laid| laid.index_at(position - self.origin()))
+        let i = self.laid().map_or(0, |laid| laid.index_at(position - self.origin()));
+        if self.secret {
+            self.text.char_indices().nth(i / "•".len()).map_or(self.text.len(), |(at, _)| at)
+        } else {
+            i
+        }
     }
 
     /// `None` while the text is newer than what was last drawn.
     fn laid(&self) -> Option<&Paragraph> {
-        self.laid.as_ref().filter(|laid| laid.text == self.text)
+        self.laid.as_ref().filter(|laid| laid.text == self.display())
     }
 
     fn wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -399,7 +425,7 @@ impl TextField {
         let at = self.index_at(event.position);
         self.dragging = event.click_count == 1;
         match event.click_count {
-            2 => {
+            2 if !self.secret => {
                 let under = self.laid().and_then(|laid| laid.under(event.position - self.origin()));
                 let mut words = self.text.split_word_bound_indices();
                 if let Some((i, word)) = words.rfind(|(i, _)| *i <= under.unwrap_or(at.saturating_sub(1))) {
@@ -408,7 +434,7 @@ impl TextField {
                     self.go(end, true, cx);
                 }
             },
-            3 => {
+            2 | 3 => {
                 let row = self.row();
                 self.anchor = row.start;
                 self.go(row.end, true, cx);
@@ -457,12 +483,13 @@ impl TextField {
             underline,
             strikethrough: None,
         };
-        let marked = self.marked.clone().unwrap_or(0..0);
+        let shown = self.display();
+        let marked = self.shown_range(self.marked.clone().unwrap_or(0..0));
         let underline = UnderlineStyle { color: Some(style.color), thickness: px(1.), wavy: false };
         let runs: Vec<_> = [
             run(marked.start, None),
             run(marked.len(), Some(underline)),
-            run(self.text.len() - marked.end, None),
+            run(shown.len() - marked.end, None),
         ]
         .into_iter()
         .filter(|run| run.len > 0)
@@ -470,9 +497,9 @@ impl TextField {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let row = window.line_height();
         let width = (!self.is_single()).then_some(bounds.size.width);
-        let laid = Paragraph::new(self.text.clone(), font_size, row, &runs, width, window);
+        let laid = Paragraph::new(shown, font_size, row, &runs, width, window);
 
-        let caret = laid.position(self.head);
+        let caret = laid.position(self.shown_at(self.head));
         // Leaves the caret in view, and no more room after the text than it needs.
         let keep = |scroll: Pixels, caret: Pixels, after: Pixels, room: Pixels, all: Pixels| {
             let scroll = if self.follow { scroll.min(caret).max(caret + after - room) } else { scroll };
@@ -497,7 +524,7 @@ impl TextField {
         }
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             if focused {
-                let selection = self.selection();
+                let selection = self.shown_range(self.selection());
                 if selection.is_empty() {
                     let at = origin + point(px(self.caret[0].get()), px(self.caret[1].get()));
                     window.paint_quad(fill(Bounds::new(at, gpui::size(px(1.5), row)), accent));
@@ -520,7 +547,7 @@ impl EntityInputHandler for TextField {
     ) -> Option<String> {
         let range = self.utf8_range(&range);
         actual.replace(self.utf16_range(&range));
-        Some(self.text[range].to_string())
+        if self.secret { None } else { Some(self.text[range].to_string()) }
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
@@ -562,7 +589,7 @@ impl EntityInputHandler for TextField {
         &mut self, range: Range<usize>, bounds: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let laid = self.laid()?;
-        let range = self.utf8_range(&range);
+        let range = self.shown_range(self.utf8_range(&range));
         let origin = bounds.origin - self.scroll;
         let (from, to) = (laid.position(range.start), laid.position(range.end));
         let to = if to.y == from.y { to } else { from };
@@ -583,7 +610,7 @@ impl Render for TextField {
             .id("text-field")
             .role(Role::TextInput)
             .aria_label(self.label.clone())
-            .aria_value(self.text.clone())
+            .aria_value(self.display())
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)

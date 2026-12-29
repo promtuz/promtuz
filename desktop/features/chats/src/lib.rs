@@ -11,6 +11,7 @@ mod list;
 mod nickname;
 mod pick;
 mod presence;
+mod private;
 mod remind;
 mod requests;
 mod row;
@@ -115,6 +116,7 @@ actions!(chats, [Find, OpenSettings]);
 pub struct ChatsScreen {
     account:  Option<Account>,
     list:     List,
+    private:  private::Access,
     /// By chat and person.
     typing:   HashMap<(Id, Vec<u8>), Task<()>>,
     people:   People,
@@ -215,11 +217,13 @@ fn ease(t: f32) -> f32 {
 impl ChatsScreen {
     /// `arrival` is the account's picture and the chats' that the linking screen shows.
     pub fn new(arrival: Option<(Portrait, Vec<Portrait>)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::watch_locks(window, cx);
         let session = Session::get(cx).clone();
         let (wake, changes) = async_channel::bounded(1);
         wake.try_send(()).ok();
         cx.subscribe(&session, move |this, _, change, cx| match change {
             Change::Data(tables) if tables.iter().any(|table| table != "partials") => {
+                this.lock_changed(tables, cx);
                 // Full means it reads again anyway.
                 wake.try_send(()).ok();
             },
@@ -236,10 +240,11 @@ impl ChatsScreen {
             }
         })
         .detach();
-        let field = cx.new(|cx| TextField::new("Search", 64, window, cx));
+        let field = cx.new(|cx| TextField::new("Search", 256, window, cx).reject_overflow());
         cx.observe(&field, |this, field, cx| {
             let text = field.read(cx).text().clone();
             if this.query != text {
+                this.search_changed();
                 this.query = text;
                 let chats = this.list.chats.clone();
                 this.list.set(chats, &this.query, true);
@@ -250,14 +255,7 @@ impl ChatsScreen {
         .detach();
         cx.subscribe_in(&field, window, |this, field, event, window, cx| match event {
             FieldEvent::Submit if field.focus_handle(cx).is_focused(window) => {
-                if let Some(&first) = this.list.rows.first() {
-                    let id = this.list.current().filter(|chat| this.list.place(&chat.id).is_some());
-                    let id = id.unwrap_or(&this.list.chats[first]).id.clone();
-                    this.select(id, window, cx);
-                    this.end_search(window, cx);
-                } else if let Some((chat, id)) = this.found.first() {
-                    this.open_at(chat, id, window, cx);
-                }
+                this.search_submit(window, cx);
             },
             FieldEvent::Submit | FieldEvent::Paste(_) => {},
             FieldEvent::Cancel => this.end_search(window, cx),
@@ -268,6 +266,7 @@ impl ChatsScreen {
         let mut this = Self {
             account: None,
             list: List::new(),
+            private: private::Access::default(),
             typing: HashMap::new(),
             people: People::new(),
             title: (CONNECTED, CONNECTED),
@@ -326,9 +325,14 @@ impl ChatsScreen {
             }
             while changes.recv().await.is_ok() {
                 let start = Instant::now();
-                let (account, chats, known) = cx.background_spawn(async { chat::load() }).await;
+                let Ok(revision) = this.read_with(cx, |this, _| this.private.revision) else { return };
+                let ((account, chats, known), has_codes) = cx.background_spawn(async {
+                    (chat::load(), pz::api::privacy::private_conversation_ids().is_ok_and(|ids| !ids.is_empty()))
+                }).await;
                 let rest = (start.elapsed() * 3).max(Duration::from_millis(60));
                 let shown = this.update(cx, |this, cx| {
+                    if revision != this.private.revision { return }
+                    this.private.has_codes = has_codes;
                     if this.account.as_ref() != Some(&account) {
                         this.account = Some(account);
                         cx.notify();
@@ -347,11 +351,18 @@ impl ChatsScreen {
     }
 
     fn show(&mut self, mut chats: Vec<Chat>, cx: &mut Context<Self>) {
+        self.private.include_hidden(&mut chats);
         for chat in &mut chats {
             chat.here = !chat.locked && self.people.is_here(&chat.key);
         }
         if chats == self.list.chats {
             return;
+        }
+        let invalid: Vec<_> = self.list.chats.iter().filter(|old| {
+            !old.locked && !chats.iter().any(|it| it.id == old.id && !it.locked)
+        }).map(|it| it.id.clone()).collect();
+        for id in invalid {
+            self.hide_content(&id, cx);
         }
         // A message ends the typing that announced it.
         let at = |chats: &[Chat], id: &Id| chats.iter().find(|chat| chat.id == *id).map(|chat| chat.at);
@@ -397,6 +408,9 @@ impl ChatsScreen {
     }
 
     fn follow_connection(&mut self, cx: &mut Context<Self>) {
+        if matches!(Session::get(cx).read(cx), Session::Running(ConnectionState::Removed)) {
+            self.relock(cx);
+        }
         let title = |this: &Self, cx: &Context<Self>| match Session::get(cx).read(cx) {
             Session::Running(ConnectionState::Connected) if this.list.requests => REQUESTS,
             Session::Running(ConnectionState::Connected) => CONNECTED,
@@ -431,10 +445,13 @@ impl ChatsScreen {
     }
 
     fn select(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self.list.chats.iter().any(|chat| chat.id == id && chat.locked) && !self.private.allows(&id) {
+            return self.ask_unlock(id, window, cx);
+        }
         let request = self.list.chats.iter().find(|chat| chat.id == id).map(|chat| chat.request);
         if self.list.selected.as_ref() != Some(&id) && let Some(request) = request {
             self.show_requests(request, cx);
-            self.leave(cx);
+            if !self.private.allows(&id) { self.leave(cx) }
             self.wanted = None;
             self.list.select(id.clone());
             let kept = self.kept.remove(&id);
@@ -478,6 +495,7 @@ impl ChatsScreen {
 
     /// Remembers what was written and read in the open chat.
     fn leave(&mut self, cx: &mut Context<Self>) {
+        if self.list.selected.as_ref().is_some_and(|id| self.private.allows(id)) { return self.relock(cx) }
         if let Some(chat) = self.chat.take() {
             let (id, kept) = chat.update(cx, |chat, cx| (chat.chat.clone(), chat.keep(cx)));
             self.kept.insert(id, kept);
@@ -518,13 +536,14 @@ impl ChatsScreen {
             return settings.update(cx, |settings, cx| settings.search(window, cx));
         }
         self.uncover(window);
-        match self.chat.as_ref().filter(|_| self.list.current().is_some_and(|chat| !chat.locked)) {
+        match self.chat.as_ref().filter(|_| self.list.current().is_some_and(|chat| !chat.locked || self.private.allows(&chat.id))) {
             Some(chat) => chat.update(cx, |chat, cx| chat.find(window, cx)),
             None => self.search_all(window, cx),
         }
     }
 
     fn search_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.relock(cx);
         // The strip has no room for it.
         if self.side.as_ref().is_some_and(|side| side.get() < SNAP) {
             if f32::from(window.viewport_size().width) < NARROW {
@@ -535,6 +554,17 @@ impl ChatsScreen {
         }
         self.field.focus_handle(cx).focus(window, cx);
         cx.notify();
+    }
+
+    fn first_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(&first) = self.list.rows.first() {
+            let id = self.list.current().filter(|chat| self.list.place(&chat.id).is_some());
+            let id = id.unwrap_or(&self.list.chats[first]).id.clone();
+            self.select(id, window, cx);
+            self.end_search(window, cx);
+        } else if let Some((chat, id)) = self.found.first() {
+            self.open_at(chat, id, window, cx);
+        }
     }
 
     fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -710,6 +740,7 @@ impl Render for ChatsScreen {
         let viewport = window.viewport_size();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
         let page = div().absolute().top_0().left_0().size_full().overflow_hidden().text_size(px(14.)).line_height(px(20.));
+        if self.private.covered() { return page.bg(Theme::of(window).grouped_page) }
         if self.account.is_none() {
             let left = self.arrival.iter().flat_map(|arrival| arrival.chats.iter().chain([&arrival.account]));
             return page.children(left.map(|it| portrait(it, 0., (0., 0.), 0.)));
@@ -966,6 +997,19 @@ impl ChatsScreen {
         let name = self.list.marked().filter(|_| open > 0.).map(|chat| {
             let picture = if chat.saved { saved_avatar(px(32.)) } else { avatar(&chat.name, &chat.key, px(32.)) };
             let name = div().relative().flex().items_center().gap(px(10.)).child(picture).child(div().flex_1().min_w_0().child(self.name(chat, theme)));
+            let lock = self.private.allows(&chat.id).then(|| {
+                let id = chat.id.clone();
+                let ring = ui::focus("lock settings", window, cx);
+                let edge = ring.clone();
+                div().id("lock settings").role(Role::Button).aria_label("Lock settings")
+                    .relative().track_focus(&ring).cursor_pointer().size(px(32.)).flex_none().flex().items_center().justify_center()
+                    .child(surface(12., move |over, window| (
+                        if over { theme.card_high } else { clear(theme.card) },
+                        mix(clear(theme.accent), theme.accent, ui::focused(&edge, window)),
+                    )))
+                    .child(svg().path(icon::privacy::outlined::LOCK).size(px(18.)).text_color(theme.text))
+                    .on_click(cx.listener(move |this, _, window, cx| this.lock_settings(id.clone(), window, cx)))
+            });
             let name = if self.group.id.as_ref() == Some(&chat.id) {
                 let ring = ui::focus("about the group", window, cx);
                 let (accent, edge) = (theme.accent, ring.clone());
@@ -981,12 +1025,13 @@ impl ChatsScreen {
             } else {
                 name.into_any_element()
             };
-            div().relative().top(px((1. - shown) * 6.)).opacity(shown).child(name)
+            div().relative().top(px((1. - shown) * 6.)).opacity(shown).flex().items_center().gap(px(6.))
+                .child(div().flex_1().min_w_0().child(name)).children(lock)
         });
         let finding = self.chat.as_ref().map_or(0., |chat| chat.read(cx).covered());
         let gone = if self.chat.is_some() { 1. - shown } else { open };
         let bars = self.last.iter().map(|it| (it, gone)).chain(self.chat.iter().map(|it| (it, open)));
-        let locked = self.list.marked().is_none_or(|chat| chat.locked);
+        let locked = self.list.marked().is_none_or(|chat| chat.locked && !self.private.allows(&chat.id));
         let bars: Vec<_> = bars.filter_map(|(it, shown)| {
             // Only one magnifier while a chat turns into the next.
             let magnifier = !locked && (self.chat.is_none() || self.chat.as_ref() == Some(it));

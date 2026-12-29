@@ -96,7 +96,7 @@ impl Place {
 
 pub struct Viewer {
     chat:     Entity<Conversation>,
-    id:       Id,
+    pub(crate) id: Id,
     pub shots: Vec<Shot>,
     pub at:   usize,
     pub films: Films,

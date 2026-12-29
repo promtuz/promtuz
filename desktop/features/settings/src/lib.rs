@@ -83,6 +83,7 @@ pub enum Event {
     Open(Entity<Popup>),
     Phrase,
     Backup,
+    ResetLocks,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -166,6 +167,7 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("Automatic backups", Recovery, "schedule background"),
     ("Who can write to you", Reaching, "message requests strangers everyone contacts"),
     ("Blocked people", Reaching, "unblock"),
+    ("Forgot a chat code", Reaching, "lock hidden private reset"),
     ("Who sees your name", Others, "profile privacy"),
     ("Who sees your photo", Others, "profile privacy picture"),
     ("Who sees what's about you", Others, "bio profile privacy"),

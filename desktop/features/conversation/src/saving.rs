@@ -11,8 +11,10 @@ use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::bail;
 use anyhow::ensure;
+use gpui::App;
 use gpui::ClipboardItem;
 use gpui::Context;
+use gpui::Global;
 use gpui::Image;
 use gpui::ImageFormat;
 use gpui::Task;
@@ -128,6 +130,7 @@ impl Conversation {
     fn save_as(&mut self, media: &Media, window: &mut Frame, cx: &mut Context<Self>) {
         let folder = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
         let asked = cx.prompt_for_new_path(&folder, Some(&name_of(media)));
+        let asked = choosing(asked, cx);
         let (chat, media) = (self.chat.clone(), media.clone());
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = asked.await else { return };
@@ -211,9 +214,43 @@ fn write(path: &Path, over: bool, pour: impl FnOnce(&mut dyn Write) -> Result<()
     done
 }
 
-fn pour(chat: &Id, media: &Media, mut out: &mut dyn Write) -> Result<()> {
+struct Choosing(bool);
+
+impl Global for Choosing {}
+
+/// Our own file panel takes the window's focus, which isn't leaving the app.
+pub fn is_choosing(cx: &App) -> bool {
+    cx.try_global::<Choosing>().is_some_and(|it| it.0)
+}
+
+pub fn choosing<T: 'static>(answer: impl Future<Output = T> + 'static, cx: &mut App) -> Task<T> {
+    cx.set_global(Choosing(true));
+    cx.spawn(async move |cx| {
+        let answer = answer.await;
+        cx.update(|cx| cx.set_global(Choosing(false)));
+        answer
+    })
+}
+
+pub(crate) fn export(chat: &Id, file: [u8; 32], mut out: &mut dyn Write) -> Result<()> {
+    let record = pz::api::messaging::get_conversation(chat.clone())?.context("This chat is unavailable")?;
+    if !record.locked {
+        return pz::transfer::export(&file, &mut out);
+    }
+    let reader = pz::api::media::open_private_media(chat.clone(), file.to_vec())?;
+    let mut at = 0;
+    while at < reader.size() {
+        let bytes = reader.read(at, 256 * 1024)?;
+        ensure!(!bytes.is_empty(), "The file is incomplete");
+        out.write_all(&bytes)?;
+        at += bytes.len() as u64;
+    }
+    Ok(())
+}
+
+fn pour(chat: &Id, media: &Media, out: &mut dyn Write) -> Result<()> {
     match media.file {
-        Some(file) => pz::transfer::export(&file, &mut out),
+        Some(file) => export(chat, file, out),
         None => {
             let blob = get_message_media(chat.clone(), media.item.clone())?.and_then(|it| it.blob).context("It is no longer here")?;
             Ok(out.write_all(&blob)?)
