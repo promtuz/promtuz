@@ -632,12 +632,12 @@ impl Message {
         .unwrap_or_default()
     }
 
-    /// Looks for `query` in the next few thousand messages older than `before`, in one chat or all,
+    /// Looks for `query` in the text and file names of the next few thousand messages older than `before`, in one chat or all,
     /// and says where to go on. Searching everything at once would keep the database from everyone
     /// else for seconds. Locked chats hold ciphertext, so they are left out.
     pub fn search_some(
         conversation_id: Option<&[u8; 16]>, query: &str, before: &str,
-    ) -> Result<(Vec<MessageRow>, Option<String>)> {
+    ) -> Result<(Vec<(MessageRow, Option<NamedFile>)>, Option<String>)> {
         search_some(&core().db.messages().lock(), conversation_id, query, before, 5000)
     }
 
@@ -713,16 +713,24 @@ fn steps_to(conn: &rusqlite::Connection, conversation_id: &[u8; 16], id: &str, s
     )
 }
 
+/// A file whose name was found, and its size.
+pub type NamedFile = (String, u64);
+
 fn search_some(
     conn: &rusqlite::Connection, conversation_id: Option<&[u8; 16]>, query: &str, before: &str, many: usize,
-) -> Result<(Vec<MessageRow>, Option<String>)> {
+) -> Result<(Vec<(MessageRow, Option<NamedFile>)>, Option<String>)> {
     let query = query.trim().to_lowercase();
     let locked: Vec<[u8; 16]> =
         all(conn, "SELECT conversation_id FROM private_conversations", [], |r| r.get(0))?;
-    let mut stmt = conn.prepare_cached(match conversation_id {
-        Some(_) => "SELECT * FROM messages WHERE conversation_id = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3",
-        None => "SELECT * FROM messages WHERE ?1 IS NULL AND id < ?2 ORDER BY id DESC LIMIT ?3",
-    })?;
+    // The names left out are the ones we give to pictures ourselves.
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT m.*, f.name AS file, f.size AS file_size FROM messages m
+         LEFT JOIN message_media f ON f.conversation_id = m.conversation_id AND f.dispatch_id = m.dispatch_id
+             AND f.kind = {} AND f.name NOT IN ('photo.avif', 'video.mp4')
+         WHERE {} AND m.id < ?2 ORDER BY m.id DESC LIMIT ?3",
+        super::media::KIND_ATTACHMENT,
+        if conversation_id.is_some() { "m.conversation_id = ?1" } else { "?1 IS NULL" },
+    ))?;
     let before = if before.is_empty() { "~" } else { before };
     let mut rows = stmt.query((conversation_id, before, many))?;
     let (mut found, mut seen, mut last) = (vec![], 0, None);
@@ -732,8 +740,13 @@ fn search_some(
             last = Some(row.get("id")?);
         }
         let skip = row.get("deleted")? || row.get::<_, u8>("system")? != 0 || locked.contains(&row.get("conversation_id")?);
-        if !skip && row.get_ref("content")?.as_str()?.to_lowercase().contains(&query) {
-            found.push(MessageRow::from_row(row)?);
+        if skip {
+            continue;
+        }
+        let file = row.get::<_, Option<String>>("file")?.filter(|name| name.to_lowercase().contains(&query));
+        let file = file.map(|name| Ok::<_, rusqlite::Error>((name, row.get("file_size")?))).transpose()?;
+        if file.is_some() || row.get_ref("content")?.as_str()?.to_lowercase().contains(&query) {
+            found.push((MessageRow::from_row(row)?, file));
         }
     }
     Ok((found, last))
@@ -891,7 +904,7 @@ mod tests {
             let (mut ids, mut next) = (vec![], Some(String::new()));
             while let Some(before) = next {
                 let (rows, on) = search_some(&conn, chat, query, &before, 4).unwrap();
-                ids.extend(rows.into_iter().map(|row| row.id.to_string()));
+                ids.extend(rows.into_iter().map(|(row, _)| row.id.to_string()));
                 next = on;
             }
             ids
@@ -899,6 +912,13 @@ mod tests {
         assert_eq!(find(None, " über 100% "), [20, 15, 5, 0].map(ulid));
         assert_eq!(find(Some(&[1; 16]), "ÜBER"), [15, 5].map(ulid));
         assert!(find(None, "_").is_empty());
+        let file = "INSERT INTO message_media (conversation_id, dispatch_id, kind, mime, name, size)
+            SELECT conversation_id, dispatch_id, 2, '', ?2, 7 FROM messages WHERE id = ?1";
+        for (n, name) in [(1, "Übersicht.PDF"), (2, "photo.avif"), (3, "übersicht.pdf"), (10, "übersicht.pdf")] {
+            conn.execute(file, (ulid(n), name)).unwrap();
+        }
+        assert_eq!(find(None, "übersicht.pdf"), [3, 1].map(ulid));
+        assert!(find(None, "photo").is_empty());
         assert_eq!(steps_to(&conn, &[1; 16], &ulid(3), 4).unwrap(), [17, 9].map(ulid));
     }
 

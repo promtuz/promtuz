@@ -1,6 +1,8 @@
 //! Search inside the open chat, in its header. The magnifier stretches into the field.
 
 use gpui::FontWeight;
+use gpui::HighlightStyle;
+use gpui::StyledText;
 use pz::data::message::Message as Stored;
 use ui::clear;
 use ui::icon;
@@ -137,7 +139,7 @@ impl Conversation {
                 let query = query.clone();
                 let look = cx.background_spawn(async move {
                     let (rows, next) = Stored::search_some(Some(&chat), &query, &before).unwrap_or_default();
-                    (rows.into_iter().map(|row| row.id.to_string()).collect::<Vec<_>>(), next)
+                    (rows.into_iter().map(|(row, _)| row.id.to_string()).collect::<Vec<_>>(), next)
                 });
                 let (hits, on) = look.await;
                 let shown = this.update(cx, |this, cx| {
@@ -191,10 +193,17 @@ impl Conversation {
 
     /// The words to mark in a message, in small letters, and how strongly.
     pub(crate) fn mark(&self, message: &Message) -> (SharedString, f32) {
-        let find = self.find.as_ref().filter(|_| matches!(message.kind, Kind::Text | Kind::Emoji));
+        let find = self.find.as_ref().filter(|_| matches!(message.kind, Kind::Text | Kind::Emoji | Kind::Media));
         let Some(find) = find else { return Default::default() };
         let current = !find.stale && find.hits.get(find.at) == Some(&message.id);
         (find.query.trim().to_lowercase().into(), self.finding() * if current { 0.5 } else { 0.22 })
+    }
+
+    /// A file's name.
+    pub(crate) fn marked(&self, message: &Message, name: &SharedString, theme: Theme) -> StyledText {
+        let (query, strong) = self.mark(message);
+        let back = HighlightStyle { background_color: Some(Rgba { a: strong, ..theme.accent }.into()), ..Default::default() };
+        StyledText::new(name.clone()).with_highlights(found(name, &query, 0).map(|part| (part, back)))
     }
 
     /// The magnifier in a header this wide, or what it has become.

@@ -116,7 +116,7 @@ impl Conversation {
                 false => {
                     let name = div().text_ellipsis_middle().overflow_hidden().whitespace_nowrap().font_weight(FontWeight::MEDIUM).text_color(ink);
                     let note = div().text_size(px(12.)).line_height(px(16.)).whitespace_nowrap().text_color(Rgba { a: 0.6, ..ink }).child(note);
-                    let words = div().flex_1().min_w_0().child(name.child(media.name.clone())).child(note);
+                    let words = div().flex_1().min_w_0().child(name.child(self.marked(message, &media.name, laid.theme))).child(note);
                     base.flex().items_center().gap(px(10.)).child(self.file_box(media, state, picture, tint)).child(words)
                 },
             };

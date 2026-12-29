@@ -105,6 +105,7 @@ pub use crate::composer::stay;
 pub use crate::find::found;
 use crate::media::State;
 use crate::message::Ask;
+pub use crate::media::file_name;
 pub use crate::message::Id;
 pub use crate::saving::choosing;
 pub use crate::sticker_pack::Made;

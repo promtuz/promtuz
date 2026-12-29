@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
+use conversation::file_name;
 use conversation::found;
 use conversation::said_by;
 use gpui::AnyElement;
@@ -20,15 +21,19 @@ use gpui::Task;
 use gpui::div;
 use gpui::prelude::*;
 use gpui::px;
+use gpui::svg;
 use pz::api::messaging::MessageRecord;
 use pz::data::conversation::KIND_DIRECT;
 use pz::data::conversation::KIND_GROUP;
 use pz::data::conversation::KIND_SELF;
 use pz::data::message::Message;
+use pz::data::message::NamedFile;
 use session::when;
 use ui::Motion;
+use ui::amount;
 use ui::avatar;
 use ui::clear;
+use ui::icon;
 use ui::saved_avatar;
 use ui::surface;
 
@@ -70,6 +75,8 @@ pub struct Hit {
     line: SharedString,
     /// The words that were found.
     mark: Range<usize>,
+    /// How large the file is, if its name was found.
+    size: Option<String>,
     /// Seconds since it came in, less than none while it waits for the rows before it.
     age:  f32,
 }
@@ -131,7 +138,7 @@ impl ChatsScreen {
                 let (query, chats) = (query.clone(), chats.clone());
                 let look = cx.background_spawn(async move {
                     let (rows, next) = Message::search_some(None, &query, &before).unwrap_or_default();
-                    let hits = rows.into_iter().filter_map(|row| hit(row.into(), &chats, &query)).take(MOST).collect::<Vec<_>>();
+                    let hits = rows.into_iter().filter_map(|(row, file)| hit(row.into(), file, &chats, &query)).take(MOST).collect::<Vec<_>>();
                     (hits, next)
                 });
                 let (hits, on) = look.await;
@@ -209,7 +216,17 @@ impl ChatsScreen {
                 .right(px(18.))
                 .top(px(11.))
                 .child(first)
-                .child(div().h(px(21.)).truncate().text_color(theme.muted).child(line));
+                .child(
+                    div()
+                        .h(px(21.))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_color(theme.muted)
+                        .when(hit.size.is_some(), |it| it.child(svg().path(icon::media::outlined::FILE).flex_none().size(px(14.)).text_color(theme.muted)))
+                        .child(div().flex_1().min_w_0().truncate().child(line))
+                        .children(hit.size.clone().map(|size| div().flex_none().text_size(px(12.)).child(size))),
+                );
             let back = surface(18., move |hovered, _| (if hovered { over } else { clear(card) }, clear(card)));
             div()
                 .id(ElementId::Name(format!("hit {id}").into()))
@@ -235,7 +252,7 @@ impl ChatsScreen {
     }
 }
 
-fn hit(message: MessageRecord, chats: &HashMap<Vec<u8>, Chat>, query: &str) -> Option<Hit> {
+fn hit(message: MessageRecord, file: Option<NamedFile>, chats: &HashMap<Vec<u8>, Chat>, query: &str) -> Option<Hit> {
     let chat = chats.get(&message.conversation_id)?.clone();
     let kind = match chat.members {
         _ if chat.saved => KIND_SELF,
@@ -243,10 +260,11 @@ fn hit(message: MessageRecord, chats: &HashMap<Vec<u8>, Chat>, query: &str) -> O
         _ => KIND_GROUP,
     };
     let mut line = said_by(&message, kind);
-    let (text, mark) = cut(&message.content, query);
+    let (name, size) = file.map(|(name, size)| (file_name(&name), amount(size))).unzip();
+    let (text, mark) = cut(name.as_ref().unwrap_or(&message.content), query);
     let mark = line.len() + mark.start..line.len() + mark.end;
     line.push_str(&text);
-    Some(Hit { chat, id: message.id, at: message.timestamp, line: line.into(), mark, age: 0. })
+    Some(Hit { chat, id: message.id, at: message.timestamp, line: line.into(), mark, size, age: 0. })
 }
 
 /// The part of a message around what was found in it, on one line, and where that is.
