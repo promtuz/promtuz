@@ -354,9 +354,9 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
         Err(error) => {
             if crate::utils::is_storage_error(&error) { return Err(error); }
             warn!("MLS: welcome accept failed from {}: {error}", hex::encode(&sender_ipk[..4]));
-            // A redelivered or outdated invitation to a chat we already hold declines nothing.
+            // It can land before the removal it follows, so an invitation to a chat we hold is retried.
             if existed {
-                return Ok(false);
+                return Err(error);
             }
             return refuse();
         },

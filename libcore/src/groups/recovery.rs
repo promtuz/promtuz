@@ -1006,4 +1006,64 @@ mod tests {
             crate::messaging::receive::process_application_inbound_for(&ctx, &a.device.auth, &c.ipk, old, 1000, [2; 16]);
         assert!(matches!(outcome.unwrap(), InboundDecoded::ApplicationStale));
     }
+
+    /// Relays keep no order, so an invitation back in can land before the removal it follows.
+    #[tokio::test]
+    async fn an_invitation_ahead_of_our_removal_waits_for_it() {
+        use common::proto::mls_wire::MLS_ENVELOPE_VERSION;
+        use common::proto::mls_wire::MlsApplicationEnvelopeP;
+        use common::proto::mls_wire::MlsEnvelopeP;
+        use common::proto::mls_wire::group_envelope_signing_input;
+        use common::proto::mls_wire::group_welcome_signing_input;
+        use common::proto::pack::Packer;
+
+        use crate::messaging::receive::process_inbound_envelope;
+        use crate::messaging::session::MlsContext;
+        use crate::net::dht_client::DhtClient;
+
+        let scope = ScopedCore::new();
+        let (gid, a, _, c) = founded();
+        crate::test_support::data::identity(&scope.core.db.identity().lock(), 103);
+        let conversation = Conversation::join_group(&a.ipk, &c.group(&gid).roster()).unwrap();
+        Conversation::bind_group(&conversation, &gid).unwrap();
+        let stash = mls::KeyPackageStash::new(c.db.clone());
+        let buffer = mls::EpochCatchupBuffer::new(c.db.clone());
+        let dht = crate::test_support::net::FakeDhtClient::default();
+        let ctx = MlsContext { provider: &c.provider, stash: &stash, buffer: &buffer, dht: &dht };
+
+        let epoch = a.group(&gid).epoch();
+        let removal = commit(&a, gid, Some(GroupChange::Remove { who: c.ipk.into() }), vec![]).unwrap();
+        let input = group_envelope_signing_input(
+            common::PROTOCOL_VERSION, &c.ipk, &gid, epoch, &removal.parent, &removal.bytes,
+        );
+        let message = MlsApplicationEnvelopeP {
+            version: MLS_ENVELOPE_VERSION,
+            group_id: gid.into(),
+            epoch,
+            mls_message: removal.bytes.clone().into(),
+            sender_sig: a.device.sign(&input).to_bytes().into(),
+        };
+        let parent = journal::Transaction::open(&a.provider, gid, Some(removal.parent)).unwrap().unwrap();
+        let sealed = postcard::to_allocvec(&(None::<GroupBranch>, &removal.proof)).unwrap();
+        let proof = proof::seal(&parent.provider, &parent.group, proof::COMMIT_LABEL, &sealed).unwrap();
+        drop(parent);
+
+        dht.publish_keypackages(&[stash.generate_one(&c.provider, &c.device).unwrap()]).await.unwrap();
+        let fetched = crate::messaging::session::fetch_verified_keypackages(&ctx, &c.ipk).await;
+        let kp = fetched.unwrap().swap_remove(0).0;
+        let back = commit(&a, gid, Some(GroupChange::Add { who: vec![c.ipk.into()] }), vec![kp.clone()]).unwrap();
+        let welcome = mls::test_support::invitation(&a, &c, gid, &kp, &back);
+        let input = group_welcome_signing_input(&welcome, &back.encrypted_history);
+        let signature = a.device.sign(&input).to_bytes().into();
+        let invitation = MlsEnvelopeP::GroupWelcome { welcome, history: back.encrypted_history.into(), signature };
+        let invitation = invitation.ser().unwrap();
+
+        let arrives = || process_inbound_envelope(&ctx, &a.device.auth, &invitation, 1000, [3; 16]);
+        assert!(arrives().await.is_err(), "kept by the relay for another try");
+        let frame = Frame { branch: removal.parent, message, proof: Some(proof) };
+        receive(&c.provider, &c.ipk, &a.device.auth, frame, [4; 16], 1000).unwrap();
+        assert!(!c.group(&gid).is_active());
+        assert!(matches!(arrives().await.unwrap(), InboundDecoded::Welcome));
+        assert!(c.group(&gid).is_active());
+    }
 }

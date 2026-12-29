@@ -140,7 +140,7 @@ fn a_former_member_is_let_back_in() {
         let group = alice.call(json!({ "cmd": "create_group", "title": "Friends", "members": members }))?;
         let group = group.as_str().unwrap_or_default().to_owned();
         let gid = alice.group_of(&group)?.expect("a group");
-        let mut both_ways = |alice: &mut Device, bob: &mut Device, text: &str| -> anyhow::Result<String> {
+        let both_ways = |alice: &mut Device, bob: &mut Device, text: &str| -> anyhow::Result<String> {
             alice.send(&group, text)?;
             let theirs = eventually(WAIT, text, || {
                 let report = bob.report()?;
