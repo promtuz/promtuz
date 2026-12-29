@@ -187,7 +187,6 @@ impl Network {
                 .map_err(|e| anyhow!("relay key: {e}"))?;
             net.relays.push(key.verifying_key().to_bytes());
         }
-        let mut logs = Vec::new();
         for i in 0..relays {
             let relay_dir = dir.join(format!("relay-{i}"));
             fs::create_dir_all(&relay_dir)?;
@@ -206,15 +205,10 @@ impl Network {
             )?;
             let relay_log = relay_dir.join("log.txt");
             net.servers.push(spawn_logged(&bin("relay"), &["--config", "config.toml"], &relay_dir, &relay_log, &[])?);
-            logs.push(relay_log);
-        }
-        for log in &logs {
-            wait_for_log(log, "registered with resolver", Duration::from_secs(20))?;
-        }
-        // Each relay's walk adds it to every earlier one, so once all have walked, all know all.
-        if relays > 1 {
-            for log in &logs {
-                wait_for_log(log, "DHT bootstrap: complete", Duration::from_secs(30))?;
+            wait_for_log(&relay_log, "registered with resolver", Duration::from_secs(20))?;
+            // One at a time: each relay's walk adds it to every earlier one, so all know all.
+            if relays > 1 {
+                wait_for_log(&relay_log, "DHT bootstrap: complete", Duration::from_secs(30))?;
             }
         }
         Ok(net)
