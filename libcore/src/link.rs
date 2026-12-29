@@ -881,7 +881,6 @@ fn replace_list(own: &DeviceList, devices: Vec<DeviceEntry>, removed: bool) -> R
             }
         }
         if removed {
-            // A pass already running skips this one, so look again once it is done.
             crate::groups::devices::reconcile().await;
             crate::data::backup::rotate_if_due().await;
             tokio::time::sleep(Duration::from_secs(30)).await;

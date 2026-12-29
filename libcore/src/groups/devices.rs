@@ -165,7 +165,11 @@ async fn apply_fanned(conversation: [u8; 16], gid: [u8; 32], change: GroupChange
 
 /// One pass over every chat.
 pub(crate) async fn reconcile() {
-    let Ok(_one) = SEATING.try_lock() else { return };
+    // One already waiting for its turn will see what changed.
+    static NEXT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(next) = NEXT.try_lock() else { return };
+    let _one = SEATING.lock().await;
+    drop(next);
     let main = crate::data::device::is_main();
     let (Some(me), Some(own)) = (Identity::local_ipk(), crate::data::device::own_list()) else {
         return;
