@@ -21,6 +21,7 @@ use settings::kit;
 use ui::Answer;
 use ui::Ask;
 use ui::Choice;
+use ui::field;
 use ui::focus;
 use ui::focused;
 use ui::segments;
@@ -33,7 +34,7 @@ pub(super) const PANEL: f32 = 300.;
 const BAR: f32 = 48.;
 pub(crate) const PHOTO: f32 = 88.;
 const MEMBER: f32 = 50.;
-const TOP: f32 = 224.;
+const TOP: f32 = 264.;
 const AROUND: usize = 4;
 /// Of the members, before the rest is asked for.
 const FEW: usize = 8;
@@ -65,6 +66,9 @@ pub struct Group {
     /// The person without the group below.
     lone:     bool,
     all:      bool,
+    /// Looks for one of the members. Stays while it leaves.
+    find:     Option<Entity<TextField>>,
+    finding:  bool,
     scroll:   ScrollHandle,
     /// Whether the chat is under it.
     pub covers: bool,
@@ -141,6 +145,8 @@ impl Group {
             person: None,
             lone: false,
             all: false,
+            find: None,
+            finding: false,
             scroll: ScrollHandle::new(),
             covers: false,
             reading: Task::ready(()),
@@ -159,6 +165,16 @@ impl Group {
 
     pub fn step(&mut self, dt: f32) -> bool {
         self.shown.step((self.open && self.is_there()) as u8 as f32, dt) | self.turn.step(self.deep as u8 as f32, dt)
+    }
+
+    /// What is looked for among the members, if anything is.
+    fn query(&self, cx: &App) -> String {
+        let field = self.find.as_ref().filter(|_| self.finding);
+        field.map_or(String::new(), |field| field.read(cx).text().trim().to_lowercase())
+    }
+
+    fn finds(&self, name: &str, cx: &App) -> bool {
+        name.to_lowercase().contains(&self.query(cx))
     }
 
     /// The group itself, or the permissions over it.
@@ -195,7 +211,7 @@ impl ChatsScreen {
         self.group.open &= !self.covers(window);
         if id.is_some() {
             self.group.info = None;
-            self.group.all = false;
+            (self.group.all, self.group.finding) = (false, false);
             self.group.show_group(false);
             self.group.turn.jump(0.);
             self.group.scroll.set_offset(Point::default());
@@ -262,10 +278,39 @@ impl ChatsScreen {
         if on {
             self.group.open = !self.group.lone && std::mem::take(&mut self.group.deep);
             // What had the keyboard may be gone.
-            self.settle(window, cx);
+            match self.group.find.as_ref().filter(|_| self.group.open && self.group.finding) {
+                Some(field) => field.focus_handle(cx).focus(window, cx),
+                None => self.settle(window, cx),
+            }
             cx.notify();
         }
         on
+    }
+
+    fn find_member(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.group.finding = on;
+        if !on {
+            self.settle(window, cx);
+            return cx.notify();
+        }
+        let field = cx.new(|cx| TextField::new("Find a member", 64, window, cx));
+        cx.observe(&field, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&field, window, |this, field, event, window, cx| match event {
+            // Losing the keyboard submits too.
+            FieldEvent::Submit if field.focus_handle(cx).is_focused(window) => {
+                let Some(info) = &this.group.info else { return };
+                let first = info.members.iter().find(|member| !member.me && this.group.finds(&member.name, cx));
+                if let Some((who, name)) = first.map(|member| (member.ipk.clone(), member.name.clone().into())) {
+                    this.see_person(who, name, window, cx);
+                }
+            },
+            FieldEvent::Cancel => this.find_member(false, window, cx),
+            FieldEvent::Submit | FieldEvent::Paste(_) => {},
+        })
+        .detach();
+        field.focus_handle(cx).focus(window, cx);
+        self.group.find = Some(field);
+        cx.notify();
     }
 
     /// Of the open group, without us.
@@ -416,7 +461,7 @@ impl ChatsScreen {
         let turn = self.group.turn.get().clamp(0., 1.);
         let page = |left: f32, shown: f32| div().absolute().top_0().left(px(left * wide)).w(px(wide)).h_full().opacity(shown);
         let lone = self.group.lone;
-        let about = info.filter(|_| turn < 1. && !lone).map(|info| page(turn * -0.3, 1. - turn).child(self.about(info, theme, window, cx)));
+        let about = info.filter(|_| (turn < 1. || !self.group.deep) && !lone).map(|info| page(turn * -0.3, 1. - turn).child(self.about(info, theme, window, cx)));
         let person = self.group.person.as_ref().filter(|_| turn > 0. || lone).map(|person| {
             let (label, path) = if lone { ("Close", icon::morph::outlined::CLOSE) } else { ("Back to the group", icon::morph::outlined::CHEVRON_LEFT) };
             let shut = kit::tool(label, path, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
@@ -485,9 +530,13 @@ impl ChatsScreen {
         actions = actions.child(tile("search here", "Search", icon::actions::outlined::SEARCH, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
             this.find_here(&Find, window, cx);
         })));
-        let joining = info.joining();
-        let total = info.members.len() + joining.len();
-        let some = if self.group.all || total <= FEW + 1 { total } else { FEW };
+        let name_of = |who: &Id| self.people.names.get(who).cloned().unwrap_or("Someone".into());
+        let mut joining = info.joining();
+        let everyone = info.members.len() + joining.len();
+        joining.retain(|who| self.group.finds(&name_of(who), cx));
+        let found: Vec<_> = info.members.iter().filter(|member| self.group.finds(&member.name, cx)).collect();
+        let total = found.len() + joining.len();
+        let some = if self.group.all || !self.group.query(cx).is_empty() || total <= FEW + 1 { total } else { FEW };
         let mut rows: Vec<AnyElement> = vec![];
         // Only those in sight, and some around them. The first is about `TOP` down.
         let above = -f32::from(self.group.scroll.offset().y) - TOP;
@@ -495,15 +544,19 @@ impl ChatsScreen {
         let to = (from + (f32::from(window.viewport_size().height) / MEMBER) as usize + 2 * AROUND).min(some);
         rows.push(div().h(px(from as f32 * MEMBER)).into_any_element());
         for who in joining.iter().take(to).skip(from) {
-            let name = self.people.names.get(who).cloned().unwrap_or("Someone".into());
+            let name = name_of(who);
             let wait = self.wait_for(info, &GroupChange::Add { who: vec![] });
             rows.push(person(&name, &name, who, wait.into(), theme.muted, "", theme).opacity(0.6).into_any_element());
         }
         let skipped = joining.len();
-        for member in info.members.iter().take(to.saturating_sub(skipped)).skip(from.saturating_sub(skipped)) {
+        for member in found.iter().take(to.saturating_sub(skipped)).skip(from.saturating_sub(skipped)) {
             rows.push(self.member(info, member, theme, window, cx));
         }
-        rows.push(div().h(px((some - to) as f32 * MEMBER)).into_any_element());
+        if total == 0 {
+            rows.push(div().h(px(MEMBER)).flex().items_center().justify_center().text_color(theme.muted).child("No one by that name").into_any_element());
+        }
+        let tall = glide(&format!("members {:?}", chat.id), some.max(1) as f32 * MEMBER, Motion::smooth, 0.3, window, cx);
+        let mut rows = vec![div().h(px(tall)).overflow_hidden().children(rows).into_any_element()];
         if some < total {
             let more = line("Show more", theme.text, theme, window, cx).child(div().relative().child(format!("Show {} more", total - some)));
             rows.push(more.on_click(cx.listener(|this, _, window, cx| {
@@ -512,7 +565,11 @@ impl ChatsScreen {
                 cx.notify();
             })).into_any_element());
         }
-        let members = (total > 0).then(|| div().mt(px(14.)).child(card(theme, rows)));
+        let members = (everyone > 0).then(|| {
+            // Among a few it takes longer than looking.
+            let find = (everyone > FEW || self.group.finding).then(|| self.find_bar(theme, window, cx));
+            div().mt(px(14.)).children(find).child(card(theme, rows))
+        });
         let rules = (chat.can_manage && chat.rules.is_some()).then(|| {
             line("Permissions", theme.text, theme, window, cx)
                 .child(div().relative().flex_1().child("Permissions"))
@@ -542,6 +599,22 @@ impl ChatsScreen {
             .child(bar.child(shut).children(edit))
             .child(div().id("group").absolute().top(px(BAR)).bottom_0().w_full().overflow_y_scroll().track_scroll(&self.group.scroll).child(content))
             .child(div().absolute().top(px(BAR)).bottom_0().w_full().child(scrollbar("group bar", &self.group.scroll, window, cx)))
+    }
+
+    /// Says what is below it, until someone is looked for there.
+    fn find_bar(&self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let on = self.group.finding;
+        let shown = glide("find a member", on as u8 as f32, Motion::smooth, 0.25, window, cx).clamp(0., 1.);
+        let (label, path) = if on { ("Stop looking", icon::morph::outlined::CLOSE) } else { ("Find a member", icon::actions::outlined::SEARCH) };
+        let toggle = kit::tool(label, path, theme, window, cx).on_click(cx.listener(move |this, _, window, cx| this.find_member(!on, window, cx)));
+        // It lies on what is usually its own colour.
+        let mut bright = theme;
+        (bright.page, bright.grouped_page) = (theme.card, theme.card);
+        let title = div().absolute().left(px(12.)).opacity(1. - shown).text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.muted).child("Members");
+        let field = self.group.find.as_ref().filter(|_| on || shown > 0.).map(|it| {
+            div().absolute().left(px(24. * (1. - shown))).right(px(38.)).opacity(shown).child(field(it, bright, window, cx))
+        });
+        div().relative().h(px(36.)).mb(px(4.)).pr(px(4.)).flex().items_center().justify_end().child(title).children(field).child(toggle)
     }
 
     fn member(&self, info: &Info, member: &MemberRecord, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
