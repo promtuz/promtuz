@@ -91,6 +91,10 @@ impl Contact {
         );
         let mut n = 0usize;
         for r in rows {
+            // The messages that confirmed this pair can reach a new device only as copied history.
+            if !replace && r.status == PAIR_STATUS_PAIRED {
+                Self::mark_paired_tx(conn, &r.ipk)?;
+            }
             n += conn.execute(
                 &sql,
                 params![r.ipk, r.name, r.added_at, r.mls_group_id, r.status, r.reject_reason],

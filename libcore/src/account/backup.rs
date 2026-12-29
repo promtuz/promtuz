@@ -1064,12 +1064,13 @@ mod tests {
 
         let dest = crate::test_support::ScopedCore::new();
         identity(&dest.core.db.identity().lock(), 77);
-        Contact::save(b, "Bo".into()).unwrap();
+        Contact::save_pending(b, "Bo".into()).unwrap();
         let live = Conversation::for_peer(&b).unwrap();
         Message::save_incoming(live, b, &[201; 16], "bo new", 2, None).unwrap();
         for blob in blobs.iter().chain(&blobs) {
             import_into(dest.core.db, &key, blob, false).unwrap();
         }
+        assert!(Contact::is_paired(&b));
         let count = |sql: &str| -> u32 { dest.core.db.messages().lock().query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(count("SELECT COUNT(*) FROM messages"), 82);
         assert_eq!(count("SELECT COUNT(*) FROM messages WHERE conversation_id NOT IN (SELECT id FROM conversations)"), 0);
