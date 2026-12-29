@@ -68,8 +68,8 @@ impl Removed {
         match &self.why {
             Why::Removed(name) => {
                 let name = if name.trim().is_empty() { "Your main device" } else { name.trim() };
-                let text = format!("{name} removed it from your account. Its chats will be deleted from here.");
-                ("This computer was removed", text, "OK", None)
+                let text = format!("{name} removed it from your account. Delete its local chats to link it again.");
+                ("This computer was removed", text, "Delete local chats", None)
             },
             Why::Replaced(true) => {
                 let text = "Your chats are still here, and you can read them. If that wasn't you, take your account back with your recovery phrase.";
@@ -84,8 +84,14 @@ impl Removed {
     }
 
     fn first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
         match self.why {
-            Why::Removed(_) => self.erase(false, window, cx),
+            Why::Removed(_) => {
+                let text = "Chats, photos and files stored only on this computer will be lost.";
+                self.ask("Delete local chats and files?", text, "Delete", false, window, cx);
+            },
             Why::Broken(_) => cx.restart(),
             Why::Replaced(true) => {
                 let text = "Promtuz starts over. Restore your account there with your recovery phrase, and your chats and contacts come back. Photos and files that are only on this computer don't.";
@@ -99,6 +105,9 @@ impl Removed {
     }
 
     fn second(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
         if !matches!(self.why, Why::Broken(_)) {
             return cx.emit(Look);
         }
@@ -139,8 +148,8 @@ impl Removed {
             let done = erase.await;
             this.update_in(cx, |this, window, cx| match done {
                 Ok(()) => cx.restart(),
-                Err(error) => {
-                    session::logs::note(format!("starting over failed: {error:#}"));
+                Err(_) => {
+                    session::logs::note("starting over failed");
                     this.busy = None;
                     let text = if keep { "Your chats couldn't be saved first, so nothing was deleted." } else { "Nothing was deleted. Check that your disk isn't full." };
                     this.open("That didn't work", text.into(), vec![Choice::new("OK", |_, _| ())], window, cx);

@@ -36,7 +36,6 @@ use session::settings::device_removal;
 use session::settings::leave_account;
 use session::settings::remove_device;
 use session::settings::rename_device;
-use session::settings::remove_other_devices;
 use session::settings::set_automatic_backup;
 use session::settings::set_message_requests_enabled;
 use session::settings::set_notice;
@@ -275,7 +274,8 @@ impl Settings {
     }
 
     fn devices(&self, facts: &Facts, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (this, others): (Vec<_>, Vec<_>) = facts.devices.iter().partition(|device| device.this);
+        let (this, mut others): (Vec<_>, Vec<_>) = facts.devices.iter().partition(|device| device.this);
+        others.sort_by_key(|device| (!device.main, std::cmp::Reverse(device.last_seen_ms)));
         let mut line = |device: &OwnDevice| {
             let place = if device.main { "Main device" } else { "Linked device" };
             let seen = match (device.link, device.last_seen_ms) {
@@ -283,8 +283,7 @@ impl Settings {
                 _ if let Some(copy) = &device.history => {
                     format!("Copying your chats, {}%", u64::from(copy.done) * 100 / u64::from(copy.total.max(1)))
                 },
-                (Some(true), _) => "Active now, connected directly".into(),
-                (Some(false), _) => "Active now, through a relay".into(),
+                (Some(_), _) => "Active now".into(),
                 _ if device.active => "Active now".into(),
                 (_, 0) => "Not seen yet".into(),
                 (_, at) => format!("Last active {}", session::ago(at, seconds(SystemTime::now()) * 1000)),
@@ -311,14 +310,24 @@ impl Settings {
         let mut this: Vec<_> = this.into_iter().map(&mut line).collect();
         let others: Vec<_> = others.into_iter().map(&mut line).collect();
         if !facts.main && !facts.devices.is_empty() {
-            let out = small("Log out", "Log out", true, theme, window, cx).on_click(cx.listener(|this, _, window, cx| this.ask_to_leave(window, cx)));
-            this.push(row("Log out", "Deletes the account and its chats from this computer.", theme).child(out).into_any_element());
+            let action = if self.logging_out {
+                row("Logging out…", "", theme)
+            } else {
+                let out = small("Log out", "Log out", true, theme, window, cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_to_leave(window, cx)));
+                row("Log out", "Deletes the account and its chats from this computer.", theme).child(out)
+            };
+            this.push(action.into_any_element());
         }
-        let note = if facts.main { "" } else { "Your main device can rename and remove them." };
-        let mut parts = vec![section("This one", this, if others.is_empty() { note } else { "" }, theme).into_any_element()];
+        let note = if facts.main { "" } else { "Link, rename and remove devices from your main device." };
+        let mut parts = vec![];
+        if facts.main {
+            parts.push(self.link_row(facts, wide, theme, window, cx));
+        }
+        parts.push(section("This device", this, if others.is_empty() { note } else { "" }, theme).into_any_element());
         if !others.is_empty() {
             let mut rows = others;
-            if facts.main && rows.len() > 1 {
+            if facts.main && rows.len() > 1 && !self.linking.busy() {
                 let remove_all = small("Remove all other devices", "Remove all", true, theme, window, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.ask_to_remove_others(window, cx)));
                 let note = "They'll be signed out once the updated list reaches them.";
@@ -329,7 +338,7 @@ impl Settings {
                 };
                 rows.push(line);
             }
-            parts.push(section("Your others", rows, note, theme).into_any_element());
+            parts.push(section(if facts.main { "Linked devices" } else { "Other devices" }, rows, note, theme).into_any_element());
         }
         parts
     }
@@ -398,19 +407,7 @@ impl Settings {
     fn ask_to_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let leave = Choice::new("Log out", move |window, cx| {
-            this.update(cx, |_, cx| {
-                cx.spawn_in(window, async move |this, cx| {
-                    let gone = cx.background_spawn(async { device_removal().is_some() }).await;
-                    let trouble = if gone { None } else { session::run(leave_account()).await };
-                    this.update_in(cx, |this, window, cx| match trouble {
-                        None => this.start_over(window, cx),
-                        Some(_) => this.ask_to_leave_anyway(window, cx),
-                    })
-                    .ok();
-                })
-                .detach();
-            })
-            .ok();
+            this.update(cx, |this, cx| this.log_out(true, window, cx)).ok();
         });
         let text = "Your chats stay on your main device. Photos and files that are only on this computer are deleted.";
         let kept = "An older backup on this computer stays. It opens only with its recovery phrase.";
@@ -421,24 +418,37 @@ impl Settings {
     fn ask_to_leave_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let leave = Choice::new("Log out anyway", move |window, cx| {
-            this.update(cx, |this, cx| this.start_over(window, cx)).ok();
+            this.update(cx, |this, cx| this.log_out(false, window, cx)).ok();
         });
         let text = "It keeps listing this computer until you remove it there. Messages that weren't sent yet are lost.";
         self.dialog("Couldn't reach your main device", text, vec![Choice::new("Cancel", |_, _| ()), leave.danger()], window, cx);
     }
 
-    fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let erase = cx.background_spawn(async { session::erase::start_over(false) });
+    fn log_out(&mut self, notify: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.logging_out, true) {
+            return;
+        }
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let done = erase.await;
-            this.update_in(cx, |this, window, cx| match done {
-                Ok(()) => cx.restart(),
-                Err(error) => {
-                    session::logs::note(format!("logging out failed: {error:#}"));
-                    this.dialog("That didn't work", "Nothing was deleted. Check that your disk isn't full.", vec![Choice::new("OK", |_, _| ())], window, cx);
-                },
-            })
-            .ok();
+            if notify && cx.background_spawn(async { device_removal().is_none() }).await && leave_account().await.is_err() {
+                this.update_in(cx, |this, window, cx| {
+                    this.logging_out = false;
+                    this.ask_to_leave_anyway(window, cx);
+                    cx.notify();
+                }).ok();
+                return;
+            }
+            // Removal can close Settings before the acknowledgement reaches us.
+            if cx.background_spawn(async { session::erase::start_over(false) }).await.is_ok() {
+                gpui::AsyncApp::update(cx, |cx| cx.restart());
+            } else {
+                session::logs::note("logging out failed");
+                this.update_in(cx, |this, window, cx| {
+                    this.logging_out = false;
+                    this.dialog("Couldn't clear this computer", "Check that your disk isn't full and try again.", vec![Choice::new("OK", |_, _| ())], window, cx);
+                    cx.notify();
+                }).ok();
+            }
         })
         .detach();
     }
@@ -447,7 +457,7 @@ impl Settings {
         let this = cx.weak_entity();
         let remove = Choice::new("Remove all", move |window, cx| {
             this.update(cx, |this, cx| {
-                this.change(|facts| facts.devices.retain(|device| device.main), remove_other_devices(), window, cx);
+                this.verify_device(true, window, cx);
             })
             .ok();
         });

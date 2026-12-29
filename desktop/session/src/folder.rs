@@ -35,8 +35,8 @@ pub fn claim() -> Result<Option<PathBuf>> {
     // Held until the process ends.
     std::mem::forget(lock);
     crate::logs::init();
-    if let Err(error) = erased {
-        crate::logs::note(format_args!("the old data wasn't deleted: {error:#}"));
+    if erased.is_err() {
+        crate::logs::note("the old data wasn't deleted");
     }
     Ok(Some(dir))
 }

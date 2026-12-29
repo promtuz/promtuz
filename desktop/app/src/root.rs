@@ -61,14 +61,17 @@ impl Root {
                     let reason = reason.clone();
                     Some(cx.new(|cx| Removed::broken(reason, window, cx)))
                 },
-                Session::Running(ConnectionState::Removed) => Removed::check(window, cx),
+                Session::Running(ConnectionState::Removed) => Removed::check(window, cx).or_else(|| {
+                    Some(cx.new(|cx| Removed::broken("This device is no longer on the account.".into(), window, cx)))
+                }),
                 _ => None,
             };
             if let Some(gone) = &self.gone {
+                // Discard the old composer, dialogs and pending device approvals immediately.
+                self.chats = None;
+                self.link = None;
                 cx.subscribe_in(gone, window, |root, _, _: &Look, window, cx| {
                     (root.gone, root.past) = (None, true);
-                    // The open chat could still be written in.
-                    root.chats = None;
                     root.follow(Session::get(cx).clone(), window, cx);
                     root.look(window, cx);
                     cx.notify();
@@ -76,7 +79,7 @@ impl Root {
                 .detach();
             }
         }
-        if self.link.is_some() || !matches!(session.read(cx), Session::Running(_)) {
+        if self.gone.is_some() || self.link.is_some() || !matches!(session.read(cx), Session::Running(_)) {
             return cx.notify();
         }
         if self.chats.is_none() {

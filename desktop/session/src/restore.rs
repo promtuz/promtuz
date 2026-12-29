@@ -35,8 +35,8 @@ pub fn restore(words: Vec<String>, name: String, computer: &str, backup: Option<
         }
         let Some(backup) = backup else { return Ok(true) };
         let back = recovery::backup_import(backup.clone()).and_then(|()| profile::set_profile_details(name, profile::profile_bio()));
-        if let Err(error) = &back {
-            crate::logs::note(format_args!("the backup wasn't restored: {error}"));
+        if back.is_err() {
+            crate::logs::note("the backup wasn't restored");
         } else {
             fs::remove_file(&file)?;
             erase::forget_kept(&backup);

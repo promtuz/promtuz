@@ -1,6 +1,7 @@
 //! Everything that can be set, and how this Promtuz is connected and protected.
 
 mod art;
+mod devices;
 mod except;
 pub mod kit;
 mod look;
@@ -156,6 +157,7 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("Name", Overview, "profile edit"),
     ("About you", Overview, "bio profile edit"),
     ("Devices", Devices, "phone computer linked main"),
+    ("Link a device", Devices, "qr code scan pair"),
     ("Remove a device", Devices, "sign out unlink"),
     ("Log out", Devices, "sign out leave delete account"),
     ("Remove all other devices", Devices, "sign out unlink"),
@@ -244,6 +246,8 @@ struct Writes(Option<Task<()>>);
 impl Global for Writes {}
 
 pub struct Settings {
+    logging_out: bool,
+    linking: devices::Linking,
     facts:    Option<Facts>,
     /// The largest first, and `None` until it was added up.
     stored:   Option<Vec<Stored>>,
@@ -337,6 +341,8 @@ impl Settings {
         })
         .detach();
         let mut this = Self {
+            logging_out: false,
+            linking: devices::Linking::default(),
             facts: None,
             stored: None,
             stickers: None,
@@ -386,6 +392,7 @@ impl Settings {
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if !std::mem::replace(&mut self.closing, true) {
+            self.linking.cancel();
             cx.emit(Event::Leave);
             cx.notify();
         }
@@ -403,6 +410,7 @@ impl Settings {
     }
 
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.linking.cancel();
         self.inside = false;
         self.field.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -536,6 +544,7 @@ impl Settings {
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         self.inside = true;
         if self.page != page {
+            self.linking.cancel();
             let turn = self.turn.get();
             self.open_files = None;
             if turn > 0.25 {
@@ -572,6 +581,7 @@ impl Settings {
             "escape" => {
                 match self.inside && is_narrow(window) {
                     true => {
+                        self.linking.cancel();
                         self.inside = false;
                         self.focus(window, cx);
                     },
@@ -605,6 +615,8 @@ impl Settings {
         if self.query.is_empty() { vec![] } else {
             FINDS.iter().copied().filter(has).filter(|(title, _, _)| match *title {
                 "Open at login" => AtLogin::get(cx).is_some(),
+                "Link a device" | "Remove a device" | "Remove all other devices" | "Recovery phrase" => self.facts.as_ref().is_some_and(|facts| facts.main),
+                "Log out" => self.facts.as_ref().is_some_and(|facts| !facts.main),
                 "Automatic backups" => backup,
                 "Download files automatically" | "Download Saved Messages automatically" => downloads,
                 "Largest automatic download" => downloads && auto_downloads,
@@ -914,6 +926,7 @@ impl Settings {
             }))
             .child(symbol(icon::morph::outlined::CHEVRON_LEFT, 20., theme.text))
             .on_click(cx.listener(|this, _, window, cx| {
+                this.linking.cancel();
                 this.inside = false;
                 this.focus(window, cx);
                 cx.notify();

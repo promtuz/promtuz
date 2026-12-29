@@ -119,6 +119,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_damaged_key_blocks_restart_until_confirmed_erasure() {
+        let dir = std::env::temp_dir().join(format!("promtuz-damaged-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("dev-key");
+        std::fs::write(&path, [PLAIN, 0]).unwrap();
+        std::fs::write(dir.join("identity.db"), "account").unwrap();
+        erase::finish(&dir).unwrap();
+        assert!(Secrets::from_file(&path, false).is_err());
+        assert!(dir.join("identity.db").exists());
+        std::fs::write(dir.join("erase"), "").unwrap();
+        erase::finish(&dir).unwrap();
+        assert!(!dir.join("identity.db").exists() && !path.exists());
+        let saved = Secrets::from_file(&path, true).unwrap().seal(b"test".to_vec()).unwrap();
+        assert_eq!(Secrets::from_file(&path, false).unwrap().open(saved).unwrap(), b"test");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_missing_key_is_never_replaced() {
         let path = std::env::temp_dir().join(format!("promtuz-key-{}", rand::random::<u64>()));
         assert!(Secrets::from_file(&path, false).is_err());

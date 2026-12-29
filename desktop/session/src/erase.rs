@@ -5,6 +5,7 @@ use std::fs::File;
 use std::path::Path;
 use std::path::PathBuf;
 
+use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::ensure;
 use gpui::AsyncApp;
@@ -38,8 +39,8 @@ pub fn start_over(keep: bool) -> Result<()> {
     }
     if keep {
         // One that can't be read stays, and doesn't hold the rest up.
-        if let Err(error) = restore::take_in() {
-            logs::note(format_args!("a backup couldn't be added: {error:#}"));
+        if restore::take_in().is_err() {
+            logs::note("a backup couldn't be added");
             set_aside(&restore::file()?)?;
         }
         backup::write(&file)?;
@@ -78,7 +79,7 @@ pub(crate) fn forget_kept(restored: &[u8]) {
 
 /// Before anything opens the folder.
 pub(crate) fn finish(dir: &Path) -> Result<()> {
-    if !dir.join(MARK).exists() {
+    if !dir.join(MARK).try_exists()? {
         return Ok(());
     }
     for entry in fs::read_dir(dir)? {
@@ -98,13 +99,17 @@ pub(crate) fn finish(dir: &Path) -> Result<()> {
 
 /// The key goes last, and only the one that belongs to this folder.
 pub(crate) async fn forget_key(dir: &Path, cx: &AsyncApp) -> Result<()> {
-    ensure!(!dir.join(MARK).exists(), "The old chats couldn't be deleted");
-    if !dir.join(GONE).exists() {
+    ensure!(!dir.join(MARK).try_exists()?, "The old chats couldn't be deleted");
+    if !dir.join(GONE).try_exists()? {
         return Ok(());
     }
     if is_usual(dir) {
-        let gone = cx.update(|cx| cx.delete_credentials(ID)).await;
-        gone.unwrap_or_else(|error| logs::note(format_args!("the old key wasn't deleted: {error:#}")));
+        // Deleting a key that's already gone can fail on macOS and Windows.
+        // Leave the marker for the next launch until absence is confirmed.
+        let _ = cx.update(|cx| cx.delete_credentials(ID)).await;
+        let remaining = cx.update(|cx| cx.read_credentials(ID)).await
+            .context("Unlock the system's key store and try again")?;
+        ensure!(remaining.is_none(), "The old key couldn't be deleted. Unlock the system's key store and try again.");
     }
     Ok(fs::remove_file(dir.join(GONE))?)
 }

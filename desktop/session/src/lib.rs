@@ -1,6 +1,7 @@
 //! Starts libcore and carries its events, which arrive on core's threads, to the UI thread.
 
 pub mod backup;
+pub mod devices;
 pub mod erase;
 mod folder;
 pub mod logs;
@@ -91,14 +92,20 @@ impl Session {
                         cx.notify();
                     });
                 };
-                if let Err(error) = start_core(dir, tx, cx).await {
-                    logs::note(format_args!("core did not start: {error:#}"));
-                    return set(Self::Failed(error.to_string().into()), cx);
-                }
-                set(Self::Running(ConnectionState::Disconnected), cx);
+                let initial = match start_core(dir, tx, cx).await {
+                    Ok(state) => state,
+                    Err(error) => {
+                        logs::note("core did not start");
+                        return set(Self::Failed(error.to_string().into()), cx);
+                    },
+                };
+                let mut removed = initial == ConnectionState::Removed;
+                set(Self::Running(initial), cx);
                 while let Ok(event) = rx.recv().await {
                     match event {
+                        Event::Connection(_) if removed => continue,
                         Event::Connection(state) => {
+                            removed = state == ConnectionState::Removed;
                             if state == ConnectionState::Connected {
                                 pz::state::core().spawn(give_name());
                             }
@@ -155,15 +162,15 @@ impl Session {
     }
 
     fn running(cx: &App) -> bool {
-        matches!(Self::get(cx).read(cx), Self::Running(_))
+        matches!(Self::get(cx).read(cx), Self::Running(state) if *state != ConnectionState::Removed)
     }
 }
 
 /// What the account's list of devices will call this computer, once it is online: until then a
 /// restore may still replace the list.
 pub fn name_device(name: &str) {
-    if let Err(error) = app_prefs::set(NAME, name) {
-        logs::note(format_args!("the name of this computer wasn't kept: {error:#}"));
+    if app_prefs::set(NAME, name).is_err() {
+        logs::note("the name of this computer wasn't kept");
     }
 }
 
@@ -173,12 +180,12 @@ async fn give_name() {
     if let (Some(device), Some(name)) = (unnamed, name) {
         match link::rename_device(device.id, name).await {
             Ok(()) => drop(app_prefs::remove(NAME)),
-            Err(error) => logs::note(format_args!("this computer has no name on the account: {error}")),
+            Err(_) => logs::note("this computer has no name on the account"),
         }
     }
 }
 
-async fn start_core(dir: PathBuf, tx: Sender<Event>, cx: &mut AsyncApp) -> Result<()> {
+async fn start_core(dir: PathBuf, tx: Sender<Event>, cx: &mut AsyncApp) -> Result<ConnectionState> {
     let secrets = Secrets::load(&dir, cx).await?;
     cx.background_spawn(async move {
         // Core panics when a database can't be opened, and a panic here would end the app wordlessly.
@@ -197,10 +204,12 @@ async fn start_core(dir: PathBuf, tx: Sender<Event>, cx: &mut AsyncApp) -> Resul
             )
         }))
         .map_err(|_| anyhow!("Your chats couldn't be opened"))??;
+        if link::device_removal().is_some() {
+            return Ok(ConnectionState::Removed);
+        }
         match std::panic::catch_unwind(restore::finish) {
             Ok(Ok(())) => {},
-            Ok(Err(error)) => logs::note(format_args!("the backup isn't restored yet: {error:#}")),
-            Err(_) => logs::note("the backup isn't restored yet"),
+            Ok(Err(_)) | Err(_) => logs::note("the backup isn't restored yet"),
         }
         platform::watch_network(network_status);
         let watch = netwatcher::watch_interfaces_with_callback(|update| {
@@ -211,9 +220,9 @@ async fn start_core(dir: PathBuf, tx: Sender<Event>, cx: &mut AsyncApp) -> Resul
         outbox::resume();
         match watch {
             Ok(handle) => std::mem::forget(handle),
-            Err(error) => logs::note(format_args!("network changes won't be noticed: {error}")),
+            Err(_) => logs::note("network changes won't be noticed"),
         }
-        Ok(())
+        Ok(ConnectionState::Disconnected)
     })
     .await
 }
@@ -225,7 +234,11 @@ impl CoreEvents for Events {
     fn on_connection(&self, state: ConnectionState) {
         self.0.try_send(Event::Connection(state)).ok();
     }
-    fn on_message(&self, _: MessageEvent) {}
+    fn on_message(&self, event: MessageEvent) {
+        if let MessageEvent::Failed { reason, .. } = event {
+            logs::note(logs::send_failure(&reason));
+        }
+    }
     fn on_activity(&self, chat: Vec<u8>, person: Vec<u8>, bits: u16) {
         self.0.try_send(Event::Change(Change::Activity { chat, person, bits })).ok();
     }
@@ -256,7 +269,10 @@ pub async fn run(act: impl Future<Output = Result<(), CoreError>> + Send + 'stat
         Err(error) if error.is_panic() => return Some("Try again in a moment.".into()),
         _ => return None,
     };
-    logs::note(format_args!("core refused: {error}"));
+    logs::note(match &error {
+        CoreError::Refused { .. } => "core refused the operation",
+        CoreError::Internal { .. } => "internal operation failed",
+    });
     Some(match error {
         CoreError::Refused { msg } => msg,
         CoreError::Internal { .. } => "Try again in a moment.".into(),

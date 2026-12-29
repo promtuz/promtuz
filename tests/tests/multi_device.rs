@@ -326,7 +326,12 @@ fn devices_see_each_others_status() {
         for (d, who) in [(&mut alice, "the phone"), (&mut laptop, "the laptop")] {
             eventually(WAIT, &format!("{who} knows the other's app"), || {
                 let o = other(d)?;
-                let told = o["platform"] == "Linux" && o["app"] == "Promtuz test" && o["system"] == "Linux test";
+                let host = match std::env::consts::OS {
+                    "macos" => "macOS",
+                    "windows" => "Windows",
+                    _ => "Linux",
+                };
+                let told = o["platform"] == host && o["app"] == "Promtuz test" && o["system"] == "Linux test";
                 Ok((told && o["last_seen_ms"].as_u64() > Some(0) && o["active"] == false).then_some(()))
             })?;
         }
@@ -359,6 +364,37 @@ fn a_restore_signs_the_old_phone_out() {
             assert_eq!(devices.len(), 1);
             assert_eq!(devices[0]["id"], 2, "a new place, not the phone's");
         }
+        Ok(())
+    })
+}
+
+/// A late scan must never take the approval for the device the user actually saw.
+#[test]
+fn approval_belongs_to_the_displayed_device() {
+    use serde_json::json;
+
+    Network::start().unwrap().run(|net| {
+        let mut main = net.device("main")?;
+        let mut phone = net.device("phone")?;
+        let mut tablet = net.device("tablet")?;
+        main.enroll("Alice")?;
+        let first = phone.call(json!({ "cmd": "link_offer", "name": "Phone" }))?;
+        let second = tablet.call(json!({ "cmd": "link_offer", "name": "Tablet" }))?;
+        assert_eq!(main.call(json!({ "cmd": "link_prepare", "code": first }))?, "Phone");
+        assert_eq!(main.call(json!({ "cmd": "link_scan", "code": second }))?, "Tablet");
+        main.call(json!({ "cmd": "link_answer", "approve": true }))?;
+        main.call(json!({ "cmd": "link_decide", "approve": false }))?;
+        eventually(WAIT, "the second request was declined", || {
+            let state = tablet.call(json!({ "cmd": "link_state" }))?;
+            Ok(state.as_str().unwrap_or_default().starts_with("failed").then_some(()))
+        })?;
+        eventually(WAIT, "first device connected", || {
+            Ok((phone.call(json!({ "cmd": "connection" }))? == "Connected").then_some(()))
+        })?;
+        assert_eq!(phone.ipk()?, main.ipk()?);
+        let list = main.devices()?;
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1]["name"], "Phone");
         Ok(())
     })
 }

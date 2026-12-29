@@ -37,6 +37,7 @@ impl SecureStore for Plain {
 struct Events {
     connection: Mutex<Option<ConnectionState>>,
     link:       Mutex<String>,
+    request:    Mutex<Option<pz::link::Pending>>,
 }
 
 impl CoreEvents for Events {
@@ -228,6 +229,16 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             json!(code)
         },
         "link_state" => json!(*events.link.lock().unwrap()),
+        "link_prepare" => {
+            let (device, request) = pz::link::prepare(arg(cmd, "code")?).await?;
+            *events.request.lock().unwrap() = Some(request);
+            json!(device.name)
+        },
+        "link_answer" => {
+            let pending = events.request.lock().unwrap().take().context("no link request")?;
+            pz::link::decide_request(pending, cmd["approve"].as_bool().unwrap_or(false)).await?;
+            Value::Null
+        },
         "link_scan" => json!(api::link::link_scan(arg(cmd, "code")?.to_owned()).await?.name),
         "link_decide" => {
             api::link::link_decide(cmd["approve"].as_bool().unwrap_or(false)).await?;

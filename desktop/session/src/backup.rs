@@ -143,6 +143,9 @@ impl Backups {
 
     /// Better while nobody waits for the app, since core can't do much else meanwhile.
     fn tick(&mut self, cx: &mut Context<Self>) {
+        if !Session::running(cx) {
+            return;
+        }
         let rested = self.tried.is_none_or(|tried| tried.elapsed() > HOUR);
         let due = self.size.is_none() || self.age() > if presence_is_active() { DAY } else { HOUR };
         if self.changed && rested && due && !restore::is_held() && crate::settings::automatic_backup() {
@@ -174,7 +177,7 @@ impl Backups {
                         this.trouble = None;
                     },
                     Err(error) => {
-                        crate::logs::note(format_args!("no backup was made: {error:#}"));
+                        crate::logs::note("no backup was made");
                         (this.changed, this.trouble) = (true, Some(why(&error)));
                     },
                 }
@@ -214,8 +217,8 @@ impl Backups {
         }
         (self.file, self.made, self.size, self.trouble) = (None, None, None, None);
         (self.quiet, self.known, self.reading) = (true, true, None);
-        if let Err(error) = data_dir().and_then(|dir| Ok(fs::write(dir.join(KEPT), "")?)) {
-            crate::logs::note(format_args!("backups start again next time: {error:#}"));
+        if data_dir().and_then(|dir| Ok(fs::write(dir.join(KEPT), "")?)).is_err() {
+            crate::logs::note("backups start again next time");
         }
         cx.notify();
     }
@@ -267,8 +270,8 @@ pub fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
         }
         std::io::Result::Ok(blob)
     };
-    let blob = read().map_err(|error| {
-        crate::logs::note(format_args!("the backup can't be read: {error}"));
+    let blob = read().map_err(|_| {
+        crate::logs::note("the backup can't be read");
         "That file couldn't be read."
     })?;
     if !blob.starts_with(MARK) {
@@ -283,8 +286,8 @@ pub fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
 
 /// Adds what is missing here. Nothing here is replaced.
 pub fn merge(path: &Path) -> Result<BackupMergeReport, &'static str> {
-    recovery::backup_import_merge(read(path)?).map_err(|error| {
-        crate::logs::note(format_args!("the backup wasn't added: {error}"));
+    recovery::backup_import_merge(read(path)?).map_err(|_| {
+        crate::logs::note("the backup wasn't added");
         "It couldn't be added. It may be damaged or from another account."
     })
 }

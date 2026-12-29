@@ -29,4 +29,5 @@ mime_guess = "2.0.5"
 log.workspace = true
 netwatcher = "0.8.0"
 rand.workspace = true
+rqrr = "0.11.0"
 zeroize.workspace = true

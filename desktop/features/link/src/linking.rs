@@ -171,8 +171,8 @@ async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Res
         }
         let code = match api::link::link_offer(name.clone(), DESKTOP).await {
             Ok(code) => code,
-            Err(error) => {
-                eprintln!("no link code: {error}");
+            Err(_) => {
+                session::logs::note("no link code");
                 this.update(cx, |this, cx| this.set(Stage::Offline, cx))?;
                 cx.background_executor().timer(RETRY).await;
                 continue;
@@ -191,8 +191,8 @@ async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Res
                 }
                 Account { name: main.name.into(), ipk: main.ipk }
             },
-            Err(error) => {
-                eprintln!("the link code ended: {error}");
+            Err(_) => {
+                session::logs::note("the link code ended");
                 // Codes last minutes. One that ends at once was turned down.
                 let refused = cx.background_executor().now() - shown < RETRY;
                 let stage = if refused { Stage::Offline } else { Stage::GettingCode };
@@ -207,8 +207,8 @@ async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Res
             this.failed = false;
             this.set(Stage::Approve(account.clone()), cx)
         })?;
-        if let Err(error) = api::link::link_await_grant().await {
-            eprintln!("linking didn't finish: {error}");
+        if api::link::link_await_grant().await.is_err() {
+            session::logs::note("linking didn't finish");
             this.update(cx, |this, cx| {
                 this.failed = true;
                 this.set(Stage::GettingCode, cx)
@@ -279,8 +279,8 @@ async fn create(
         },
         // The approval of a code can land just before the code is put away.
         Err(_) if api::should_launch_app() => return this.update(cx, |_, cx| cx.emit(Linked { phrase: false })),
-        Err(error) => {
-            eprintln!("no new account: {error}");
+        Err(_) => {
+            session::logs::note("no new account");
             return this.update(cx, |this, cx| {
                 (this.failed, this.bringing) = (true, false);
                 this.set(Stage::Naming, cx)
@@ -309,7 +309,7 @@ fn recent_chats() -> Vec<Chat> {
     api::messaging::get_conversations()
         .into_iter()
         .filter_map(|newest| api::messaging::get_conversation(newest.conversation_id).ok()?)
-        .filter(|chat| !chat.request && !chat.display_name.is_empty())
+        .filter(|chat| !chat.request && !chat.locked && !chat.hidden && !chat.display_name.is_empty())
         // Leaves out Saved Messages.
         .filter_map(|chat| {
             let key = chat.peer.or((chat.kind == KIND_GROUP).then_some(chat.id))?;

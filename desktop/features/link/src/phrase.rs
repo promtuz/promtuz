@@ -66,8 +66,8 @@ fn words(text: &str) -> Vec<String> {
 
 fn read_backup(path: &Path, words: &[String]) -> Result<(Vec<u8>, Look), &'static str> {
     let blob = session::backup::read(path)?;
-    let look = recovery::look(words, &blob).map_err(|error| {
-        eprintln!("the backup doesn't open: {error:#}");
+    let look = recovery::look(words, &blob).map_err(|_| {
+        session::logs::note("the backup doesn't open");
         "That backup doesn't open with this phrase."
     })?;
     Ok((blob, look))
@@ -211,8 +211,8 @@ impl LinkScreen {
         self.create.opening = Some(cx.spawn_in(window, async move |this, cx| {
             let path = match chosen {
                 Some(chosen) => match chosen.await {
-                    Ok(Err(error)) => {
-                        eprintln!("no file to choose: {error:#}");
+                    Ok(Err(_)) => {
+                        session::logs::note("no file to choose");
                         Err("Your files couldn't be opened.")
                     },
                     chosen => Ok(chosen.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next())),

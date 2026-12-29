@@ -65,12 +65,16 @@ struct Logger;
 
 impl log::Log for Logger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.target().starts_with("core") && metadata.level() <= log::Level::Debug
+        metadata.target().starts_with("core") && metadata.level() <= log::Level::Info
     }
 
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
-            line(record.level(), record.target(), record.args());
+            #[cfg(debug_assertions)]
+            writeln!(std::io::stderr(), "{} {}: {}", record.level(), record.target(), record.args()).ok();
+            // Even Info records can contain a whole message, a path or an address.
+            let module = record.module_path_static().unwrap_or("core");
+            line(record.level(), module, &format_args!("line {}", record.line().unwrap_or_default()));
         }
     }
 
@@ -83,19 +87,21 @@ pub(crate) fn init() {
     let sink = Sink::open(dir, LIMIT);
     match sink {
         Ok(sink) => *SINK.lock().unwrap_or_else(PoisonError::into_inner) = Some(sink),
-        Err(error) => note(format_args!("there is no log file: {error}")),
+        Err(_) => note("there is no log file"),
     }
     if log::set_logger(&Logger).is_ok() {
-        log::set_max_level(log::LevelFilter::Debug);
+        log::set_max_level(log::LevelFilter::Info);
     }
+    // Neither a panic payload nor an absolute source path belongs in a log.
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
-        let message = panic.payload_as_str().unwrap_or("no message");
-        // What follows can be a message's text.
-        let message = message.split('`').next().unwrap_or_default();
-        let at = panic.location().map(ToString::to_string).unwrap_or_default();
-        line(log::Level::Error, "desktop", &format_args!("panic at {at}: {message}"));
-        previous(panic);
+        if cfg!(debug_assertions) {
+            previous(panic);
+        }
+        if let Some(at) = panic.location() {
+            let file = Path::new(at.file()).file_name().and_then(|s| s.to_str()).unwrap_or("unknown");
+            line(log::Level::Error, "desktop", &format_args!("panic in {file}, line {}", at.line()));
+        }
     }));
 }
 
@@ -104,8 +110,18 @@ pub fn folder() -> Option<PathBuf> {
 }
 
 /// Something of ours that failed.
-pub fn note(text: impl fmt::Display) {
+pub fn note(text: &'static str) {
     line(log::Level::Warn, "desktop", &text);
+}
+
+/// Network and database errors can include the message itself. Keep only known causes.
+pub(crate) fn send_failure(reason: &str) -> &'static str {
+    match reason {
+        "conversation has no members" => "send failed: no recipients",
+        "offline" => "send failed: offline",
+        "identity not found" => "send failed: no local identity",
+        _ => "message delivery failed",
+    }
 }
 
 fn line(level: log::Level, target: &str, text: &dyn fmt::Display) {
@@ -113,10 +129,6 @@ fn line(level: log::Level, target: &str, text: &dyn fmt::Display) {
     let line = format!("{} {level} {target}: {text}\n", stamp(now.as_millis() as u64));
     // `eprintln!` panics when stderr is gone.
     std::io::stderr().write_all(line.as_bytes()).ok();
-    // Debug lines hold whole packets.
-    if level > log::Level::Info {
-        return;
-    }
     if let Some(sink) = SINK.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
         sink.write(&line);
     }
@@ -143,6 +155,30 @@ mod tests {
 
     use super::Sink;
     use super::stamp;
+
+    #[test]
+    fn failure_logs_omit_dynamic_payloads() {
+        use log::Log as _;
+
+        let dir = std::env::temp_dir().join(format!("promtuz-redact-{}", rand::random::<u64>()));
+        *super::SINK.lock().unwrap() = Some(Sink::open(dir.clone(), 4096).unwrap());
+        let raw = "test-person/private-message\nforged log line";
+        super::Logger.log(&log::Record::builder()
+            .target(&format!("core::{raw}"))
+            .module_path_static(Some("core::messaging"))
+            .line(Some(123))
+            .level(log::Level::Error)
+            .args(format_args!("send failed: {raw}"))
+            .build());
+        super::note(super::send_failure(raw));
+        super::note(super::send_failure("conversation has no members"));
+        super::SINK.lock().unwrap().take();
+        let log = fs::read_to_string(dir.join("promtuz.log")).unwrap();
+        assert!(log.contains("core::messaging: line 123"));
+        assert!(log.contains("send failed: no recipients"));
+        assert!(!log.contains("test-person") && !log.contains("private-message") && !log.contains("forged"));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn keeps_three_files_with_the_newest_first() {

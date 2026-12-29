@@ -477,10 +477,17 @@ fn install(
 const DECIDE_WITHIN: Duration = Duration::from_secs(240);
 const ACK_WAIT: Duration = Duration::from_secs(30);
 
-struct Pending {
+/// A decision belongs to this channel, even when another scan finishes out of order.
+pub struct Pending {
     channel:  Channel,
     request:  (Bytes<32>, Bytes<32>, DeviceKind, String),
     deadline: tokio::time::Instant,
+}
+
+impl Pending {
+    pub fn time_left(&self) -> Duration {
+        self.deadline.saturating_duration_since(tokio::time::Instant::now())
+    }
 }
 
 static MAIN_SIDE: LazyLock<Mutex<Option<Pending>>> = LazyLock::new(|| Mutex::new(None));
@@ -499,7 +506,17 @@ pub struct LinkCandidate {
 
 /// Main scanned a code: meet the device and learn what it is. Nothing is granted yet.
 pub async fn scan(code: &str) -> Result<LinkCandidate> {
+    let (candidate, pending) = prepare(code).await?;
+    if let Some(replaced) = MAIN_SIDE.lock().replace(pending) {
+        core().spawn(decide_request(replaced, false));
+    }
+    Ok(candidate)
+}
+
+/// Rust callers can keep the request with the confirmation instead of using the FFI slot.
+pub async fn prepare(code: &str) -> Result<(LinkCandidate, Pending)> {
     ensure!(crate::data::device::is_main(), "only your main device links devices");
+    ensure!(crate::data::device::removal().is_none(), "this device was removed");
     let code: LinkCode = code.parse()?;
     let own = crate::data::device::own_list().ok_or(anyhow!("no device list"))?;
     ensure!(own.devices.len() < MAX_DEVICES, "you have the most devices you can link");
@@ -512,13 +529,7 @@ pub async fn scan(code: &str) -> Result<LinkCandidate> {
     let name = short_name(&name);
     let candidate = LinkCandidate { name: name.clone(), kind: kind as u8 };
     let pending = Pending { channel, request: (device_pk, tls_pk, kind, name), deadline };
-    if let Some(mut replaced) = MAIN_SIDE.lock().replace(pending) {
-        core().spawn(async move {
-            replaced.channel.send(&LinkMsg::Declined).await.ok();
-            replaced.channel.close().await;
-        });
-    }
-    Ok(candidate)
+    Ok((candidate, pending))
 }
 
 async fn meet(code: &LinkCode, identity: &Identity) -> Result<(Channel, (Bytes<32>, Bytes<32>, DeviceKind, String))> {
@@ -547,10 +558,12 @@ async fn meet(code: &LinkCode, identity: &Identity) -> Result<(Channel, (Bytes<3
 
 /// The user tapped Link (after the device credential prompt) or Cancel.
 pub async fn decide(approve: bool) -> Result<()> {
-    let Some(Pending { mut channel, request: (device_pk, tls_pk, kind, name), deadline }) = MAIN_SIDE.lock().take()
-    else {
-        bail!("scan a link code first");
-    };
+    let pending = MAIN_SIDE.lock().take().ok_or(anyhow!("scan a link code first"))?;
+    decide_request(pending, approve).await
+}
+
+pub async fn decide_request(pending: Pending, approve: bool) -> Result<()> {
+    let Pending { mut channel, request: (device_pk, tls_pk, kind, name), deadline } = pending;
     if !approve {
         channel.send(&LinkMsg::Declined).await.ok();
         channel.close().await;
@@ -559,7 +572,8 @@ pub async fn decide(approve: bool) -> Result<()> {
     ensure!(tokio::time::Instant::now() < deadline, "the link code expired, scan a new one");
     let session = core().session().ok_or(anyhow!("offline"))?;
     let _edit = LIST_EDIT.lock().await;
-    let own = crate::data::device::own_list().ok_or(anyhow!("no device list"))?;
+    ensure!(tokio::time::Instant::now() < deadline, "the link code expired, scan a new one");
+    let own = main_list()?;
     ensure!(own.devices.len() < MAX_DEVICES, "you have the most devices you can link");
     ensure!(own.devices.iter().all(|d| d.device_pk != device_pk), "that device is already linked");
     let id = own.max_id + 1;
@@ -819,6 +833,7 @@ fn leaving_valid(list: &DeviceList, from: DeviceId, sig: &[u8; 64]) -> bool {
 
 fn main_list() -> Result<DeviceList> {
     ensure!(crate::data::device::is_main(), "only your main device changes the device list");
+    ensure!(crate::data::device::removal().is_none(), "this device was removed");
     crate::data::device::own_list().ok_or(anyhow!("no device list"))
 }
 
