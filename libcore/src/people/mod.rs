@@ -1,0 +1,9 @@
+pub mod avatar;
+pub(crate) mod card;
+pub mod contact;
+pub mod disclosure;
+pub mod name;
+pub mod presence;
+pub mod profile;
+pub(crate) mod profile_sync;
+pub mod requests;

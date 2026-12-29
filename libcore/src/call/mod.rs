@@ -31,10 +31,10 @@ use parking_lot::Mutex;
 use str0m::crypto::dtls::DtlsCert;
 use tokio::sync::mpsc;
 
-use crate::data::contact::Contact;
-use crate::data::conversation::Conversation;
-use crate::data::identity::Identity;
-use crate::data::message::Message;
+use crate::people::contact::Contact;
+use crate::chats::conversation::Conversation;
+use crate::account::identity::Identity;
+use crate::chats::message::Message;
 use crate::db::messages::SYSTEM_CALL;
 use crate::platform::CallEndReason;
 use crate::platform::CallEvent;

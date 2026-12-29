@@ -3,17 +3,17 @@
 use std::collections::HashMap;
 
 use gpui::SharedString;
-pub use pz::api::downloads::DownloadPolicy;
-pub use pz::api::downloads::download_policy;
-pub use pz::api::downloads::set_download_policy;
-pub use pz::api::retention::sent_file_retention_days;
-pub use pz::api::retention::set_sent_file_retention_days;
-pub use pz::api::disclosure::presence_visible;
-pub use pz::api::disclosure::read_receipts;
-pub use pz::api::disclosure::set_presence_visible;
-pub use pz::api::disclosure::set_read_receipts;
-pub use pz::api::disclosure::set_typing_visible;
-pub use pz::api::disclosure::typing_visible;
+pub use pz::transfer::downloads::DownloadPolicy;
+pub use pz::transfer::downloads::download_policy;
+pub use pz::transfer::downloads::set_download_policy;
+pub use pz::chats::retention::sent_file_retention_days;
+pub use pz::chats::retention::set_sent_file_retention_days;
+pub use pz::people::disclosure::presence_visible;
+pub use pz::people::disclosure::read_receipts;
+pub use pz::people::disclosure::set_presence_visible;
+pub use pz::people::disclosure::set_read_receipts;
+pub use pz::people::disclosure::set_typing_visible;
+pub use pz::people::disclosure::typing_visible;
 pub use pz::api::link::own_devices;
 pub use pz::api::link::remove_other_devices;
 pub use pz::api::link::device_removal;
@@ -39,16 +39,16 @@ pub use pz::api::relays::set_relay_only;
 use pz::api::storage;
 pub use pz::api::storage::StorageTarget;
 pub use pz::api::storage::remove_stored_media;
-use pz::data::app_prefs;
-use pz::data::contact::PAIR_STATUS_PAIRED;
-use pz::data::conversation::KIND_SELF;
-use pz::data::device;
-pub use pz::link::OwnDevice;
+use pz::db::app_prefs;
+use pz::people::contact::PAIR_STATUS_PAIRED;
+use pz::chats::conversation::KIND_SELF;
+use pz::devices;
+pub use pz::devices::link::OwnDevice;
 pub use pz::platform::CoreError;
-use pz::requests;
-pub use pz::requests::BlockedPerson;
-pub use pz::requests::set_message_requests_enabled;
-pub use pz::requests::unblock;
+use pz::people::requests;
+pub use pz::people::requests::BlockedPerson;
+pub use pz::people::requests::set_message_requests_enabled;
+pub use pz::people::requests::unblock;
 
 use crate::outbox::Quality;
 
@@ -153,7 +153,7 @@ impl Facts {
             about: profile::profile_bio().into(),
             key: profile::profile_identity(),
             photo: profile::profile_picture().is_some(),
-            main: device::is_main(),
+            main: devices::is_main(),
             devices: own_devices(),
             relays,
             preferred: relays::preferred_relay(),

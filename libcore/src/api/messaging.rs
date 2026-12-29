@@ -2,9 +2,9 @@
 
 use common::types::bytes::fixed;
 
-use crate::data::contact::Contact;
-use crate::data::conversation::Conversation;
-use crate::data::message::Message;
+use crate::people::contact::Contact;
+use crate::chats::conversation::Conversation;
+use crate::chats::message::Message;
 use crate::db::messages::MessageRow;
 use crate::platform::CoreError;
 use crate::state::core;
@@ -150,9 +150,9 @@ pub struct ContactInfo {
 pub fn retry_message(conversation_id: Vec<u8>, dispatch_id: Vec<u8>) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     let dispatch = fixed::<16>(&dispatch_id, "dispatch id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     let msg = Message::get_live(&conv, &dispatch)
-        .filter(|msg| msg.inner.outgoing && msg.inner.status == crate::data::message::STATUS_FAILED)
+        .filter(|msg| msg.inner.outgoing && msg.inner.status == crate::chats::message::STATUS_FAILED)
         .ok_or_else(|| CoreError::Refused { msg: "This message is no longer waiting to be retried.".into() })?;
     if let Err(error) = crate::messaging::body::rebuild_pending_payload(&conv, &msg) {
         return Err(match error.to_string().as_str() {
@@ -161,7 +161,7 @@ pub fn retry_message(conversation_id: Vec<u8>, dispatch_id: Vec<u8>) -> Result<(
         });
     }
     crate::transfer::check_retry_media(&conv, &dispatch)?;
-    crate::data::receipts::retry_failed(&conv, &dispatch)?;
+    crate::chats::receipts::retry_failed(&conv, &dispatch)?;
     core().spawn(async move {
         let sent = async {
             let payload = crate::messaging::body::rebuild_pending_payload(&conv, &msg)?;
@@ -182,7 +182,7 @@ pub fn send_message(
     conversation_id: Vec<u8>, content: String, reply_to: Option<Vec<u8>>,
 ) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     let reply = reply_to.as_deref().map(|b| fixed::<16>(b, "dispatch_id")).transpose()?;
     let msg = Message::save_outgoing(conv, &content, reply)?;
     dispatch_text(conv, vec![msg]);
@@ -195,9 +195,9 @@ pub fn send_message_parts(
     conversation_id: Vec<u8>, parts: Vec<String>, reply_to: Option<Vec<u8>>,
 ) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     let mut reply = reply_to.as_deref().map(|b| fixed::<16>(b, "dispatch_id")).transpose()?;
-    let me = crate::data::identity::Identity::local_ipk();
+    let me = crate::account::identity::Identity::local_ipk();
     let mut db = core().db.messages().lock();
     let tx = db.transaction().map_err(anyhow::Error::from)?;
     let mut rows = Vec::with_capacity(parts.len());
@@ -233,7 +233,7 @@ pub struct ForwardOrigin {
 #[uniffi::export]
 pub fn forward_origins(conversation_id: Vec<u8>) -> Result<Vec<ForwardOrigin>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     Ok(Message::forward_origins(&conv)?
         .into_iter()
         .map(|(dispatch_id, from)| ForwardOrigin { dispatch_id, from })
@@ -255,10 +255,10 @@ fn forward(
     use anyhow::{anyhow, ensure};
     let refused = |why: &str| anyhow!(crate::platform::Refused(why.into()));
     let source = fixed::<16>(&source_id, "conversation id")?;
-    let _source_access = crate::privacy::require_access(&source)?;
+    let _source_access = crate::locked::require_access(&source)?;
     let targets = target_ids.iter().map(|t| fixed::<16>(t, "conversation id")).collect::<Result<Vec<_>, _>>()?;
-    let me = crate::data::identity::Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
-    let locked_source = crate::privacy::is_private(&source);
+    let me = crate::account::identity::Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    let locked_source = crate::locked::is_private(&source);
     let mut items = Vec::new();
     for d in &dispatch_ids {
         let did = fixed::<16>(d, "dispatch_id")?;
@@ -280,7 +280,7 @@ fn forward(
             Some(from) => from,
             None => match msg.inner.sender(&me) {
                 who if who == me => crate::api::profile::profile_name(),
-                who => crate::data::peer_name::named(&who).map(|n| n.0).unwrap_or_default(),
+                who => crate::people::name::named(&who).map(|n| n.0).unwrap_or_default(),
             },
         };
         items.push((content, media, origin, file));
@@ -288,10 +288,10 @@ fn forward(
     ensure!(!items.is_empty() && !targets.is_empty(), "Nothing to forward");
     let mut target_access = Vec::new();
     for t in &targets {
-        target_access.push(crate::privacy::require_access(t)?);
-        ensure!(!crate::privacy::is_private(t) || !items.iter().any(|i| i.3), refused("Files can't be forwarded into a locked chat"));
+        target_access.push(crate::locked::require_access(t)?);
+        ensure!(!crate::locked::is_private(t) || !items.iter().any(|i| i.3), refused("Files can't be forwarded into a locked chat"));
     }
-    crate::staging::each_chat(&targets, |to, _| {
+    crate::transfer::staging::each_chat(&targets, |to, _| {
         let mut saved = Vec::new();
         let mut albums = std::collections::HashMap::new();
         for (content, media, origin, _) in &items {
@@ -299,9 +299,9 @@ fn forward(
             if let Some(m) = &mut media
                 && let Some(g) = m.group_id.take()
             {
-                m.group_id = Some(albums.entry(g).or_insert_with(|| crate::data::message::next_dispatch_id().to_vec()).clone());
+                m.group_id = Some(albums.entry(g).or_insert_with(|| crate::chats::message::next_dispatch_id().to_vec()).clone());
             }
-            saved.push(crate::data::media::save_outgoing_full(&to, content, None, media.as_ref(), Some(origin))?);
+            saved.push(crate::chats::media::save_outgoing_full(&to, content, None, media.as_ref(), Some(origin))?);
         }
         if !comment.trim().is_empty() {
             saved.push(Message::save_outgoing(to, comment.trim(), None)?);
@@ -328,7 +328,7 @@ pub fn edit_message(
     conversation_id: Vec<u8>, dispatch_id: Vec<u8>, content: String,
 ) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     let target = fixed::<16>(&dispatch_id, "dispatch_id")?;
     if Message::forwarded_from(&conv, &target)?.is_some() {
         return Err(anyhow::anyhow!("A forwarded message can't be edited").into());
@@ -361,10 +361,10 @@ pub fn edit_message(
 #[uniffi::export]
 pub fn set_activity(conversation_id: Vec<u8>, activity: u16) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     core().spawn(async move {
         let session = core().session();
-        if let Err(e) = crate::presence::set_activity(session.as_deref(), conv, activity).await {
+        if let Err(e) = crate::people::presence::set_activity(session.as_deref(), conv, activity).await {
             log::debug!("MESSAGE: set_activity failed: {e}");
         }
     });
@@ -377,7 +377,7 @@ pub fn react_message(
     conversation_id: Vec<u8>, dispatch_id: Vec<u8>, emoji: String, add: bool,
 ) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     let target = fixed::<16>(&dispatch_id, "dispatch_id")?;
     core().spawn(async move {
         if let Err(e) = crate::messaging::react(conv, target, emoji, add).await {
@@ -391,9 +391,9 @@ pub fn react_message(
 #[uniffi::export]
 pub fn reactions_for(conversation_id: Vec<u8>) -> Result<Vec<ReactionRecord>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
-    let me = crate::data::identity::Identity::local_ipk();
-    Ok(crate::data::reaction::Reaction::for_conversation(&conv)
+    let _access = crate::locked::require_access(&conv)?;
+    let me = crate::account::identity::Identity::local_ipk();
+    Ok(crate::chats::reaction::Reaction::for_conversation(&conv)
         .into_iter()
         .map(|r| ReactionRecord {
             mine: me.as_ref().is_some_and(|m| m == &r.reactor),
@@ -410,19 +410,19 @@ pub fn reactions_for(conversation_id: Vec<u8>) -> Result<Vec<ReactionRecord>, Co
 #[uniffi::export]
 pub fn mark_read(conversation_id: Vec<u8>, upto_dispatch_id: Vec<u8>) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
-    crate::data::receipts::read(&conv, &fixed::<16>(&upto_dispatch_id, "dispatch_id")?)?;
-    crate::data::receipts::schedule();
+    let _access = crate::locked::require_access(&conv)?;
+    crate::chats::receipts::read(&conv, &fixed::<16>(&upto_dispatch_id, "dispatch_id")?)?;
+    crate::chats::receipts::schedule();
     Ok(())
 }
 
 #[uniffi::export]
 pub fn mark_conversation_read(conversation_id: Vec<u8>) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     if let Some(upto) = Message::newest_incoming_dispatch(&conv) {
-        crate::data::receipts::read(&conv, &upto)?;
-        crate::data::receipts::schedule();
+        crate::chats::receipts::read(&conv, &upto)?;
+        crate::chats::receipts::schedule();
     }
     Ok(())
 }
@@ -430,14 +430,14 @@ pub fn mark_conversation_read(conversation_id: Vec<u8>) -> Result<(), CoreError>
 #[uniffi::export]
 pub fn message_receipt_info(
     conversation_id: Vec<u8>, dispatch_ids: Vec<Vec<u8>>,
-) -> Result<crate::data::receipts::MessageReceiptInfo, CoreError> {
+) -> Result<crate::chats::receipts::MessageReceiptInfo, CoreError> {
     let ids = dispatch_ids
         .iter()
         .map(|id| fixed::<16>(id, "dispatch_id"))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
-    Ok(crate::data::receipts::info_many(&conv, &ids)?)
+    let _access = crate::locked::require_access(&conv)?;
+    Ok(crate::chats::receipts::info_many(&conv, &ids)?)
 }
 
 /// Only conversations with unread incoming messages.
@@ -456,7 +456,7 @@ pub fn subscribe_presence(contacts: Vec<Vec<u8>>) -> Result<(), CoreError> {
     let list = contacts.iter().map(|c| fixed::<32>(c, "ipk")).collect::<Result<Vec<_>, _>>()?;
     core().spawn(async move {
         let session = core().session();
-        if let Err(e) = crate::presence::subscribe_presence(session.as_deref(), list).await {
+        if let Err(e) = crate::people::presence::subscribe_presence(session.as_deref(), list).await {
             log::debug!("PRESENCE: subscribe failed: {e}");
         }
     });
@@ -470,10 +470,10 @@ pub fn set_presence(idle: bool) {
     crate::transfer::sharing::set_foreground(core(), !idle);
     // Before the keeper starts: the info it sends tells the others whether we're open.
     core().presence_idle.store(idle, std::sync::atomic::Ordering::Relaxed);
-    crate::p2p::keep_own_links(!idle);
+    crate::net::p2p::keep_own_links(!idle);
     core().spawn(async move {
         let session = core().session();
-        if let Err(e) = crate::presence::send_presence(session.as_deref()).await {
+        if let Err(e) = crate::people::presence::send_presence(session.as_deref()).await {
             log::debug!("PRESENCE: set_presence failed: {e}");
         }
     });
@@ -483,7 +483,7 @@ pub fn set_presence(idle: bool) {
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn sync_messages() -> Result<(), CoreError> {
     crate::api::init::on_foreground();
-    let ipk = crate::data::identity::Identity::public_key().map_err(anyhow::Error::from)?;
+    let ipk = crate::account::identity::Identity::public_key().map_err(anyhow::Error::from)?;
     // Replacing an Android wake job must not cancel a message mid-decryption, so core runs this
     // bounded sync on its own task.
     on_runtime(async move {
@@ -516,7 +516,7 @@ pub fn mark_notified(ids: Vec<String>) -> Result<(), CoreError> {
 #[uniffi::export]
 pub fn register_push() {
     core().spawn(async {
-        if let Err(e) = crate::push::register_push().await {
+        if let Err(e) = crate::net::push::register_push().await {
             log::debug!("PUSH: register failed: {e}");
         }
     });
@@ -525,7 +525,7 @@ pub fn register_push() {
 /// Returns after a gateway acknowledges the token, so the platform can retry a failed setup later.
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn register_push_token(token: Vec<u8>) -> Result<(), CoreError> {
-    Ok(crate::push::set_push_token(token).await?)
+    Ok(crate::net::push::set_push_token(token).await?)
 }
 
 /// `for_everyone` tombstones it everywhere; otherwise it is removed locally.
@@ -534,7 +534,7 @@ pub fn delete_message(
     conversation_id: Vec<u8>, dispatch_id: Vec<u8>, for_everyone: bool,
 ) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     let target = fixed::<16>(&dispatch_id, "dispatch_id")?;
     core().spawn(async move {
         if let Err(e) = crate::messaging::delete(conv, target, for_everyone).await {
@@ -557,7 +557,7 @@ pub fn search_messages(
     conversation_id: Vec<u8>, query: String, limit: u32,
 ) -> Result<Vec<SearchHit>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     Ok(Message::search(&conv, &query, limit)
         .into_iter()
         .map(|(did, newer)| SearchHit { dispatch_id: did.to_vec(), newer })
@@ -584,7 +584,7 @@ pub fn message_at_time(
     conversation_id: Vec<u8>, timestamp: u64,
 ) -> Result<Option<MessagePosition>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     Ok(Message::position_at_time(&conv, timestamp)?.map(|(id, dispatch_id, newer)| MessagePosition { id, dispatch_id, newer }))
 }
 
@@ -595,7 +595,7 @@ pub fn get_messages(
     conversation_id: Vec<u8>, limit: u32, before_id: String,
 ) -> Result<Vec<MessageRecord>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     let mut rows: Vec<MessageRecord> =
         Message::get_messages_tx(&core().db.messages().lock(), &conv, limit, &before_id).map_err(anyhow::Error::from)?.into_iter().map(Into::into).collect();
     mark_albums(&conv, &mut rows);
@@ -605,7 +605,7 @@ pub fn get_messages(
 /// Folds consecutive rows sharing a media `group_id` into one album; a reply between them splits it
 /// into two.
 fn mark_albums(conversation: &[u8; 16], rows: &mut [MessageRecord]) {
-    let groups = crate::data::media::groups_for(conversation).unwrap_or_default();
+    let groups = crate::chats::media::groups_for(conversation).unwrap_or_default();
     if groups.is_empty() {
         return;
     }
@@ -624,7 +624,7 @@ fn mark_albums(conversation: &[u8; 16], rows: &mut [MessageRecord]) {
         if j - i > 1 {
             rows[i].album_items = rows[i..j].iter().map(|r| r.dispatch_id.clone()).collect();
             let statuses: Vec<u8> = rows[i..j].iter().map(|r| r.status).collect();
-            rows[i].status = crate::data::receipts::combined_status(&statuses, true);
+            rows[i].status = crate::chats::receipts::combined_status(&statuses, true);
             rows[i + 1..j].iter_mut().for_each(|r| r.in_album = true);
         }
         i = j;
@@ -643,28 +643,28 @@ pub fn list_conversations() -> Vec<ConversationRecord> {
     Conversation::ensure_own();
     Conversation::list()
         .into_iter()
-        .filter(|c| !crate::groups::delete_pending(&c.id) && !crate::hidden::is_concealed(&c.id))
+        .filter(|c| !crate::groups::delete_pending(&c.id) && !crate::locked::hidden::is_concealed(&c.id))
         .map(conversation_record)
         .collect()
 }
 
 fn conversation_record(c: crate::db::messages::ConversationRow) -> ConversationRecord {
     let others = Conversation::recipients(&c.id);
-    let me = crate::data::identity::Identity::local_ipk();
+    let me = crate::account::identity::Identity::local_ipk();
     let roster = Conversation::members(&c.id);
-    let is_group = c.kind == crate::data::conversation::KIND_GROUP;
+    let is_group = c.kind == crate::chats::conversation::KIND_GROUP;
     let am_member = me.is_some_and(|k| roster.iter().any(|m| m.active && m.member_ipk == k))
         && !crate::groups::is_leaving(&c.id);
     let state = Conversation::state(&c.id).filter(|_| am_member);
     let signed = Conversation::has_signed_rules(&c.id);
     let role = me.zip(state.as_ref()).map_or(0, |(k, s)| s.role(&k));
     let owner_is_stuck =
-        !signed && role == crate::data::conversation::ROLE_OWNER && !others.is_empty();
+        !signed && role == crate::chats::conversation::ROLE_OWNER && !others.is_empty();
 
     ConversationRecord {
         members: roster.iter().filter(|m| m.active).map(|m| m.member_ipk.to_vec()).collect(),
         peer: (!is_group).then(|| Conversation::peer_of(&c.id)).flatten().map(|p| p.to_vec()),
-        can_manage: role >= crate::data::conversation::ROLE_ADMIN,
+        can_manage: role >= crate::chats::conversation::ROLE_ADMIN,
         role,
         rules: state.as_ref().filter(|_| signed).map(|s| GroupRulesRecord {
             members_add:    s.rules.members_add,
@@ -691,9 +691,9 @@ fn conversation_record(c: crate::db::messages::ConversationRow) -> ConversationR
         others:         others.into_iter().map(|p| p.to_vec()).collect(),
         id:             c.id.to_vec(),
         kind:           c.kind,
-        request:        !is_group && crate::requests::is_request_chat(&c.id),
-        locked:         crate::privacy::is_private(&c.id),
-        hidden:         crate::hidden::is_hidden(&c.id),
+        request:        !is_group && crate::people::requests::is_request_chat(&c.id),
+        locked:         crate::locked::is_private(&c.id),
+        hidden:         crate::locked::hidden::is_hidden(&c.id),
         title:          c.title,
         created_at:     c.created_at,
     }
@@ -701,14 +701,14 @@ fn conversation_record(c: crate::db::messages::ConversationRow) -> ConversationR
 
 /// A group's name can be missing when the rename never reached us, so fall back to its members.
 fn display_name(c: &crate::db::messages::ConversationRow, others: &[[u8; 32]]) -> String {
-    if c.kind == crate::data::conversation::KIND_SELF {
+    if c.kind == crate::chats::conversation::KIND_SELF {
         return "Saved Messages".into();
     }
     if !c.title.is_empty() {
         return c.title.clone();
     }
     let mut names: Vec<String> =
-        others.iter().map(crate::data::peer_name::resolve).collect();
+        others.iter().map(crate::people::name::resolve).collect();
     names.sort();
     match names.len() {
         0 => String::new(),
@@ -723,16 +723,16 @@ fn display_name(c: &crate::db::messages::ConversationRow, others: &[[u8; 32]]) -
 #[uniffi::export]
 pub fn delete_conversation(conversation_id: Vec<u8>, force: bool) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     let Some(row) = Conversation::get(&conv) else { return Ok(()) };
-    if row.kind == crate::data::conversation::KIND_SELF {
+    if row.kind == crate::chats::conversation::KIND_SELF {
         return Err(anyhow::anyhow!("Saved Messages can't be deleted").into());
     }
     if crate::groups::is_leaving(&conv) {
         crate::groups::delete_after_leave(&conv)?;
         return Ok(());
     }
-    let me = crate::data::identity::Identity::local_ipk();
+    let me = crate::account::identity::Identity::local_ipk();
 
     if let Some(me) = me
         && !force
@@ -747,7 +747,7 @@ pub fn delete_conversation(conversation_id: Vec<u8>, force: bool) -> Result<(), 
     log::info!(
         "DELETE: dropped conversation {} ({})",
         hex::encode(&conv[..4]),
-        if row.kind == crate::data::conversation::KIND_GROUP { "group" } else { "direct" }
+        if row.kind == crate::chats::conversation::KIND_GROUP { "group" } else { "direct" }
     );
     Ok(())
 }
@@ -781,13 +781,13 @@ pub fn set_alerted_at(conversation_id: Vec<u8>, ts_secs: u64) -> Result<(), Core
 
 #[uniffi::export]
 pub fn get_pref(key: String) -> Option<String> {
-    crate::data::app_prefs::get(&key)
+    crate::db::app_prefs::get(&key)
 }
 
 /// Kept in core rather than platform preferences so the backup carries it across a reinstall.
 #[uniffi::export]
 pub fn set_pref(key: String, value: String) -> Result<(), CoreError> {
-    Ok(crate::data::app_prefs::set(&key, &value)?)
+    Ok(crate::db::app_prefs::set(&key, &value)?)
 }
 
 /// The last `limit` incoming, undeleted messages, oldest first: what a notification summarises.
@@ -796,7 +796,7 @@ pub fn recent_incoming(
     conversation_id: Vec<u8>, limit: u32,
 ) -> Result<Vec<MessageRecord>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    if crate::privacy::is_private(&conv) { return Ok(Vec::new()) }
+    if crate::locked::is_private(&conv) { return Ok(Vec::new()) }
     Ok(Message::recent_incoming(&conv, limit).into_iter().map(with_media_kind).collect())
 }
 
@@ -810,7 +810,7 @@ pub fn conversation_with(peer_ipk: Vec<u8>) -> Result<Vec<u8>, CoreError> {
 #[uniffi::export]
 pub fn get_conversation(conversation_id: Vec<u8>) -> Result<Option<ConversationRecord>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let Ok(_access) = crate::privacy::require_access(&conv) else { return Ok(None) };
+    let Ok(_access) = crate::locked::require_access(&conv) else { return Ok(None) };
     Ok(Conversation::get(&conv).map(conversation_record))
 }
 
@@ -819,12 +819,12 @@ pub fn get_conversation(conversation_id: Vec<u8>) -> Result<Option<ConversationR
 #[uniffi::export]
 pub fn conversation_members(conversation_id: Vec<u8>) -> Result<Vec<MemberRecord>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
-    let me = crate::data::identity::Identity::local_ipk();
+    let _access = crate::locked::require_access(&conv)?;
+    let me = crate::account::identity::Identity::local_ipk();
     Ok(Conversation::members(&conv)
         .into_iter()
         .map(|m| {
-            let (name, name_is_claimed) = crate::data::peer_name::resolve_claimed(&m.member_ipk);
+            let (name, name_is_claimed) = crate::people::name::resolve_claimed(&m.member_ipk);
             MemberRecord {
                 me: me.is_some_and(|k| k == m.member_ipk),
                 name,
@@ -842,10 +842,10 @@ pub fn conversation_members(conversation_id: Vec<u8>) -> Result<Vec<MemberRecord
 #[uniffi::export]
 pub fn set_conversation_title(conversation_id: Vec<u8>, title: String) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     let is_group =
-        Conversation::get(&conv).is_some_and(|c| c.kind == crate::data::conversation::KIND_GROUP);
-    let me = crate::data::identity::Identity::local_ipk().unwrap_or_default();
+        Conversation::get(&conv).is_some_and(|c| c.kind == crate::chats::conversation::KIND_GROUP);
+    let me = crate::account::identity::Identity::local_ipk().unwrap_or_default();
     if is_group && !Conversation::may_edit(&conv, &me) {
         return Err(anyhow::anyhow!("only admins can rename this group").into());
     }
@@ -876,7 +876,7 @@ fn with_media_kind(row: MessageRow) -> MessageRecord {
     if let Ok(did) = <[u8; 16]>::try_from(rec.dispatch_id.as_slice())
         && let Ok(conv) = fixed::<16>(&rec.conversation_id, "conversation id")
     {
-        rec.media_kind = crate::data::media::kind(&conv, &did).unwrap_or(0);
+        rec.media_kind = crate::chats::media::kind(&conv, &did).unwrap_or(0);
     }
     rec
 }
@@ -886,10 +886,10 @@ fn with_media_kind(row: MessageRow) -> MessageRecord {
 pub fn get_contacts() -> Vec<ContactInfo> {
     Contact::list()
         .into_iter()
-        .filter(|c| c.status != crate::data::contact::PAIR_STATUS_REQUEST)
+        .filter(|c| c.status != crate::people::contact::PAIR_STATUS_REQUEST)
         .map(|c| ContactInfo {
             ipk: c.ipk.to_vec(),
-            name: crate::data::peer_name::resolve(&c.ipk),
+            name: crate::people::name::resolve(&c.ipk),
             added_at: c.added_at,
             status: c.status,
             reject_reason: c.reject_reason,
@@ -926,10 +926,10 @@ pub(crate) async fn forget(ipk: [u8; 32], record: bool) -> Result<(), CoreError>
 
     // Queued copies are moot; dropping them before the `Unpaired` notice keeps the notice. It
     // tells a paired contact to start fresh, so their next message arrives as a request.
-    crate::delivery::forget_target(&ipk);
+    crate::messaging::delivery::forget_target(&ipk);
     let private = record && crate::sync::contacts::private(&ipk);
     // Forgotten on another device, which already told them.
-    if record && contact.inner.status == crate::data::contact::PAIR_STATUS_PAIRED && contact.inner.mls_group_id.is_some()
+    if record && contact.inner.status == crate::people::contact::PAIR_STATUS_PAIRED && contact.inner.mls_group_id.is_some()
         && let Ok(conv) = Conversation::for_peer(&ipk)
         && let Err(e) = crate::messaging::send_control(conv, common::proto::mls_wire::AppPayload::Unpaired).await
     {
@@ -948,12 +948,12 @@ pub(crate) async fn forget(ipk: [u8; 32], record: bool) -> Result<(), CoreError>
     }
     // Sever any live direct link so a forgotten contact can't keep talking
     // over an already-open P2P connection.
-    crate::p2p::drop_link(&ipk);
+    crate::net::p2p::drop_link(&ipk);
     if let Err(e) = Contact::delete(&ipk) {
         log::error!("FORGET: contact delete failed: {e}");
     }
     // Also when forgotten elsewhere: this device may have handed them a newer key meanwhile.
-    if let Err(e) = crate::profile_sync::store::forgotten(&ipk) {
+    if let Err(e) = crate::people::profile_sync::store::forgotten(&ipk) {
         log::warn!("PROFILE: key not replaced after forgetting a contact: {e}");
     }
     if record && !private && let Err(e) = crate::sync::contacts::changed(&ipk) {
@@ -980,9 +980,9 @@ pub fn list_contacts_diag() -> Vec<ContactDiag> {
                 last_status: Conversation::for_peer(&c.ipk)
                     .ok()
                     .and_then(|conv| Message::last_status_in(&conv)),
-                pending_ops: crate::delivery::pending_ops_for(&c.ipk),
+                pending_ops: crate::messaging::delivery::pending_ops_for(&c.ipk),
                 ipk: c.ipk.to_vec(),
-                name: crate::data::peer_name::resolve(&c.ipk),
+                name: crate::people::name::resolve(&c.ipk),
             }
         })
         .collect()
@@ -1040,7 +1040,7 @@ pub async fn add_group_members(
     conversation_id: Vec<u8>, members: Vec<Vec<u8>>,
 ) -> Result<bool, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _ = crate::privacy::require_access(&conv)?;
+    let _ = crate::locked::require_access(&conv)?;
     let who = members.iter().map(|m| fixed::<32>(m, "ipk")).collect::<Result<Vec<_>, _>>()?;
     on_runtime(crate::groups::add_members(conv, who)).await
 }
@@ -1051,7 +1051,7 @@ pub async fn remove_group_member(
     conversation_id: Vec<u8>, member_ipk: Vec<u8>,
 ) -> Result<bool, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _ = crate::privacy::require_access(&conv)?;
+    let _ = crate::locked::require_access(&conv)?;
     let who = fixed::<32>(&member_ipk, "ipk")?;
     on_runtime(crate::groups::remove_member(conv, who)).await
 }
@@ -1062,7 +1062,7 @@ pub async fn set_group_role(
     conversation_id: Vec<u8>, member_ipk: Vec<u8>, role: u8,
 ) -> Result<bool, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _ = crate::privacy::require_access(&conv)?;
+    let _ = crate::locked::require_access(&conv)?;
     let who = fixed::<32>(&member_ipk, "ipk")?;
     on_runtime(crate::groups::set_role(conv, who, role)).await
 }
@@ -1072,7 +1072,7 @@ pub async fn set_group_rules(
     conversation_id: Vec<u8>, rules: GroupRulesRecord,
 ) -> Result<bool, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _ = crate::privacy::require_access(&conv)?;
+    let _ = crate::locked::require_access(&conv)?;
     let rules = common::proto::mls_wire::GroupRules {
         members_add:    rules.members_add,
         members_edit:   rules.members_edit,
@@ -1085,7 +1085,7 @@ pub async fn set_group_rules(
 /// The changes we asked for that nobody carried yet.
 pub fn waiting_group_changes(conversation_id: Vec<u8>) -> Result<Vec<common::proto::mls_wire::GroupChange>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     Ok(crate::groups::waiting(&conv))
 }
 
@@ -1093,7 +1093,7 @@ pub fn waiting_group_changes(conversation_id: Vec<u8>) -> Result<Vec<common::pro
 #[uniffi::export]
 pub async fn leave_group(conversation_id: Vec<u8>) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _ = crate::privacy::require_access(&conv)?;
+    let _ = crate::locked::require_access(&conv)?;
     on_runtime(crate::groups::leave(conv)).await
 }
 
@@ -1102,8 +1102,8 @@ mod tests {
     use common::proto::mls_wire::{AppPayload, Body};
     use common::proto::pack::{Packer, Unpacker};
 
-    use crate::data::conversation::Conversation;
-    use crate::data::message::Message;
+    use crate::chats::conversation::Conversation;
+    use crate::chats::message::Message;
     use crate::test_support::ScopedCore;
     use crate::test_support::data::identity;
 

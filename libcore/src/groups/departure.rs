@@ -1,7 +1,7 @@
 //! What a leave confirmation covers. Never act on a stale roster or another group's keys.
 
 use super::*;
-use crate::data::conversation::ROLE_OWNER;
+use crate::chats::conversation::ROLE_OWNER;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeavingAs {
@@ -22,7 +22,7 @@ pub struct Departure {
 
 impl Departure {
     pub fn review(conversation: [u8; 16]) -> Result<Self> {
-        let _access = crate::privacy::require_access(&conversation)?;
+        let _access = crate::locked::require_access(&conversation)?;
         let group = require_group(&conversation)?;
         let _operation = crate::mls::recovery::operation_lock(&group).lock();
         Self::read(conversation)
@@ -89,7 +89,7 @@ impl Departure {
     }
 
     pub fn confirm(self) -> Result<()> {
-        let _access = crate::privacy::require_access(&self.conversation)?;
+        let _access = crate::locked::require_access(&self.conversation)?;
         let _operation = self.check()?;
         leave_now(self.conversation)
     }

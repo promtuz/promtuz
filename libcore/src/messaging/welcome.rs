@@ -15,16 +15,16 @@ use super::send_control;
 use super::send_control_to;
 use super::session::MlsContext;
 use super::session::lazy_create_group_paired;
-use crate::data::contact::Contact;
-use crate::data::conversation::Conversation;
-use crate::data::identity::Identity;
-use crate::delivery::send_pair_decline;
+use crate::people::contact::Contact;
+use crate::chats::conversation::Conversation;
+use crate::account::identity::Identity;
+use crate::messaging::delivery::send_pair_decline;
 use crate::mls::EpochCatchupBuffer;
 use crate::mls::KeyPackageStash;
 use crate::mls::MlsGroupHandle;
 use crate::mls::PromtuzMlsProvider;
 use crate::mls::process_welcome;
-use crate::quic::dht_client::DhtClient;
+use crate::net::dht_client::DhtClient;
 use crate::state::core;
 
 /// Proof of pair: being decryptable is what marks the inviter's contact paired.
@@ -37,7 +37,7 @@ pub async fn send_pair_ack(to: [u8; 32]) -> Result<()> {
 /// history; our next message starts a fresh pair, which reaches them as a request.
 pub(crate) fn unpaired(conversation: [u8; 16], from: [u8; 32]) {
     let direct = Conversation::get(&conversation)
-        .is_some_and(|c| c.kind == crate::data::conversation::KIND_DIRECT);
+        .is_some_and(|c| c.kind == crate::chats::conversation::KIND_DIRECT);
     let Some(gid) = Conversation::group_of(&conversation) else { return };
     if !direct || Conversation::peer_of(&conversation) != Some(from) {
         return;
@@ -52,7 +52,7 @@ pub(crate) fn unpaired(conversation: [u8; 16], from: [u8; 32]) {
     if let Err(e) = Conversation::unbind_group(&conversation) {
         warn!("PAIR: could not unbind the ended pair group: {e}");
     }
-    crate::p2p::drop_link(&from);
+    crate::net::p2p::drop_link(&from);
     crate::api::messaging::purge_mls_group(&gid);
     info!("PAIR: {} deleted our chat; the next message starts a fresh pair", hex::encode(&from[..4]));
 }
@@ -79,7 +79,7 @@ pub(crate) async fn pair_with_consent(
     to: [u8; 32], peer_name: String, pairing: Option<PairingP>, held: Option<tokio::sync::OwnedMutexGuard<()>>,
 ) -> Result<()> {
     let our_ipk = Identity::require_ipk()?;
-    let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
+    let ipk_signer = crate::devices::ThisDevice::for_ipk(&our_ipk)?;
 
     let client = core()
         .session()
@@ -115,7 +115,7 @@ pub(crate) fn send_group_picture_to(conversation: [u8; 16], who: [u8; 32]) {
     if !Conversation::may_edit(&conversation, &me) {
         return;
     }
-    let Some((revision, avif)) = crate::data::group_picture::snapshot(&conversation) else { return };
+    let Some((revision, avif)) = crate::groups::picture::snapshot(&conversation) else { return };
     core().spawn(async move {
         if let Err(e) =
             send_control_to(conversation, AppPayload::GroupPicture { revision, avif }, who).await
@@ -219,7 +219,7 @@ fn admission(
     recovering_group: bool, status: Option<u8>, invited: bool,
     requests_allowed: impl FnOnce() -> bool,
 ) -> Admission {
-    if recovering_group || status.is_some_and(|s| s != crate::data::contact::PAIR_STATUS_REQUEST) {
+    if recovering_group || status.is_some_and(|s| s != crate::people::contact::PAIR_STATUS_REQUEST) {
         Admission::Known
     } else if invited {
         Admission::Invited
@@ -262,7 +262,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
 
     // A stranger's Welcome needs an invite we minted, or opens a message request when allowed. The
     // name is saved only after a successful accept, so a failed one leaves no contact behind.
-    if crate::requests::is_blocked(&sender_ipk) {
+    if crate::people::requests::is_blocked(&sender_ipk) {
         return dropped("they are blocked");
     }
     let left = crate::groups::member_requests::way_out(&env.group_id.0);
@@ -284,7 +284,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
     let invite = env.pairing.as_ref().filter(|p| Identity::verify_invite(&p.invite));
     // Our own listed device seats this one in a chat the account is in.
     let own = sender_ipk == our_ipk;
-    if own && crate::data::device::listed(&env.sender_device) != Some(true) {
+    if own && crate::devices::listed(&env.sender_device) != Some(true) {
         warn!("MLS: dropped a Welcome from an unlisted device of ours");
         return Ok(false);
     }
@@ -292,7 +292,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
     let admitted = if own || refounding {
         Admission::Known
     } else {
-        admission(recovering_group, status, invite.is_some(), crate::requests::admits_stranger)
+        admission(recovering_group, status, invite.is_some(), crate::people::requests::admits_stranger)
     };
     let (new_contact_name, redeemed_invite, request) = match (admitted, invite) {
         (Admission::Known, _) => (None, None, false),
@@ -364,7 +364,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
 
     // Let in only to re-found a chat of ours, it must do exactly that.
     if refounding
-        && status.is_none_or(|s| s == crate::data::contact::PAIR_STATUS_REQUEST)
+        && status.is_none_or(|s| s == crate::people::contact::PAIR_STATUS_REQUEST)
         && !group.group_meta().is_some_and(|m| crate::groups::migration::moving(&group, &m, &sender_ipk).is_some())
     {
         let _ = group.delete(ctx.provider);
@@ -375,7 +375,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
     // A direct chat holds exactly its two people, whoever sent it.
     let pair = group.meta().is_some_and(|m| m.pair);
     let peer = if own { pair_peer(&group, &our_ipk) } else { Some(sender_ipk) };
-    if own && pair && peer.is_some_and(|p| crate::requests::is_blocked(&p)) {
+    if own && pair && peer.is_some_and(|p| crate::people::requests::is_blocked(&p)) {
         let _ = group.delete(ctx.provider);
         return Ok(false);
     }
@@ -433,7 +433,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
         hex::encode(&group.group_id()[..4])
     );
     // A request waits for the user to accept it.
-    if !own && !refounding && !crate::requests::is_request(&sender_ipk) {
+    if !own && !refounding && !crate::people::requests::is_request(&sender_ipk) {
         confirm_pair(sender_ipk);
     }
     Ok(true)
@@ -481,7 +481,7 @@ pub async fn poll_welcomes<C: DhtClient>(ctx: &MlsContext<'_, C>) -> Result<usiz
         let known_contact = Contact::exists(&sender_ipk);
         let gid = entry.envelope.group_id.0;
         let envelope = common::proto::mls_wire::MlsEnvelopeP::Welcome(entry.envelope.clone());
-        let prepared = crate::mls::privacy::prepare_direct_envelope(
+        let prepared = crate::locked::transport::prepare_direct_envelope(
             ctx.provider, &envelope, &entry.envelope.sender_device,
         );
         let outcome = match prepared {
@@ -491,8 +491,8 @@ pub async fn poll_welcomes<C: DhtClient>(ctx: &MlsContext<'_, C>) -> Result<usiz
             },
             Err(error) => Err(error),
             Ok(private) => {
-                let _gate = crate::sync::private_chat::gate_read();
-                let deferred = match crate::mls::privacy::welcome_deferred(ctx.provider, &gid) {
+                let _gate = crate::locked::sync::gate_read();
+                let deferred = match crate::locked::transport::welcome_deferred(ctx.provider, &gid) {
                     Ok(deferred) => deferred,
                     Err(error) => {
                         fatal = Some(error);
@@ -514,7 +514,7 @@ pub async fn poll_welcomes<C: DhtClient>(ctx: &MlsContext<'_, C>) -> Result<usiz
                     hasher.update(&sender_ipk);
                     hasher.update(&gid);
                     let buffer_id: [u8; 16] = hasher.finalize().as_bytes()[..16].try_into().expect("16-byte id");
-                    match crate::mls::privacy::maybe_buffer(
+                    match crate::locked::transport::maybe_buffer(
                         ctx.provider,
                         &envelope,
                         &entry.envelope.sender_device,
@@ -618,9 +618,9 @@ mod tests {
     fn welcome_admission_follows_the_senders_standing() {
         use Admission::*;
 
-        use crate::data::contact::PAIR_STATUS_PAIRED as PAIRED;
-        use crate::data::contact::PAIR_STATUS_PENDING as PENDING;
-        use crate::data::contact::PAIR_STATUS_REQUEST as REQUEST;
+        use crate::people::contact::PAIR_STATUS_PAIRED as PAIRED;
+        use crate::people::contact::PAIR_STATUS_PENDING as PENDING;
+        use crate::people::contact::PAIR_STATUS_REQUEST as REQUEST;
         // (recovering a group, contact status, invited, requests on) -> (admission, setting read)
         let rows = [
             ((true, None, false, false), (Known, false)),
@@ -682,14 +682,14 @@ mod tests {
             process_welcome_inbound(&ctx, from.ipk, envelope, None).unwrap()
         };
 
-        crate::requests::set_message_requests_enabled(false).unwrap();
+        crate::people::requests::set_message_requests_enabled(false).unwrap();
         let first = welcome(&alice, &bob, &dht, [0xA2; 32], None).await;
         assert!(!admit(&alice, first.clone()));
         assert_eq!(Contact::status(&alice.ipk), None);
-        crate::requests::set_message_requests_enabled(true).unwrap();
+        crate::people::requests::set_message_requests_enabled(true).unwrap();
         assert!(admit(&alice, first));
         let chat = Conversation::for_peer(&alice.ipk).unwrap();
-        assert!(crate::requests::is_request_chat(&chat));
+        assert!(crate::people::requests::is_request_chat(&chat));
         assert!(crate::api::messaging::get_conversation(chat.to_vec()).unwrap().unwrap().request);
         assert!(crate::api::messaging::get_contacts().iter().all(|c| c.ipk != alice.ipk));
         let refused = |e: anyhow::Error| {
@@ -700,8 +700,8 @@ mod tests {
         let meta = GroupMeta::founded("Spam".into(), alice.ipk);
         assert!(!admit(&alice, welcome(&alice, &bob, &dht, [0xA3; 32], Some(&meta)).await));
 
-        crate::requests::accept_message_request(alice.ipk.to_vec()).unwrap();
-        assert!(Contact::is_paired(&alice.ipk) && !crate::requests::is_request_chat(&chat));
+        crate::people::requests::accept_message_request(alice.ipk.to_vec()).unwrap();
+        assert!(Contact::is_paired(&alice.ipk) && !crate::people::requests::is_request_chat(&chat));
         let group_chat = Conversation::join_group(&alice.ipk, &[alice.ipk, bob.ipk]).unwrap();
         Conversation::bind_group(&group_chat, &[0xA4; 32]).unwrap();
         let carol = [0xC1; 32];
@@ -711,12 +711,12 @@ mod tests {
         assert!(Contact::is_paired(&alice.ipk) && Contact::is_paired(&carol));
         assert!(Conversation::group_of(&chat).is_some());
         unpaired(chat, alice.ipk);
-        assert_eq!(Contact::status(&alice.ipk), Some(crate::data::contact::PAIR_STATUS_PENDING));
+        assert_eq!(Contact::status(&alice.ipk), Some(crate::people::contact::PAIR_STATUS_PENDING));
         assert!(Conversation::group_of(&chat).is_none());
         assert!(Conversation::group_of(&group_chat).is_some());
 
         assert!(admit(&mallory, welcome(&mallory, &bob, &dht, [0xE2; 32], None).await));
-        crate::requests::block_message_request(mallory.ipk.to_vec()).await.unwrap();
+        crate::people::requests::block_message_request(mallory.ipk.to_vec()).await.unwrap();
         assert_eq!(Contact::status(&mallory.ipk), None);
         assert!(!admit(&mallory, welcome(&mallory, &bob, &dht, [0xE3; 32], None).await));
     }

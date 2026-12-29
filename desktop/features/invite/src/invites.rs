@@ -10,7 +10,7 @@ use pz::api::identity;
 use pz::api::messaging;
 use pz::api::portable;
 use pz::api::profile;
-use pz::data::contact::PAIR_STATUS_PAIRED;
+use pz::people::contact::PAIR_STATUS_PAIRED;
 
 /// Core saves someone once they could be reached. A try can still make it after this.
 const PATIENCE: Duration = Duration::from_secs(12);

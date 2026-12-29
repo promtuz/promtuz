@@ -29,7 +29,7 @@ pub(crate) async fn refound(conversation: [u8; 16]) -> Result<()> {
     let Some(old) = stale(&conversation) else { return Ok(()) };
     let me = Identity::require_ipk()?;
     // A new group id has no rival branch to lose to, so only main re-founds.
-    if refounder(&conversation) != Some(me) || !crate::data::device::is_main() {
+    if refounder(&conversation) != Some(me) || !crate::devices::is_main() {
         return Ok(());
     }
     let row = Conversation::get(&conversation).ok_or_else(|| anyhow!("no such conversation"))?;
@@ -57,7 +57,7 @@ pub(crate) async fn refound(conversation: [u8; 16]) -> Result<()> {
 /// Whether `who` should re-found one of our chats, so its Welcome isn't a stranger's.
 pub(crate) fn awaited_from(who: &[u8; 32]) -> bool {
     Conversation::list().iter().any(|c| {
-        c.kind == crate::data::conversation::KIND_GROUP
+        c.kind == crate::chats::conversation::KIND_GROUP
             && refounder(&c.id) == Some(*who)
             && stale(&c.id).is_some()
     })
@@ -70,7 +70,7 @@ pub(crate) fn moving(group: &MlsGroupHandle, meta: &GroupMeta, from: &[u8; 32]) 
     let conversation = Conversation::for_group(&old)?;
     let ok = meta.founder == *from
         && group.roster().contains(from)
-        && Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_GROUP)
+        && Conversation::get(&conversation).is_some_and(|c| c.kind == crate::chats::conversation::KIND_GROUP)
         && stale(&conversation) == Some(old)
         && refounder(&conversation) == Some(*from);
     ok.then_some(conversation)
@@ -91,7 +91,7 @@ pub(crate) fn retire_own_group() {
 /// Main moves every classical pair to X-Wing up front, so a linked device that mostly writes isn't
 /// left waiting on main to message each contact first.
 pub(crate) async fn repair_pairs() {
-    if !crate::data::device::is_main() {
+    if !crate::devices::is_main() {
         return;
     }
     let Ok((me, signer)) = local_signer() else { return };

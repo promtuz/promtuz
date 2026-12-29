@@ -2,9 +2,9 @@
 
 use conversation::Answer;
 use gpui::Stateful;
-use pz::requests::accept_message_request;
-use pz::requests::block_message_request;
-use pz::requests::delete_message_request;
+use pz::people::requests::accept_message_request;
+use pz::people::requests::block_message_request;
+use pz::people::requests::delete_message_request;
 use ui::Choice;
 
 use super::*;

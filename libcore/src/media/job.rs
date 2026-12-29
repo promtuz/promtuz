@@ -38,7 +38,7 @@ impl MediaCancellation {
     pub(crate) fn check(&self) -> Result<()> {
         if let Some((conv,generation))=self.privacy {
             anyhow::ensure!(generation==crate::state::core().private_generation.load(Ordering::SeqCst),"Chat is locked");
-            let _access = crate::privacy::require_access(&conv)?;
+            let _access = crate::locked::require_access(&conv)?;
         }
         if self.cancelled.load(Ordering::Acquire) { bail!("Media preparation was cancelled.") }
         Ok(())
@@ -148,8 +148,8 @@ impl MediaJob {
                     width: image.width,
                     height: image.height,
                     animated: image.animated,
-                    id: if hd { crate::staging::stage_hd_image(image, self.cancellation.privacy())? }
-                        else { crate::staging::stage_prepared_image(image, self.cancellation.privacy())? },
+                    id: if hd { crate::transfer::staging::stage_hd_image(image, self.cancellation.privacy())? }
+                        else { crate::transfer::staging::stage_prepared_image(image, self.cancellation.privacy())? },
                 };
                 Ok(staged)
             },
@@ -165,7 +165,7 @@ impl MediaJob {
             unreachable!("chat video request cannot prepare an image")
         };
         let poster = video.poster.bytes.clone();
-        let id = crate::staging::stage_prepared_video(&mut video,self.cancellation.privacy())?;
+        let id = crate::transfer::staging::stage_prepared_video(&mut video,self.cancellation.privacy())?;
         Ok(StagedVideo { id, width: video.width, height: video.height, poster })
     }
 }

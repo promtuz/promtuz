@@ -8,9 +8,9 @@ use common::types::bytes::fixed;
 use common::utils::now_secs;
 
 use crate::api::messaging::on_runtime;
-use crate::data::identity::Identity;
-use crate::data::stickers as db;
-use crate::data::stickers::StickerRow;
+use crate::account::identity::Identity;
+use crate::stickers::store as db;
+use crate::stickers::store::StickerRow;
 use crate::platform::CoreError;
 use crate::state::core;
 use crate::stickers::SourceImage;
@@ -182,8 +182,8 @@ pub fn send_sticker(
     let to = fixed::<16>(&conversation_id, "conversation id")?;
     let reply_to = reply_to.as_deref().map(|b| fixed::<16>(b, "dispatch_id")).transpose()?;
     let r = to_ref(&sticker)?;
-    let row = crate::data::media::MediaRow {
-        kind: crate::data::media::KIND_STICKER,
+    let row = crate::chats::media::MediaRow {
+        kind: crate::chats::media::KIND_STICKER,
         group_id: None,
         mime: "image/avif".into(),
         name: String::new(),
@@ -197,7 +197,7 @@ pub fn send_sticker(
         sticker: Some(r.ser().map_err(|e| anyhow::anyhow!("encode sticker ref: {e}"))?),
         hd: None,
     };
-    let msg = crate::data::media::save_outgoing_with_media(&to, "", reply_to, &row)?;
+    let msg = crate::chats::media::save_outgoing_with_media(&to, "", reply_to, &row)?;
     let _ = db::touch_recent(&r.pack, &r.id, now_secs());
     core().spawn(async move {
         let sent = async {

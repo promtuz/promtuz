@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use rusqlite::params;
 
 use crate::db::network::CircuitState;
-pub use crate::p2p::consent::relay_only;
-pub use crate::p2p::consent::set_relay_only;
+pub use crate::net::p2p::consent::relay_only;
+pub use crate::net::p2p::consent::set_relay_only;
 use crate::platform::CoreError;
 use crate::state::core;
 
@@ -134,8 +134,8 @@ pub fn forget_relay(id: String) -> Result<(), CoreError> {
     }
     core().relay_retry.notify_waiters();
     core().foreground.notify_one();
-    if crate::data::app_prefs::get("preferred_relay").as_deref() == Some(id.as_str()) {
-        crate::data::app_prefs::remove("preferred_relay")?;
+    if crate::db::app_prefs::get("preferred_relay").as_deref() == Some(id.as_str()) {
+        crate::db::app_prefs::remove("preferred_relay")?;
     }
     Ok(())
 }
@@ -161,13 +161,13 @@ pub fn connect_relay(id: String) -> Result<(), CoreError> {
 /// The relay tried first on every connect. `None` lets the scores decide.
 #[uniffi::export]
 pub fn preferred_relay() -> Option<String> {
-    crate::data::app_prefs::get("preferred_relay")
+    crate::db::app_prefs::get("preferred_relay")
 }
 
 #[uniffi::export]
 pub fn prefer_relay(id: Option<String>) -> Result<(), CoreError> {
-    let Some(id) = id else { return Ok(crate::data::app_prefs::remove("preferred_relay")?) };
-    crate::data::app_prefs::set("preferred_relay", &id)?;
+    let Some(id) = id else { return Ok(crate::db::app_prefs::remove("preferred_relay")?) };
+    crate::db::app_prefs::set("preferred_relay", &id)?;
     if core().session().is_none_or(|session| session.relay.id.as_ref() != id.as_str()) {
         switch_relay(id)?;
     }
@@ -189,7 +189,7 @@ fn db_err(e: rusqlite::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::app_prefs;
+    use crate::db::app_prefs;
     use crate::test_support::ScopedCore;
 
     #[tokio::test]

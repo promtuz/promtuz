@@ -333,11 +333,11 @@ pub(crate) fn verified_count_tx(conn: &Connection, p: &Partial) -> u32 {
 
 pub(crate) fn open_partial(
     db: &Stores, lease: &ReceiverLease, path: &str,
-) -> anyhow::Result<crate::private_files::StorageFile> {
+) -> anyhow::Result<crate::locked::files::StorageFile> {
     let _ = db;
     ensure_live(lease)?;
     // Key lookup precedes transfers locking: the global order is messages, then transfers.
-    crate::private_files::StorageFile::open(path,true)
+    crate::locked::files::StorageFile::open(path,true)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -478,7 +478,7 @@ fn forget_row_tx(conn: &Connection, table: &str, file_id: &[u8; 32], fallback: O
     {
         log::warn!("transfer: {table} row for a forgotten file survives: {e}");
     }
-    if let Some(path) = path { crate::private_files::remove_temporary(&path); }
+    if let Some(path) = path { crate::locked::files::remove_temporary(&path); }
 }
 
 /// Resumable partials; the `downloading` set makes re-driving a live pull a no-op.
@@ -529,7 +529,7 @@ mod tests {
             state,
             path: path.into(),
             updated_at,
-            origin: crate::downloads::ORIGIN_MANUAL,
+            origin: crate::transfer::downloads::ORIGIN_MANUAL,
         }
     }
 
@@ -559,7 +559,7 @@ mod tests {
         };
         let migrated: (u32, u64, u64, Option<Vec<u8>>) = read(&db);
         assert_eq!(migrated, (1, 0, 0, None));
-        assert_eq!(partial_get_tx(&db, &[0xc1; 32]).unwrap().origin, crate::downloads::ORIGIN_MANUAL);
+        assert_eq!(partial_get_tx(&db, &[0xc1; 32]).unwrap().origin, crate::transfer::downloads::ORIGIN_MANUAL);
         db.execute(
             "UPDATE partials SET last_wake_at = 110, retry_after = 170, verified = x'01'",
             [],
@@ -597,7 +597,7 @@ mod tests {
         assert_eq!(retry_after_tx(&db, &file), 170);
         assert_eq!(retention_get_tx(&db, &file).unwrap().manifest, b"manifest");
         MIGRATIONS.to_latest(&mut db).unwrap();
-        assert_eq!(partial_get_tx(&db, &file).unwrap().origin, crate::downloads::ORIGIN_MANUAL);
+        assert_eq!(partial_get_tx(&db, &file).unwrap().origin, crate::transfer::downloads::ORIGIN_MANUAL);
         let count: u64 = db.query_row("SELECT count(*) FROM served", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 0, "rollback removes only derived serving history");
     }

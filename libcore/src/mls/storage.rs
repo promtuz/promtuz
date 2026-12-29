@@ -190,7 +190,7 @@ impl PromtuzStorageProvider {
         value: Vec<u8>,
     ) -> Result<()> {
         self.write(|conn| {
-            let value = super::privacy::seal_storage(conn, group_id, &value)
+            let value = crate::locked::transport::seal_storage(conn, group_id, &value)
                 .map_err(PromtuzMlsStorageError::encode)?;
             let prev_len = Self::stored_len(conn, group_id, key_tag, sub_key)?;
             if !group_id.is_empty() {
@@ -281,7 +281,7 @@ impl PromtuzStorageProvider {
                  WHERE group_id = ?1 AND key_tag = ?2 AND sub_key = ?3",
             )?;
             let value: Option<Vec<u8>> = stmt.query_row(params![group_id, key_tag, sub_key], |r| r.get(0)).optional()?;
-            value.map(|value| super::privacy::open_storage(conn, group_id, &value)
+            value.map(|value| crate::locked::transport::open_storage(conn, group_id, &value)
                 .map_err(PromtuzMlsStorageError::decode)).transpose()
         })?;
         value.map(|b| Self::decode(&b)).transpose()
@@ -323,7 +323,7 @@ impl PromtuzStorageProvider {
 
     fn list_append(&self, group_id: &[u8], key_tag: i64, value: Vec<u8>) -> Result<()> {
         self.write(|conn| {
-            let value = super::privacy::seal_storage(conn, group_id, &value)
+            let value = crate::locked::transport::seal_storage(conn, group_id, &value)
                 .map_err(PromtuzMlsStorageError::encode)?;
             let max_idx: Option<Vec<u8>> = conn
                 .query_row(
@@ -372,7 +372,7 @@ impl PromtuzStorageProvider {
             )?;
             let values = stmt.query_map(params![group_id, key_tag], |r| r.get::<_, Vec<u8>>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            values.into_iter().map(|value| super::privacy::open_storage(conn, group_id, &value)
+            values.into_iter().map(|value| crate::locked::transport::open_storage(conn, group_id, &value)
                 .map_err(PromtuzMlsStorageError::decode)).collect()
         })
     }
@@ -386,7 +386,7 @@ impl PromtuzStorageProvider {
                 params![group_id,key_tag], |r| Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,Vec<u8>>(1)?)))?;
             let mut row = None;
             for (sub, bytes) in candidates {
-                let plain = super::privacy::open_storage(conn, group_id, &bytes)
+                let plain = crate::locked::transport::open_storage(conn, group_id, &bytes)
                     .map_err(PromtuzMlsStorageError::decode)?;
                 if plain == value { row = Some((sub, bytes.len() as i64)); break; }
             }

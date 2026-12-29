@@ -12,7 +12,7 @@ use pz::api::messaging;
 use pz::api::profile;
 use pz::api::recovery;
 use pz::api::should_launch_app;
-use pz::presence::presence_is_active;
+use pz::people::presence::presence_is_active;
 
 use crate::backup::keep;
 use crate::erase;

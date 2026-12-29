@@ -16,8 +16,13 @@ use common::utils::now_ms;
 use log::{info, warn};
 use parking_lot::Mutex;
 
-use crate::data::app_prefs;
-use crate::data::backup::{ALL, Main, NEWEST, Place, merge_snapshot, piece};
+use crate::db::app_prefs;
+use crate::account::backup::ALL;
+use crate::account::backup::Main;
+use crate::account::backup::NEWEST;
+use crate::account::backup::Place;
+use crate::account::backup::merge_snapshot;
+use crate::account::backup::piece;
 use crate::state::core;
 
 // ponytail: every own device downloads each blob and drops the ones not for it; per-device
@@ -97,12 +102,12 @@ fn finish(device: DeviceId) {
 }
 
 fn listed(device: DeviceId) -> bool {
-    crate::data::device::own_list().is_some_and(|l| l.devices.iter().any(|d| d.device_id == device))
+    crate::devices::own_list().is_some_and(|l| l.devices.iter().any(|d| d.device_id == device))
 }
 
 /// Main heads the list: a restore mints a list naming only it, and links append.
 fn main_id() -> Option<DeviceId> {
-    crate::data::device::own_list()?.devices.first().map(|d| d.device_id)
+    crate::devices::own_list()?.devices.first().map(|d| d.device_id)
 }
 
 /// Main: a device was just linked and will ask for its history. Until then it shows as waiting.
@@ -134,7 +139,7 @@ pub struct HistoryProgress {
 /// A linked device still waiting for history from main.
 pub fn incoming() -> Option<HistoryProgress> {
     // A link that failed after asking can leave the marker behind on what became a main.
-    if crate::data::device::is_main() {
+    if crate::devices::is_main() {
         return None;
     }
     app_prefs::get(ASKING)?;
@@ -182,10 +187,10 @@ fn cut_off(device: DeviceId, or: &str, cuts: Vec<([u8; 16], String)>) -> Result<
 
 /// The chats `device` isn't seated in yet, each with its newest message id.
 fn cuts(device: DeviceId) -> Result<Vec<([u8; 16], String)>> {
-    let Some(ipk) = crate::data::identity::Identity::local_ipk() else { return Ok(vec![]) };
+    let Some(ipk) = crate::account::identity::Identity::local_ipk() else { return Ok(vec![]) };
     let provider = crate::mls::PromtuzMlsProvider::shared();
     let mut out = vec![];
-    for row in crate::data::conversation::Conversation::list() {
+    for row in crate::chats::conversation::Conversation::list() {
         let Some(gid) = row.mls_group_id.as_deref().and_then(|g| <[u8; 32]>::try_from(g).ok()) else { continue };
         let seated = matches!(crate::mls::MlsGroupHandle::load(&provider, &gid), Ok(Some(g))
             if crate::groups::devices::present(&g, &ipk).contains(&device));
@@ -203,10 +208,10 @@ fn cuts(device: DeviceId) -> Result<Vec<([u8; 16], String)>> {
 
 /// Main: carry on with unfinished snapshots and pass on what a newly seated device missed.
 pub(crate) fn resume() {
-    if !crate::data::device::is_main() {
+    if !crate::devices::is_main() {
         return;
     }
-    if let Some(list) = crate::data::device::own_list() {
+    if let Some(list) = crate::devices::own_list() {
         let ids: Vec<String> = list.devices.iter().map(|d| d.device_id.to_string()).collect();
         let _ = core().db.messages().lock().execute(
             &format!("DELETE FROM snapshot_cuts WHERE device_id NOT IN ({}) OR at_ms < ?1", ids.join(",")),
@@ -297,7 +302,7 @@ async fn send_all(me: DeviceId, device: DeviceId) -> Result<()> {
 
 /// Main: for each cut whose device is now seated in its chat, send what came after the cut.
 async fn flush_cuts() {
-    let (Some(me), Some(ipk)) = (super::this_device(), crate::data::identity::Identity::local_ipk()) else {
+    let (Some(me), Some(ipk)) = (super::this_device(), crate::account::identity::Identity::local_ipk()) else {
         return;
     };
     let cuts: Vec<(DeviceId, [u8; 16], String, u64)> = {
@@ -312,7 +317,7 @@ async fn flush_cuts() {
     }
     let provider = crate::mls::PromtuzMlsProvider::shared();
     for (device, conversation, after, since) in cuts {
-        let Some(gid) = crate::data::conversation::Conversation::get(&conversation)
+        let Some(gid) = crate::chats::conversation::Conversation::get(&conversation)
             .and_then(|r| r.mls_group_id)
             .and_then(|g| <[u8; 32]>::try_from(g).ok())
         else {
@@ -323,7 +328,7 @@ async fn flush_cuts() {
         if !seated {
             continue;
         }
-        let blobs = match crate::data::backup::chat_since(&conversation, &after, (since / 1000).saturating_sub(3600), BUDGET) {
+        let blobs = match crate::account::backup::chat_since(&conversation, &after, (since / 1000).saturating_sub(3600), BUDGET) {
             Ok(blobs) => blobs,
             Err(e) => {
                 warn!("SNAPSHOT: messages after the cut not packed: {e}");
@@ -388,7 +393,7 @@ pub(super) async fn receive(me: DeviceId, msg: SyncMsg) {
                 warn!("SNAPSHOT: late messages not merged: {e}");
             }
         },
-        SyncMsg::SnapshotAsk { from } if from != me && crate::data::device::is_main() && listed(from) => {
+        SyncMsg::SnapshotAsk { from } if from != me && crate::devices::is_main() && listed(from) => {
             // A week with main off isn't a week of silence.
             if let Some(c) = cursor(from) {
                 save(from, &Cursor { acked_at: now_ms(), ..c });
@@ -402,7 +407,7 @@ pub(super) async fn receive(me: DeviceId, msg: SyncMsg) {
 /// A linked device away longer than its queue lasts, or one still missing its first history, asks
 /// main on each announce until the last blob arrives.
 pub(super) async fn check_away(me: DeviceId, now: u64) {
-    if crate::data::device::is_main() {
+    if crate::devices::is_main() {
         return;
     }
     let last = app_prefs::get(ONLINE).and_then(|v| v.parse::<u64>().ok());

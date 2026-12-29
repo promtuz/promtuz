@@ -12,7 +12,7 @@ use gpui::SharedString;
 use gpui::Task;
 use gpui::WeakEntity;
 use pz::api;
-use pz::data::conversation::KIND_GROUP;
+use pz::chats::conversation::KIND_GROUP;
 use ui::Faces;
 use ui::Qr;
 

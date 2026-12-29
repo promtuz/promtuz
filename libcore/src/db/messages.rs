@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::macros::from_row;
-use crate::db::utils::ulid::ULID;
+use crate::db::ulid::ULID;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageRow {
@@ -60,7 +60,7 @@ impl MessageRow {
         let encrypted: bool = row.get("content_private")?;
         let deleted: bool = row.get("deleted")?;
         let content = if encrypted && !(deleted && stored.is_empty()) {
-            match crate::privacy::open_content(&conversation_id, &stored) {
+            match crate::locked::open_content(&conversation_id, &stored) {
                 Ok(content) => content,
                 Err(error) if crate::state::core().private_sessions.read().contains_key(&conversation_id) => {
                     return Err(rusqlite::Error::FromSqlConversionFailure(0,rusqlite::types::Type::Text,error.into()));

@@ -13,18 +13,18 @@ use pz::api::messaging::MessageRecord;
 use pz::api::portable::TimeBucket;
 use pz::api::portable::time_bucket;
 use pz::api::profile;
-use pz::data::conversation::KIND_DIRECT;
-use pz::data::conversation::KIND_GROUP;
-use pz::data::conversation::KIND_SELF;
-use pz::data::device;
-use pz::data::message::Message as Stored;
-use pz::data::message::STATUS_DELIVERED;
-use pz::data::message::STATUS_FAILED;
-use pz::data::message::STATUS_READ;
-use pz::data::message::STATUS_SENT;
-use pz::data::peer_name;
-use pz::data::reaction::Reaction as Reactions;
-use pz::requests::is_blocked;
+use pz::chats::conversation::KIND_DIRECT;
+use pz::chats::conversation::KIND_GROUP;
+use pz::chats::conversation::KIND_SELF;
+use pz::devices;
+use pz::chats::message::Message as Stored;
+use pz::chats::message::STATUS_DELIVERED;
+use pz::chats::message::STATUS_FAILED;
+use pz::chats::message::STATUS_READ;
+use pz::chats::message::STATUS_SENT;
+use pz::people::name;
+use pz::chats::reaction::Reaction as Reactions;
+use pz::people::requests::is_blocked;
 use pz::db::messages::SYSTEM_ADDED;
 use pz::db::messages::SYSTEM_CALL;
 use pz::db::messages::SYSTEM_DECLINED;
@@ -324,7 +324,7 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
     let group = record.as_ref().is_some_and(|it| it.kind == KIND_GROUP);
     let saved = record.as_ref().is_some_and(|it| it.kind == KIND_SELF);
     let closed = match &record {
-        _ if device::removal().is_some() => Some("This computer is no longer on your account"),
+        _ if devices::removal().is_some() => Some("This computer is no longer on your account"),
         None => Some("This chat is unavailable"),
         Some(it) if it.request => Some(UNTIL),
         Some(it) if it.kind == KIND_DIRECT && it.peer.as_deref().and_then(|peer| peer.try_into().ok()).is_some_and(is_blocked) => Some("You blocked them"),
@@ -348,14 +348,14 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
         let found = media::media_between(chat.clone(), &first.id, &last.id).unwrap_or_default();
         held.extend(found.into_iter().map(|it| (it.dispatch_id.clone(), it)));
     }
-    let unplayed = pz::data::media::unplayed(chat).unwrap_or_default();
+    let unplayed = pz::chats::media::unplayed(chat).unwrap_or_default();
     let following = media::following_preparing();
     let me = profile::profile_identity();
     let mut names: HashMap<Vec<u8>, SharedString> = HashMap::new();
     let mut name = |key: &[u8]| match names.get(key) {
         Some(name) => name.clone(),
         None => {
-            let name: SharedString = key.try_into().map_or("Someone".into(), |key| peer_name::resolve(key).into());
+            let name: SharedString = key.try_into().map_or("Someone".into(), |key| name::resolve(key).into());
             names.insert(key.to_vec(), name.clone());
             name
         },
@@ -519,7 +519,7 @@ pub fn said_by(message: &MessageRecord, kind: u8) -> String {
     }
     match message.sender_ipk.as_deref().and_then(|who| who.try_into().ok()) {
         Some(who) if kind == KIND_GROUP => {
-            let name = peer_name::resolve(who);
+            let name = name::resolve(who);
             format!("{}: ", name.split_whitespace().next().unwrap_or(&name))
         },
         _ => String::new(),
@@ -530,7 +530,7 @@ pub fn said_by(message: &MessageRecord, kind: u8) -> String {
 pub fn event_line(message: &MessageRecord, me: &[u8]) -> String {
     let named = |key: &[u8], ours: &str| match key.try_into() {
         _ if key == me => ours.to_string(),
-        Ok(key) => peer_name::resolve(key),
+        Ok(key) => name::resolve(key),
         Err(_) => "someone".into(),
     };
     let who = match &message.sender_ipk {

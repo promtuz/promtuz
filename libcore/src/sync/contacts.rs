@@ -6,9 +6,12 @@ use anyhow::Result;
 use common::proto::sync::{Collection, Entry};
 use log::warn;
 
-use crate::data::contact::{Contact, PAIR_STATUS_PAIRED, PAIR_STATUS_PENDING, PAIR_STATUS_REQUEST};
+use crate::people::contact::Contact;
+use crate::people::contact::PAIR_STATUS_PAIRED;
+use crate::people::contact::PAIR_STATUS_PENDING;
+use crate::people::contact::PAIR_STATUS_REQUEST;
 use crate::db::peers::ContactRow;
-use crate::data::conversation::Conversation;
+use crate::chats::conversation::Conversation;
 use crate::state::core;
 
 pub(super) const PREFIX: &str = "contact:";
@@ -116,19 +119,19 @@ pub(super) fn ensure(e: &Entry) {
             if let Err(err) = Conversation::for_peer(&ipk) {
                 warn!("SYNC: no chat for a synced contact: {err}");
             }
-            crate::data::peer_profile::notify_changed();
+            crate::people::profile::notify_changed();
         },
         // Accepted on another device.
         Some(c) if c.status == PAIR_STATUS_REQUEST && status == PAIR_STATUS_PAIRED => {
             let _ = Contact::accept_request(&ipk);
-            crate::data::peer_profile::notify_changed();
+            crate::people::profile::notify_changed();
         },
         Some(c) if c.name != name => {
             let _ = core().db.contacts().lock().execute(
                 "UPDATE contacts SET name = ?2 WHERE ipk = ?1",
                 rusqlite::params![ipk.as_slice(), name],
             );
-            crate::data::peer_profile::notify_changed();
+            crate::people::profile::notify_changed();
         },
         Some(_) => {},
     }

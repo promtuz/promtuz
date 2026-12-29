@@ -7,7 +7,7 @@ use common::proto::mls_wire::AppPayload;
 use common::proto::mls_wire::Body;
 use common::proto::pack::Packer;
 
-use crate::data::message::Message;
+use crate::chats::message::Message;
 
 /// Returns the stored row with the text to surface, a caption for media.
 pub(crate) fn save_inbound_body(
@@ -18,7 +18,7 @@ pub(crate) fn save_inbound_body(
     Ok(match media {
         None => Message::save_incoming(*conversation, *sender, did, &content, timestamp, reply_to)?
             .map(|m| (m, content)),
-        Some(r) => crate::data::media::save_incoming_with_media(
+        Some(r) => crate::chats::media::save_incoming_with_media(
             conversation,
             sender,
             did,
@@ -33,12 +33,12 @@ pub(crate) fn save_inbound_body(
 
 /// The text to surface and the media side row, if any. A sticker stores only its reference; the
 /// picture is fetched by it and cached under the pack.
-pub(crate) fn split_body(body: Body) -> (String, Option<crate::data::media::MediaRow>) {
-    use crate::data::media::KIND_ATTACHMENT;
-    use crate::data::media::KIND_IMAGE;
-    use crate::data::media::KIND_STICKER;
-    use crate::data::media::KIND_VOICE;
-    use crate::data::media::MediaRow;
+pub(crate) fn split_body(body: Body) -> (String, Option<crate::chats::media::MediaRow>) {
+    use crate::chats::media::KIND_ATTACHMENT;
+    use crate::chats::media::KIND_IMAGE;
+    use crate::chats::media::KIND_STICKER;
+    use crate::chats::media::KIND_VOICE;
+    use crate::chats::media::MediaRow;
 
     match body {
         Body::Text(content) => (content, None),
@@ -126,13 +126,13 @@ pub(crate) fn split_body(body: Body) -> (String, Option<crate::data::media::Medi
 pub(crate) fn apply_revise_body(
     conversation: &[u8; 16], target: &[u8; 16], body: Body, own: bool, author: Option<&[u8; 32]>,
 ) -> Result<Option<(crate::db::messages::MessageRow, String)>> {
-    let current = BodyKind::stored(crate::data::media::get(conversation, target)?.map(|m| m.kind));
+    let current = BodyKind::stored(crate::chats::media::get(conversation, target)?.map(|m| m.kind));
     let incoming = BodyKind::of(&body);
     if !current.revisable_to(incoming) {
         bail!("revision {current:?} -> {incoming:?} is not permitted");
     }
     let (content, media) = split_body(body);
-    Ok(crate::data::media::apply_revise(
+    Ok(crate::chats::media::apply_revise(
         conversation,
         target,
         &content,
@@ -167,10 +167,10 @@ impl BodyKind {
 
     pub(crate) fn stored(media_kind: Option<u8>) -> Self {
         match media_kind {
-            Some(crate::data::media::KIND_IMAGE) => Self::Image,
-            Some(crate::data::media::KIND_ATTACHMENT) => Self::Attachment,
-            Some(crate::data::media::KIND_VOICE) => Self::Voice,
-            Some(crate::data::media::KIND_STICKER) => Self::Sticker,
+            Some(crate::chats::media::KIND_IMAGE) => Self::Image,
+            Some(crate::chats::media::KIND_ATTACHMENT) => Self::Attachment,
+            Some(crate::chats::media::KIND_VOICE) => Self::Voice,
+            Some(crate::chats::media::KIND_STICKER) => Self::Sticker,
             _ => Self::Text,
         }
     }
@@ -203,14 +203,14 @@ pub(crate) fn rebuild_pending_payload(conversation: &[u8; 16], msg: &Message) ->
 pub(crate) fn stored_body(conversation: &[u8; 16], msg: &Message) -> Result<Body> {
     let did = msg.inner.dispatch_id.as_slice().try_into()
         .map_err(|_| anyhow!("invalid dispatch id"))?;
-    let media = crate::data::media::get(conversation, &did)?;
+    let media = crate::chats::media::get(conversation, &did)?;
     join_body(msg.inner.content.clone(), media)
 }
 
 /// The inverse of [`split_body`].
-fn join_body(content: String, media: Option<crate::data::media::MediaRow>) -> Result<Body> {
+fn join_body(content: String, media: Option<crate::chats::media::MediaRow>) -> Result<Body> {
     let body = match media {
-        Some(m) if m.kind == crate::data::media::KIND_IMAGE => {
+        Some(m) if m.kind == crate::chats::media::KIND_IMAGE => {
             // An empty blob is a placeholder still encoding: bail so a retry leaves the row pending
             // for `finish_image`.
             let data = match m.blob {
@@ -227,13 +227,13 @@ fn join_body(content: String, media: Option<crate::data::media::MediaRow>) -> Re
                 hd: m.hd,
             }
         },
-        Some(m) if m.kind == crate::data::media::KIND_VOICE => Body::Voice {
+        Some(m) if m.kind == crate::chats::media::KIND_VOICE => Body::Voice {
             mime:        m.mime,
             duration_ms: m.duration_ms,
             waveform:    m.thumb.unwrap_or_default(),
             data:        m.blob.unwrap_or_default(),
         },
-        Some(m) if m.kind == crate::data::media::KIND_STICKER => {
+        Some(m) if m.kind == crate::chats::media::KIND_STICKER => {
             use common::proto::pack::Unpacker;
             let r = m
                 .sticker
@@ -249,7 +249,7 @@ fn join_body(content: String, media: Option<crate::data::media::MediaRow>) -> Re
                 height: m.height.min(u16::MAX as u32) as u16,
             }
         },
-        Some(m) if m.kind == crate::data::media::KIND_ATTACHMENT => {
+        Some(m) if m.kind == crate::chats::media::KIND_ATTACHMENT => {
             // A null file id is a placeholder still hashing.
             let file_id = match m.file_id.as_deref().and_then(|f| f.try_into().ok()) {
                 Some(f) => f,

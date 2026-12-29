@@ -49,7 +49,7 @@ impl SourceAdapter {
     fn check(&self)->anyhow::Result<()> {
         if let Some((conv,generation))=self.1 {
             if generation!=core().private_generation.load(std::sync::atomic::Ordering::SeqCst) {return Err(anyhow::anyhow!("Chat is locked"))}
-            let _access = crate::privacy::require_access(&conv)?;
+            let _access = crate::locked::require_access(&conv)?;
         } Ok(())
     }
 }
@@ -222,8 +222,8 @@ impl MediaImport {
     #[uniffi::constructor]
     pub fn from_private_source(source:Arc<dyn MediaSourceAdapter>,conversation_id:Vec<u8>)->Result<Arc<Self>,CoreError> {
         let conv=fixed::<16>(&conversation_id,"conversation id")?;
-        let _access=match crate::privacy::require_access(&conv) {Ok(gate)=>gate,Err(error)=>{source.release();return Err(error.into())}};
-        if !crate::privacy::is_private(&conv) {source.release();return Err(anyhow::anyhow!("Chat is not hidden").into())}
+        let _access=match crate::locked::require_access(&conv) {Ok(gate)=>gate,Err(error)=>{source.release();return Err(error.into())}};
+        if !crate::locked::is_private(&conv) {source.release();return Err(anyhow::anyhow!("Chat is not hidden").into())}
         let generation=core().private_generation.load(std::sync::atomic::Ordering::SeqCst);
         let cancellation=crate::media::MediaCancellation::with_callback({let source=source.clone();Arc::new(move||source.cancel())}).with_private(conv,generation);
         let source=crate::media::ports::SourceLease::open(Box::new(SourceAdapter(source.clone(),Some((conv,generation))))).inspect_err(|_| source.release())?;
@@ -232,10 +232,10 @@ impl MediaImport {
 
     /// Documents stream directly into encrypted staging, without an intermediate plaintext file.
     pub fn stage_attachment(&self,name:String,mime:String,original:Option<String>)->Result<u64,CoreError> {
-        let release=||if let Some(uri)=&original {crate::private_files::remove_temporary(uri)};
+        let release=||if let Some(uri)=&original {crate::locked::files::remove_temporary(uri)};
         if let Err(error)=self.cancellation.check() {release();return Err(error.into())}
         let Some(source)=self.source.lock().take() else {release();return Err(anyhow::anyhow!("This media import was discarded").into())};
-        let id=crate::staging::stage_source_attachment(source,name,mime,self.cancellation.privacy(),original.clone()).inspect_err(|_|release())?;
+        let id=crate::transfer::staging::stage_source_attachment(source,name,mime,self.cancellation.privacy(),original.clone()).inspect_err(|_|release())?;
         Ok(id)
     }
 
@@ -580,8 +580,8 @@ pub fn send_voice(
     if data.is_empty() || data.len() > VOICE_MAX_BYTES {
         return Err(anyhow::anyhow!("voice note must be 1..={VOICE_MAX_BYTES} bytes").into());
     }
-    let row = crate::data::media::MediaRow {
-        kind: crate::data::media::KIND_VOICE,
+    let row = crate::chats::media::MediaRow {
+        kind: crate::chats::media::KIND_VOICE,
         group_id: None,
         mime,
         name: String::new(),
@@ -595,7 +595,7 @@ pub fn send_voice(
         sticker: None,
         hd: None,
     };
-    let msg = crate::data::media::save_outgoing_with_media(&to, "", reply_to, &row)?;
+    let msg = crate::chats::media::save_outgoing_with_media(&to, "", reply_to, &row)?;
     core().spawn(async move {
         let sent = async {
             let payload = crate::messaging::body::rebuild_pending_payload(&to, &msg)?;
@@ -740,7 +740,7 @@ pub fn attachment_transfer_details(
         }
     }
     for row in &mut records {
-        row.peer_name = crate::data::peer_name::resolve(&fixed::<32>(&row.peer, "peer")?);
+        row.peer_name = crate::people::name::resolve(&fixed::<32>(&row.peer, "peer")?);
     }
     records.sort_by(|a, b| b.active.cmp(&a.active).then(a.peer_name.cmp(&b.peer_name)));
     Ok(records)
@@ -751,18 +751,18 @@ pub fn attachment_transfer_details(
 #[uniffi::export]
 pub fn get_media(conversation_id: Vec<u8>, limit: u32) -> Result<Vec<MediaRecord>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
-    let private = crate::privacy::is_private(&conv);
-    let rows = crate::data::media::for_conversation(&conv, limit)?;
+    let _access = crate::locked::require_access(&conv)?;
+    let private = crate::locked::is_private(&conv);
+    let rows = crate::chats::media::for_conversation(&conv, limit)?;
     Ok(rows.into_iter().map(|(did, r)| media_record(conv,did, r, private)).collect())
 }
 
 /// For a page of messages, by message id. `blob` is empty: read it for what is in view.
 pub fn media_between(conversation_id: Vec<u8>, from: &str, to: &str) -> Result<Vec<MediaRecord>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
-    let private = crate::privacy::is_private(&conv);
-    let rows = crate::data::media::between(&conv, from, to)?;
+    let _access = crate::locked::require_access(&conv)?;
+    let private = crate::locked::is_private(&conv);
+    let rows = crate::chats::media::between(&conv, from, to)?;
     Ok(rows.into_iter().map(|(did, r)| media_record(conv, did, r, private)).collect())
 }
 
@@ -772,20 +772,20 @@ pub fn get_message_media(
 ) -> Result<Option<MediaRecord>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     let did = fixed::<16>(&dispatch_id, "dispatch_id")?;
-    let _access = crate::privacy::require_access(&conv)?;
-    let private = crate::privacy::is_private(&conv);
-    Ok(crate::data::media::get(&conv, &did)?.map(|r| media_record(conv,did, r, private)))
+    let _access = crate::locked::require_access(&conv)?;
+    let private = crate::locked::is_private(&conv);
+    Ok(crate::chats::media::get(&conv, &did)?.map(|r| media_record(conv,did, r, private)))
 }
 
-fn media_record(conv:[u8;16], did: [u8; 16], r: crate::data::media::MediaRow, private: bool) -> MediaRecord {
+fn media_record(conv:[u8;16], did: [u8; 16], r: crate::chats::media::MediaRow, private: bool) -> MediaRecord {
     use crate::transfer::store;
     let fid = r.file_id.as_deref().and_then(|f| <&[u8; 32]>::try_from(f).ok());
     let (transfer_state, transfer_have, transfer_total, local_path) = if private {
-        let ret=fid.and_then(|fid|crate::private_files::retention_tx(&core().db.messages().lock(),&conv,fid).ok().flatten());
+        let ret=fid.and_then(|fid|crate::locked::files::retention_tx(&core().db.messages().lock(),&conv,fid).ok().flatten());
         let partial=fid.and_then(store::partial_get);
         match ret {
             Some(ret) => {
-                let done=fid.is_some_and(|file|crate::private_files::complete_tx(&core().db.messages().lock(),&conv,file).unwrap_or(false));
+                let done=fid.is_some_and(|file|crate::locked::files::complete_tx(&core().db.messages().lock(),&conv,file).unwrap_or(false));
                 let total=ret.size.div_ceil(ret.chunk_size.max(1) as u64) as u32;
                 if let Some(p)=partial.filter(|p|p.path==ret.path) {
                     let present=p.is_complete();
@@ -796,7 +796,7 @@ fn media_record(conv:[u8;16], did: [u8; 16], r: crate::data::media::MediaRow, pr
             None => (store::PENDING,0,0,None),
         }
     } else {
-        match fid.and_then(store::partial_get).filter(|p|!crate::private_files::is_private_path(&p.path).unwrap_or(true)) {
+        match fid.and_then(store::partial_get).filter(|p|!crate::locked::files::is_private_path(&p.path).unwrap_or(true)) {
             Some(p) => {
                 let complete=p.is_complete();
                 (if p.state==store::DONE && !complete {store::PENDING}else{p.state},store::verified_count(&p),
@@ -804,7 +804,7 @@ fn media_record(conv:[u8;16], did: [u8; 16], r: crate::data::media::MediaRow, pr
             },
             None => match fid.and_then(store::retention_get) {
                 Some(ret) => {let chunks=ret.size.div_ceil(ret.chunk_size.max(1) as u64) as u32;
-                    let present=crate::private_files::present(&ret.path);
+                    let present=crate::locked::files::present(&ret.path);
                     (store::DONE,chunks,chunks,present.then_some(ret.path))},
                 None => (store::PENDING,0,0,None),
             },
@@ -858,16 +858,16 @@ pub struct SharedMediaItem {
 #[uniffi::export]
 pub fn shared_media(conversation_id: Vec<u8>) -> Result<Vec<SharedMediaItem>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     let result = (|| -> anyhow::Result<_> {
         let rows = {
             let db = core().db.messages().lock();
             let mut query = db.prepare(&format!("SELECT {}, m.timestamp AS message_timestamp, m.sender_ipk AS message_sender, m.outgoing AS message_outgoing
                 FROM message_media mm JOIN messages m ON m.conversation_id=mm.conversation_id AND m.dispatch_id=mm.dispatch_id
-                WHERE m.conversation_id=?1 AND m.deleted=0 ORDER BY m.id DESC", crate::data::media::LIGHT))?;
+                WHERE m.conversation_id=?1 AND m.deleted=0 ORDER BY m.id DESC", crate::chats::media::LIGHT))?;
             query
                 .query_map([conv.as_slice()], |r| {
-                    let media = crate::data::media::MediaRow::from_row(r)?;
+                    let media = crate::chats::media::MediaRow::from_row(r)?;
                     Ok((
                         SharedMediaItem {
                             sender_name: String::new(),
@@ -888,7 +888,7 @@ pub fn shared_media(conversation_id: Vec<u8>) -> Result<Vec<SharedMediaItem>, Co
                 row.sender_name = if outgoing {
                     "You".into()
                 } else {
-                    sender.map(|who| crate::data::peer_name::resolve(&who)).unwrap_or_default()
+                    sender.map(|who| crate::people::name::resolve(&who)).unwrap_or_default()
                 };
                 row
             })
@@ -901,7 +901,7 @@ pub fn shared_media(conversation_id: Vec<u8>) -> Result<Vec<SharedMediaItem>, Co
 /// No decrypted temporary path or long-lived file key crosses the host boundary.
 #[derive(uniffi::Object)]
 pub struct PrivateMediaReader {
-    file: parking_lot::Mutex<crate::private_files::StorageFile>,
+    file: parking_lot::Mutex<crate::locked::files::StorageFile>,
     generation: u64,
     conversation: [u8;16],
 }
@@ -911,9 +911,9 @@ impl PrivateMediaReader {
     pub fn read(&self,offset:u64,max_bytes:u32)->Result<Vec<u8>,CoreError> {
         use std::io::{Read,Seek,SeekFrom};
         if max_bytes>1024*1024 {return Err(anyhow::anyhow!("Read exceeds media window").into())}
-        let check=|| -> anyhow::Result<crate::sync::private_chat::GateRead> {
+        let check=|| -> anyhow::Result<crate::locked::sync::GateRead> {
             anyhow::ensure!(self.generation==core().private_generation.load(std::sync::atomic::Ordering::SeqCst),"Chat is locked");
-            crate::privacy::require_access(&self.conversation)
+            crate::locked::require_access(&self.conversation)
         };
         let _access=check()?;
         let mut file=self.file.lock();file.seek(SeekFrom::Start(offset)).map_err(anyhow::Error::from)?;
@@ -923,21 +923,21 @@ impl PrivateMediaReader {
     }
 }
 #[uniffi::export]
-pub fn set_document_store(store: Arc<dyn crate::platform::DocumentStore>) { crate::private_files::set_documents(store) }
+pub fn set_document_store(store: Arc<dyn crate::platform::DocumentStore>) { crate::locked::files::set_documents(store) }
 
 #[uniffi::export]
 pub fn open_private_media(conversation_id:Vec<u8>,file_id:Vec<u8>)->Result<Arc<PrivateMediaReader>,CoreError> {
     let conv=fixed::<16>(&conversation_id,"conversation id")?;let file=fixed::<32>(&file_id,"file id")?;
     let generation=core().private_generation.load(std::sync::atomic::Ordering::SeqCst);
-    let _access = crate::privacy::require_access(&conv)?;
-    if !crate::privacy::is_private(&conv) {return Err(anyhow::anyhow!("Chat is not hidden").into())}
+    let _access = crate::locked::require_access(&conv)?;
+    if !crate::locked::is_private(&conv) {return Err(anyhow::anyhow!("Chat is not hidden").into())}
     let conn=core().db.messages().lock();
     if !conn.query_row("SELECT EXISTS(SELECT 1 FROM private_file_refs WHERE conversation_id=?1 AND file_id=?2)",(conv.as_slice(),file.as_slice()),|r|r.get::<_,bool>(0)).map_err(anyhow::Error::from)? {return Err(anyhow::anyhow!("Media is unavailable").into())}
-    crate::private_files::protect_tx(&conn,&conv,&file)?;
-    if !crate::private_files::complete_tx(&conn,&conv,&file)? {return Err(anyhow::anyhow!("Media is not downloaded").into())}
-    let ret=crate::private_files::retention_tx(&conn,&conv,&file)?.ok_or_else(||anyhow::anyhow!("Media is not downloaded"))?;
+    crate::locked::files::protect_tx(&conn,&conv,&file)?;
+    if !crate::locked::files::complete_tx(&conn,&conv,&file)? {return Err(anyhow::anyhow!("Media is not downloaded").into())}
+    let ret=crate::locked::files::retention_tx(&conn,&conv,&file)?.ok_or_else(||anyhow::anyhow!("Media is not downloaded"))?;
     drop(conn);
-    let reader=crate::private_files::StorageFile::open(&ret.path,false)?;
+    let reader=crate::locked::files::StorageFile::open(&ret.path,false)?;
     if generation!=core().private_generation.load(std::sync::atomic::Ordering::SeqCst) {return Err(anyhow::anyhow!("Chat is locked").into())}
     Ok(Arc::new(PrivateMediaReader{file:parking_lot::Mutex::new(reader),generation,conversation:conv}))
 }

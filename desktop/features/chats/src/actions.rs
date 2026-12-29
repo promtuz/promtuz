@@ -20,7 +20,7 @@ use gpui::px;
 use gpui::svg;
 use pz::api::messaging;
 use pz::api::messaging::ConversationRecord;
-use pz::data::conversation::KIND_GROUP;
+use pz::chats::conversation::KIND_GROUP;
 use pz::platform::CoreError;
 use ui::Choice;
 use ui::Popup;

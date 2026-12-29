@@ -503,7 +503,7 @@ impl Conversation {
                 if sent.is_some() && this.read_with(cx, |this, _| !this.left).unwrap_or(false)
                     && let Ok(id) = <[u8; 16]>::try_from(&*chat)
                 {
-                    cx.background_spawn(async move { pz::data::draft::set(&id, None).ok() }).await;
+                    cx.background_spawn(async move { pz::chats::draft::set(&id, None).ok() }).await;
                 }
                 let state = this.read_with(cx, |this, _| {
                     let mut window = this.window.clone();

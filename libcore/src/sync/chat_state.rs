@@ -20,7 +20,7 @@ pub(super) fn apply(conn: &Connection, e: &Entry) -> Result<()> {
             continue;
         };
         let Some(conversation) = super::chat_of(conn, &chat) else { return Ok(()) };
-        if crate::privacy::is_private_tx(conn, &conversation)? {
+        if crate::locked::is_private_tx(conn, &conversation)? {
             return Ok(());
         }
         let on = !e.deleted && e.value.first() == Some(&1);
@@ -34,13 +34,13 @@ pub(super) fn apply(conn: &Connection, e: &Entry) -> Result<()> {
 
 /// A chat's pin or mute (`column`) changed here. Locked chats keep theirs to this device.
 pub(crate) fn changed(conversation: &[u8; 16], column: &str) -> Result<()> {
-    let me = crate::data::identity::Identity::local_ipk();
+    let me = crate::account::identity::Identity::local_ipk();
     let found = {
         let conn = core().db.messages().lock();
-        if crate::privacy::is_private_tx(&conn, conversation)? {
+        if crate::locked::is_private_tx(&conn, conversation)? {
             return Ok(());
         }
-        super::chat_key(&conn, conversation, me).zip(crate::data::conversation::Conversation::get_tx(&conn, conversation))
+        super::chat_key(&conn, conversation, me).zip(crate::chats::conversation::Conversation::get_tx(&conn, conversation))
     };
     let Some((chat, row)) = found else { return Ok(()) };
     let Some((prefix, on)) =
@@ -57,7 +57,7 @@ pub(super) fn held(conn: &Connection, me: Option<[u8; 32]>) -> Result<Vec<super:
     let rows = crate::db::all(conn, sql, [], |r| Ok((r.get::<_, [u8; 16]>(0)?, r.get(1)?, r.get(2)?)))?;
     let mut out = Vec::new();
     for (conversation, pinned, muted) in rows {
-        if crate::privacy::is_private_tx(conn, &conversation)? {
+        if crate::locked::is_private_tx(conn, &conversation)? {
             continue;
         }
         let Some(chat) = super::chat_key(conn, &conversation, me) else { continue };
@@ -73,10 +73,10 @@ pub(super) fn held(conn: &Connection, me: Option<[u8; 32]>) -> Result<Vec<super:
 /// Messages read through `upto` here. The mark orders by the highest relay stamp read, the same
 /// on every device, and names `upto` so each device reads through it in its own arrival order.
 pub(crate) fn read(conversation: &[u8; 16], upto: &[u8; 16]) -> Result<()> {
-    let me = crate::data::identity::Identity::local_ipk();
+    let me = crate::account::identity::Identity::local_ipk();
     let found = {
         let conn = core().db.messages().lock();
-        if crate::privacy::is_private_tx(&conn, conversation)? {
+        if crate::locked::is_private_tx(&conn, conversation)? {
             return Ok(());
         }
         let stamp: Option<u64> = conn.query_row(
@@ -100,7 +100,7 @@ fn apply_read(conn: &Connection, chat: &[u8; 32], e: &Entry) -> Result<()> {
     }
     let upto = &e.value[8..];
     let Some(conversation) = super::chat_of(conn, chat) else { return Ok(()) };
-    if crate::privacy::is_private_tx(conn, &conversation)? {
+    if crate::locked::is_private_tx(conn, &conversation)? {
         return Ok(());
     }
     let through = "conversation_id = ?1 AND outgoing = 0
@@ -134,10 +134,10 @@ pub(crate) fn arrived(
     {
         return Ok(());
     }
-    let Some(row) = crate::data::conversation::Conversation::get_tx(conn, conversation) else { return Ok(()) };
+    let Some(row) = crate::chats::conversation::Conversation::get_tx(conn, conversation) else { return Ok(()) };
     let chat: [u8; 32] = match row.kind {
-        crate::data::conversation::KIND_DIRECT => *author,
-        crate::data::conversation::KIND_GROUP => match row.mls_group_id.and_then(|g| g.try_into().ok()) {
+        crate::chats::conversation::KIND_DIRECT => *author,
+        crate::chats::conversation::KIND_GROUP => match row.mls_group_id.and_then(|g| g.try_into().ok()) {
             Some(g) => g,
             None => return Ok(()),
         },

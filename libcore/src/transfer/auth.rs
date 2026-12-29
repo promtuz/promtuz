@@ -4,11 +4,11 @@
 use anyhow::Result;
 use anyhow::bail;
 
-use crate::quic::peer_config::extract_peer_tls_pubkey;
+use crate::net::peer_config::extract_peer_tls_pubkey;
 use crate::transfer::wire;
 
 pub fn local_auth() -> Result<wire::Auth> {
-    let device = crate::data::device::ThisDevice::get()?.auth;
+    let device = crate::devices::ThisDevice::get()?.auth;
     Ok(wire::Auth { ipk: device.ipk.0, tls_pub: device.tls_pk.0, device })
 }
 
@@ -33,7 +33,7 @@ pub(crate) struct AuthenticationFailed(pub(crate) String);
 
 /// `link`'s device came from its offer, so its certificate must name the same device.
 pub async fn exchange_on(
-    link: &crate::p2p::PeerLink, s: &mut quinn::SendStream, r: &mut quinn::RecvStream, local: &wire::Auth,
+    link: &crate::net::p2p::PeerLink, s: &mut quinn::SendStream, r: &mut quinn::RecvStream, local: &wire::Auth,
 ) -> Result<common::proto::device::DeviceAuth> {
     let device = exchange(&link.conn, s, r, link.ipk, local).await?;
     if device.device_id != link.device {

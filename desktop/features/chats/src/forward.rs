@@ -25,7 +25,7 @@ use gpui::px;
 use gpui::rgb;
 use gpui::svg;
 use pz::api::messaging;
-use pz::data::message::Message;
+use pz::chats::message::Message;
 use pz::platform::CoreError;
 use session::logs;
 use session::outbox;

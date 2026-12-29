@@ -1,10 +1,11 @@
-//! Attachment transfer: chunked-manifest pulls over a [`crate::p2p`] link, not store-and-forward.
+//! Attachment transfer: chunked-manifest pulls over a [`crate::net::p2p`] link, not store-and-forward.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::p2p::diagnostics::{self, Event};
+use crate::net::p2p::diagnostics;
+use crate::net::p2p::diagnostics::Event;
 use crate::state::Core;
 use crate::state::core;
 use common::utils::now_secs;
@@ -17,6 +18,9 @@ use pull::download_with_policy;
 use serve::offered_to;
 use serve::serve_streams;
 
+pub mod downloads;
+pub mod preparing;
+pub mod staging;
 pub mod auth;
 pub(crate) mod progress;
 mod pull;
@@ -205,14 +209,14 @@ pub fn gc(now: u64) {
 pub(crate) fn check_retry_media(conversation: &[u8; 16], dispatch: &[u8; 16]) -> anyhow::Result<()> {
     let ids = {
         let db = core().db.messages().lock();
-        crate::data::media::file_ids_tx(&db, conversation, dispatch)?
+        crate::chats::media::file_ids_tx(&db, conversation, dispatch)?
     };
-    let private = crate::privacy::is_private(conversation);
+    let private = crate::locked::is_private(conversation);
     for file in ids.as_slice() {
         let here = if private {
             let conn = core().db.messages().lock();
-            crate::private_files::retention_tx(&conn, conversation, file)?
-                .is_some_and(|kept| kept.expires_at > now_secs() && crate::private_files::present(&kept.path))
+            crate::locked::files::retention_tx(&conn, conversation, file)?
+                .is_some_and(|kept| kept.expires_at > now_secs() && crate::locked::files::present(&kept.path))
         } else {
             retain_for_forward(file)?
         };
@@ -226,23 +230,23 @@ pub(crate) fn check_retry_media(conversation: &[u8; 16], dispatch: &[u8; 16]) ->
 /// At startup: a staged chip that died with the process leaves retention that nothing names.
 pub fn sweep_orphaned_retention(started: std::time::SystemTime) {
     let fids = store::retention_file_ids_tx(&core().db.transfers().lock());
-    crate::data::media::unlink_orphaned(core(), &core().db.messages().lock(), &fids);
-    crate::private_files::sweep_stages(started);
+    crate::chats::media::unlink_orphaned(core(), &core().db.messages().lock(), &fids);
+    crate::locked::files::sweep_stages(started);
 }
 
 /// A whole file we hold, read from any place. Each part is given out only once it matches what the
 /// sender named. A locked chat's can't be opened.
-pub struct Reader { file: crate::private_files::StorageFile, manifest: wire::Manifest, held: Option<(usize, zeroize::Zeroizing<Vec<u8>>)> }
+pub struct Reader { file: crate::locked::files::StorageFile, manifest: wire::Manifest, held: Option<(usize, zeroize::Zeroizing<Vec<u8>>)> }
 
 impl Reader {
     pub fn open(file_id: &[u8; 32]) -> anyhow::Result<Self> {
         let partial = store::partial_get(file_id).filter(|p| p.is_complete());
         let held = partial.and_then(|p| Some((p.path, p.manifest?))).or_else(|| store::retention_get(file_id).map(|r| (r.path, r.manifest)));
         let (path, manifest) = held.ok_or_else(|| anyhow::anyhow!("This file isn't on this device"))?;
-        anyhow::ensure!(!crate::private_files::is_private_path(&path)?, "Chat is locked");
+        anyhow::ensure!(!crate::locked::files::is_private_path(&path)?, "Chat is locked");
         let manifest: wire::Manifest = postcard::from_bytes(&manifest)?;
         anyhow::ensure!(manifest.file_id() == *file_id && (1..=wire::CHUNK_SIZE).contains(&(manifest.chunk_size as usize)), "This file is damaged");
-        Ok(Self { file: crate::private_files::StorageFile::open(&path, false)?, manifest, held: None })
+        Ok(Self { file: crate::locked::files::StorageFile::open(&path, false)?, manifest, held: None })
     }
 
     pub fn size(&self) -> u64 {
@@ -282,12 +286,12 @@ pub fn export(file_id: &[u8; 32], out: &mut impl std::io::Write) -> anyhow::Resu
 }
 
 pub fn should_auto_download(ipk: &[u8; 32], size: u64) -> bool {
-    crate::downloads::allowed(crate::downloads::ORIGIN_FILES, size, sharing::unmetered(core()))
-        && crate::data::contact::Contact::is_paired(ipk)
+    crate::transfer::downloads::allowed(crate::transfer::downloads::ORIGIN_FILES, size, sharing::unmetered(core()))
+        && crate::people::contact::Contact::is_paired(ipk)
 }
 
 pub(crate) fn origin_allowed(c: &Core, origin: u8, size: u64) -> bool {
-    crate::downloads::allowed(origin, size, sharing::unmetered(c))
+    crate::transfer::downloads::allowed(origin, size, sharing::unmetered(c))
 }
 
 pub(crate) fn automatic_allowed(c: &Core, file_id: &[u8; 32]) -> bool {
@@ -301,7 +305,7 @@ pub(crate) fn resume_automatic_downloads() {
     for file_id in files {
         // Apart, since the policy takes the messages lock, which comes before this one.
         let partial = store::partial_get_tx(&core().db.transfers().lock(), &file_id);
-        let runnable = partial.is_some_and(|p| p.origin != crate::downloads::ORIGIN_MANUAL && origin_allowed(core(), p.origin, p.total));
+        let runnable = partial.is_some_and(|p| p.origin != crate::transfer::downloads::ORIGIN_MANUAL && origin_allowed(core(), p.origin, p.total));
         if !runnable { continue; }
         core().spawn(async move {
             if let Err(e) = download_with_policy(core(), file_id, DownloadTrigger::Reconnect).await {
@@ -312,7 +316,7 @@ pub(crate) fn resume_automatic_downloads() {
 }
 
 pub async fn download_automatic(file_id: [u8; 32], saved: bool) -> anyhow::Result<()> {
-    let origin = if saved { crate::downloads::ORIGIN_SAVED } else { crate::downloads::ORIGIN_FILES };
+    let origin = if saved { crate::transfer::downloads::ORIGIN_SAVED } else { crate::transfer::downloads::ORIGIN_FILES };
     download_with_policy(core(), file_id, DownloadTrigger::Automatic(origin)).await
 }
 
@@ -323,7 +327,7 @@ pub fn prepare_send(
     path: &str, ttl_secs: u64, hold: impl FnOnce([u8; 32]),
 ) -> anyhow::Result<([u8; 32], u64)> {
     let size = std::fs::metadata(path)?.len();
-    let (kept,m) = crate::private_files::stage_reader(&mut std::fs::File::open(path)?,size)?;
+    let (kept,m) = crate::locked::files::stage_reader(&mut std::fs::File::open(path)?,size)?;
     let file_id = m.file_id();
     hold(file_id);
     let expires = now_secs() + ttl_secs;
@@ -331,7 +335,7 @@ pub fn prepare_send(
     let db = core().db.transfers().lock();
     if let Some(old) = store::retention_get_tx(&db,&file_id) {
         // An already retained file can be shared by other messages. Leave it immutable.
-        crate::private_files::remove_temporary(&kept);
+        crate::locked::files::remove_temporary(&kept);
         store::retention_put_tx(&db,&file_id,&old.path,size,m.chunk_size,&manifest,old.expires_at.max(expires))?;
     } else {
         store::retention_put_tx(&db,&file_id,&kept,size,m.chunk_size,&manifest,expires)?;
@@ -344,10 +348,10 @@ pub fn prepare_send(
 /// Keeps a file we sent or received servable for the chosen window so a forward can offer it
 /// again. False when we hold no complete copy.
 pub fn retain_for_forward(file_id: &[u8; 32]) -> anyhow::Result<bool> {
-    let expires = now_secs() + crate::retention::secs();
+    let expires = now_secs() + crate::chats::retention::secs();
     let db = core().db.transfers().lock();
     if let Some(old) = store::retention_get_tx(&db, file_id)
-        && crate::private_files::present(&old.path)
+        && crate::locked::files::present(&old.path)
     {
         store::retention_put_tx(&db, file_id, &old.path, old.size, old.chunk_size, &old.manifest, old.expires_at.max(expires))?;
         return Ok(true);
@@ -360,7 +364,7 @@ pub fn retain_for_forward(file_id: &[u8; 32]) -> anyhow::Result<bool> {
 
 /// Every stream starts with the mutual [`auth`] handshake; one that fails is dropped before any
 /// pull is read.
-pub async fn serve_link(link: crate::p2p::PeerLink) {
+pub async fn serve_link(link: crate::net::p2p::PeerLink) {
     let local = match auth::local_auth() {
         Ok(a) => a,
         Err(e) => {
@@ -414,7 +418,7 @@ pub fn on_link_ready(peer: [u8; 32]) {
 /// A reverse wake: the peer gave up dialing us, so we open the link and their side pulls once it
 /// forms.
 pub fn on_file_want(peer: [u8; 32], file_id: [u8; 32]) {
-    let Some(me) = crate::data::identity::Identity::local_ipk() else { return };
+    let Some(me) = crate::account::identity::Identity::local_ipk() else { return };
     if !offered_to(core(), &file_id, &peer, &me) && !stream::offered_key(core(), &file_id, &peer, &me) {
         return;
     }
@@ -424,7 +428,7 @@ pub fn on_file_want(peer: [u8; 32], file_id: [u8; 32]) {
         hex::encode(&file_id[..4]),
     );
     core().spawn(async move {
-        if let Err(e) = crate::p2p::link(peer).await {
+        if let Err(e) = crate::net::p2p::link(peer).await {
             log::debug!("transfer: dial back to {} failed: {e}", hex::encode(&peer[..4]));
         }
     });

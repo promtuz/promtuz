@@ -17,7 +17,7 @@ use gpui::svg;
 use pz::api::stickers::recent_stickers;
 use pz::api::stickers::refresh_sticker_packs;
 use pz::api::stickers::sticker_packs;
-use pz::data::app_prefs;
+use pz::db::app_prefs;
 use ui::EmojiPicker;
 use ui::clear;
 use ui::frame_time;

@@ -286,7 +286,7 @@ async fn a_message_deleted_elsewhere_is_refused_when_it_arrives() {
     store(&conn, &Entry { key, value: peer.to_vec(), ..e(Collection::Deleted, "", b"", false, 1, 1) }).unwrap();
     assert!(deleted::refused(&conn, &conversation, &[7; 16]).unwrap());
     assert!(!deleted::refused(&conn, &conversation, &[8; 16]).unwrap());
-    assert!(crate::data::message::Message::save_incoming_tx(&conn, conversation, peer, &[7; 16], "hi", 1, None)
+    assert!(crate::chats::message::Message::save_incoming_tx(&conn, conversation, peer, &[7; 16], "hi", 1, None)
         .unwrap()
         .is_none());
 }
@@ -303,7 +303,7 @@ async fn a_read_mark_reads_through_its_message_in_arrival_order() {
     let save = |d: u8, ms: u64| {
         // Arrival order is the ULID's millisecond.
         std::thread::sleep(std::time::Duration::from_millis(2));
-        crate::data::message::Message::save_incoming_tx(&conn, conversation, peer, &[d; 16], "hi", ms / 1000, None)
+        crate::chats::message::Message::save_incoming_tx(&conn, conversation, peer, &[d; 16], "hi", ms / 1000, None)
             .unwrap();
         chat_state::arrived(&conn, &conversation, &peer, &[d; 16], ms).unwrap();
     };

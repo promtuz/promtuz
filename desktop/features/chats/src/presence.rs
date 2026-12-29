@@ -14,7 +14,7 @@ use gpui::div;
 use gpui::prelude::*;
 use gpui::px;
 use pz::api::messaging;
-use pz::data::conversation::KIND_DIRECT;
+use pz::chats::conversation::KIND_DIRECT;
 use session::Presence;
 use session::ago;
 use ui::Motion;

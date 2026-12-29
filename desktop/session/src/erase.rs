@@ -62,7 +62,7 @@ pub fn is_due() -> bool {
 }
 
 fn is_ours(backup: &[u8]) -> bool {
-    recovery::export_recovery_phrase().is_ok_and(|words| pz::data::recovery::look(&words, backup).is_ok())
+    recovery::export_recovery_phrase().is_ok_and(|words| pz::account::recovery::look(&words, backup).is_ok())
 }
 
 /// The backup that starting over left.

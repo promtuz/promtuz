@@ -11,12 +11,12 @@ use conversation::preview;
 use gpui::SharedString;
 use pz::api::messaging;
 use pz::api::profile;
-use pz::data::contact::PAIR_STATUS_PAIRED;
-use pz::data::contact::PAIR_STATUS_PENDING;
-use pz::data::contact::PAIR_STATUS_REJECTED;
-use pz::data::conversation::KIND_DIRECT;
-use pz::data::conversation::KIND_SELF;
-use pz::data::device;
+use pz::people::contact::PAIR_STATUS_PAIRED;
+use pz::people::contact::PAIR_STATUS_PENDING;
+use pz::people::contact::PAIR_STATUS_REJECTED;
+use pz::chats::conversation::KIND_DIRECT;
+use pz::chats::conversation::KIND_SELF;
+use pz::devices;
 
 use crate::presence::members;
 
@@ -79,7 +79,7 @@ pub struct Known {
 // ponytail: core runs several queries per chat here. One query for the whole list if it ever shows.
 /// `keep` are listed even if nothing was written in them yet.
 pub fn load(keep: Vec<Id>) -> (Account, Vec<Chat>, Known) {
-    let account = Account { name: profile::profile_name().into(), key: profile::profile_identity(), main: device::is_main() };
+    let account = Account { name: profile::profile_name().into(), key: profile::profile_identity(), main: devices::is_main() };
     let mut newest: HashMap<_, _> =
         messaging::get_conversations().into_iter().map(|m| (m.conversation_id.clone(), m)).collect();
     let unread: HashMap<_, _> =

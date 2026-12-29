@@ -4,10 +4,10 @@ use anyhow::Result;
 use common::proto::sync::{Collection, Entry};
 use rusqlite::Connection;
 
-use crate::data::app_prefs;
+use crate::db::app_prefs;
 
 pub(super) const SETTINGS: [&str; 5] = [
-    "message_requests", crate::p2p::consent::RELAY_ONLY,
+    "message_requests", crate::net::p2p::consent::RELAY_ONLY,
     "privacy_presence", "privacy_typing", "privacy_receipts",
 ];
 
@@ -49,37 +49,37 @@ fn peer(key: &[u8]) -> Option<[u8; 32]> {
 /// Whether a key names the person of a locked or hidden chat. Takes the messages lock.
 pub(crate) fn private_key(key: &[u8]) -> bool {
     let Some(peer) = peer(key) else { return false };
-    if crate::hidden::chat_with(&peer).is_some() {
+    if crate::locked::hidden::chat_with(&peer).is_some() {
         return true;
     }
     let conn = crate::state::core().db.messages().lock();
-    crate::data::conversation::Conversation::find_direct(&conn, &peer)
+    crate::chats::conversation::Conversation::find_direct(&conn, &peer)
         .ok()
         .flatten()
-        .is_some_and(|c| crate::privacy::is_private_tx(&conn, &c).unwrap_or(true))
+        .is_some_and(|c| crate::locked::is_private_tx(&conn, &c).unwrap_or(true))
 }
 
 /// After the commit: screens refresh, and a block made elsewhere also drops their request here.
 pub(super) fn applied(e: &Entry) {
-    crate::data::peer_profile::notify_changed();
+    crate::people::profile::notify_changed();
     if [&b"profile-key:"[..], b"profile-sharing:", b"profile-sent:", b"profile-host:"].iter().any(|p| e.key.starts_with(p)) {
-        crate::profile_sync::store::wake();
+        crate::people::profile_sync::store::wake();
     }
-    if e.key == crate::p2p::consent::RELAY_ONLY.as_bytes() {
-        crate::p2p::drop_refused();
+    if e.key == crate::net::p2p::consent::RELAY_ONLY.as_bytes() {
+        crate::net::p2p::drop_refused();
     }
     if e.key == b"privacy_presence" {
         crate::state::core().spawn(async {
-            if let Err(error) = crate::presence::refresh_consents().await {
+            if let Err(error) = crate::people::presence::refresh_consents().await {
                 log::warn!("PRESENCE: synced visibility deferred: {error}");
             }
         });
     }
     if let Some(who) = peer(&e.key).filter(|_| e.key.starts_with(b"profile-peer:")) {
-        crate::profile_sync::store::invalidate(who);
+        crate::people::profile_sync::store::invalidate(who);
     }
     if let Some(who) = peer(&e.key).filter(|_| e.key.starts_with(b"blocked:") && !e.deleted)
-        && crate::requests::is_request(&who)
+        && crate::people::requests::is_request(&who)
     {
         crate::state::core().spawn(async move {
             if let Err(err) = crate::api::messaging::forget_contact(who.to_vec()).await {

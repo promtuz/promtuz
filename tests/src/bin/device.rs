@@ -37,7 +37,7 @@ impl SecureStore for Plain {
 struct Events {
     connection: Mutex<Option<ConnectionState>>,
     link:       Mutex<String>,
-    request:    Mutex<Option<pz::link::Pending>>,
+    request:    Mutex<Option<pz::devices::link::Pending>>,
 }
 
 impl CoreEvents for Events {
@@ -140,7 +140,7 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             api::recovery::restore_from_phrase(serde_json::from_value(cmd["words"].clone())?, arg(cmd, "name")?.to_owned())?;
             Value::Null
         },
-        "me" => json!(pz::data::identity::Identity::local_ipk().map(hex::encode)),
+        "me" => json!(pz::account::identity::Identity::local_ipk().map(hex::encode)),
         "connection" => json!(events.connection.lock().unwrap().as_ref().map(|s| format!("{s:?}"))),
         "kp_ready" => json!(api::identity::kp_publish_ready()),
         "invite" => json!(hex::encode(api::identity::make_invite_qr()?)),
@@ -184,7 +184,7 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
                 .into_iter()
                 .map(|c| {
                     let rows = api::messaging::get_messages(c.id.clone(), 50, String::new()).unwrap_or_default();
-                    let group = <[u8; 16]>::try_from(c.id.as_slice()).ok().and_then(|id| pz::data::conversation::Conversation::group_of(&id));
+                    let group = <[u8; 16]>::try_from(c.id.as_slice()).ok().and_then(|id| pz::chats::conversation::Conversation::group_of(&id));
                     json!({
                         "id": hex::encode(&c.id),
                         "kind": c.kind,
@@ -204,7 +204,7 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
                 })
                 .collect::<Vec<_>>();
             json!({
-                "ipk": pz::data::identity::Identity::local_ipk().map(hex::encode),
+                "ipk": pz::account::identity::Identity::local_ipk().map(hex::encode),
                 "connection": events.connection.lock().unwrap().as_ref().map(|s| format!("{s:?}")),
                 "chats": chats,
             })
@@ -230,13 +230,13 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
         },
         "link_state" => json!(*events.link.lock().unwrap()),
         "link_prepare" => {
-            let (device, request) = pz::link::prepare(arg(cmd, "code")?).await?;
+            let (device, request) = pz::devices::link::prepare(arg(cmd, "code")?).await?;
             *events.request.lock().unwrap() = Some(request);
             json!(device.name)
         },
         "link_answer" => {
             let pending = events.request.lock().unwrap().take().context("no link request")?;
-            pz::link::decide_request(pending, cmd["approve"].as_bool().unwrap_or(false)).await?;
+            pz::devices::link::decide_request(pending, cmd["approve"].as_bool().unwrap_or(false)).await?;
             Value::Null
         },
         "link_scan" => json!(api::link::link_scan(arg(cmd, "code")?.to_owned()).await?.name),
@@ -364,15 +364,15 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             json!({ "name": p.name, "bio": p.bio })
         },
         "block_request" => {
-            pz::requests::block_message_request(bytes(cmd, "peer")?).await?;
+            pz::people::requests::block_message_request(bytes(cmd, "peer")?).await?;
             json!(null)
         },
         "delete_request" => {
-            pz::requests::delete_message_request(bytes(cmd, "peer")?).await?;
+            pz::people::requests::delete_message_request(bytes(cmd, "peer")?).await?;
             json!(null)
         },
         "accept_request" => {
-            pz::requests::accept_message_request(bytes(cmd, "peer")?)?;
+            pz::people::requests::accept_message_request(bytes(cmd, "peer")?)?;
             json!(null)
         },
         "forget" => {
@@ -385,7 +385,7 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             json!(null)
         },
         "unblock" => {
-            pz::requests::unblock(bytes(cmd, "peer")?)?;
+            pz::people::requests::unblock(bytes(cmd, "peer")?)?;
             json!(null)
         },
         "create_sticker_pack" => {
@@ -398,7 +398,7 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             api::stickers::remove_sticker_pack(bytes(cmd, "pack")?)?;
             json!(null)
         },
-        "blocked" => json!(pz::requests::blocked_people().iter().map(|p| hex::encode(&p.ipk)).collect::<Vec<_>>()),
+        "blocked" => json!(pz::people::requests::blocked_people().iter().map(|p| hex::encode(&p.ipk)).collect::<Vec<_>>()),
         "create_group" => {
             let members = cmd["members"].as_array().into_iter().flatten().filter_map(|m| m.as_str()).map(hex::decode).collect::<Result<Vec<_>, _>>()?;
             json!(hex::encode(api::messaging::create_group(arg(cmd, "title")?.to_owned(), members).await?))

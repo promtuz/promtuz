@@ -24,7 +24,7 @@ use gpui::prelude::*;
 use gpui::px;
 use gpui::size;
 use platform::Owner;
-use pz::data::app_prefs;
+use pz::db::app_prefs;
 use ui::FocusNext;
 use ui::FocusPrevious;
 use ui::Motion;
@@ -86,7 +86,7 @@ impl Secrets {
     fn read() -> Result<Self, &'static str> {
         let words = pz::api::recovery::export_recovery_phrase().map_err(|_| "Couldn't read your recovery phrase. Try again.")?;
         let words = Zeroizing::new(words);
-        let hex = pz::data::recovery::private_key_hex(&words).map_err(|_| "Couldn't read your private key.")?;
+        let hex = pz::account::recovery::private_key_hex(&words).map_err(|_| "Couldn't read your private key.")?;
         Ok(Self { words, hex, since: SystemTime::now(), key: false })
     }
 

@@ -15,9 +15,9 @@ use ed25519_dalek::Signer;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::data::app_prefs;
-use crate::data::conversation::Conversation;
-use crate::data::identity::Identity;
+use crate::db::app_prefs;
+use crate::chats::conversation::Conversation;
+use crate::account::identity::Identity;
 use crate::db::outbox::OpType;
 use crate::mls::MlsGroupHandle;
 use crate::mls::PromtuzMlsProvider;
@@ -115,7 +115,7 @@ fn begin(conversation: [u8; 16], action: GroupMemberAction) -> Result<()> {
     }
     let new = if load(&gid, &action).is_none() {
         let (me, signer) = super::local_signer()?;
-        let nonce = crate::data::message::next_dispatch_id();
+        let nonce = crate::chats::message::next_dispatch_id();
         let signature =
             signer.sign(&group_member_request_signing_input(&gid, &me, &nonce, &action));
         let pending = Pending {
@@ -189,7 +189,7 @@ async fn send(gid: [u8; 32], action: GroupMemberAction) -> Result<()> {
     let bytes =
         MlsEnvelopeP::GroupMemberRequest { group: gid.into(), request: pending.request.clone() }
             .ser()?;
-    let id = crate::data::message::next_dispatch_id();
+    let id = crate::chats::message::next_dispatch_id();
     let mut copies = pending
         .recipients
         .iter()
@@ -198,7 +198,7 @@ async fn send(gid: [u8; 32], action: GroupMemberAction) -> Result<()> {
                 *to,
                 id,
                 OpType::Control,
-                crate::delivery::prepare_dispatch(
+                crate::messaging::delivery::prepare_dispatch(
                     to,
                     &me,
                     &signer,
@@ -210,7 +210,7 @@ async fn send(gid: [u8; 32], action: GroupMemberAction) -> Result<()> {
             ))
         })
         .collect::<Result<Vec<_>>>()?;
-    crate::delivery::enqueue_batch(&mut copies)?;
+    crate::messaging::delivery::enqueue_batch(&mut copies)?;
     pending.last_sent = now;
     app_prefs::set(&key(&gid, &action), &hex::encode(postcard::to_allocvec(&pending)?))?;
     super::recovery::dispatch(copies).await;
@@ -271,8 +271,8 @@ pub fn received(gid: [u8; 32], request: GroupMemberRequest) -> Result<()> {
             else {
                 return;
             };
-            let id = crate::data::message::next_dispatch_id();
-            crate::delivery::dispatch_to_member(
+            let id = crate::chats::message::next_dispatch_id();
+            crate::messaging::delivery::dispatch_to_member(
                 (&state.committer, &me),
                 &signer,
                 (&id, payload, OpType::Control, Wake::Message, 0),

@@ -15,8 +15,8 @@ use tokio_util::sync::CancellationToken;
 use super::keypackage::KeyPackageStash;
 use super::provider::PromtuzMlsProvider;
 use crate::db::outbox::OpType;
-use crate::quic::dht_client::DhtClient;
-use crate::quic::relay_dht_client::RelayDhtClient;
+use crate::net::dht_client::DhtClient;
+use crate::net::relay_dht_client::RelayDhtClient;
 use crate::state::core;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +27,7 @@ pub enum SchedulerOutcome {
 }
 
 pub async fn run_once<C: DhtClient>(
-    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &crate::data::device::ThisDevice,
+    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &crate::devices::ThisDevice,
     dht: &C, now_ms: u64,
 ) -> Result<SchedulerOutcome> {
     let (outcome, records) = tick(provider, stash, ipk_signer, now_ms)?;
@@ -37,7 +37,7 @@ pub async fn run_once<C: DhtClient>(
 
 /// What one tick mints, and the records it publishes.
 fn tick(
-    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &crate::data::device::ThisDevice, now_ms: u64,
+    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &crate::devices::ThisDevice, now_ms: u64,
 ) -> Result<(SchedulerOutcome, Vec<KeyPackageRecord>)> {
     if stash.should_refill(now_ms) {
         stash
@@ -79,10 +79,10 @@ async fn publish_kp_batch<C: DhtClient>(dht: &C, records: &[KeyPackageRecord]) {
     }
     let Ok(payload) = records.ser() else { return };
     let kp_id = blake3::hash(&payload).as_bytes()[..16].to_vec();
-    crate::delivery::enqueue(&kp_id, OpType::KpPublish, None, &payload);
+    crate::messaging::delivery::enqueue(&kp_id, OpType::KpPublish, None, &payload);
     match dht.publish_keypackages(records).await {
         Ok(()) => {
-            crate::delivery::retire(&kp_id, None);
+            crate::messaging::delivery::retire(&kp_id, None);
             core().kp_publish_ready.store(true, std::sync::atomic::Ordering::Relaxed);
         },
         Err(e) => log::warn!("KP publish failed ({e}); left in outbox, reconciler will retry"),
@@ -92,7 +92,7 @@ async fn publish_kp_batch<C: DhtClient>(dht: &C, records: &[KeyPackageRecord]) {
 /// Republishes the stash on connect. Otherwise publishing waits for low water, and a relay that
 /// lost our KeyPackages would never get them back.
 pub async fn ensure_kp_published<C: DhtClient>(
-    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &crate::data::device::ThisDevice, dht: &C,
+    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &crate::devices::ThisDevice, dht: &C,
 ) {
     // Purge records peers would reject, so the fill below mints replacements.
     let purged = stash.purge_invalid_records(now_ms());
@@ -116,14 +116,14 @@ pub(crate) async fn run_scheduler_loop(client: Arc<RelayDhtClient>, cancel: Canc
     let provider = crate::mls::PromtuzMlsProvider::shared();
     let stash_db = core().db.mls();
     let stash = crate::mls::KeyPackageStash::new(stash_db.clone());
-    let our_ipk_bytes = match crate::data::identity::Identity::get() {
+    let our_ipk_bytes = match crate::account::identity::Identity::get() {
         Some(i) => i.ipk(),
         None => {
             warn!("MLS scheduler: identity unavailable; loop exiting");
             return;
         },
     };
-    let signing = match crate::data::device::ThisDevice::for_ipk(&our_ipk_bytes) {
+    let signing = match crate::devices::ThisDevice::for_ipk(&our_ipk_bytes) {
         Ok(s) => s,
         Err(e) => {
             warn!("MLS scheduler: signing key unavailable: {e}; loop exiting");
@@ -144,9 +144,9 @@ pub(crate) async fn run_scheduler_loop(client: Arc<RelayDhtClient>, cancel: Canc
     .await;
 }
 
-async fn run_scheduler_inner<C: crate::quic::dht_client::DhtClient>(
+async fn run_scheduler_inner<C: crate::net::dht_client::DhtClient>(
     provider: &crate::mls::PromtuzMlsProvider, stash: &crate::mls::KeyPackageStash,
-    signing: &crate::data::device::ThisDevice, dht: &C, tick_interval: Duration,
+    signing: &crate::devices::ThisDevice, dht: &C, tick_interval: Duration,
     cancel: CancellationToken,
 ) {
     loop {

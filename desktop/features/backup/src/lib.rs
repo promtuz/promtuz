@@ -28,7 +28,7 @@ use gpui::prelude::*;
 use gpui::px;
 use gpui::svg;
 use platform::DateStyle;
-use pz::data::backup::BackupMergeReport;
+use pz::account::backup::BackupMergeReport;
 use session::backup::Backups;
 use ui::FocusNext;
 use ui::FocusPrevious;

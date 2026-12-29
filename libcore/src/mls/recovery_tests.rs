@@ -307,7 +307,7 @@ async fn live_ingress_rejects_substituted_proof_without_consuming_the_valid_comm
     use common::proto::mls_wire::group_envelope_signing_input;
     use common::proto::pack::Unpacker;
 
-    use crate::data::conversation::Conversation;
+    use crate::chats::conversation::Conversation;
     use crate::messaging::receive::InboundDecoded;
     use crate::messaging::send::SealedMessage;
     use crate::messaging::session::MlsContext;

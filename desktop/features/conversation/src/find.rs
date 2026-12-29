@@ -3,7 +3,7 @@
 use gpui::FontWeight;
 use gpui::HighlightStyle;
 use gpui::StyledText;
-use pz::data::message::Message as Stored;
+use pz::chats::message::Message as Stored;
 use ui::clear;
 use ui::icon;
 use ui::mix;

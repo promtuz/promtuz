@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use gpui::DismissEvent;
 use gpui::PathPromptOptions;
 use platform::DateStyle;
-use pz::data::backup::Look;
-use pz::data::recovery;
+use pz::account::backup::Look;
+use pz::account::recovery;
 use settings::logs::Logs;
 use ui::Choice;
 

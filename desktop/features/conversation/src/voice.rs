@@ -26,7 +26,7 @@ use gpui::svg;
 use platform::Sound;
 use pz::api::media::get_message_media;
 use pz::api::media::shared_media;
-use pz::data::media::played;
+use pz::chats::media::played;
 use session::Change;
 use session::ConnectionState;
 use session::Session;

@@ -27,7 +27,7 @@ use rusqlite::Connection;
 
 use common::proto::device::DeviceId;
 
-use crate::data::device::ThisDevice;
+use crate::devices::ThisDevice;
 use crate::db::Stores;
 use crate::mls::GROUP_META_EXTENSION;
 use crate::mls::GroupMeta;

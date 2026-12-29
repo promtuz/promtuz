@@ -1,11 +1,14 @@
 //! Own profile, and the pictures others told us. Pictures cross the FFI as AVIF bytes both ways,
 //! so the platform decodes them like an inline image.
 
-pub use crate::profile_sync::store::{ProfileField, ProfileSharing, profile_sharing, update_profile_sharing};
+pub use crate::people::profile_sync::store::ProfileField;
+pub use crate::people::profile_sync::store::ProfileSharing;
+pub use crate::people::profile_sync::store::profile_sharing;
+pub use crate::people::profile_sync::store::update_profile_sharing;
 use common::types::bytes::fixed;
 use common::utils::now_ms;
 
-use crate::data::identity::Identity;
+use crate::account::identity::Identity;
 use crate::platform::CoreError;
 use crate::state::core;
 
@@ -43,7 +46,7 @@ fn save_profile_picture(avif: Option<Vec<u8>>) -> Result<(), CoreError> {
 /// messages-DB doorbell, which rings for every message.
 #[uniffi::export]
 pub fn avatar_generation() -> u64 {
-    crate::data::peer_avatar::generation()
+    crate::people::avatar::generation()
 }
 
 /// What `ipk` last told a chat we share, or our own picture; `None` means draw initials.
@@ -55,7 +58,7 @@ pub fn avatar_of(ipk: Vec<u8>) -> Result<Option<Vec<u8>>, CoreError> {
     {
         return Ok(me.avatar());
     }
-    Ok(crate::data::peer_avatar::get(&who))
+    Ok(crate::people::avatar::get(&who))
 }
 
 #[derive(uniffi::Record)]
@@ -70,17 +73,17 @@ pub struct PersonProfile {
 pub fn person_profile(ipk: Vec<u8>) -> Result<PersonProfile, CoreError> {
     let who = fixed::<32>(&ipk, "ipk")?;
     let profile = Identity::get().filter(|i| i.ipk() == who).map(|i| i.details())
-        .or_else(|| crate::data::peer_profile::get(&who));
+        .or_else(|| crate::people::profile::get(&who));
     Ok(PersonProfile {
         name: profile
             .as_ref()
             .filter(|p| !p.name.is_empty())
             .map(|p| p.name.clone())
-            .or_else(|| crate::data::peer_name::named(&who).map(|(name, _)| name))
+            .or_else(|| crate::people::name::named(&who).map(|(name, _)| name))
             .unwrap_or_default(),
         can_share: profile.as_ref().is_some_and(|p| !p.card.is_empty()),
         bio: profile.map(|p| p.bio).unwrap_or_default(),
-        nickname: crate::data::app_prefs::get(&format!("nickname:{}", hex::encode(who))).unwrap_or_default(),
+        nickname: crate::db::app_prefs::get(&format!("nickname:{}", hex::encode(who))).unwrap_or_default(),
     })
 }
 
@@ -98,18 +101,18 @@ pub fn set_profile_details(name: String, bio: String) -> Result<(), CoreError> {
 #[uniffi::export]
 pub fn set_contact_nickname(ipk: Vec<u8>, nickname: String) -> Result<(), CoreError> {
     let who = fixed::<32>(&ipk, "ipk")?;
-    if !crate::data::contact::Contact::exists(&who) { return Err(anyhow::anyhow!("contact not found").into()); }
+    if !crate::people::contact::Contact::exists(&who) { return Err(anyhow::anyhow!("contact not found").into()); }
     if nickname.chars().count() > 32 { return Err(anyhow::anyhow!("Nickname is limited to 32 characters").into()); }
-    crate::data::app_prefs::set(&format!("nickname:{}", hex::encode(who)), nickname.trim())?;
-    crate::data::peer_profile::notify_changed();
+    crate::db::app_prefs::set(&format!("nickname:{}", hex::encode(who)), nickname.trim())?;
+    crate::people::profile::notify_changed();
     Ok(())
 }
 
 #[uniffi::export]
 pub fn group_picture(conversation_id: Vec<u8>) -> Result<Option<Vec<u8>>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
-    Ok(crate::data::group_picture::snapshot(&conv).and_then(|(_, avif)| avif))
+    let _access = crate::locked::require_access(&conv)?;
+    Ok(crate::groups::picture::snapshot(&conv).and_then(|(_, avif)| avif))
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -136,19 +139,19 @@ async fn update_group_picture(
 ) -> Result<(), CoreError> {
     let _one = core().groups.picture_write.lock().await;
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
-    let _access = crate::privacy::require_access(&conv)?;
+    let _access = crate::locked::require_access(&conv)?;
     let me = Identity::local_ipk().ok_or_else(|| anyhow::anyhow!("no identity"))?;
-    if !crate::data::conversation::Conversation::may_edit(&conv, &me) {
+    if !crate::chats::conversation::Conversation::may_edit(&conv, &me) {
         return Err(anyhow::anyhow!("only admins can change the group's photo").into());
     }
     let avif = prepare()?;
-    let revision = crate::data::group_picture::snapshot(&conv)
+    let revision = crate::groups::picture::snapshot(&conv)
         .map(|(r, _)| r)
         .unwrap_or(0)
         .max(now_ms())
         .checked_add(1)
         .ok_or_else(|| anyhow::anyhow!("revision overflow"))?;
-    crate::data::group_picture::receive(conv, me, revision, avif.clone())?;
+    crate::groups::picture::receive(conv, me, revision, avif.clone())?;
     let queued = crate::messaging::queue_control(
         conv,
         common::proto::mls_wire::AppPayload::GroupPicture { revision, avif },

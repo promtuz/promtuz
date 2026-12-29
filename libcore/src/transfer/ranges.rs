@@ -55,7 +55,7 @@ pub(crate) struct ChunkRange {
 
 pub(crate) struct Receiver {
     db: &'static Stores,
-    file: crate::private_files::StorageFile,
+    file: crate::locked::files::StorageFile,
     manifest: wire::Manifest,
     partial: store::Partial,
     verified: Vec<u8>,
@@ -142,10 +142,10 @@ impl Receiver {
             },
             None => (store::partial_path(db, &file_id), false),
         };
-        if let Some(private_path)=crate::private_files::download_path(db,&file_id,&manifest)? {
+        if let Some(private_path)=crate::locked::files::download_path(db,&file_id,&manifest)? {
             saved_file_exists = previous.as_ref().is_some_and(|p|p.path==private_path) && std::path::Path::new(&private_path).exists();
             path=private_path;
-        }else if crate::state::owns_stores(db) && crate::private_files::is_private_path(&path)? {
+        }else if crate::state::owns_stores(db) && crate::locked::files::is_private_path(&path)? {
             // An ordinary offer cannot inherit another chat's private capability or its partial.
             path=store::partial_path(db,&file_id);saved_file_exists=false;
         }
@@ -211,7 +211,7 @@ impl Receiver {
             state: store::ACTIVE,
             path,
             updated_at: now_secs(),
-            origin: previous.as_ref().map_or(crate::downloads::ORIGIN_MANUAL, |p| p.origin),
+            origin: previous.as_ref().map_or(crate::transfer::downloads::ORIGIN_MANUAL, |p| p.origin),
         };
         // A promoted legacy prefix must be durable before its first bitmap publication, as in
         // commit().
@@ -325,7 +325,7 @@ impl Receiver {
             &self.verified,
             lease,
         )?;
-        if crate::state::owns_stores(self.db) {crate::private_files::mark_complete(&self.partial.path)?;}
+        if crate::state::owns_stores(self.db) {crate::locked::files::mark_complete(&self.partial.path)?;}
         self.partial.state = store::DONE;
         self.partial.updated_at = updated_at;
         Ok(())
@@ -367,7 +367,7 @@ mod tests {
             state: store::HELD,
             path: path.clone(),
             updated_at: 0,
-            origin: crate::downloads::ORIGIN_MANUAL,
+            origin: crate::transfer::downloads::ORIGIN_MANUAL,
         };
         store::partial_put_live_tx(&dev.core.db.transfers().lock(), &partial, &lease).unwrap();
         Fixture { dev, file_id, manifest, bytes, path, lease }
@@ -456,19 +456,19 @@ mod tests {
         let mut ordinary = open(&first);
         ordinary.commit(0,&bytes[..C],&first).unwrap(); ordinary.commit(3,&bytes[3*C..4*C],&first).unwrap();
         let old = store::partial_get(&file).unwrap().path;
-        let row = crate::data::media::MediaRow { kind: crate::data::media::KIND_ATTACHMENT, group_id: None,
+        let row = crate::chats::media::MediaRow { kind: crate::chats::media::KIND_ATTACHMENT, group_id: None,
             mime: "application/octet-stream".into(), name: "private.bin".into(), size:SIZE as u64,
             width:0,height:0,duration_ms:0,blob:None,thumb:None,file_id:Some(file.to_vec()),sticker:None,hd:None };
-        crate::data::media::save(&conv,&did,&row).unwrap();
-        crate::privacy::lock(&conv,"resume-code").unwrap();
+        crate::chats::media::save(&conv,&did,&row).unwrap();
+        crate::locked::lock(&conv,"resume-code").unwrap();
         assert!(first.cancel.is_cancelled()); assert!(!std::path::Path::new(&old).exists());
-        crate::privacy::unlock("resume-code").unwrap();
+        crate::locked::unlock("resume-code").unwrap();
         let second = store::receiver_lease(scope.core,file); let mut private = open(&second);
         assert!(private.contains(0) && private.contains(3)); assert!(!private.contains(1));
         private.commit(2,&bytes[2*C..3*C],&second).unwrap();
         crate::api::privacy::lock_private_conversations();
         assert!(private.commit(1,&bytes[C..2*C],&second).is_err());
-        crate::privacy::unlock("resume-code").unwrap();
+        crate::locked::unlock("resume-code").unwrap();
         let third = store::receiver_lease(scope.core,file); let mut resumed = open(&third);
         assert!(resumed.contains(0) && resumed.contains(2) && resumed.contains(3));
         resumed.commit(1,&bytes[C..2*C],&third).unwrap(); resumed.commit(4,&bytes[4*C..],&third).unwrap(); resumed.finish(&third).unwrap();
@@ -570,7 +570,7 @@ mod tests {
         receiver.commit(0, f.chunk(0), &f.lease).unwrap();
         assert_eq!((receiver.prefix(), f.bitmap()), (1, Some(vec![0b101])), "a retry commits once");
 
-        receiver.file = crate::private_files::StorageFile::plain(std::fs::File::open(&f.path).unwrap()).unwrap();
+        receiver.file = crate::locked::files::StorageFile::plain(std::fs::File::open(&f.path).unwrap()).unwrap();
         assert!(receiver.commit(1, f.chunk(1), &f.lease).unwrap_err().is::<std::io::Error>());
         assert!(!receiver.contains(1));
         assert_eq!(f.bitmap(), Some(vec![0b101]));

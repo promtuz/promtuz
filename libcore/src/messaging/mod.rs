@@ -18,12 +18,11 @@ use self::body::stored_body;
 use self::send::queue_application;
 use self::send::send_payload;
 use self::session::MlsContext;
-use crate::data::conversation::Conversation;
-use crate::data::identity::Identity;
-use crate::data::message::Message;
-use crate::data::reaction::Reaction;
+use crate::chats::conversation::Conversation;
+use crate::account::identity::Identity;
+use crate::chats::message::Message;
+use crate::chats::reaction::Reaction;
 use crate::db::outbox::OpType;
-use crate::delivery;
 use crate::events::Emittable;
 use crate::events::messaging::MessageEv;
 use crate::events::messaging::ReactionEv;
@@ -32,6 +31,7 @@ use crate::mls::KeyPackageStash;
 use crate::mls::PromtuzMlsProvider;
 use crate::state::core;
 
+pub mod delivery;
 pub(crate) mod body;
 pub(crate) mod early;
 mod preparation;
@@ -60,7 +60,7 @@ pub(crate) async fn send_prepared(
     conversation: [u8; 16], msg: &Message, payload_bytes: Vec<u8>,
 ) -> Result<()> {
     {
-        let _access = crate::privacy::require_access(&conversation)?;
+        let _access = crate::locked::require_access(&conversation)?;
         if send::kept_here(&conversation, msg)? {
             return Ok(());
         }
@@ -104,7 +104,7 @@ pub(crate) fn text_edit_body(
 /// `for_everyone` tombstones it on both sides; otherwise it is removed locally with no wire signal.
 pub async fn delete(conversation: [u8; 16], target: [u8; 16], for_everyone: bool) -> Result<()> {
     let queued = {
-        let _access = crate::privacy::require_access(&conversation)?;
+        let _access = crate::locked::require_access(&conversation)?;
         {
             let provider = PromtuzMlsProvider::shared();
             if let Some(gid) = Conversation::group_of(&conversation) {
@@ -150,8 +150,8 @@ pub async fn react(
     conversation: [u8; 16], target: [u8; 16], emoji: String, add: bool,
 ) -> Result<()> {
     let queued = {
-        let _access = crate::privacy::require_access(&conversation)?;
-        ensure!(!crate::requests::is_request_chat(&conversation), "Accept the request first");
+        let _access = crate::locked::require_access(&conversation)?;
+        ensure!(!crate::people::requests::is_request_chat(&conversation), "Accept the request first");
         let our_ipk = Identity::require_ipk()?;
         let ts = now_secs();
         if Reaction::apply(&conversation, &target, &our_ipk, &emoji, add, ts) {
@@ -227,7 +227,7 @@ impl QueuedControl {
         match self.kind {
             None => Ok(()),
             Some(QueuedKind::Device { payload, wake, ttl_ms }) => {
-                crate::device_channel::send(payload, wake, ttl_ms).await
+                crate::devices::channel::send(payload, wake, ttl_ms).await
             },
             Some(QueuedKind::Outbox { copies, durable, _guard }) => {
                 // Queued for every member: fine when durable, a failure when not.
@@ -251,7 +251,7 @@ pub(crate) fn queue_control(
 ) -> Result<QueuedControl> {
     // Offers and call signaling expire instead of entering durable retries.
     let ttl_ms = match &payload {
-        AppPayload::P2pOffer { .. } => crate::p2p::OFFER_TTL_MS,
+        AppPayload::P2pOffer { .. } => crate::net::p2p::OFFER_TTL_MS,
         AppPayload::Call(_) => crate::call::SIGNAL_TTL_MS,
         // Kept as long as the relay keeps anything, but sent once: a device wiping itself has no
         // retry queue, so it must hear whether a relay took the note.
@@ -266,17 +266,17 @@ pub(crate) fn queue_control(
     };
     let durable = ttl_ms == 0
         && !matches!(&payload, AppPayload::Receipt { .. } | AppPayload::ReceiptDetails(_));
-    ensure!(!crate::requests::is_request_chat(&conversation), "request not accepted");
+    ensure!(!crate::people::requests::is_request_chat(&conversation), "request not accepted");
     let our_ipk = Identity::require_ipk()?;
-    let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
+    let ipk_signer = crate::devices::ThisDevice::for_ipk(&our_ipk)?;
 
-    if Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF) {
+    if Conversation::get(&conversation).is_some_and(|c| c.kind == crate::chats::conversation::KIND_SELF) {
         return Ok(QueuedControl {
             kind: Some(QueuedKind::Device { payload: payload.ser()?, wake, ttl_ms }),
         });
     }
-    let gate = crate::privacy::is_private(&conversation)
-        .then(crate::sync::private_chat::gate_read);
+    let gate = crate::locked::is_private(&conversation)
+        .then(crate::locked::sync::gate_read);
     let mut recipients = Conversation::recipients(&conversation);
     // Our other devices see what this one changes in a chat (3.5); the own group reaches only them.
     let ours = matches!(
@@ -285,7 +285,7 @@ pub(crate) fn queue_control(
             | AppPayload::System(_) | AppPayload::GroupPicture { .. }
     );
     let own_group =
-        Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF);
+        Conversation::get(&conversation).is_some_and(|c| c.kind == crate::chats::conversation::KIND_SELF);
     // Saved Messages on one device: nobody else to tell.
     if own_group && Conversation::group_of(&conversation).is_none() {
         return Ok(QueuedControl { kind: None });
@@ -304,7 +304,7 @@ pub(crate) fn queue_control(
     }
     let gid = Conversation::group_of(&conversation)
         .ok_or_else(|| anyhow!("no group for conversation {}", hex::encode(&conversation[..4])))?;
-    let id = crate::data::message::next_dispatch_id();
+    let id = crate::chats::message::next_dispatch_id();
     // Storage failures return to the caller: a receipt ledger must not clear pending work that
     // never reached the outbox.
     let copies = queue_application(
@@ -336,7 +336,7 @@ pub(crate) fn queue_control(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::message::next_dispatch_id;
+    use crate::chats::message::next_dispatch_id;
     use crate::test_support::ScopedCore;
 
     /// An abandoned call or P2P offer must not ring later: cancelling its send retires every queued

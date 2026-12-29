@@ -30,7 +30,7 @@ use gpui::SharedString;
 use pz::api::init;
 use pz::api::link;
 use pz::api::messaging;
-use pz::data::app_prefs;
+use pz::db::app_prefs;
 pub use pz::events::connection::ConnectionState;
 use pz::platform::CallEvent;
 use pz::platform::CoreError;
@@ -38,7 +38,7 @@ use pz::platform::CoreEvents;
 use pz::platform::MediaAlert;
 use pz::platform::MessageEvent;
 pub use pz::platform::Presence;
-use pz::presence::presence_is_active;
+use pz::people::presence::presence_is_active;
 
 pub use crate::folder::claim;
 pub use crate::photos::photo;

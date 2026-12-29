@@ -1,8 +1,8 @@
 //! The only places raw isk material crosses the FFI. The platform must gate
 //! [`export_recovery_phrase`] and [`escrow_secret`] behind device auth; core cannot enforce it.
 
-use crate::data::backup::BackupMergeReport;
-use crate::data::recovery;
+use crate::account::backup::BackupMergeReport;
+use crate::account::recovery;
 use crate::platform::CoreError;
 
 /// The private key as a 24-word BIP39 phrase.
@@ -33,13 +33,13 @@ pub fn adopt_escrowed_secret(isk: Vec<u8>, name: String) -> Result<(), CoreError
 /// owns cadence and placement; only ciphertext reaches the cloud.
 #[uniffi::export]
 pub fn backup_export() -> Result<Vec<u8>, CoreError> {
-    Ok(crate::data::backup::export()?)
+    Ok(crate::account::backup::export()?)
 }
 
 /// Needs the identity restored first, since the key derives from the isk. Idempotent.
 #[uniffi::export]
 pub fn backup_import(blob: Vec<u8>) -> Result<(), CoreError> {
-    crate::data::backup::import(&blob, true)?;
+    crate::account::backup::import(&blob, true)?;
     Ok(())
 }
 
@@ -47,5 +47,5 @@ pub fn backup_import(blob: Vec<u8>) -> Result<(), CoreError> {
 /// The blob is editable by whoever holds the isk, so a live row always wins a collision.
 #[uniffi::export]
 pub fn backup_import_merge(blob: Vec<u8>) -> Result<BackupMergeReport, CoreError> {
-    Ok(crate::data::backup::import(&blob, false)?)
+    Ok(crate::account::backup::import(&blob, false)?)
 }

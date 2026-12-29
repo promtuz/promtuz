@@ -5,7 +5,8 @@ use common::proto::sticker::StickerRef;
 use common::proto::sync::{Collection, Entry};
 use log::warn;
 
-use crate::data::stickers::{self as db, PackRow};
+use crate::stickers::store as db;
+use crate::stickers::store::PackRow;
 use crate::state::core;
 
 fn value(p: &PackRow) -> Vec<u8> {

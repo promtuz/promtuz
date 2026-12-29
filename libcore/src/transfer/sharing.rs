@@ -7,7 +7,7 @@ use common::utils::now_secs;
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio_util::sync::CancellationToken;
 
-use crate::data::conversation::KIND_GROUP;
+use crate::chats::conversation::KIND_GROUP;
 use crate::mls::group::MlsGroupHandle;
 use crate::state::Core;
 use crate::state::core;
@@ -75,7 +75,7 @@ impl Grant {
         let bytes: Vec<u8> = row.get("recipients")?;
         let private_offer = if bytes.starts_with(b"pz-private-v1:") {
             let conv: [u8;16] = row.get("conversation_id")?;
-            let plain = zeroize::Zeroizing::new(crate::privacy::open_bytes(&conv,&bytes)
+            let plain = zeroize::Zeroizing::new(crate::locked::open_bytes(&conv,&bytes)
                 .map_err(|_| rusqlite::Error::InvalidQuery)?);
             Some(postcard::from_bytes::<AttachmentSharing>(&plain).map_err(|_| rusqlite::Error::InvalidQuery)?)
         } else { None };
@@ -128,9 +128,9 @@ fn validate(author: &[u8; 32], offer: &AttachmentSharing, now: u64) -> Result<()
 }
 
 fn insert(conn: &Connection, grant: &Grant) -> Result<()> {
-    let private = crate::privacy::is_private_tx(conn,&grant.conversation)?;
+    let private = crate::locked::is_private_tx(conn,&grant.conversation)?;
     let recipients = if private {
-        crate::privacy::seal_bytes_tx(conn,&grant.conversation,&postcard::to_allocvec(&grant.offer)?)?
+        crate::locked::seal_bytes_tx(conn,&grant.conversation,&postcard::to_allocvec(&grant.offer)?)?
     } else { postcard::to_allocvec(&grant.offer.recipients)? };
     let file = if private { [0;32] } else { grant.offer.file_id };
     let size = if private { 0 } else { grant.offer.size };
@@ -163,7 +163,7 @@ pub(crate) fn restore_tx(conn: &Connection, grants: &[Grant]) -> Result<()> {
 pub(crate) fn privatize_tx(conn: &Connection, conversation: &[u8;16]) -> Result<()> {
     let grants = crate::db::all(conn,"SELECT * FROM attachment_sharing WHERE conversation_id=?1",[conversation],Grant::from_row)?;
     for grant in grants {
-        let bytes = crate::privacy::seal_bytes_tx(conn,conversation,&postcard::to_allocvec(&grant.offer)?)?;
+        let bytes = crate::locked::seal_bytes_tx(conn,conversation,&postcard::to_allocvec(&grant.offer)?)?;
         conn.execute("UPDATE attachment_sharing SET file_id=zeroblob(32),size=0,recipients=?2 WHERE grant_id=?1",(grant.id,bytes))?;
     }
     Ok(())
@@ -171,8 +171,8 @@ pub(crate) fn privatize_tx(conn: &Connection, conversation: &[u8;16]) -> Result<
 
 fn media_matches(conn:&Connection,conversation:&[u8;16],message:&[u8;16],file:&[u8;32],size:u64)->Result<bool> {
     let row = crate::db::one(conn,"SELECT * FROM message_media WHERE conversation_id=?1 AND dispatch_id=?2",
-        (conversation,message),crate::data::media::MediaRow::from_row)?;
-    Ok(row.is_some_and(|row| row.kind == crate::data::media::KIND_ATTACHMENT && row.file_id.as_deref() == Some(file.as_slice()) && row.size == size))
+        (conversation,message),crate::chats::media::MediaRow::from_row)?;
+    Ok(row.is_some_and(|row| row.kind == crate::chats::media::KIND_ATTACHMENT && row.file_id.as_deref() == Some(file.as_slice()) && row.size == size))
 }
 
 /// Freezes the audience before any dispatch and reuses the control id and offer across retries.
@@ -183,7 +183,7 @@ pub(crate) fn for_outgoing(
 ) -> Result<Option<([u8; 16], AttachmentSharing)>> {
     let now = now_secs();
     let ordinary = super::store::retention_get(&file_id);
-    let retained_until = ordinary.or_else(|| crate::private_files::retention_tx(&core().db.messages().lock(),conversation,&file_id).ok().flatten()).map_or(0, |r| r.expires_at);
+    let retained_until = ordinary.or_else(|| crate::locked::files::retention_tx(&core().db.messages().lock(),conversation,&file_id).ok().flatten()).map_or(0, |r| r.expires_at);
     let (group, roster) = (&group.group_id(), &group.roster());
     let post = Post { conversation, group, author, message_id, file_id, size, recipients, roster };
     outgoing_tx(&mut core().db.messages().lock(), &post, retained_until, now)
@@ -261,7 +261,7 @@ fn outgoing_tx(
         tx.commit()?;
         return Ok(None);
     }
-    let control_id = crate::data::message::next_dispatch_id();
+    let control_id = crate::chats::message::next_dispatch_id();
     let grant = Grant {
         id: grant_id(group, author, &offer)?,
         conversation: *conversation,
@@ -280,7 +280,7 @@ fn outgoing_tx(
 pub(crate) fn receive(
     conversation: [u8; 16], author: [u8; 32], offer: AttachmentSharing,
 ) -> Result<()> {
-    let Some(me) = crate::data::identity::Identity::local_ipk() else { return Ok(()) };
+    let Some(me) = crate::account::identity::Identity::local_ipk() else { return Ok(()) };
     let mut conn = core().db.messages().lock();
     receive_tx(&mut conn, conversation, author, me, offer, now_secs())
 }
@@ -401,7 +401,7 @@ pub(super) fn candidates(
         }
     }
     // A local nonce rotates which members get the bounded attempts.
-    let nonce = crate::data::message::next_dispatch_id();
+    let nonce = crate::chats::message::next_dispatch_id();
     out.sort_unstable_by_key(|(peer, _)| {
         let mut h = blake3::Hasher::new();
         h.update(&nonce);
@@ -447,10 +447,10 @@ mod tests {
     };
     use super::super::wire;
     use super::*;
-    use crate::data::conversation::Conversation;
-    use crate::data::message::Message;
+    use crate::chats::conversation::Conversation;
+    use crate::chats::message::Message;
     use crate::mls::policy::ROLE_MEMBER;
-    use crate::p2p::PeerLink;
+    use crate::net::p2p::PeerLink;
     use crate::test_support::transfer::Device;
     use crate::test_support::transfer::attachment;
     use crate::test_support::transfer::device;
@@ -480,7 +480,7 @@ mod tests {
         let (conv, id) = (grant.conversation, grant.offer.message_id);
         Message::save_incoming_tx(db, conv, grant.author, &id, "file", 1000, None).unwrap();
         let row = attachment(grant.offer.file_id, grant.offer.size);
-        crate::data::media::save_tx(db, &conv, &id, &row).unwrap();
+        crate::chats::media::save_tx(db, &conv, &id, &row).unwrap();
     }
 
     #[tokio::test]
@@ -496,14 +496,14 @@ mod tests {
         receive_tx(&mut db,conv,members[0],members[1],offer.clone(),now).unwrap();
         let grant = db.query_row("SELECT * FROM attachment_sharing",[],Grant::from_row).unwrap();
         post(&db,&grant); drop(db);
-        crate::privacy::lock(&conv,"helper-code").unwrap();
+        crate::locked::lock(&conv,"helper-code").unwrap();
         let (file,size,bytes): (Vec<u8>,u64,Vec<u8>) = scope.core.db.messages().lock().query_row(
             "SELECT file_id,size,recipients FROM attachment_sharing",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
         assert_eq!(file,vec![0;32]); assert_eq!(size,0); assert!(bytes.starts_with(b"pz-private-v1:"));
         assert!(!bytes.windows(32).any(|window|window==offer.file_id));
         assert!(permitted(scope.core,&grant.id,&offer.file_id,&members[1],&members[2]).is_none());
         assert!(candidates(scope.core,&offer.file_id,&members[0],&members[1]).unwrap().is_empty());
-        crate::privacy::unlock("helper-code").unwrap();
+        crate::locked::unlock("helper-code").unwrap();
         assert!(permitted(scope.core,&grant.id,&offer.file_id,&members[1],&members[2]).is_some());
         assert_eq!(candidates(scope.core,&offer.file_id,&members[0],&members[1]).unwrap(),vec![(members[2],grant.id)]);
         Conversation::deactivate_member_tx(&scope.core.db.messages().lock(),&conv,&members[2]).unwrap();
@@ -621,7 +621,7 @@ mod tests {
         Conversation::bind_group_tx(&db, &conv, &[0xe2; 32]).unwrap();
         Message::save_incoming_tx(&db, conv, author, &[0xe3; 16], "file", 1000, None).unwrap();
         let row = attachment(file.file_id(), file.total_size);
-        crate::data::media::save_tx(&db, &conv, &[0xe3; 16], &row).unwrap();
+        crate::chats::media::save_tx(&db, &conv, &[0xe3; 16], &row).unwrap();
         let offer = AttachmentSharing {
             message_id: [0xe3; 16],
             file_id: file.file_id(),
@@ -693,7 +693,7 @@ mod tests {
                 state:      store::DONE,
                 path:       path.display().to_string(),
                 updated_at: 1000,
-                origin:     crate::downloads::ORIGIN_MANUAL,
+                origin:     crate::transfer::downloads::ORIGIN_MANUAL,
             };
             let lease = store::receiver_lease(dev.core, fid);
             store::partial_put_live_tx(&dev.core.db.transfers().lock(), &done, &lease).unwrap();

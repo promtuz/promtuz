@@ -1,16 +1,26 @@
 //! Identity exports: enrollment + QR invite pairing.
 
+use common::proto::mls_wire::Invite;
 use common::proto::mls_wire::PairingP;
 use common::proto::pack::Packer;
 use common::proto::pack::Unpacker;
 use common::utils::now_ms;
+use serde::Deserialize;
+use serde::Serialize;
 
-use crate::data::contact::Contact;
-use crate::data::identity::Identity;
-use crate::data::idqr::IdentityQr;
+use crate::account::identity::Identity;
 use crate::messaging;
+use crate::people::contact::Contact;
 use crate::platform::CoreError;
 use crate::state::core;
+
+/// Identity QR payload, postcard-encoded. The bearer [`Invite`] authorizes the scanner to pair.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct IdentityQr {
+    pub ipk: [u8; 32],
+    pub name: String,
+    pub invite: Invite,
+}
 
 #[uniffi::export]
 pub fn enroll(name: String) -> Result<(), CoreError> {
@@ -45,7 +55,7 @@ pub fn pair_from_qr(qr_bytes: Vec<u8>) -> Result<(), CoreError> {
         return Err(CoreError::Internal { msg: "cannot pair with yourself".into() });
     }
     // Adding someone hidden sends and saves nothing, so it fails like any unreachable add.
-    if crate::hidden::chat_with(&qr.ipk).is_some() {
+    if crate::locked::hidden::chat_with(&qr.ipk).is_some() {
         return Ok(());
     }
     let pairing = PairingP { invite: qr.invite, sender_name: me.name() };

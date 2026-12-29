@@ -18,8 +18,8 @@ use super::sharing;
 use super::store;
 use super::v2;
 use super::wire;
-use crate::p2p::diagnostics;
-use crate::p2p::diagnostics::Event;
+use crate::net::p2p::diagnostics;
+use crate::net::p2p::diagnostics::Event;
 use crate::state::Core;
 
 const WAKE_BACKOFF_SECS: u64 = 60;
@@ -77,7 +77,7 @@ where
             match trigger {
                 // One that runs by itself no longer pauses, and one that just did goes on.
                 DownloadTrigger::Requested => {
-                    store::set_origin_tx(&c.db.transfers().lock(), &file_id, crate::downloads::ORIGIN_MANUAL)?;
+                    store::set_origin_tx(&c.db.transfers().lock(), &file_id, crate::transfer::downloads::ORIGIN_MANUAL)?;
                     job.pending = Some(trigger);
                 },
                 DownloadTrigger::NetworkChange => {
@@ -136,13 +136,13 @@ async fn download_episode(
     c: &'static Core, file_id: [u8; 32], trigger: DownloadTrigger,
 ) -> anyhow::Result<()> {
     if trigger == DownloadTrigger::Requested {
-        store::set_origin_tx(&c.db.transfers().lock(), &file_id, crate::downloads::ORIGIN_MANUAL)?;
+        store::set_origin_tx(&c.db.transfers().lock(), &file_id, crate::transfer::downloads::ORIGIN_MANUAL)?;
     }
     // Recheck after owning the writer slot, since another worker may have just finished. Only a
     // requested download retries a FAILED file.
     let current = store::partial_get_tx(&c.db.transfers().lock(), &file_id);
     if let Some(partial)=current.as_ref().filter(|p|p.is_complete()) {
-        if !crate::state::owns_stores(&c.db) || !crate::private_files::is_private_path(&partial.path)? {
+        if !crate::state::owns_stores(&c.db) || !crate::locked::files::is_private_path(&partial.path)? {
             return Ok(())
         }
         // Only the owning unlocked chat may reuse a private partial. An ordinary duplicate
@@ -150,7 +150,7 @@ async fn download_episode(
         let conn=c.db.messages().lock();
         let ordinary:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM message_media WHERE file_id=?1) OR EXISTS(SELECT 1 FROM message_media_renditions WHERE file_id=?1)",[file_id],|r|r.get(0))?;
         drop(conn);
-        if !ordinary && crate::private_files::available_retention(&file_id)?.is_some() { return Ok(()) }
+        if !ordinary && crate::locked::files::available_retention(&file_id)?.is_some() { return Ok(()) }
     }
     if let Some(partial) = current.as_ref()
         && !super::origin_allowed(c, partial.origin, partial.total)
@@ -184,7 +184,7 @@ async fn download_episode(
         slot = c.transfers.pulling.acquire() => slot?,
         _ = lease.cancel.cancelled() => return Ok(()),
     };
-    let offer = crate::data::media::attachment_offer_tx(&c.db.messages().lock(), &file_id)?;
+    let offer = crate::chats::media::attachment_offer_tx(&c.db.messages().lock(), &file_id)?;
     let Some((peer, offered_size)) = offer else {
         if lease.cancel.is_cancelled() {
             return Ok(());
@@ -195,14 +195,14 @@ async fn download_episode(
         if let Some(p) = partial {
             set_state(c, &file_id, p.source_ipk, store::FAILED, &lease)?;
         }
-        crate::data::media::unlink_orphaned(c, &c.db.messages().lock(), [file_id]);
+        crate::chats::media::unlink_orphaned(c, &c.db.messages().lock(), [file_id]);
         anyhow::bail!("no incoming offer for that file_id");
     };
     let origin = match trigger {
         DownloadTrigger::Automatic(kind) if current.is_none() => kind,
-        _ => current.as_ref().map_or(crate::downloads::ORIGIN_MANUAL, |p| p.origin),
+        _ => current.as_ref().map_or(crate::transfer::downloads::ORIGIN_MANUAL, |p| p.origin),
     };
-    if origin != crate::downloads::ORIGIN_MANUAL && !super::origin_allowed(c, origin, offered_size) {
+    if origin != crate::transfer::downloads::ORIGIN_MANUAL && !super::origin_allowed(c, origin, offered_size) {
         return Ok(());
     }
     if let DownloadTrigger::Automatic(kind) = trigger
@@ -233,7 +233,7 @@ async fn download_episode(
     let helpers = sharing::candidates(c, &file_id, &peer, &local.ipk)?;
     let original = drive_download_inner(c, Offer { file_id, peer, size: offered_size }, &local, &lease,
         &RETRY_DELAYS, !helpers.is_empty(),
-        || async { crate::p2p::link(peer).await.map_err(Failure::wire) }).await;
+        || async { crate::net::p2p::link(peer).await.map_err(Failure::wire) }).await;
     let original = match original {
         Err(e) if unavailable(&e) => other_devices(c, file_id, peer, offered_size, &local, &lease).await.unwrap_or(Err(e)),
         other => other,
@@ -242,7 +242,7 @@ async fn download_episode(
     let wake_original = matches!(original, Ok(true));
     let helped = if needs_help {
         try_helpers(c, file_id, offered_size, &local, &lease, helpers.clone(), |peer| async move {
-            bounded(Duration::from_secs(30), crate::p2p::link(peer)).await
+            bounded(Duration::from_secs(30), crate::net::p2p::link(peer)).await
         }).await?
     } else { false };
     let helpers_remain = helpers.iter().any(|(provider, grant)|
@@ -273,11 +273,11 @@ async fn download_episode(
             WAKE_BACKOFF_SECS,
         )?
     {
-        let paired = crate::data::contact::Contact::is_paired_tx(&c.db.contacts().lock(), &peer);
-        let me = crate::data::identity::Identity::local_ipk_tx(&c.db.identity().lock());
+        let paired = crate::people::contact::Contact::is_paired_tx(&c.db.contacts().lock(), &peer);
+        let me = crate::account::identity::Identity::local_ipk_tx(&c.db.identity().lock());
         let conversation = me.and_then(|me| {
             let db = c.db.messages().lock();
-            crate::data::conversation::Conversation::for_peer_transport_tx(&db, &me, &peer, paired)
+            crate::chats::conversation::Conversation::for_peer_transport_tx(&db, &me, &peer, paired)
         });
         if let Some(conversation) = conversation {
             let _ = timeout(
@@ -303,13 +303,13 @@ fn unavailable(e: &anyhow::Error) -> bool {
 async fn other_devices(
     c: &'static Core, file_id: [u8; 32], peer: [u8; 32], size: u64, local: &wire::Auth, lease: &store::ReceiverLease,
 ) -> Option<anyhow::Result<bool>> {
-    let me = crate::p2p::me().ok()?;
-    for d in crate::p2p::devices_of(peer).await {
+    let me = crate::net::p2p::me().ok()?;
+    for d in crate::net::p2p::devices_of(peer).await {
         if (peer, d) == me {
             continue;
         }
         let r = drive_download_inner(c, Offer { file_id, peer, size }, local, lease, &[], true,
-            || async move { bounded(Duration::from_secs(30), crate::p2p::link_to((peer, d))).await }).await;
+            || async move { bounded(Duration::from_secs(30), crate::net::p2p::link_to((peer, d))).await }).await;
         if matches!(r, Ok(false)) || r.as_ref().is_err_and(|e| !unavailable(e)) {
             return Some(r);
         }
@@ -329,7 +329,7 @@ pub(super) async fn drive_download_inner<F, Fut>(
 ) -> anyhow::Result<bool>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<crate::p2p::PeerLink, Failure>>,
+    Fut: std::future::Future<Output = Result<crate::net::p2p::PeerLink, Failure>>,
 {
     let Offer { file_id, peer, size: offered_size } = offer;
     for attempt in 0..=retry_delays.len() {
@@ -340,8 +340,8 @@ where
             set_state(c, &file_id, peer, store::HELD, lease)?;
             return Ok(false);
         }
-        let consent = crate::p2p::consent::may_connect_in(&c.db, &peer);
-        if consent == crate::p2p::consent::Decision::No {
+        let consent = crate::net::p2p::consent::may_connect_in(&c.db, &peer);
+        if consent == crate::net::p2p::consent::Decision::No {
             set_state(c, &file_id, peer, store::FAILED, lease)?;
             report_failure(FailureKind::Unavailable);
             anyhow::bail!("attachment sender is no longer permitted");
@@ -404,7 +404,7 @@ pub(super) async fn try_helpers<F, Fut>(
 ) -> anyhow::Result<bool>
 where
     F: FnMut([u8; 32]) -> Fut,
-    Fut: std::future::Future<Output = Result<crate::p2p::PeerLink, Failure>>,
+    Fut: std::future::Future<Output = Result<crate::net::p2p::PeerLink, Failure>>,
 {
     for (peer, grant) in candidates.into_iter().take(sharing::MAX_PROVIDERS) {
         if lease.cancel.is_cancelled() { return Ok(true); }
@@ -442,7 +442,7 @@ pub(super) fn set_state(
     c: &Core, file_id: &[u8; 32], peer: [u8; 32], state: u8, lease: &store::ReceiverLease,
 ) -> anyhow::Result<()> {
     let current = store::partial_get_tx(&c.db.transfers().lock(), file_id);
-    let origin = current.as_ref().map_or(crate::downloads::ORIGIN_MANUAL, |p| p.origin);
+    let origin = current.as_ref().map_or(crate::transfer::downloads::ORIGIN_MANUAL, |p| p.origin);
     let mut p = current.unwrap_or(store::Partial {
         file_id: *file_id,
         source_ipk: peer,
@@ -462,7 +462,7 @@ pub(super) fn set_state(
 }
 
 pub(super) async fn pull_live(
-    c: &'static Core, link: &crate::p2p::PeerLink, file_id: [u8; 32], offered_size: u64,
+    c: &'static Core, link: &crate::net::p2p::PeerLink, file_id: [u8; 32], offered_size: u64,
     local: &wire::Auth, lease: &store::ReceiverLease,
 ) -> Result<(), Failure> {
     tokio::select! {
@@ -477,7 +477,7 @@ fn coordinator_failure(error: anyhow::Error) -> Failure {
 }
 
 pub(super) async fn open_v2_request(
-    link: &crate::p2p::PeerLink, local: &wire::Auth,
+    link: &crate::net::p2p::PeerLink, local: &wire::Auth,
 ) -> Result<(TransferSend, quinn::RecvStream, v2::Limits), Failure> {
     // Match the peer's serving bound across files, not just within one download. Queueing
     // locally does not consume a remote stream or its handshake deadline.
@@ -491,7 +491,7 @@ pub(super) async fn open_v2_request(
 }
 
 async fn pull_v2_from(
-    c: &'static Core, link: &crate::p2p::PeerLink, file_id: [u8; 32], offered_size: u64,
+    c: &'static Core, link: &crate::net::p2p::PeerLink, file_id: [u8; 32], offered_size: u64,
     local: &wire::Auth, lease: &store::ReceiverLease, grant: Option<[u8; 32]>,
 ) -> Result<(), Failure> {
     if !super::automatic_allowed(c, &file_id) {
@@ -537,7 +537,7 @@ async fn pull_v2_from(
     let mut indices = missing.into_iter().flat_map(|range| range.start..range.end).peekable();
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     let mut workers = tokio::task::JoinSet::new();
-    let parallelism = if grant.is_some() { super::HELPING_STREAMS } else { crate::p2p::protocol::STREAMS_PER_LINK };
+    let parallelism = if grant.is_some() { super::HELPING_STREAMS } else { crate::net::p2p::protocol::STREAMS_PER_LINK };
     let mut policy_tick = tokio::time::interval(std::time::Duration::from_secs(1));
     while indices.peek().is_some() || !workers.is_empty() || !rx.is_empty() {
         while workers.len() < parallelism && indices.peek().is_some() {
@@ -584,7 +584,7 @@ async fn pull_v2_from(
 }
 
 async fn pull_ranges(
-    c: &Core, link: &crate::p2p::PeerLink, file_id: [u8; 32], local: &wire::Auth,
+    c: &Core, link: &crate::net::p2p::PeerLink, file_id: [u8; 32], local: &wire::Auth,
     requested: Vec<ranges::ChunkRange>, grant: Option<[u8; 32]>,
     tx: tokio::sync::mpsc::Sender<(u32, Vec<u8>)>,
 ) -> Result<(), Failure> {
@@ -707,13 +707,13 @@ mod tests {
         let file = [31; 32];
         let lease = store::receiver_lease(c, file);
         set_state(c, &file, [24; 32], store::HELD, &lease).unwrap();
-        store::set_origin_tx(&c.db.transfers().lock(), &file, crate::downloads::ORIGIN_FILES).unwrap();
+        store::set_origin_tx(&c.db.transfers().lock(), &file, crate::transfer::downloads::ORIGIN_FILES).unwrap();
         drop(lease);
-        crate::downloads::set(true, 5, true).unwrap();
+        crate::transfer::downloads::set(true, 5, true).unwrap();
         sharing::set_network(c, false);
         download_with_policy(c, file, DownloadTrigger::Reconnect).await.unwrap();
         let held = store::partial_get_tx(&c.db.transfers().lock(), &file).unwrap();
-        assert_eq!((held.state, held.origin), (store::HELD, crate::downloads::ORIGIN_FILES));
+        assert_eq!((held.state, held.origin), (store::HELD, crate::transfer::downloads::ORIGIN_FILES));
         // A manual tap turns it into a requested download that policy no longer pauses.
         let result = download_with_policy(c, file, DownloadTrigger::Requested).await;
         assert!(result.is_err(), "without an offer, a manual request reaches the offer check");
@@ -727,7 +727,7 @@ mod tests {
         let (c, file) = (scope.core, [32; 32]);
         let lease = store::receiver_lease(c, file);
         set_state(c, &file, [24; 32], store::ACTIVE, &lease).unwrap();
-        store::set_origin_tx(&c.db.transfers().lock(), &file, crate::downloads::ORIGIN_FILES).unwrap();
+        store::set_origin_tx(&c.db.transfers().lock(), &file, crate::transfer::downloads::ORIGIN_FILES).unwrap();
         drop(lease);
         download_with_policy(c, file, DownloadTrigger::Reconnect).await.unwrap();
         assert_eq!(store::partial_get_tx(&c.db.transfers().lock(), &file).unwrap().state, store::HELD);
@@ -740,7 +740,7 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let gate = std::sync::Arc::new(tokio::sync::Notify::new());
         let wait = gate.clone();
-        let automatic = DownloadTrigger::Automatic(crate::downloads::ORIGIN_FILES);
+        let automatic = DownloadTrigger::Automatic(crate::transfer::downloads::ORIGIN_FILES);
         let task = tokio::spawn(schedule_download(c, file, automatic, move |trigger| {
             tx.send(trigger).unwrap();
             let gate = wait.clone();

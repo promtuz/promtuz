@@ -19,7 +19,7 @@ use crate::state::Core;
 /// Retention is keyed by content hash alone, so the outgoing message row scopes a pull to whom
 /// the file was sent: in a group, every active member of that conversation.
 pub(super) fn offered_to(c: &Core, file_id: &[u8; 32], peer: &[u8; 32], me: &[u8; 32]) -> bool {
-    let paired = crate::data::contact::Contact::is_paired_tx(&c.db.contacts().lock(), peer);
+    let paired = crate::people::contact::Contact::is_paired_tx(&c.db.contacts().lock(), peer);
     let db = c.db.messages().lock();
     let ordinary = db.query_row(
         "SELECT 1 FROM messages m
@@ -39,8 +39,8 @@ pub(super) fn offered_to(c: &Core, file_id: &[u8; 32], peer: &[u8; 32], me: &[u8
             file_id.as_slice(),
             peer.as_slice(),
             me.as_slice(),
-            crate::data::conversation::KIND_GROUP,
-            crate::data::conversation::KIND_DIRECT,
+            crate::chats::conversation::KIND_GROUP,
+            crate::chats::conversation::KIND_DIRECT,
             paired,
         ],
         |_| Ok(()),
@@ -48,17 +48,17 @@ pub(super) fn offered_to(c: &Core, file_id: &[u8; 32], peer: &[u8; 32], me: &[u8
     .is_ok();
     if ordinary {return true}
     if !crate::state::owns_stores(&c.db) {return false}
-    let Ok(rows)=crate::data::media::private_file_rows_tx(&db,file_id) else{return false};
+    let Ok(rows)=crate::chats::media::private_file_rows_tx(&db,file_id) else{return false};
     rows.into_iter().any(|(conv,did,_)| db.query_row("SELECT EXISTS(SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN conversation_members cm ON cm.conversation_id=c.id LEFT JOIN conversation_members mine ON mine.conversation_id=c.id AND mine.member_ipk=?4 WHERE m.conversation_id=?1 AND m.dispatch_id=?2 AND m.outgoing=1 AND m.deleted=0 AND cm.member_ipk=?3 AND cm.active=1 AND ((c.kind=?5 AND mine.active=1) OR (c.kind=?6 AND ?7)))",
-        rusqlite::params![conv,did,peer,me,crate::data::conversation::KIND_GROUP,crate::data::conversation::KIND_DIRECT,paired],|r|r.get::<_,bool>(0)).unwrap_or(false))
+        rusqlite::params![conv,did,peer,me,crate::chats::conversation::KIND_GROUP,crate::chats::conversation::KIND_DIRECT,paired],|r|r.get::<_,bool>(0)).unwrap_or(false))
 }
 
-pub(super) async fn serve_streams(c: &'static Core, link: crate::p2p::PeerLink, local: wire::Auth) {
+pub(super) async fn serve_streams(c: &'static Core, link: crate::net::p2p::PeerLink, local: wire::Auth) {
     let mut streams = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             _ = streams.join_next(), if !streams.is_empty() => {},
-            accepted = link.accept_stream(), if streams.len() < crate::p2p::protocol::STREAMS_PER_LINK => {
+            accepted = link.accept_stream(), if streams.len() < crate::net::p2p::protocol::STREAMS_PER_LINK => {
                 let Ok((mut s, mut r)) = accepted else { break };
                 // Never queue work: a busy stream resets, and its caller retries within its budget.
                 let Ok(slot) = c.transfers.serving.try_acquire() else {
@@ -84,14 +84,14 @@ pub(super) async fn serve_streams(c: &'static Core, link: crate::p2p::PeerLink, 
 }
 
 async fn serve_stream(
-    c: &Core, link: &crate::p2p::PeerLink, local: &wire::Auth, s: quinn::SendStream,
+    c: &Core, link: &crate::net::p2p::PeerLink, local: &wire::Auth, s: quinn::SendStream,
     mut r: quinn::RecvStream,
 ) -> Result<(), Failure> {
     let mut s = TransferSend::new(s);
     let peer =
         bounded(CONTROL_TIMEOUT, auth::exchange_on(link, &mut s, &mut r, local)).await?;
     // Content is hash-checked, so only the serving side refuses a removed device.
-    if crate::data::device::listed_tx(&c.db.identity().lock(), &peer) == Some(false) {
+    if crate::devices::listed_tx(&c.db.identity().lock(), &peer) == Some(false) {
         return Err(Failure::storage(auth::AuthenticationFailed("the device was removed".into())));
     }
     serve_v2(c, link, local, &mut s, &mut r).await
@@ -111,7 +111,7 @@ struct Asked {
 
 /// Each stream carries one Describe or Pull, with its own cancellation scope.
 async fn serve_v2(
-    c: &Core, link: &crate::p2p::PeerLink, local: &wire::Auth, s: &mut TransferSend,
+    c: &Core, link: &crate::net::p2p::PeerLink, local: &wire::Auth, s: &mut TransferSend,
     r: &mut quinn::RecvStream,
 ) -> Result<(), Failure> {
     let limits = bounded(CONTROL_TIMEOUT, v2::exchange_hello(s, r)).await?;
@@ -154,7 +154,7 @@ fn sent_or_private(c: &Core, file_id: &[u8; 32]) -> Option<store::Retention> {
     // Apart, or the lock is still held for the second, which takes it too.
     let ordinary = store::retention_get_tx(&c.db.transfers().lock(), file_id);
     ordinary
-        .or_else(|| crate::state::owns_stores(&c.db).then(|| crate::private_files::available_retention(file_id).ok().flatten()).flatten())
+        .or_else(|| crate::state::owns_stores(&c.db).then(|| crate::locked::files::available_retention(file_id).ok().flatten()).flatten())
 }
 
 /// Any complete copy here: ours as sender whatever its expiry, an unlocked private one, or one we pulled.
@@ -164,7 +164,7 @@ fn held(c: &Core, file_id: &[u8; 32]) -> Option<store::Retention> {
 }
 
 async fn serve_v2_file(
-    c: &Core, link: &crate::p2p::PeerLink, local: &wire::Auth, s: &mut TransferSend,
+    c: &Core, link: &crate::net::p2p::PeerLink, local: &wire::Auth, s: &mut TransferSend,
     limits: v2::Limits, asked: Asked, helper_cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<(), Failure> {
     let Asked { file_id, requested, grant } = asked;
@@ -213,7 +213,7 @@ async fn serve_v2_file(
     let activity = c.transfers.activity.start_serving(&c.db, file_id, link.ipk, &manifest)
         .map_err(Failure::storage)?;
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = match crate::private_files::StorageFile::open(&retained.path,false) {
+    let mut file = match crate::locked::files::StorageFile::open(&retained.path,false) {
         Ok(file) => file,
         Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e|e.kind() == std::io::ErrorKind::NotFound) => {
             return v2_error(s, v2::ErrorCode::Unavailable).await;

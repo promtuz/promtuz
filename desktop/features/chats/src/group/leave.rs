@@ -3,7 +3,7 @@
 use gpui::DismissEvent;
 use gpui::EventEmitter;
 use gpui::Focusable;
-use pz::data::conversation::ROLE_ADMIN;
+use pz::chats::conversation::ROLE_ADMIN;
 use pz::groups::Departure;
 use pz::groups::LeavingAs;
 

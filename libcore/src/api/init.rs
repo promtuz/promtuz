@@ -19,19 +19,19 @@ use quinn::Endpoint;
 use quinn::TransportConfig;
 use tokio_util::sync::CancellationToken;
 
-use crate::data::ResolverSeed;
-use crate::data::parse_seeds;
-use crate::data::identity::Identity;
-use crate::data::relay::Relay;
-use crate::data::relay::RelayError;
-use crate::data::relay::ResolveError;
+use crate::net::seeds::ResolverSeed;
+use crate::net::seeds::parse_seeds;
+use crate::account::identity::Identity;
+use crate::net::relays::Relay;
+use crate::net::relays::RelayError;
+use crate::net::relays::ResolveError;
 use crate::events::Emittable;
 use crate::events::connection::ConnectionState;
 use crate::platform::CoreError;
 use crate::platform::CoreEvents;
 use crate::platform::SecureStore;
-use crate::quic::dialer::ClientConfigs;
-use crate::quic::server::RelayConnError;
+use crate::net::dialer::ClientConfigs;
+use crate::net::server::RelayConnError;
 use crate::state::Net;
 use crate::state::core;
 use crate::utils::node_short;
@@ -62,12 +62,12 @@ fn init_inner(
 ) -> Result<()> {
     init_logging();
     setup_crypto_provider()?;
-    crate::privacy::repair_transport()?;
-    crate::private_files::cleanup_plaintext_tx(&core().db.messages().lock())?;
+    crate::locked::repair_transport()?;
+    crate::locked::files::cleanup_plaintext_tx(&core().db.messages().lock())?;
 
     let core = core();
     core.secure_store.set(secure_store).map_err(|_| anyhow::anyhow!("init called twice"))?;
-    crate::hidden::seal_all();
+    crate::locked::hidden::seal_all();
     core.events.set(events).map_err(|_| anyhow::anyhow!("init called twice"))?;
 
     let seeds = parse_seeds(&resolver_seeds)?;
@@ -102,7 +102,7 @@ fn init_inner(
     core.spawn_blocking(move || crate::transfer::sweep_orphaned_retention(started));
     core.supervise("outbox", redrive_outbox);
     core.supervise("relay loop", move |cancel| relay_loop(seeds.clone(), cancel));
-    core.supervise("push registration", crate::push::maintain_registration);
+    core.supervise("push registration", crate::net::push::maintain_registration);
     Ok(())
 }
 
@@ -116,7 +116,7 @@ async fn redrive_outbox(cancel: CancellationToken) -> Result<()> {
             _ = ticker.tick() => {},
         }
         if let Some(session) = core().session() {
-            crate::delivery::reconcile(&session).await;
+            crate::messaging::delivery::reconcile(&session).await;
         }
         crate::transfer::gc(now_secs());
     }
@@ -127,7 +127,7 @@ pub fn on_foreground() {
     core().task_removed.store(false, Ordering::SeqCst);
     // `notify_one` retains a permit when the relay loop has not started waiting.
     core().foreground.notify_one();
-    crate::push::request_registration();
+    crate::net::push::request_registration();
     probe_relay_liveness(b"foreground liveness timeout");
     apply_pending_network_change();
 }
@@ -149,7 +149,7 @@ pub fn on_network_changed() {
 
 fn apply_pending_network_change() {
     if core().network_change_pending.swap(false, Ordering::SeqCst) {
-        core().spawn(crate::p2p::network_changed());
+        core().spawn(crate::net::p2p::network_changed());
     }
 }
 
@@ -254,7 +254,7 @@ async fn relay_loop(seeds: Vec<ResolverSeed>, cancel: CancellationToken) -> Resu
             continue;
         };
 
-        if crate::data::device::removal().is_some() {
+        if crate::devices::removal().is_some() {
             ConnectionState::Removed.emit();
             cancel.cancelled().await;
             return Ok(());
@@ -271,7 +271,7 @@ async fn relay_loop(seeds: Vec<ResolverSeed>, cancel: CancellationToken) -> Resu
 
         // A preferred relay wins whenever it is usable; best-scored is the fallback.
         let generation = core().relay_retry_gen.load(Ordering::SeqCst);
-        let preferred = core().take_preferred_relay().or_else(|| crate::data::app_prefs::get("preferred_relay"));
+        let preferred = core().take_preferred_relay().or_else(|| crate::db::app_prefs::get("preferred_relay"));
         let best = Relay::fetch_best();
         let selected = match preferred.as_deref().and_then(|id| Relay::fetch_preferred(id).ok()) {
             Some(relay) => Ok(relay),

@@ -7,10 +7,9 @@ use common::proto::media::{
 use common::proto::mls_wire::{AppPayload, Body};
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::data::{
-    media::{self, MediaRow},
-    message::Message,
-};
+use crate::chats::media;
+use crate::chats::media::MediaRow;
+use crate::chats::message::Message;
 use crate::db::messages::MessageRow;
 use crate::events::{Emittable, messaging::MessageEv};
 use crate::state::core;
@@ -85,7 +84,7 @@ pub(super) fn post_completes(
 pub(super) fn receive(
     conversation: [u8; 16], author: [u8; 32], timestamp: u64, update: MediaUpdate,
 ) -> Result<()> {
-    let private = crate::privacy::is_private(&conversation);
+    let private = crate::locked::is_private(&conversation);
     let (auto, target) = match &update {
         MediaUpdate::Complete(CompletedMedia {
             body: Body::Attachment { size, file_id, .. },
@@ -112,7 +111,7 @@ pub(super) fn receive(
         } else {
             MessageEv::Edited { id: row.id, conversation, content: row.content }.emit();
         }
-        crate::data::receipts::schedule();
+        crate::chats::receipts::schedule();
         if let (Some((size, file_id)), Some(target)) = (auto, target) {
             crate::transfer::stream::seed(&author, &target, file_id, size);
         }
@@ -153,7 +152,7 @@ fn current(
         )
         .optional()?;
     bytes.map(|bytes| {
-        let bytes=if crate::privacy::is_private_tx(db,conversation)? {crate::privacy::open_bytes(conversation,&bytes)?}else{bytes};
+        let bytes=if crate::locked::is_private_tx(db,conversation)? {crate::locked::open_bytes(conversation,&bytes)?}else{bytes};
         postcard::from_bytes(&bytes).map_err(Into::into)
     }).transpose()
 }
@@ -229,7 +228,7 @@ fn prepare(
     tx.execute(
         "INSERT INTO message_media_preparations (conversation_id, dispatch_id, details)
                 VALUES (?1, ?2, ?3)",
-        (conversation.as_slice(), pending.target.as_slice(), crate::privacy::seal_bytes_tx(&tx,conversation,&postcard::to_allocvec(&pending)?)?),
+        (conversation.as_slice(), pending.target.as_slice(), crate::locked::seal_bytes_tx(&tx,conversation,&postcard::to_allocvec(&pending)?)?),
     )?;
     tx.commit()?;
     Ok(Some(Stored { message, first }))
@@ -238,7 +237,7 @@ fn prepare(
 fn recaption_tx(tx: &rusqlite::Connection, conversation: &[u8; 16], target: &[u8; 16], caption: &str) -> Result<Message> {
     tx.execute(
         "UPDATE messages SET content = ?3 WHERE conversation_id = ?1 AND dispatch_id = ?2",
-        (conversation.as_slice(), target.as_slice(), crate::privacy::seal_tx(tx, conversation, caption)?),
+        (conversation.as_slice(), target.as_slice(), crate::locked::seal_tx(tx, conversation, caption)?),
     )?;
     let inner = tx.query_row(
         "SELECT * FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2",

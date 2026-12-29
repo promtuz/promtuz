@@ -22,7 +22,7 @@ impl ImportedSource {
                 output[..bytes.len()].copy_from_slice(&bytes);self.offset+=bytes.len() as u64;Ok(bytes.len())
             }
         }
-        let (path,_)=crate::private_files::stage_reader_in(&mut Reader{source:&mut source,offset:0},size,directory)?;
+        let (path,_)=crate::locked::files::stage_reader_in(&mut Reader{source:&mut source,offset:0},size,directory)?;
         Ok(Self{path:path.into(),size})
     }
 
@@ -37,7 +37,7 @@ impl ImportedSource {
 
 impl Drop for ImportedSource {
     fn drop(&mut self) {
-        crate::private_files::remove_temporary(&self.path.to_string_lossy());
+        crate::locked::files::remove_temporary(&self.path.to_string_lossy());
     }
 }
 
@@ -128,7 +128,7 @@ mod tests {
         let imported = ImportedSource::from_lease(lease, directory.path()).unwrap();
         assert_eq!(imported.size(), 12);
         let mut visible=Vec::new();
-        std::io::Read::read_to_end(&mut crate::private_files::StorageFile::open(&imported.path().to_string_lossy(),false).unwrap(),&mut visible).unwrap();
+        std::io::Read::read_to_end(&mut crate::locked::files::StorageFile::open(&imported.path().to_string_lossy(),false).unwrap(),&mut visible).unwrap();
         assert_eq!(visible,vec![4;12]);
         assert_ne!(std::fs::read(imported.path()).unwrap(),visible);
         assert_eq!(*releases.lock().unwrap(), 1);

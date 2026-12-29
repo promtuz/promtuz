@@ -20,7 +20,7 @@ use super::{
     CHUNK_DEADLINE, CONTROL_TIMEOUT, Failure, FailureKind, TransferSend, bounded, expect_fin,
     remote_failure, store, v2, wire,
 };
-use crate::data::message::STATUS_PREPARING;
+use crate::chats::message::STATUS_PREPARING;
 use crate::state::{Core, core};
 
 const CHUNK: u64 = wire::CHUNK_SIZE as u64;
@@ -68,7 +68,7 @@ impl Drop for Published {
 
 /// Serves `path` while it grows, until the returned guard drops.
 pub(crate) fn publish(conversation: [u8; 16], target: [u8; 16], path: String) -> Option<Published> {
-    let me = crate::data::identity::Identity::local_ipk()?;
+    let me = crate::account::identity::Identity::local_ipk()?;
     Some(publish_in(core(), me, conversation, target, path))
 }
 
@@ -111,7 +111,7 @@ fn rehash(c: &Core, key: &[u8; 32], index: usize, hash: [u8; 32]) {
 
 /// Only to a member the message went to, and only while it is still preparing.
 fn offered(c: &Core, conversation: &[u8; 16], target: &[u8; 16], peer: &[u8; 32], me: &[u8; 32]) -> bool {
-    let paired = crate::data::contact::Contact::is_paired_tx(&c.db.contacts().lock(), peer);
+    let paired = crate::people::contact::Contact::is_paired_tx(&c.db.contacts().lock(), peer);
     c.db.messages().lock().query_row(
         "SELECT 1 FROM messages m
            JOIN conversations c ON c.id = m.conversation_id
@@ -123,7 +123,7 @@ fn offered(c: &Core, conversation: &[u8; 16], target: &[u8; 16], peer: &[u8; 32]
             AND ((c.kind = ?6 AND mine.active = 1) OR (c.kind = ?7 AND ?8))",
         params![
             conversation.as_slice(), target.as_slice(), peer.as_slice(), me.as_slice(), STATUS_PREPARING,
-            crate::data::conversation::KIND_GROUP, crate::data::conversation::KIND_DIRECT, paired,
+            crate::chats::conversation::KIND_GROUP, crate::chats::conversation::KIND_DIRECT, paired,
         ],
         |_| Ok(()),
     ).is_ok()
@@ -218,7 +218,7 @@ fn preparing_author(c: &Core, conversation: &[u8; 16], target: &[u8; 16]) -> Opt
 /// over with what was already pulled.
 pub async fn follow(conversation: [u8; 16], target: [u8; 16]) -> Result<()> {
     let c = core();
-    anyhow::ensure!(!crate::privacy::is_private(&conversation), "a locked chat downloads once the video is ready");
+    anyhow::ensure!(!crate::locked::is_private(&conversation), "a locked chat downloads once the video is ready");
     let Some(peer) = preparing_author(c, &conversation, &target) else {
         anyhow::bail!("this video is no longer preparing");
     };
@@ -307,7 +307,7 @@ async fn run(c: &'static Core, key: [u8; 32]) {
         if !*alive.lock() { return; }
         let Some(row) = follow_row(c, &key) else { return };
         // It was locked meanwhile, and this is written as it is.
-        if crate::privacy::is_private(&row.conversation) { return forget(c, &key); }
+        if crate::locked::is_private(&row.conversation) { return forget(c, &key); }
         if preparing_author(c, &row.conversation, &row.target).is_none() {
             // Complete hands the row to the download first, so only a deleted message is left here.
             let gone = c.db.messages().lock().query_row(
@@ -319,7 +319,7 @@ async fn run(c: &'static Core, key: [u8; 32]) {
         }
         let step = async {
             let link = bounded(Duration::from_secs(30), async {
-                crate::p2p::link(row.peer).await
+                crate::net::p2p::link(row.peer).await
             }).await?;
             pull_more(c, &link, &local, key, &alive, &row).await
         };
@@ -346,7 +346,7 @@ async fn run(c: &'static Core, key: [u8; 32]) {
 
 /// True when chunks arrived, false when the sender has nothing new yet.
 async fn pull_more(
-    c: &Core, link: &crate::p2p::PeerLink, local: &wire::Auth, key: [u8; 32], alive: &Mutex<bool>, row: &Follow,
+    c: &Core, link: &crate::net::p2p::PeerLink, local: &wire::Auth, key: [u8; 32], alive: &Mutex<bool>, row: &Follow,
 ) -> Result<bool, Failure> {
     let invalid = |m: &'static str| Failure::new(FailureKind::InvalidData, wire::InvalidFrame(m.into()));
     let (mut s, mut r, limits) = super::pull::open_v2_request(link, local).await?;
@@ -374,7 +374,7 @@ async fn pull_more(
     let ranges = vec![ChunkRange { start: start as u32, end: end as u32 }];
     bounded(CONTROL_TIMEOUT, v2::write_frame(&mut s, &v2::Frame::Pull { file_id: key, ranges })).await?;
     s.finish().map_err(|e| Failure::wire(e.into()))?;
-    let mut file = crate::private_files::StorageFile::open(&row.path, true)
+    let mut file = crate::locked::files::StorageFile::open(&row.path, true)
         .map_err(Failure::storage)?;
     for (index, want) in (start..).zip(&manifest.chunks[start..end]) {
         let (got, bytes) = match bounded(CHUNK_DEADLINE, v2::read_frame_for(&mut r, v2::ReadPhase::Chunk)).await? {
@@ -411,18 +411,18 @@ pub(crate) fn seed(author: &[u8; 32], target: &[u8; 16], file_id: [u8; 32], size
     let alive = c.transfers.streams.follows.lock().get(&key).cloned();
     let stopped = alive.as_ref().map(|a| { let mut g = a.lock(); *g = false; g });
     let Some(row) = follow_row(c, &key) else { return };
-    if crate::privacy::is_private(&row.conversation) { return forget(c, &key); }
+    if crate::locked::is_private(&row.conversation) { return forget(c, &key); }
     let _ = c.db.transfers().lock().execute("DELETE FROM stream_follows WHERE key = ?1", [key.as_slice()]);
     drop(stopped);
     let chunks = size.div_ceil(CHUNK) as u32;
     let fresh = store::partial_get_tx(&c.db.transfers().lock(), &file_id).is_none();
-    let usable = fresh && std::path::Path::new(&row.path).exists() && crate::private_files::StorageFile::open(&row.path, true)
+    let usable = fresh && std::path::Path::new(&row.path).exists() && crate::locked::files::StorageFile::open(&row.path, true)
         .and_then(|mut f| if f.len() > size { Ok(f.set_len(size)?) } else { Ok(()) }).is_ok();
     if usable {
         let partial = store::Partial {
             file_id, source_ipk: row.peer, total: size, chunk_size: CHUNK as u32, manifest: None,
             have: row.have.min(chunks), state: store::PENDING, path: row.path, updated_at: now_secs(),
-            origin: crate::downloads::ORIGIN_MANUAL,
+            origin: crate::transfer::downloads::ORIGIN_MANUAL,
         };
         if store::partial_seed_tx(&c.db.transfers().lock(), &partial).is_err() { return; }
     } else {
@@ -478,7 +478,7 @@ mod tests {
         let conversation = s.group(&[sender.ipk, receiver.ipk]);
         let target: [u8; 16] = {
             let db = s.core.db.messages().lock();
-            let sent = crate::data::message::Message::save_outgoing_tx(&db, conversation, "", None, Some(sender.ipk)).unwrap();
+            let sent = crate::chats::message::Message::save_outgoing_tx(&db, conversation, "", None, Some(sender.ipk)).unwrap();
             db.execute("UPDATE messages SET status = ?1 WHERE dispatch_id = ?2", params![STATUS_PREPARING, sent.inner.dispatch_id]).unwrap();
             sent.inner.dispatch_id.try_into().unwrap()
         };
@@ -506,7 +506,7 @@ mod tests {
         let seeded = store::Partial {
             file_id: file.file_id(), source_ipk: sender.ipk, total: file.total_size, chunk_size: CHUNK as u32,
             manifest: None, have: 4, state: store::PENDING, path: path.clone(), updated_at: 0,
-            origin: crate::downloads::ORIGIN_MANUAL,
+            origin: crate::transfer::downloads::ORIGIN_MANUAL,
         };
         store::partial_seed_tx(&r.core.db.transfers().lock(), &seeded).unwrap();
         let lease = store::receiver_lease(r.core, file.file_id());

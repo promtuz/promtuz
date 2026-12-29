@@ -17,8 +17,8 @@ use super::v2::ErrorCode;
 use super::v2::Frame;
 use super::v2::ReadPhase;
 use super::*;
-use crate::data::conversation::Conversation;
-use crate::p2p::PeerLink;
+use crate::chats::conversation::Conversation;
+use crate::net::p2p::PeerLink;
 use crate::state::Core;
 use crate::test_support::transfer::content;
 use crate::test_support::transfer::device;
@@ -663,11 +663,11 @@ async fn a_sealed_copy_is_written_once_and_only_leaves_whole() {
     let scope = crate::test_support::ScopedCore::new();
     scope.core.db.set_key(zeroize::Zeroizing::new([7; 32]));
     let bytes: Vec<u8> = (0..wire::CHUNK_SIZE * 2 + 77).map(|i| ((i * 31) >> 3) as u8).collect();
-    let (path, manifest) = crate::private_files::stage_ordinary(&mut bytes.as_slice(), bytes.len() as u64).unwrap();
+    let (path, manifest) = crate::locked::files::stage_ordinary(&mut bytes.as_slice(), bytes.len() as u64).unwrap();
     let file = manifest.file_id();
     let packed = postcard::to_allocvec(&manifest).unwrap();
     store::retention_put_tx(&scope.core.db.transfers().lock(), &file, &path, manifest.total_size, manifest.chunk_size, &packed, u64::MAX >> 1).unwrap();
-    crate::private_files::publish_ordinary(&file).unwrap();
+    crate::locked::files::publish_ordinary(&file).unwrap();
     assert_eq!(store::retention_get(&file).unwrap().path, path, "it isn't copied again");
     let mut disk = std::fs::read(&path).unwrap();
     assert!(!disk.windows(64).any(|part| part == &bytes[..64]));
@@ -687,8 +687,8 @@ async fn a_sealed_copy_is_written_once_and_only_leaves_whole() {
 async fn retry_keeps_an_expired_file_and_refuses_a_missing_one() {
     let scope = crate::test_support::ScopedCore::new();
     let (conv, dispatch, file) = ([7u8; 16], [8u8; 16], [9u8; 32]);
-    let row = crate::data::media::MediaRow {
-        kind: crate::data::media::KIND_ATTACHMENT,
+    let row = crate::chats::media::MediaRow {
+        kind: crate::chats::media::KIND_ATTACHMENT,
         group_id: None,
         mime: "application/octet-stream".into(),
         name: "a.bin".into(),
@@ -702,7 +702,7 @@ async fn retry_keeps_an_expired_file_and_refuses_a_missing_one() {
         sticker: None,
         hd: None,
     };
-    crate::data::media::save_tx(&scope.core.db.messages().lock(), &conv, &dispatch, &row).unwrap();
+    crate::chats::media::save_tx(&scope.core.db.messages().lock(), &conv, &dispatch, &row).unwrap();
     let path = std::env::temp_dir().join(format!("promtuz-retry-{}", std::process::id()));
     std::fs::write(&path, b"x").unwrap();
     let name = path.to_str().unwrap();

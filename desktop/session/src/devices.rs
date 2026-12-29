@@ -4,7 +4,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use pz::link;
+use pz::devices::link;
 use pz::state::core;
 
 pub const EXPIRED: &str = "That code has expired. Choose a new one from the other device.";

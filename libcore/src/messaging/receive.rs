@@ -28,17 +28,17 @@ use super::session::MlsContext;
 use super::session::heal_dead_group;
 use super::welcome::home_for_group;
 use super::welcome::process_welcome_inbound;
-use crate::data::contact::Contact;
-use crate::data::conversation::Conversation;
-use crate::data::identity::Identity;
-use crate::data::message::Message;
+use crate::people::contact::Contact;
+use crate::chats::conversation::Conversation;
+use crate::account::identity::Identity;
+use crate::chats::message::Message;
 use crate::events::Emittable;
 use crate::events::messaging::MessageEv;
 use crate::mls::MlsGroupHandle;
 use crate::mls::epoch_catchup::Drained;
 use crate::mls::recovery::Received;
 use crate::mls::types::MlsGroupError;
-use crate::quic::dht_client::DhtClient;
+use crate::net::dht_client::DhtClient;
 use crate::state::core;
 
 fn is_welcome_envelope(payload: &[u8]) -> bool {
@@ -83,20 +83,20 @@ pub(crate) async fn process_deliver<C: DhtClient>(our_ipk: VerifyingKey, msg: De
     }
     // A device we do not know may be new, so fetch its list once before dropping.
     // ponytail: a removed device costs a fetch per dispatch; the relay rate-limits it.
-    if crate::data::device::listed(&msg.from_device) == Some(false)
+    if crate::devices::listed(&msg.from_device) == Some(false)
         && msg.from_device.cert_valid()
-        && let Err(e) = crate::data::device::refresh_peer_list(msg.from_device.ipk.0).await
+        && let Err(e) = crate::devices::refresh_peer_list(msg.from_device.ipk.0).await
     {
         debug!("DEVICES: list refresh failed: {e}");
     }
-    if crate::data::device::listed(&msg.from_device) == Some(false) {
+    if crate::devices::listed(&msg.from_device) == Some(false) {
         warn!("MESSAGE: dropped dispatch from a removed device of {}", hex::encode(&msg.from[..4]));
         return Ok(());
     }
 
     // Already decrypted via another home: ack but never re-decrypt, since the ratchet key is
     // spent. Keyed on the outer envelope, so it covers every payload kind.
-    if crate::data::seen::Seen::contains(&msg.from, &msg.id.0) {
+    if crate::chats::seen::Seen::contains(&msg.from, &msg.id.0) {
         return Ok(());
     }
 
@@ -106,7 +106,7 @@ pub(crate) async fn process_deliver<C: DhtClient>(our_ipk: VerifyingKey, msg: De
         && msg.from.0 != our_ipk.to_bytes()
         && !Contact::exists(&msg.from)
         && !Conversation::shares_a_chat_with(&msg.from)
-        && crate::hidden::concealed_sender(&msg.from).is_none()
+        && crate::locked::hidden::concealed_sender(&msg.from).is_none()
     {
         // A first message can beat the pairing Welcome that makes its sender known.
         if let Some(gid) = early_group(&msg.payload)
@@ -164,7 +164,7 @@ pub(crate) async fn process_deliver<C: DhtClient>(our_ipk: VerifyingKey, msg: De
         bail!("process failed: {e}");
     }
     if disposition == Disposition::Settle {
-        crate::data::seen::Seen::record(&msg.from, &msg.id.0, now_secs());
+        crate::chats::seen::Seen::record(&msg.from, &msg.id.0, now_secs());
     }
     Ok(())
 }
@@ -250,8 +250,8 @@ pub async fn process_inbound_envelope<C: DhtClient>(
         MlsEnvelopeP::ContactRequest { .. } => {},
     }
 
-    crate::mls::privacy::prepare_direct_envelope(ctx.provider, &envelope, sender)?;
-    if crate::mls::privacy::maybe_buffer(ctx.provider, &envelope, sender, payload, accepted_at_ms, &dispatch_id)? {
+    crate::locked::transport::prepare_direct_envelope(ctx.provider, &envelope, sender)?;
+    if crate::locked::transport::maybe_buffer(ctx.provider, &envelope, sender, payload, accepted_at_ms, &dispatch_id)? {
         return Ok(InboundDecoded::ApplicationBuffered);
     }
     let welcomed = match &envelope {
@@ -274,9 +274,9 @@ pub async fn process_inbound_envelope<C: DhtClient>(
             );
             let input = common::proto::mls_wire::group_welcome_signing_input(&welcome, &history.0);
             sender.verify_for(&sender_ipk, &input, &signature.0)?;
-            let _gate = crate::sync::private_chat::gate_read();
-            if crate::mls::privacy::welcome_deferred(ctx.provider, &welcome.group_id.0)?
-                && crate::mls::privacy::maybe_buffer(
+            let _gate = crate::locked::sync::gate_read();
+            if crate::locked::transport::welcome_deferred(ctx.provider, &welcome.group_id.0)?
+                && crate::locked::transport::maybe_buffer(
                     ctx.provider, &MlsEnvelopeP::deser(payload)?, sender, payload, accepted_at_ms, &dispatch_id,
                 )?
             {
@@ -295,9 +295,9 @@ pub async fn process_inbound_envelope<C: DhtClient>(
             Ok(crate::groups::recovery::receive(ctx.provider, &ours, sender, frame, dispatch_id, accepted_at_ms)?)
         },
         MlsEnvelopeP::Welcome(env) => {
-            let _gate = crate::sync::private_chat::gate_read();
-            if crate::mls::privacy::welcome_deferred(ctx.provider, &env.group_id.0)?
-                && crate::mls::privacy::maybe_buffer(
+            let _gate = crate::locked::sync::gate_read();
+            if crate::locked::transport::welcome_deferred(ctx.provider, &env.group_id.0)?
+                && crate::locked::transport::maybe_buffer(
                     ctx.provider, &MlsEnvelopeP::deser(payload)?, sender, payload, accepted_at_ms, &dispatch_id,
                 )?
             {
@@ -321,20 +321,20 @@ pub async fn process_inbound_envelope<C: DhtClient>(
         MlsEnvelopeP::DeviceListUpdate(list) => {
             // Only the sender's own list or ours, so a stranger cannot fill the table.
             if list.ipk == sender.ipk || Identity::local_ipk() == Some(list.ipk.0) {
-                crate::data::device::store_peer_list(&list)?;
+                crate::devices::store_peer_list(&list)?;
             }
             Ok(InboundDecoded::PairDeclined)
         },
         MlsEnvelopeP::DeviceKem(kem) => {
-            crate::device_channel::kem_received(sender, kem);
+            crate::devices::channel::kem_received(sender, kem);
             Ok(InboundDecoded::PairDeclined)
         },
         MlsEnvelopeP::DeviceGrants(grants) => {
-            crate::device_channel::grants_received(sender, grants);
+            crate::devices::channel::grants_received(sender, grants);
             Ok(InboundDecoded::PairDeclined)
         },
         // Settled once stored, so another home's copy is acked unread.
-        MlsEnvelopeP::Device(env) => Ok(if crate::device_channel::received(sender, env, dispatch_id, accepted_at_ms)? {
+        MlsEnvelopeP::Device(env) => Ok(if crate::devices::channel::received(sender, env, dispatch_id, accepted_at_ms)? {
             InboundDecoded::PairDeclined
         } else {
             InboundDecoded::ApplicationBuffered
@@ -350,7 +350,7 @@ pub async fn process_inbound_envelope<C: DhtClient>(
             // seat: its Welcome is still on the way, so hold the message. Healing a pair from a
             // linked device would replace the account's working one.
             let dead_pair = Conversation::for_group(&group_id)
-                .is_some_and(|c| Conversation::peer_of(&c).is_some() && crate::data::device::is_main());
+                .is_some_and(|c| Conversation::peer_of(&c).is_some() && crate::devices::is_main());
             if loaded() || !dead_pair {
                 if !super::early::hold(ctx.provider, &group_id, sender, payload, accepted_at_ms, &dispatch_id, false)? {
                     return Ok(InboundDecoded::ApplicationNoGroup { group_id });
@@ -378,7 +378,7 @@ pub async fn process_inbound_envelope<C: DhtClient>(
     // refusal into a successful dropped outcome, so check every result before acknowledging.
     // Rebuffering a completed application is safe: dispatch and ratchet identities deduplicate it.
     let envelope = MlsEnvelopeP::deser(payload)?;
-    if crate::mls::privacy::maybe_buffer(ctx.provider, &envelope, sender, payload, accepted_at_ms, &dispatch_id)? {
+    if crate::locked::transport::maybe_buffer(ctx.provider, &envelope, sender, payload, accepted_at_ms, &dispatch_id)? {
         return Ok(InboundDecoded::ApplicationBuffered);
     }
     result
@@ -402,7 +402,7 @@ fn process_pair_decline_inbound(sender: &DeviceAuth, d: PairDeclineP) -> Result<
     };
     // Only a pair they never confirmed, and only the group it names: a late decline of an older
     // handshake must not undo a working pair.
-    if contact.inner.status != crate::data::contact::PAIR_STATUS_PENDING
+    if contact.inner.status != crate::people::contact::PAIR_STATUS_PENDING
         || contact.inner.mls_group_id != Some(d.group_id.0)
     {
         warn!(
@@ -466,7 +466,7 @@ pub fn process_application_inbound_for<C: DhtClient>(
     ctx: &MlsContext<'_, C>, sender: &DeviceAuth, our_ipk: &[u8; 32], env: MlsApplicationEnvelopeP,
     accepted_at_ms: u64, dispatch_id: [u8; 16],
 ) -> Result<InboundDecoded> {
-    let _backup = crate::sync::private_chat::gate_read();
+    let _backup = crate::locked::sync::gate_read();
     let sender_ipk = sender.ipk.0;
     let input = envelope_signing_input(
         common::PROTOCOL_VERSION, our_ipk, &env.group_id.0, env.epoch, &env.mls_message.0,
@@ -647,7 +647,7 @@ pub fn process_application_inbound_for<C: DhtClient>(
             Drained::Message(m) => {
                 let id = <[u8; 16]>::try_from(m.dispatch_id.as_slice());
                 if let (Some(from), Ok(id)) = (m.dispatch_sender, id) {
-                    crate::data::seen::Seen::record(&from, &id, now);
+                    crate::chats::seen::Seen::record(&from, &id, now);
                 }
             },
             Drained::Change { changed, accepted_at_ms } => {
@@ -665,10 +665,10 @@ pub fn process_application_inbound_for<C: DhtClient>(
     crate::groups::recovery::deliver_plaintext(ctx.provider, gid, conversation)?;
     if live {
         // Only once applied: until then its redelivery is what finishes applying it.
-        crate::data::seen::Seen::record(&sender_ipk, &dispatch_id, now);
+        crate::chats::seen::Seen::record(&sender_ipk, &dispatch_id, now);
     }
     drop(operation);
-    crate::data::receipts::schedule();
+    crate::chats::receipts::schedule();
     if group.epoch() != epoch_before {
         crate::groups::resume(conversation);
     }
@@ -722,16 +722,16 @@ fn receive_content(
         return Ok(());
     }
     // The own group carries the lease, its own membership, and Saved Messages from our devices.
-    let saved = crate::data::identity::Identity::local_ipk() == Some(author)
+    let saved = crate::account::identity::Identity::local_ipk() == Some(author)
         && matches!(
             payload,
             Ok(AppPayload::Post { .. } | AppPayload::Forward { .. } | AppPayload::Revise { .. }
                 | AppPayload::Delete { .. } | AppPayload::Media(_) | AppPayload::React { .. }
                 | AppPayload::P2pOffer { .. })
         );
-    if !saved && Conversation::get(&conv).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF) {
+    if !saved && Conversation::get(&conv).is_some_and(|c| c.kind == crate::chats::conversation::KIND_SELF) {
         match payload {
-            Ok(AppPayload::Sync(msg)) if crate::data::identity::Identity::local_ipk() == Some(author) => {
+            Ok(AppPayload::Sync(msg)) if crate::account::identity::Identity::local_ipk() == Some(author) => {
                 core().spawn(crate::sync::receive(msg));
             },
             _ => {},
@@ -739,7 +739,7 @@ fn receive_content(
         return Ok(());
     }
     // Ours, from another of our devices (3.5).
-    if crate::data::identity::Identity::local_ipk() == Some(author) {
+    if crate::account::identity::Identity::local_ipk() == Some(author) {
         match payload {
             Ok(AppPayload::Post { reply_to, body }) => {
                 return receive_own_post(conv, dispatch_id, accepted_at_ms, reply_to, body, None);
@@ -828,7 +828,7 @@ fn receive_content(
                 Ok(Some((saved, content))) => {
                     if let Some(from) = forwarded {
                         let conn = core().db.messages().lock();
-                        if let Err(e) = crate::data::message::Message::set_forwarded_tx(&conn, &conv, &did, &from) {
+                        if let Err(e) = crate::chats::message::Message::set_forwarded_tx(&conn, &conv, &did, &from) {
                             log::warn!("forwarded flag not saved: {e}");
                         }
                     }
@@ -842,11 +842,11 @@ fn receive_content(
                     .emit();
                     info!("MESSAGE: received from {}", hex::encode(&author[..4]));
                     // Event time was persisted with the incoming message.
-                    crate::data::receipts::schedule();
+                    crate::chats::receipts::schedule();
                     let from = author;
                     // Fetch the bytes without a tap only from a paired contact over a trusted
                     // network; otherwise the UI drives the pull.
-                    if !crate::privacy::is_private(&conv) && let Some((size, file_id)) = auto
+                    if !crate::locked::is_private(&conv) && let Some((size, file_id)) = auto
                         && crate::transfer::should_auto_download(&from, size)
                     {
                         core().spawn(async move {
@@ -855,7 +855,7 @@ fn receive_content(
                     }
                     // A sticker is small and named by hash: fetch it now so
                     // the chat opens on the picture, not on a fetch.
-                    if !crate::privacy::is_private(&conv) && let Some(r) = sticker {
+                    if !crate::locked::is_private(&conv) && let Some(r) = sticker {
                         core().spawn(async move {
                             if let Err(e) = crate::stickers::fetch(&r).await {
                                 debug!("STICKERS: prefetch failed: {e:#}");
@@ -880,7 +880,7 @@ fn receive_content(
             }
         },
         Ok(payload @ (AppPayload::Receipt { .. } | AppPayload::ReceiptDetails(_))) => {
-            crate::data::receipts::receive(&conv, &author, payload)?;
+            crate::chats::receipts::receive(&conv, &author, payload)?;
         },
         Ok(payload @ (AppPayload::Revise { .. } | AppPayload::Delete { .. })) => {
             receive_message_mutation(&conv, &author, payload)?;
@@ -888,7 +888,7 @@ fn receive_content(
         Ok(AppPayload::React { target, emoji, add }) => {
             // `author` is the MLS-authenticated sender, so group reactions attribute correctly.
             let ts = accepted_at_secs(accepted_at_ms);
-            if crate::data::reaction::Reaction::apply(&conv, &target, &author, &emoji, add, ts) {
+            if crate::chats::reaction::Reaction::apply(&conv, &target, &author, &emoji, add, ts) {
                 crate::events::messaging::ReactionEv {
                     conversation: conv,
                     dispatch_id: target,
@@ -909,7 +909,7 @@ fn receive_content(
             if let SystemEvent::Titled { title } = &event {
                 // Only a group has a shared name; a rename from the wire must not relabel a DM.
                 let is_group = Conversation::get(&conv)
-                    .is_some_and(|c| c.kind == crate::data::conversation::KIND_GROUP);
+                    .is_some_and(|c| c.kind == crate::chats::conversation::KIND_GROUP);
                 if !is_group {
                     warn!("GROUP: ignored a rename aimed at a direct chat");
                 } else {
@@ -919,7 +919,7 @@ fn receive_content(
             // A new member needs the current group picture.
             if let SystemEvent::Added { who } = &event
                 && who.0
-                    != crate::data::identity::Identity::local_ipk().unwrap_or_default()
+                    != crate::account::identity::Identity::local_ipk().unwrap_or_default()
             {
                 crate::messaging::welcome::send_group_picture_to(conv, who.0);
             }
@@ -942,7 +942,7 @@ fn receive_content(
             | AppPayload::ProfileDetailsSync { .. } | AppPayload::ProfileDetailsAck { .. }
             | AppPayload::Avatar { .. } | AppPayload::AvatarSync { .. } | AppPayload::AvatarAck { .. }) => {},
         Ok(AppPayload::GroupPicture { revision, avif }) => {
-            if let Err(e) = crate::data::group_picture::receive_authorized(conv, author, revision, avif, accepted_at_secs(accepted_at_ms), false) {
+            if let Err(e) = crate::groups::picture::receive_authorized(conv, author, revision, avif, accepted_at_secs(accepted_at_ms), false) {
                 log::warn!("GROUP: picture rejected: {e}");
             }
         },
@@ -953,7 +953,7 @@ fn receive_content(
         },
         Ok(AppPayload::GroupWelcome { .. }) => {}, // Retired wire ordinal.
         Ok(AppPayload::LeaseBeat { .. } | AppPayload::Sync(_)) => {},
-        Ok(AppPayload::ProfileKeys(keys)) => crate::profile_sync::store::keys_received(conv, author, keys),
+        Ok(AppPayload::ProfileKeys(keys)) => crate::people::profile_sync::store::keys_received(conv, author, keys),
         Ok(AppPayload::PairAck) => {
             // Proof of pair: delivery already marked the contact paired.
             info!("PAIR: confirmed by {}", hex::encode(&author[..4]));
@@ -975,10 +975,10 @@ fn receive_content(
                 hex::encode(&author[..4]),
                 candidates.len()
             );
-            crate::p2p::deliver_offer(
+            crate::net::p2p::deliver_offer(
                 (author, from_device),
                 to_device,
-                crate::p2p::Offer {
+                crate::net::p2p::Offer {
                     session,
                     in_reply_to,
                     expires_at_ms,
@@ -1003,9 +1003,9 @@ fn receive_content(
         Ok(AppPayload::Call(signal)) => {
             // Routed to the call engine, never stored. Only the direct chat with
             // the caller carries a call, so the answer goes to them alone.
-            use crate::data::conversation::Conversation;
+            use crate::chats::conversation::Conversation;
             let direct = Conversation::get(&conv)
-                .is_some_and(|c| c.kind == crate::data::conversation::KIND_DIRECT)
+                .is_some_and(|c| c.kind == crate::chats::conversation::KIND_DIRECT)
                 && Conversation::peer_of(&conv) == Some(author);
             if direct {
                 crate::call::on_signal(author, conv, signal);
@@ -1026,7 +1026,7 @@ fn receive_own_post(
     conv: [u8; 16], did: [u8; 16], accepted_at_ms: u64, reply_to: Option<[u8; 16]>, body: Body,
     forwarded: Option<String>,
 ) -> Result<()> {
-    let me = crate::data::identity::Identity::require_ipk()?;
+    let me = crate::account::identity::Identity::require_ipk()?;
     let timestamp = accepted_at_secs(accepted_at_ms);
     let file = match &body {
         Body::Attachment { file_id, size, .. } => Some((*file_id, *size)),
@@ -1036,9 +1036,9 @@ fn receive_own_post(
     Message::adopt_own(&conv, &did)?;
     // Moving files between our devices is what Saved Messages is for: fetch on unmetered networks.
     if let Some((file_id, size)) = file
-        && Conversation::get(&conv).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF)
-        && crate::downloads::allowed(
-            crate::downloads::ORIGIN_SAVED,
+        && Conversation::get(&conv).is_some_and(|c| c.kind == crate::chats::conversation::KIND_SELF)
+        && crate::transfer::downloads::allowed(
+            crate::transfer::downloads::ORIGIN_SAVED,
             size,
             crate::transfer::sharing::unmetered(core()),
         )
@@ -1052,7 +1052,7 @@ fn receive_own_post(
     let Some((saved, content)) = saved else { return Ok(()) };
     if let Some(from) = forwarded {
         let conn = core().db.messages().lock();
-        crate::data::message::Message::set_forwarded_tx(&conn, &conv, &did, &from)?;
+        crate::chats::message::Message::set_forwarded_tx(&conn, &conv, &did, &from)?;
     }
     MessageEv::Sent { id: saved.inner.id, conversation: conv, content, timestamp }.emit();
     Ok(())
@@ -1097,7 +1097,7 @@ mod tests {
     use openmls::prelude::tls_codec::Deserialize as _;
 
     use super::*;
-    use crate::data::message::next_dispatch_id;
+    use crate::chats::message::next_dispatch_id;
     use crate::messaging::body::save_inbound_body;
     use crate::messaging::send::SealedMessage;
     use crate::messaging::send::seal_application_message;
@@ -1140,7 +1140,7 @@ mod tests {
         receive_application_content(conv, me, did, 5_000, &post.ser().unwrap()).unwrap();
         let row = Message::get_by_dispatch(&conv, &did).unwrap().inner;
         assert!(row.outgoing);
-        assert_eq!(row.status, crate::data::message::STATUS_SENT);
+        assert_eq!(row.status, crate::chats::message::STATUS_SENT);
         let conn = db.messages().lock();
         let audience: Vec<[u8; 32]> = conn
             .prepare("SELECT member FROM message_recipients WHERE message_id = ?1")
@@ -1455,8 +1455,8 @@ mod tests {
             let outcome = receive(sealed.unwrap(), carrier, id);
             assert!(matches!(outcome, InboundDecoded::ApplicationBuffered));
         }
-        assert!(crate::data::media::get(&conversation, &post).unwrap().is_none());
-        let before = crate::data::peer_avatar::generation();
+        assert!(crate::chats::media::get(&conversation, &post).unwrap().is_none());
+        let before = crate::people::avatar::generation();
         receive(SealedMessage::from_mls_out(&commit, gid, epoch).unwrap(), &alice, id());
 
         let stored = |did: [u8; 16]| -> (String, Vec<u8>) {
@@ -1465,10 +1465,10 @@ mod tests {
             let key = (conversation.as_slice(), did.as_slice());
             db.messages().lock().query_row(sql, key, |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
         };
-        let media = crate::data::media::get(&conversation, &post).unwrap().unwrap();
+        let media = crate::chats::media::get(&conversation, &post).unwrap().unwrap();
         assert_eq!(media.file_id, Some(file.to_vec()));
         assert_eq!(stored(post).1, alice.ipk);
-        assert!(crate::data::seen::Seen::contains(&alice.ipk, &post));
+        assert!(crate::chats::seen::Seen::contains(&alice.ipk, &post));
         let sql = "SELECT author, group_id, recipients FROM attachment_sharing \
                    WHERE conversation_id = ?1 AND message_id = ?2";
         let key = (conversation.as_slice(), post.as_slice());
@@ -1486,11 +1486,11 @@ mod tests {
         let body = attachment("late", late);
         let saved = save_inbound_body(&conversation, &alice.ipk, &deleted, 1, None, body);
         assert!(saved.unwrap().is_none());
-        assert!(crate::data::media::get(&conversation, &deleted).unwrap().is_none());
-        let offer = crate::data::media::attachment_offer_tx(&db.messages().lock(), &late);
+        assert!(crate::chats::media::get(&conversation, &deleted).unwrap().is_none());
+        let offer = crate::chats::media::attachment_offer_tx(&db.messages().lock(), &late);
         assert!(offer.unwrap().is_none());
 
-        let info = crate::data::receipts::info(&conversation, &mine).unwrap();
+        let info = crate::chats::receipts::info(&conversation, &mine).unwrap();
         let seat = |who: [u8; 32]| {
             let r = info.recipients.iter().find(|r| r.member == who).unwrap();
             (r.status, r.delivered_at, r.read_at)
@@ -1500,9 +1500,9 @@ mod tests {
         assert_eq!([seat(alice.ipk), seat(carol.ipk)], [read, (0, None, None)]);
 
         assert!(
-            crate::data::peer_avatar::get(&alice.ipk).is_none(),
+            crate::people::avatar::get(&alice.ipk).is_none(),
             "retired profile controls cannot restore pictures"
         );
-        assert_eq!(crate::data::peer_avatar::generation(), before);
+        assert_eq!(crate::people::avatar::generation(), before);
     }
 }

@@ -116,7 +116,7 @@ fn transcript(gid: &[u8; 32], parent: Option<&[u8; 32]>, proof: &GroupBranch) ->
 }
 
 pub fn sign(
-    group: &MlsGroupHandle, parent: Option<[u8; 32]>, rank: u8, message: &[u8], signer: &crate::data::device::ThisDevice,
+    group: &MlsGroupHandle, parent: Option<[u8; 32]>, rank: u8, message: &[u8], signer: &crate::devices::ThisDevice,
 ) -> Result<GroupBranch> {
     let hash: [u8; 32] = Sha256::digest(message).into();
     let mut proof = GroupBranch {

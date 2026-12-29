@@ -13,7 +13,7 @@ use gpui::div;
 use gpui::img;
 use gpui::prelude::*;
 use gpui::px;
-use pz::data::device;
+use pz::devices;
 use session::erase;
 use ui::Choice;
 use ui::FocusNext;
@@ -47,9 +47,9 @@ impl EventEmitter<Look> for Removed {}
 impl Removed {
     /// `None` while this computer is on the account.
     pub fn check(window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
-        let why = match device::removal()?.by {
+        let why = match devices::removal()?.by {
             Some(name) => Why::Removed(name),
-            None => Why::Replaced(device::is_main()),
+            None => Why::Replaced(devices::is_main()),
         };
         Some(cx.new(|cx| Self::with(why, window, cx)))
     }

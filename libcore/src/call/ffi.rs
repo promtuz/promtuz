@@ -60,7 +60,7 @@ pub fn call_network_changed() {
 #[uniffi::export]
 pub fn contact_name(ipk: Vec<u8>) -> String {
     match fixed::<32>(&ipk, "ipk") {
-        Ok(ipk) => crate::data::peer_name::resolve(&ipk),
+        Ok(ipk) => crate::people::name::resolve(&ipk),
         Err(_) => String::new(),
     }
 }

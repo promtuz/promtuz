@@ -43,7 +43,7 @@ fn inventory(c: &Core) -> anyhow::Result<Vec<StoredMedia>> {
         }))?;
     let mut result = Vec::new();
     for mut item in rows {
-        let file_ids = crate::data::media::file_ids_tx(
+        let file_ids = crate::chats::media::file_ids_tx(
             &db, &item.conversation_id.as_slice().try_into().expect("stored conversation id"),
             &item.dispatch_id,
         )?;
@@ -71,7 +71,7 @@ fn inventory(c: &Core) -> anyhow::Result<Vec<StoredMedia>> {
 pub fn storage_preview(conversation_id: Vec<u8>, dispatch_id: Vec<u8>) -> Result<Option<Vec<u8>>, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     let did = fixed::<16>(&dispatch_id, "dispatch_id")?;
-    if crate::privacy::is_private(&conv) { return Ok(None); }
+    if crate::locked::is_private(&conv) { return Ok(None); }
     one(&core().db.messages().lock(),
         "SELECT CASE kind WHEN 1 THEN blob WHEN 2 THEN thumb ELSE NULL END
          FROM message_media WHERE conversation_id = ?1 AND dispatch_id = ?2",
@@ -105,7 +105,7 @@ fn remove(c: &Core, targets: Vec<StorageTarget>) -> anyhow::Result<u32> {
     let mut removed = Vec::new();
     let mut orphans = Vec::new();
     for (conv, did) in keys {
-        if crate::privacy::is_private_tx(&tx, &conv)? { continue; }
+        if crate::locked::is_private_tx(&tx, &conv)? { continue; }
         let row = one(&tx,
             "SELECT m.* FROM messages m JOIN message_media mm
              ON m.conversation_id = mm.conversation_id AND m.dispatch_id = mm.dispatch_id
@@ -113,17 +113,17 @@ fn remove(c: &Core, targets: Vec<StorageTarget>) -> anyhow::Result<u32> {
              AND m.deleted = 0 AND NOT (m.outgoing = 1 AND m.status IN (0, 2))",
             (conv.as_slice(), did.as_slice()), MessageRow::from_row)?;
         let Some(row) = row else { continue; };
-        let file_ids = crate::data::media::file_ids_tx(&tx, &conv, &did)?;
+        let file_ids = crate::chats::media::file_ids_tx(&tx, &conv, &did)?;
         if file_ids.as_slice().iter().any(|fid|
-            crate::staging::holds(c, fid) || store::partial_get_tx(&c.db.transfers().lock(), fid)
+            crate::transfer::staging::holds(c, fid) || store::partial_get_tx(&c.db.transfers().lock(), fid)
                 .is_some_and(|p| !p.is_complete())) { continue; }
         tx.execute("DELETE FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2",
             (conv.as_slice(), did.as_slice()))?;
-        orphans.extend(crate::data::media::drop_row_tx(&tx, &conv, &did)?.as_ref());
+        orphans.extend(crate::chats::media::drop_row_tx(&tx, &conv, &did)?.as_ref());
         removed.push((conv, row));
     }
     tx.commit()?;
-    crate::data::media::unlink_orphaned(c, &db, &orphans);
+    crate::chats::media::unlink_orphaned(c, &db, &orphans);
     drop(db);
     let count = removed.len() as u32;
     for (conversation, row) in removed {
@@ -135,9 +135,9 @@ fn remove(c: &Core, targets: Vec<StorageTarget>) -> anyhow::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::media;
-    use crate::data::media::MediaRow;
-    use crate::data::message::Message;
+    use crate::chats::media;
+    use crate::chats::media::MediaRow;
+    use crate::chats::message::Message;
     use crate::test_support::ScopedCore;
 
     /// Cleanup checks the whole request first, spares an active transfer and a pending send, keeps
@@ -212,7 +212,7 @@ mod tests {
             state:      store::ACTIVE,
             path:       file.clone(),
             updated_at: 12,
-            origin:     crate::downloads::ORIGIN_MANUAL,
+            origin:     crate::transfer::downloads::ORIGIN_MANUAL,
         };
         store::partial_put_live_tx(&transfers(), &partial, &lease).unwrap();
         assert_eq!(remove(&[(conv, vec![1; 16])]).unwrap(), 0);

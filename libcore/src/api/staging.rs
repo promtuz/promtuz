@@ -25,8 +25,8 @@ pub struct StagedRecord {
     pub progress: u64,
 }
 
-impl From<crate::staging::Staged> for StagedRecord {
-    fn from(s: crate::staging::Staged) -> Self {
+impl From<crate::transfer::staging::Staged> for StagedRecord {
+    fn from(s: crate::transfer::staging::Staged) -> Self {
         StagedRecord {
             id:     s.id,
             kind:   s.kind,
@@ -48,19 +48,19 @@ impl From<crate::staging::Staged> for StagedRecord {
 pub fn stage_raw_attachment(
     source_path: String, name: String, mime: String,
 ) -> Result<u64, CoreError> {
-    Ok(crate::staging::stage_raw_attachment(source_path, name, mime)?)
+    Ok(crate::transfer::staging::stage_raw_attachment(source_path, name, mime)?)
 }
 
 /// Safe mid-prepare: the running pass finds the id gone and drops its result.
 #[uniffi::export]
 pub fn discard_staged(id: u64) {
-    crate::staging::discard(id);
+    crate::transfer::staging::discard(id);
 }
 
 /// The buffer's contents, in the order they'll send.
 #[uniffi::export]
 pub fn staged_items() -> Vec<StagedRecord> {
-    crate::staging::list().into_iter().map(Into::into).collect()
+    crate::transfer::staging::list().into_iter().map(Into::into).collect()
 }
 
 /// One album, or a lone message, with `caption` on the first item. Every id must be ready or the
@@ -72,7 +72,7 @@ pub fn send_staged(
     let to = fixed::<16>(&conversation_id, "conversation id")?;
     let reply = reply_to.as_deref().map(|b| fixed::<16>(b, "dispatch_id")).transpose()?;
     core().spawn(async move {
-        if let Err(e) = crate::staging::commit(to, ids, caption, reply).await {
+        if let Err(e) = crate::transfer::staging::commit(to, ids, caption, reply).await {
             log::error!("STAGING: commit failed: {e}");
         }
     });
@@ -88,7 +88,7 @@ pub async fn commit_staged(
     let to = fixed::<16>(&conversation_id, "conversation id")?;
     let reply = reply_to.as_deref().map(|b| fixed::<16>(b, "dispatch_id")).transpose()?;
     crate::api::messaging::on_runtime(async move {
-        crate::staging::commit(to, ids, caption, reply).await
+        crate::transfer::staging::commit(to, ids, caption, reply).await
     })
     .await
 }
@@ -101,7 +101,7 @@ pub fn revise_with_staged(
 ) -> Result<(), CoreError> {
     let to = fixed::<16>(&conversation_id, "conversation id")?;
     let target = fixed::<16>(&dispatch_id, "dispatch_id")?;
-    let body = crate::staging::body_of(staged_id, caption)?;
+    let body = crate::transfer::staging::body_of(staged_id, caption)?;
     // Applied before returning: the caller clears the buffer next, which unlinks an attachment no
     // message names yet.
     if let Some((row, content)) =
@@ -130,11 +130,11 @@ pub async fn commit_shared(conversation_ids: Vec<Vec<u8>>, ids: Vec<u64>, captio
     let to = conversation_ids.iter().map(|c| fixed::<16>(c, "conversation id")).collect::<Result<Vec<_>, _>>()?;
     let failed = crate::api::messaging::on_runtime(async move {
         if !ids.is_empty() {
-            return crate::staging::commit_all(&to, ids, caption, None);
+            return crate::transfer::staging::commit_all(&to, ids, caption, None);
         }
         anyhow::ensure!(!caption.trim().is_empty(), "nothing to share");
-        crate::staging::each_chat(&to, |conv, _| {
-            let message = crate::data::message::Message::save_outgoing(conv, &caption, None)?;
+        crate::transfer::staging::each_chat(&to, |conv, _| {
+            let message = crate::chats::message::Message::save_outgoing(conv, &caption, None)?;
             let payload = crate::messaging::body::rebuild_pending_payload(&conv, &message)?;
             core().spawn(async move {
                 if let Err(e) = crate::messaging::send_prepared(conv, &message, payload).await {
@@ -185,11 +185,11 @@ pub fn begin_preparing(
     let group_id = (items.len() > 1).then(rand::random::<[u8; 16]>);
     let mut ids = Vec::with_capacity(items.len());
     for (i, item) in items.into_iter().enumerate() {
-        let placeholder = crate::preparing::Placeholder {
+        let placeholder = crate::transfer::preparing::Placeholder {
             mime: item.mime, name: item.name, size: item.size, width: item.width, height: item.height,
             duration_ms: item.duration_ms, thumb: item.thumb, source: item.source, quality: item.quality,
         };
-        match crate::preparing::begin(to, if i == 0 { &caption } else { "" }, reply, group_id, placeholder) {
+        match crate::transfer::preparing::begin(to, if i == 0 { &caption } else { "" }, reply, group_id, placeholder) {
             Ok(msg) => ids.push(msg.inner.dispatch_id),
             // All or none, or the host would send the first ones again.
             Err(error) => {
@@ -206,28 +206,28 @@ pub fn begin_preparing(
 pub fn finish_preparing(conversation_id: Vec<u8>, dispatch_id: Vec<u8>, staged_id: u64) -> Result<bool, CoreError> {
     let to = fixed::<16>(&conversation_id, "conversation id")?;
     let did = fixed::<16>(&dispatch_id, "dispatch_id")?;
-    Ok(crate::preparing::finish(to, did, staged_id)?)
+    Ok(crate::transfer::preparing::finish(to, did, staged_id)?)
 }
 
 #[uniffi::export]
 pub fn cancel_preparing(conversation_id: Vec<u8>, dispatch_id: Vec<u8>) -> Result<(), CoreError> {
     let to = fixed::<16>(&conversation_id, "conversation id")?;
     let did = fixed::<16>(&dispatch_id, "dispatch_id")?;
-    Ok(crate::preparing::cancel(to, did)?)
+    Ok(crate::transfer::preparing::cancel(to, did)?)
 }
 
 #[uniffi::export]
 pub fn fail_preparing(conversation_id: Vec<u8>, dispatch_id: Vec<u8>, reason: String) -> Result<(), CoreError> {
     let to = fixed::<16>(&conversation_id, "conversation id")?;
     let did = fixed::<16>(&dispatch_id, "dispatch_id")?;
-    crate::preparing::fail(to, did, &reason);
+    crate::transfer::preparing::fail(to, did, &reason);
     Ok(())
 }
 
 /// Call once per process, before starting new jobs: preparing messages with no saved job fail here.
 #[uniffi::export]
 pub fn resumable_preparing() -> Vec<PreparingJobRecord> {
-    crate::preparing::resumable().into_iter().map(|j| PreparingJobRecord {
+    crate::transfer::preparing::resumable().into_iter().map(|j| PreparingJobRecord {
         conversation_id: j.conversation.to_vec(), dispatch_id: j.dispatch_id.to_vec(),
         source: j.source, mime: j.mime, name: j.name, quality: j.quality,
     }).collect()

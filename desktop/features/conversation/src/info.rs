@@ -5,8 +5,8 @@ use gpui::DismissEvent;
 use gpui::Focusable;
 use gpui::FontWeight;
 use platform::DateStyle;
-use pz::data::conversation::KIND_GROUP;
-use pz::data::receipts::RecipientReceipt;
+use pz::chats::conversation::KIND_GROUP;
+use pz::chats::receipts::RecipientReceipt;
 
 use super::*;
 

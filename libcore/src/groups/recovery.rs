@@ -19,7 +19,7 @@ use openmls::prelude::ProcessedMessageContent;
 use openmls::prelude::tls_codec::Deserialize as _;
 use rusqlite::params;
 
-use crate::data::conversation::Conversation;
+use crate::chats::conversation::Conversation;
 use crate::db::outbox::OpType;
 use crate::messaging::receive::InboundDecoded;
 use crate::messaging::send::SealedMessage;
@@ -55,7 +55,7 @@ pub fn clear_marker(conversation: &[u8; 16]) -> Result<Option<(String, u64)>> {
 }
 
 pub fn finish_clears() -> Result<()> {
-    for (key, value) in crate::data::app_prefs::with_prefix("group_replay_clear:") {
+    for (key, value) in crate::db::app_prefs::with_prefix("group_replay_clear:") {
         let gid: [u8; 32] = hex::decode(key.trim_start_matches("group_replay_clear:"))?
             .try_into()
             .map_err(|_| anyhow!("invalid cleared group"))?;
@@ -81,7 +81,7 @@ pub fn copies(jobs: &[DispatchJob]) -> Vec<Copy> {
 }
 
 pub fn welcome_envelope(
-    welcome: common::proto::mls_wire::WelcomeEnvelopeP, history: &[u8], signer: &crate::data::device::ThisDevice,
+    welcome: common::proto::mls_wire::WelcomeEnvelopeP, history: &[u8], signer: &crate::devices::ThisDevice,
 ) -> Result<MlsEnvelopeP> {
     use ed25519_dalek::Signer;
     let signature =
@@ -94,7 +94,7 @@ pub fn welcome_envelope(
 }
 
 pub fn addressed(
-    sealed: &SealedMessage, logical_id: [u8; 16], recipients: &[[u8; 32]], signer: &crate::data::device::ThisDevice,
+    sealed: &SealedMessage, logical_id: [u8; 16], recipients: &[[u8; 32]], signer: &crate::devices::ThisDevice,
     kind: OpType, wake: Wake, ttl_ms: u64,
 ) -> Result<Vec<DispatchJob>> {
     let id =
@@ -156,7 +156,7 @@ pub fn addressed(
                 id,
                 logical_id,
                 kind: kind as i64,
-                frame: crate::delivery::prepare_dispatch(
+                frame: crate::messaging::delivery::prepare_dispatch(
                     to,
                     &me,
                     signer,
@@ -179,7 +179,7 @@ pub struct Outbound<'a> {
     pub id:         [u8; 16],
     pub payload:    Vec<u8>,
     pub recipients: &'a [[u8; 32]],
-    pub signer:     &'a crate::data::device::ThisDevice,
+    pub signer:     &'a crate::devices::ThisDevice,
     pub kind:       OpType,
     pub wake:       Wake,
     pub ttl_ms:     u64,
@@ -199,7 +199,7 @@ pub fn queue_locked(
         let conversation =
             Conversation::for_group(&gid).ok_or_else(|| anyhow!("group has no conversation"))?;
         ensure!(
-            crate::data::message::Message::get_by_dispatch(&conversation, &id)
+            crate::chats::message::Message::get_by_dispatch(&conversation, &id)
                 .is_some_and(|m| !m.inner.deleted),
             "message was deleted"
         );
@@ -212,7 +212,7 @@ pub fn queue_locked(
     let roster = operation.group.roster();
     ensure!(roster.contains(&me), Refused("you are no longer in this group"));
     // Our own ipk addresses our other devices, when there are any.
-    let siblings = crate::data::device::own_list().is_some_and(|l| l.devices.len() > 1);
+    let siblings = crate::devices::own_list().is_some_and(|l| l.devices.len() > 1);
     let recipients: Vec<_> =
         recipients.iter().copied().filter(|r| roster.contains(r) && (*r != me || siblings)).collect();
     ensure!(!recipients.is_empty(), Refused("no original recipients remain in the group"));
@@ -246,7 +246,7 @@ pub fn queue_locked(
         None,
     )?;
     let mut copies = copies(&jobs);
-    crate::delivery::enqueue_batch_in(&mut outbox.lock(), &mut copies)?;
+    crate::messaging::delivery::enqueue_batch_in(&mut outbox.lock(), &mut copies)?;
     if durable {
         materialized(provider, &jobs)?;
     }
@@ -285,7 +285,7 @@ pub fn flush_jobs(provider: &PromtuzMlsProvider, gid: [u8; 32]) -> Result<Vec<Co
         .collect::<rusqlite::Result<Vec<_>>>()?
     };
     let mut copies = copies(&jobs);
-    crate::delivery::enqueue_batch(&mut copies)?;
+    crate::messaging::delivery::enqueue_batch(&mut copies)?;
     materialized(provider, &jobs)?;
     Ok(copies)
 }
@@ -293,9 +293,9 @@ pub fn flush_jobs(provider: &PromtuzMlsProvider, gid: [u8; 32]) -> Result<Vec<Co
 pub async fn dispatch(copies: Vec<Copy>) -> usize {
     let mut delivered = 0;
     for (to, id, kind, bytes) in copies {
-        if crate::delivery::dispatch_queued(core().session().as_deref(), &to, &id, kind, &bytes)
+        if crate::messaging::delivery::dispatch_queued(core().session().as_deref(), &to, &id, kind, &bytes)
             .await
-            == crate::delivery::LastOutcome::Durable
+            == crate::messaging::delivery::LastOutcome::Durable
         {
             delivered += 1;
         }
@@ -314,7 +314,7 @@ pub fn receive(
     frame: Frame, dispatch: [u8; 16], accepted_at_ms: u64,
 ) -> Result<InboundDecoded> {
     let Frame { branch, message: envelope, proof: sealed_proof } = frame;
-    let _backup = crate::sync::private_chat::gate_read();
+    let _backup = crate::locked::sync::gate_read();
     let gid = envelope.group_id.0;
     let sender = device.ipk.0;
     let _operation = journal::operation_lock(&gid).lock();
@@ -491,11 +491,11 @@ pub fn receive(
         let direct = Conversation::direct_peer(&conversation);
         if received.is_some() && direct.is_some() {
             // Any decryptable message proves the pair works, confirming a pending contact.
-            crate::data::contact::Contact::mark_paired(&sender, direct == Some(sender));
+            crate::people::contact::Contact::mark_paired(&sender, direct == Some(sender));
         }
         deliver_plaintext(provider, gid, conversation)?;
         if received.is_some() && direct.is_some() {
-            crate::data::receipts::schedule();
+            crate::chats::receipts::schedule();
         }
         if result.previous != result.head {
             super::resume(conversation);
@@ -506,7 +506,7 @@ pub fn receive(
 
 /// Group chats ask a member for fresh keys; a pair is repaired or re-seated instead.
 fn rekeys(conversation: &[u8; 16]) -> bool {
-    Conversation::get(conversation).is_some_and(|c| c.kind != crate::data::conversation::KIND_DIRECT)
+    Conversation::get(conversation).is_some_and(|c| c.kind != crate::chats::conversation::KIND_DIRECT)
 }
 
 /// Applies every staged payload in arrival order. Only storage fails it: a rejected payload is
@@ -529,7 +529,7 @@ pub fn deliver_plaintext(
 fn deliver_with(
     provider: &PromtuzMlsProvider, gid: [u8; 32], mut apply: impl FnMut(&Received) -> Result<()>,
 ) -> Result<()> {
-    let _backup = crate::sync::private_chat::gate_read();
+    let _backup = crate::locked::sync::gate_read();
     let pending = provider.storage().with_conn(|conn| -> Result<Vec<Received>> {
         let mut q = conn.prepare("SELECT sender,dispatch_id,accepted_at_ms,payload FROM mls_group_received WHERE group_id=?1 AND applied=0 ORDER BY rowid")?;
         Ok(q.query_map([gid], |r| {
@@ -537,7 +537,7 @@ fn deliver_with(
                 author:         r.get(0)?,
                 id:             r.get(1)?,
                 accepted_at_ms: r.get(2)?,
-                payload:        crate::mls::privacy::open_payload(conn, &gid, &r.get::<_,Vec<u8>>(3)?)
+                payload:        crate::locked::transport::open_payload(conn, &gid, &r.get::<_,Vec<u8>>(3)?)
                     .map_err(|_|rusqlite::Error::InvalidQuery)?,
             })
         })?
@@ -565,7 +565,7 @@ fn deliver_with(
 pub async fn reconcile(conversation: [u8; 16]) -> Result<()> {
     let provider = PromtuzMlsProvider::shared();
     let (gid, me, signer, copies) = {
-        let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+        let Ok(_access) = crate::locked::require_access(&conversation) else { return Ok(()) };
         finish_clears()?;
         let gid = Conversation::group_of(&conversation).ok_or_else(|| anyhow!("no MLS state"))?;
         let (me, signer) = super::local_signer()?;
@@ -574,14 +574,14 @@ pub async fn reconcile(conversation: [u8; 16]) -> Result<()> {
     };
     dispatch(copies).await;
     {
-        let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+        let Ok(_access) = crate::locked::require_access(&conversation) else { return Ok(()) };
         drain(&provider, &me, gid)?;
         recover_missing_branches(&provider, gid, conversation)?;
     }
     {
-        let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+        let Ok(_access) = crate::locked::require_access(&conversation) else { return Ok(()) };
         // Before the operation lock: a backup waits for a lock of the app, which waits for that.
-        let _backup = crate::sync::private_chat::gate_read();
+        let _backup = crate::locked::sync::gate_read();
         let _operation = journal::operation_lock(&gid).lock();
         reconcile_events(&provider, gid, conversation)?;
         // A pair's device changes are recomputed from the device lists, not retried.
@@ -591,7 +591,7 @@ pub async fn reconcile(conversation: [u8; 16]) -> Result<()> {
         deliver_plaintext(&provider, gid, conversation)?;
     }
     let replays = {
-        let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+        let Ok(_access) = crate::locked::require_access(&conversation) else { return Ok(()) };
         if super::member_requests::left(&gid) {
             journal::prune(&provider, &gid, now_secs())?;
             return Ok(());
@@ -600,12 +600,12 @@ pub async fn reconcile(conversation: [u8; 16]) -> Result<()> {
     };
     'replays: for replay in replays {
         let copies = {
-            let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+            let Ok(_access) = crate::locked::require_access(&conversation) else { return Ok(()) };
             let kind = OpType::from_u8(replay.kind as u8)
                 .ok_or_else(|| anyhow!("unknown group dispatch kind"))?;
             let Some(group) = MlsGroupHandle::load(&provider, &gid)? else { break 'replays };
             let available = kind != OpType::Message
-                || crate::data::message::Message::get_by_dispatch(&conversation, &replay.id)
+                || crate::chats::message::Message::get_by_dispatch(&conversation, &replay.id)
                     .is_some_and(|m| !m.inner.deleted);
             if !available
                 || !group.roster().contains(&me)
@@ -614,9 +614,9 @@ pub async fn reconcile(conversation: [u8; 16]) -> Result<()> {
             {
                 journal::discard_replay(&provider, &gid, &replay.id)?;
                 if let Some(message) =
-                    crate::data::message::Message::get_by_dispatch(&conversation, &replay.id)
+                    crate::chats::message::Message::get_by_dispatch(&conversation, &replay.id)
                 {
-                    crate::data::message::Message::mark_failed(&message.inner.id);
+                    crate::chats::message::Message::mark_failed(&message.inner.id);
                 }
                 None
             } else {
@@ -653,7 +653,7 @@ pub async fn reconcile(conversation: [u8; 16]) -> Result<()> {
         }
     }
     {
-        let Ok(_access) = crate::privacy::require_access(&conversation) else { return Ok(()) };
+        let Ok(_access) = crate::locked::require_access(&conversation) else { return Ok(()) };
         journal::prune(&provider, &gid, now_secs())?;
     }
     Ok(())
@@ -708,11 +708,11 @@ fn reconcile_events(
     if !group.is_active()
         && let Some(request) = crate::mls::branch_proof::member_requests(&history[history.len() - 1..])?.pop()
         && request.action == common::proto::mls_wire::GroupMemberAction::Leave
-        && crate::data::identity::Identity::local_ipk() == Some(request.who.0)
+        && crate::account::identity::Identity::local_ipk() == Some(request.who.0)
     {
         super::member_requests::leave_carried(&gid, &request.nonce.0)?;
     }
-    crate::data::message::Message::reconcile_group_events(&conversation, &accepted)
+    crate::chats::message::Message::reconcile_group_events(&conversation, &accepted)
 }
 
 fn drain(provider: &PromtuzMlsProvider, me: &[u8; 32], gid: [u8; 32]) -> Result<()> {
@@ -772,7 +772,7 @@ fn restore_requests(
             .collect::<Vec<_>>()
     };
     for (branch, bytes) in lost {
-        let bytes = provider.storage().with_conn(|conn| crate::mls::privacy::open_payload(conn,&gid,&bytes))?;
+        let bytes = provider.storage().with_conn(|conn| crate::locked::transport::open_payload(conn,&gid,&bytes))?;
         let signed: common::proto::mls_wire::SignedChange = postcard::from_bytes(&bytes)?;
         if signed.by.0 == *me
             && !matches!(
@@ -784,7 +784,7 @@ fn restore_requests(
         {
             if let common::proto::mls_wire::GroupChange::Add { who } = &signed.change {
                 for who in who {
-                    crate::data::app_prefs::set(&super::asked_key(&conversation, &who.0), "1")?;
+                    crate::db::app_prefs::set(&super::asked_key(&conversation, &who.0), "1")?;
                 }
             }
             super::remember(&conversation, signed.change)?;

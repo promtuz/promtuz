@@ -1,7 +1,7 @@
 //! What stays unsent in a chat that isn't open: said in its row, and kept while the app isn't running.
 
-use pz::data::draft;
-use pz::data::draft::Draft;
+use pz::chats::draft;
+use pz::chats::draft::Draft;
 use pz::media::voice::Recorder;
 
 use super::*;

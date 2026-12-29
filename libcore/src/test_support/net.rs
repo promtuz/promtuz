@@ -20,10 +20,10 @@ use crate::mls::EpochCatchupBuffer;
 use crate::mls::KeyPackageStash;
 use crate::mls::MlsGroupHandle;
 use crate::mls::PromtuzMlsProvider;
-use crate::quic::dht_client::DhtClient;
-use crate::quic::dht_client::DhtClientError;
-use crate::quic::dht_client::DhtClientResult;
-use crate::quic::server::Session;
+use crate::net::dht_client::DhtClient;
+use crate::net::dht_client::DhtClientError;
+use crate::net::dht_client::DhtClientResult;
+use crate::net::server::Session;
 use crate::state::Core;
 
 /// The DHT as one shared map: every party handed the same fake reaches the same homes.
@@ -91,7 +91,7 @@ impl DhtClient for FakeDhtClient {
 
 /// One device: its certified device key and its own in-memory databases.
 pub struct Device {
-    pub device:   crate::data::device::ThisDevice,
+    pub device:   crate::devices::ThisDevice,
     pub ipk:      [u8; 32],
     pub db:       Stores,
     pub provider: PromtuzMlsProvider,
@@ -161,7 +161,7 @@ pub async fn pair(
 }
 
 /// The Welcome as it travels, with the history it carried.
-pub fn welcome_bytes(dht: &FakeDhtClient, welcome: &WelcomeEntry, sender: &crate::data::device::ThisDevice) -> Vec<u8> {
+pub fn welcome_bytes(dht: &FakeDhtClient, welcome: &WelcomeEntry, sender: &crate::devices::ThisDevice) -> Vec<u8> {
     use common::proto::pack::Packer as _;
     match dht.histories.lock().get(&welcome.welcome_id.0) {
         Some(history) => crate::groups::recovery::welcome_envelope(welcome.envelope.clone(), history, sender).unwrap(),
@@ -246,7 +246,7 @@ pub async fn connection() -> (Connection, Connection) {
 /// A relay session over `conn`, owned by a throwaway core on the current runtime.
 pub fn session(conn: Connection) -> Session {
     let core = Core::new(Stores::in_memory(String::new()), tokio::runtime::Handle::current());
-    let relay = crate::data::relay::Relay {
+    let relay = crate::net::relays::Relay {
         id:     "relay".into(),
         host:   "127.0.0.1".into(),
         port:   conn.remote_address().port(),

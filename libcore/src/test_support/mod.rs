@@ -19,12 +19,12 @@ use crate::platform::SecureStore;
 use crate::state::Core;
 
 /// Device `id` of the identity seeded by `seed`.
-pub(crate) fn device(seed: u8, id: common::proto::device::DeviceId) -> crate::data::device::ThisDevice {
+pub(crate) fn device(seed: u8, id: common::proto::device::DeviceId) -> crate::devices::ThisDevice {
     use ed25519_dalek::SigningKey;
     let key = SigningKey::from_bytes(&[seed ^ id as u8 ^ 0x80; 32]);
     let pk = key.verifying_key().to_bytes();
     let auth = common::proto::device::DeviceAuth::certify(&SigningKey::from_bytes(&[seed; 32]), id, pk, pk);
-    crate::data::device::ThisDevice::from_parts(auth, key)
+    crate::devices::ThisDevice::from_parts(auth, key)
 }
 
 /// A device of `ipk` for signatures nobody checks.
@@ -72,7 +72,7 @@ impl CoreEvents for Events {
     fn on_presence(&self, _: Vec<u8>, _: Presence) {}
     fn on_reaction(&self, _: Vec<u8>, _: Vec<u8>, _: Vec<u8>, _: String, _: bool) {}
     fn on_db_changed(&self, tables: Vec<String>) {
-        self.0.lock().push((tables, crate::data::peer_avatar::generation()));
+        self.0.lock().push((tables, crate::people::avatar::generation()));
     }
     fn on_call(&self, _: CallEvent) {}
     fn on_call_video(&self, _: Vec<u8>, _: bool) {}

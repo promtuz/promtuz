@@ -9,7 +9,7 @@ use rusqlite::params;
 
 use super::session::MlsContext;
 use crate::mls::MlsGroupHandle;
-use crate::quic::dht_client::DhtClient;
+use crate::net::dht_client::DhtClient;
 
 /// Longer than any reconnect or redelivery of a Retained Welcome.
 const KEEP_MS: u64 = 24 * 60 * 60 * 1000;
@@ -32,7 +32,7 @@ pub(crate) fn hold(
     let sender = device.ipk.0;
     // A hidden peer's key must not sit in plaintext while their chat is locked.
     if payload.len() > MAX_ROW_BYTES
-        || crate::hidden::concealed_sender(&sender).is_some()
+        || crate::locked::hidden::concealed_sender(&sender).is_some()
     {
         return Ok(false);
     }
@@ -92,7 +92,7 @@ pub(crate) async fn replay<C: DhtClient>(ctx: &MlsContext<'_, C>, gid: &[u8; 32]
         // A device removed while its message waited doesn't get it applied.
         // A second replay racing this one, or another home's copy, may have applied it already.
         if let Some(device) = device.filter(|d| {
-            crate::data::device::listed(d) != Some(false) && !crate::data::seen::Seen::contains(&d.ipk.0, &dispatch)
+            crate::devices::listed(d) != Some(false) && !crate::chats::seen::Seen::contains(&d.ipk.0, &dispatch)
         }) {
             let payload = &envelope[DeviceAuth::LEN..];
             let processed =

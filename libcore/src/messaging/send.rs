@@ -22,20 +22,20 @@ use super::body::rebuild_pending_payload;
 use super::session::MlsContext;
 use super::session::group_for_conversation;
 use super::session::leaf_signer_for_group;
-use crate::data::conversation::Conversation;
-use crate::data::identity::Identity;
-use crate::data::message::Message;
+use crate::chats::conversation::Conversation;
+use crate::account::identity::Identity;
+use crate::chats::message::Message;
 use crate::db::outbox::OpType;
-use crate::delivery;
-use crate::delivery::dispatch_queued;
+use crate::messaging::delivery;
+use crate::messaging::delivery::dispatch_queued;
 use crate::groups::recovery::Outbound;
 use crate::events::Emittable;
 use crate::events::messaging::MessageEv;
 use crate::mls::MlsGroupHandle;
 use crate::mls::PromtuzMlsProvider;
 use crate::mls::types::MlsGroupError;
-use crate::quic::dht_client::DhtClient;
-use crate::quic::dht_client::DhtClientError;
+use crate::net::dht_client::DhtClient;
+use crate::net::dht_client::DhtClientError;
 use crate::state::core;
 
 /// One MLS ciphertext per logical message, re-signed per recipient because the envelope binds one
@@ -118,7 +118,7 @@ impl SealedMessage {
 
     /// Cheap: a signature over a transcript, with no MLS state touched.
     pub fn address_to(
-        &self, to: &[u8; 32], ipk_signer: &crate::data::device::ThisDevice,
+        &self, to: &[u8; 32], ipk_signer: &crate::devices::ThisDevice,
     ) -> Result<Vec<u8>, MlsGroupError> {
         use ed25519_dalek::Signer;
         let transcript = if let Some(branch) = &self.branch {
@@ -168,7 +168,7 @@ pub async fn attempt_send<C: DhtClient>(
     ctx: &MlsContext<'_, C>, conversation: [u8; 16], msg: Message,
 ) -> Result<()> {
     let payload_bytes = {
-        let _access = crate::privacy::require_access(&conversation)?;
+        let _access = crate::locked::require_access(&conversation)?;
         rebuild_pending_payload(&conversation, &msg)?
     };
     send_payload(ctx, conversation, &msg, payload_bytes).await
@@ -176,11 +176,11 @@ pub async fn attempt_send<C: DhtClient>(
 
 /// Saved Messages on one device: there is nowhere to send it, so it is sent once stored.
 pub(crate) fn kept_here(conversation: &[u8; 16], msg: &Message) -> Result<bool> {
-    let local = Conversation::get(conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF)
-        && crate::data::device::own_list().is_none_or(|l| l.devices.len() < 2);
+    let local = Conversation::get(conversation).is_some_and(|c| c.kind == crate::chats::conversation::KIND_SELF)
+        && crate::devices::own_list().is_none_or(|l| l.devices.len() < 2);
     if local {
         let me = Identity::require_ipk()?;
-        crate::data::receipts::send_result(&msg.inner.dispatch_id, Some(me), crate::data::message::STATUS_SENT, Some(now_secs()))?;
+        crate::chats::receipts::send_result(&msg.inner.dispatch_id, Some(me), crate::chats::message::STATUS_SENT, Some(now_secs()))?;
     }
     Ok(local)
 }
@@ -191,15 +191,15 @@ pub(super) async fn send_payload<C: DhtClient>(
     ctx: &MlsContext<'_, C>, conversation: [u8; 16], msg: &Message, payload_bytes: Vec<u8>,
 ) -> Result<()> {
     let (msg_id, our_ipk, saved, current_recipients, recipients, id) = {
-        let _access = crate::privacy::require_access(&conversation)?;
+        let _access = crate::locked::require_access(&conversation)?;
         let msg_id = msg.inner.id;
         let our_ipk = Identity::require_ipk()?;
         // Saved Messages: our own identity is its one recipient, reached through our other devices.
-        let saved = Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF);
+        let saved = Conversation::get(&conversation).is_some_and(|c| c.kind == crate::chats::conversation::KIND_SELF);
         let current_recipients = if saved { vec![our_ipk] } else { Conversation::recipients(&conversation) };
-        let recipients = crate::data::receipts::audience(&msg_id.to_string(), &current_recipients)?;
+        let recipients = crate::chats::receipts::audience(&msg_id.to_string(), &current_recipients)?;
         // Alone in a group, a message still goes to our other devices.
-        let siblings = crate::data::device::own_list().is_some_and(|l| l.devices.len() > 1);
+        let siblings = crate::devices::own_list().is_some_and(|l| l.devices.len() > 1);
         if recipients.is_empty() && !siblings {
             Message::mark_failed(&msg_id);
             MessageEv::Failed {
@@ -219,7 +219,7 @@ pub(super) async fn send_payload<C: DhtClient>(
     if saved {
         // Our other devices, on the device channel; unsealed, it stays pending for the next retry.
         let payload_bytes = {
-            let _access = crate::privacy::require_access(&conversation)?;
+            let _access = crate::locked::require_access(&conversation)?;
             match AppPayload::deser(&payload_bytes) {
                 Ok(post) => match super::preparation::completion_for_post(&conversation, &id, &post)? {
                     Some(completed) => AppPayload::Media(common::proto::media::MediaUpdate::Complete(completed)).ser()?,
@@ -228,13 +228,13 @@ pub(super) async fn send_payload<C: DhtClient>(
                 Err(_) => payload_bytes,
             }
         };
-        if let Err(e) = crate::device_channel::send_message(payload_bytes, id).await {
+        if let Err(e) = crate::devices::channel::send_message(payload_bytes, id).await {
             info!("MESSAGE: Saved Messages post left pending: {e}");
         }
         return Ok(());
     }
     let ipk_signer = {
-        let _access = crate::privacy::require_access(&conversation)?;
+        let _access = crate::locked::require_access(&conversation)?;
         if !crate::groups::may_post(&conversation, &our_ipk) {
             Message::mark_failed(&msg_id);
             MessageEv::Failed {
@@ -245,7 +245,7 @@ pub(super) async fn send_payload<C: DhtClient>(
             .emit();
             return Err(anyhow!("only admins can send messages in this group"));
         }
-        crate::data::device::ThisDevice::for_ipk(&our_ipk)?
+        crate::devices::ThisDevice::for_ipk(&our_ipk)?
     };
 
     let group = match group_for_conversation(ctx, &conversation, &our_ipk, &ipk_signer).await {
@@ -260,7 +260,7 @@ pub(super) async fn send_payload<C: DhtClient>(
                 info!("MESSAGE: left pending until this device is seated in the chat");
                 return Ok(());
             }
-            let _access = crate::privacy::require_access(&conversation)?;
+            let _access = crate::locked::require_access(&conversation)?;
             Message::mark_failed(&msg_id);
             MessageEv::Failed { id: msg_id, conversation, reason: e.to_string() }.emit();
             return Err(e);
@@ -268,7 +268,7 @@ pub(super) async fn send_payload<C: DhtClient>(
     };
 
     let copies = {
-        let _access = crate::privacy::require_access(&conversation)?;
+        let _access = crate::locked::require_access(&conversation)?;
         if let Err(e) = leaf_signer_for_group(ctx.provider, &group, &our_ipk) {
             Message::mark_failed(&msg_id);
             MessageEv::Failed { id: msg_id, conversation, reason: e.to_string() }.emit();
@@ -298,10 +298,10 @@ pub(super) async fn send_payload<C: DhtClient>(
         for to in
             recipients.extract_if(.., |to| !current_recipients.contains(to) || !roster.contains(to))
         {
-            crate::data::receipts::send_result(
+            crate::chats::receipts::send_result(
                 &id,
                 Some(to),
-                crate::data::message::STATUS_FAILED,
+                crate::chats::message::STATUS_FAILED,
                 None,
             )?;
         }
@@ -452,7 +452,7 @@ mod tests {
         media.width = 480;
         media.height = 854;
         media.duration_ms = 2_000;
-        let message = crate::data::media::save_outgoing_with_media(&conversation, "clip", None, &media).unwrap();
+        let message = crate::chats::media::save_outgoing_with_media(&conversation, "clip", None, &media).unwrap();
         let target: [u8; 16] = message.inner.dispatch_id.as_slice().try_into().unwrap();
         let provider = PromtuzMlsProvider::shared();
         let stash = crate::mls::KeyPackageStash::new(scope.core.db.mls());

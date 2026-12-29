@@ -4,12 +4,12 @@ use std::sync::Arc;
 use ed25519_dalek::SigningKey;
 use tempfile::TempDir;
 
-use crate::data::conversation::Conversation;
-use crate::data::media::MediaRow;
-use crate::data::message::Message;
-use crate::p2p::PeerLink;
-use crate::quic::peer_config::build_peer_client_cfg;
-use crate::quic::peer_config::build_peer_server_cfg;
+use crate::chats::conversation::Conversation;
+use crate::chats::media::MediaRow;
+use crate::chats::message::Message;
+use crate::net::p2p::PeerLink;
+use crate::net::peer_config::build_peer_client_cfg;
+use crate::net::peer_config::build_peer_server_cfg;
 use crate::state::Core;
 use crate::transfer::store;
 use crate::transfer::wire;
@@ -33,8 +33,8 @@ pub(crate) fn device() -> Device {
 impl Device {
     pub fn pair(&self, ipk: [u8; 32]) {
         let db = self.core.db.contacts().lock();
-        crate::data::contact::Contact::save_pending_tx(&db, ipk, "peer", 0).unwrap();
-        crate::data::contact::Contact::mark_paired_tx(&db, &ipk).unwrap();
+        crate::people::contact::Contact::save_pending_tx(&db, ipk, "peer", 0).unwrap();
+        crate::people::contact::Contact::mark_paired_tx(&db, &ipk).unwrap();
     }
 
     pub fn group(&self, members: &[[u8; 32]]) -> [u8; 16] {
@@ -64,7 +64,7 @@ impl Device {
         let sent = Message::save_outgoing_tx(&db, conversation, "", None, Some(me)).unwrap();
         let dispatch: [u8; 16] = sent.inner.dispatch_id.try_into().unwrap();
         let row = attachment(manifest.file_id(), manifest.total_size);
-        crate::data::media::save_tx(&db, &conversation, &dispatch, &row).unwrap();
+        crate::chats::media::save_tx(&db, &conversation, &dispatch, &row).unwrap();
     }
 
     pub fn partial(&self, file_id: &[u8; 32]) -> Option<store::Partial> {
@@ -79,7 +79,7 @@ impl Device {
 
 pub(crate) fn attachment(file_id: [u8; 32], size: u64) -> MediaRow {
     MediaRow {
-        kind: crate::data::media::KIND_ATTACHMENT,
+        kind: crate::chats::media::KIND_ATTACHMENT,
         group_id: None,
         mime: "application/octet-stream".into(),
         name: "f.bin".into(),
@@ -163,8 +163,8 @@ pub(crate) struct Linked {
 
 pub(crate) async fn linked(sender: &wire::Auth, receiver: &wire::Auth) -> Linked {
     let h = handshake().await;
-    let mut server = crate::p2p::test_link(h.accepted.unwrap(), receiver.ipk);
-    let mut client = crate::p2p::test_link(h.dialed.unwrap(), sender.ipk);
+    let mut server = crate::net::p2p::test_link(h.accepted.unwrap(), receiver.ipk);
+    let mut client = crate::net::p2p::test_link(h.dialed.unwrap(), sender.ipk);
     (server.device, client.device) = (receiver.device.device_id, sender.device.device_id);
     Linked { server, client, _endpoints: h.endpoints }
 }

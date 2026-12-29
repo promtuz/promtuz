@@ -4,17 +4,17 @@
 use anyhow::Result;
 use common::proto::sync::{Collection, Entry};
 
-use crate::data::message::Message;
+use crate::chats::message::Message;
 use crate::events::{Emittable, messaging::MessageEv};
 use crate::state::core;
 
 /// We deleted `target` for ourselves here.
 pub(crate) fn changed(conversation: &[u8; 16], target: &[u8; 16], sender: [u8; 32]) -> Result<()> {
-    let me = crate::data::identity::Identity::local_ipk();
+    let me = crate::account::identity::Identity::local_ipk();
     let chat = {
         let conn = core().db.messages().lock();
         block(&conn, conversation, target, &sender)?;
-        if crate::privacy::is_private_tx(&conn, conversation)? {
+        if crate::locked::is_private_tx(&conn, conversation)? {
             return Ok(());
         }
         super::chat_key(&conn, conversation, me)
@@ -43,7 +43,7 @@ fn parse(e: &Entry) -> Option<([u8; 32], [u8; 16], [u8; 32])> {
 pub(super) fn apply(conn: &rusqlite::Connection, e: &Entry) -> Result<()> {
     let Some((chat, target, sender)) = parse(e) else { return Ok(()) };
     match super::chat_of(conn, &chat) {
-        Some(conversation) if !crate::privacy::is_private_tx(conn, &conversation)? => {
+        Some(conversation) if !crate::locked::is_private_tx(conn, &conversation)? => {
             block(conn, &conversation, &target, &sender)
         },
         _ => Ok(()),
@@ -56,7 +56,7 @@ pub(super) fn remove(e: &Entry) {
     let conversation = {
         let conn = core().db.messages().lock();
         match super::chat_of(&conn, &chat) {
-            Some(c) if !crate::privacy::is_private_tx(&conn, &c).unwrap_or(true) => c,
+            Some(c) if !crate::locked::is_private_tx(&conn, &c).unwrap_or(true) => c,
             _ => return,
         }
     };
@@ -72,7 +72,7 @@ pub(crate) fn refused(conn: &rusqlite::Connection, conversation: &[u8; 16], disp
             SELECT CAST(member_ipk || ?3 AS BLOB) FROM conversation_members WHERE conversation_id = ?2
             UNION SELECT CAST(mls_group_id || ?3 AS BLOB) FROM conversations
                 WHERE id = ?2 AND kind = ?4 AND mls_group_id IS NOT NULL))",
-        (Collection::Deleted as u8, conversation.as_slice(), dispatch_id.as_slice(), crate::data::conversation::KIND_GROUP),
+        (Collection::Deleted as u8, conversation.as_slice(), dispatch_id.as_slice(), crate::chats::conversation::KIND_GROUP),
         |r| r.get(0),
     )?)
 }

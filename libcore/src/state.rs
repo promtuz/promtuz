@@ -18,20 +18,20 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::data::ResolverSeed;
-use crate::data::identity::CachedIsk;
+use crate::net::seeds::ResolverSeed;
+use crate::account::identity::CachedIsk;
 use crate::db::Stores;
 use crate::platform::CoreEvents;
 use crate::platform::SecureStore;
-use crate::quic::dialer::ClientConfigs;
-use crate::quic::server::Session;
+use crate::net::dialer::ClientConfigs;
+use crate::net::server::Session;
 
 pub struct Core {
     pub(crate) private_configuration: Mutex<()>,
     pub(crate) private_generation: AtomicU64,
     pub(crate) private_lock_epoch: AtomicU64,
     pub(crate) private_sessions: parking_lot::RwLock<std::collections::HashMap<[u8; 16], zeroize::Zeroizing<Vec<u8>>>>,
-    pub(crate) channel_state: Mutex<Option<crate::device_channel::State>>,
+    pub(crate) channel_state: Mutex<Option<crate::devices::channel::State>>,
     pub db: Stores,
     /// The runtime every core task runs on.
     pub runtime: Handle,
@@ -69,15 +69,15 @@ pub struct Core {
     pub(crate) profile_publish: AtomicBool,
     pub(crate) profile_refresh: Mutex<std::collections::BTreeSet<[u8; 32]>>,
     pub(crate) profile_update: tokio::sync::Mutex<()>,
-    pub(crate) p2p: crate::p2p::P2p,
+    pub(crate) p2p: crate::net::p2p::P2p,
     pub(crate) calls: crate::call::Calls,
     pub(crate) transfers: crate::transfer::Transfers,
     pub(crate) stickers: crate::stickers::Stickers,
-    pub(crate) push: crate::push::Push,
-    pub(crate) staging: crate::staging::Staging,
+    pub(crate) push: crate::net::push::Push,
+    pub(crate) staging: crate::transfer::staging::Staging,
     pub(crate) groups: crate::groups::Groups,
     pub(crate) messaging: crate::messaging::Messaging,
-    pub(crate) receipts: crate::data::receipts::Receipts,
+    pub(crate) receipts: crate::chats::receipts::Receipts,
 }
 
 /// What `init` builds for reaching relays, resolvers and gateways.
@@ -253,10 +253,10 @@ mod tests {
     use ed25519_dalek::SigningKey;
 
     use crate::call::Phase;
-    use crate::data::contact::Contact;
-    use crate::data::conversation::Conversation;
-    use crate::data::message::Message;
-    use crate::p2p::diagnostics::Event;
+    use crate::people::contact::Contact;
+    use crate::chats::conversation::Conversation;
+    use crate::chats::message::Message;
+    use crate::net::p2p::diagnostics::Event;
     use crate::test_support::ScopedCore;
     use crate::test_support::data::identity;
     use crate::test_support::transfer::attachment;
@@ -280,11 +280,11 @@ mod tests {
             let db = core.db.messages().lock();
             let chat = Conversation::join_group_tx(&db, &peer, &[peer, me]).unwrap();
             Message::save_incoming_tx(&db, chat, peer, &dispatch, "", 0, None).unwrap();
-            crate::data::media::save_tx(&db, &chat, &dispatch, &attachment(file, 4096)).unwrap();
+            crate::chats::media::save_tx(&db, &chat, &dispatch, &attachment(file, 4096)).unwrap();
             chat
         };
 
-        assert!(crate::p2p::link_to((peer, 1)).await.is_err(), "no relay carries the offer");
+        assert!(crate::net::p2p::link_to((peer, 1)).await.is_err(), "no relay carries the offer");
         crate::api::media::download_attachment(file.to_vec()).unwrap();
         let call = [0x65; 16];
         let offer = CallMsg::Offer {
@@ -301,7 +301,7 @@ mod tests {
         crate::call::on_signal(peer, chat, offer);
         crate::call::accept(call).unwrap();
         let recorded = |event: fn(&Event) -> bool| {
-            crate::p2p::diagnostics::snapshot().events.iter().any(|(_, e)| event(e))
+            crate::net::p2p::diagnostics::snapshot().events.iter().any(|(_, e)| event(e))
         };
         tokio::time::timeout(Duration::from_secs(1), async {
             while !recorded(|e| matches!(e, Event::TransportRetry)) {

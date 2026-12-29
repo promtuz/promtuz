@@ -84,7 +84,7 @@ pub fn discard_message_replay(
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
         for (id, payload) in rows {
-            let payload = super::privacy::open_payload(tx, gid, &payload)?;
+            let payload = crate::locked::transport::open_payload(tx, gid, &payload)?;
             let related = match AppPayload::deser(&payload) {
                 Ok(AppPayload::Revise { target: t, .. } | AppPayload::React { target: t, .. }) => {
                     t == *target
@@ -178,7 +178,7 @@ pub(crate) fn publicize_snapshots(conn:&Connection,gid:&[u8;32],key:&[u8])->Resu
         let mut snapshot=Snapshot::decode(&bytes)?;
         for row in &mut snapshot.0 {
             if row.value.starts_with(b"pz-private-v1:") {
-                row.value=super::privacy::open_storage(conn,key,&row.value)?;
+                row.value=crate::locked::transport::open_storage(conn,key,&row.value)?;
             }
         }
         conn.execute("UPDATE mls_branches SET snapshot=?3 WHERE group_id=?1 AND branch=?2",params![gid,branch,snapshot.encode()?])?;
@@ -192,7 +192,7 @@ pub(crate) fn privatize_snapshots(conn:&Connection,gid:&[u8;32],key:&[u8])->Resu
         let mut snapshot=Snapshot::decode(&bytes)?;
         for row in &mut snapshot.0 {
             if !row.value.starts_with(b"pz-private-v1:") {
-                row.value=super::privacy::seal_storage(conn,key,&row.value)?;
+                row.value=crate::locked::transport::seal_storage(conn,key,&row.value)?;
             }
         }
         conn.execute("UPDATE mls_branches SET snapshot=?3 WHERE group_id=?1 AND branch=?2",params![gid,branch,snapshot.encode()?])?;
@@ -234,7 +234,7 @@ impl Received {
         conn.execute(
             "INSERT OR IGNORE INTO mls_group_received(group_id,branch,sender,dispatch_id,accepted_at_ms,payload) VALUES(?1,?2,?3,?4,?5,?6)",
             params![gid, branch, self.author, self.id, self.accepted_at_ms,
-                super::privacy::seal_payload(conn,gid,&self.payload).map_err(|_|rusqlite::Error::InvalidQuery)?],
+                crate::locked::transport::seal_payload(conn,gid,&self.payload).map_err(|_|rusqlite::Error::InvalidQuery)?],
         )
     }
 }
@@ -349,7 +349,7 @@ impl Transaction {
             let hash: [u8; 32] = Sha256::digest(&candidate.message).into();
             tx.execute("INSERT OR IGNORE INTO mls_branches(group_id,branch,parent,epoch,rank,commit_hash,commit_blob,snapshot,change_blob,proof) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
                 params![group_id, branch, parent, group.epoch(), candidate.rank, hash,
-                    candidate.message, snapshot.encode()?, candidate.change.map(|c| -> Result<_> { super::privacy::seal_payload(tx,&group_id,&postcard::to_allocvec(&c)?) }).transpose()?, candidate.proof.map(|p| -> Result<_> { super::privacy::seal_payload(tx,&group_id,&postcard::to_allocvec(&p)?) }).transpose()?])?;
+                    candidate.message, snapshot.encode()?, candidate.change.map(|c| -> Result<_> { crate::locked::transport::seal_payload(tx,&group_id,&postcard::to_allocvec(&c)?) }).transpose()?, candidate.proof.map(|p| -> Result<_> { crate::locked::transport::seal_payload(tx,&group_id,&postcard::to_allocvec(&p)?) }).transpose()?])?;
         } else {
             tx.execute(
                 "UPDATE mls_branches SET snapshot=?3 WHERE group_id=?1 AND branch=?2",
@@ -371,7 +371,7 @@ impl Transaction {
         if let Some(replay) = replay {
             ensure!(branch == head, "cannot send from a historical branch");
             tx.execute("INSERT INTO mls_replay(group_id,dispatch_id,branch,payload,recipients,wake,kind) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(group_id,dispatch_id) DO UPDATE SET branch=excluded.branch",
-                params![group_id, replay.id, branch, super::privacy::seal_payload(tx,&group_id,&replay.payload)?, postcard::to_allocvec(&replay.recipients)?, replay.wake, replay.kind])?;
+                params![group_id, replay.id, branch, crate::locked::transport::seal_payload(tx,&group_id,&replay.payload)?, postcard::to_allocvec(&replay.recipients)?, replay.wake, replay.kind])?;
         }
         for job in jobs {
             tx.execute("INSERT OR IGNORE INTO mls_dispatch_ids(group_id,dispatch_id,logical_id) VALUES(?1,?2,?3)",
@@ -426,7 +426,7 @@ fn history_in(conn: &Connection, gid: &[u8; 32], parent: Branch) -> Result<Vec<G
         .query_row("SELECT history FROM mls_join_history WHERE group_id=?1", [gid], |r| r.get(0))
         .optional()?;
     let mut history: Vec<GroupBranch> = prefix.as_deref()
-        .map(|bytes| -> Result<_> { Ok(postcard::from_bytes(&super::privacy::open_payload(conn,gid,bytes)?)?) })
+        .map(|bytes| -> Result<_> { Ok(postcard::from_bytes(&crate::locked::transport::open_payload(conn,gid,bytes)?)?) })
         .transpose()?.unwrap_or_default();
     let mut ancestry = Vec::new();
     let mut branch = Some(parent);
@@ -452,7 +452,7 @@ fn history_in(conn: &Connection, gid: &[u8; 32], parent: Branch) -> Result<Vec<G
             params![gid, branch],
             |r| r.get(0),
         )?;
-        history.push(postcard::from_bytes(&super::privacy::open_payload(conn,gid,&proof)?)?);
+        history.push(postcard::from_bytes(&crate::locked::transport::open_payload(conn,gid,&proof)?)?);
     }
     ensure!(
         !history.is_empty() && history.last().is_some_and(|p| p.branch.0 == parent),
@@ -462,7 +462,7 @@ fn history_in(conn: &Connection, gid: &[u8; 32], parent: Branch) -> Result<Vec<G
 }
 
 pub fn ensure_root(
-    provider: &PromtuzMlsProvider, group: &MlsGroupHandle, signer: &crate::data::device::ThisDevice,
+    provider: &PromtuzMlsProvider, group: &MlsGroupHandle, signer: &crate::devices::ThisDevice,
 ) -> Result<()> {
     if registered(provider, &group.group_id())? {
         return Ok(());
@@ -490,7 +490,7 @@ pub fn accept_root(
             params![gid, group.branch_id()],
         )?;
         tx.execute("INSERT INTO mls_branches(group_id,branch,parent,epoch,rank,commit_hash,snapshot,proof) VALUES(?1,?2,NULL,?3,0,?4,?5,?6)",
-            params![gid,group.branch_id(),group.epoch(),proof.commit_hash.0,snapshot.encode()?,super::privacy::seal_payload(tx,&gid,&postcard::to_allocvec(proof)?)?])?;
+            params![gid,group.branch_id(),group.epoch(),proof.commit_hash.0,snapshot.encode()?,crate::locked::transport::seal_payload(tx,&gid,&postcard::to_allocvec(proof)?)?])?;
         Ok(())
     })
 }
@@ -593,7 +593,7 @@ pub fn accept_welcome(
             );
             ensure!(
                 preferred_history(
-                    &postcard::from_bytes::<Vec<GroupBranch>>(&super::privacy::open_payload(operation.conn(),&gid,&old)?)?,
+                    &postcard::from_bytes::<Vec<GroupBranch>>(&crate::locked::transport::open_payload(operation.conn(),&gid,&old)?)?,
                     &history,
                     false
                 ),
@@ -621,10 +621,10 @@ pub fn accept_welcome(
         params![gid, branch],
     )?;
     tx.execute("INSERT OR IGNORE INTO mls_branches(group_id,branch,parent,epoch,rank,commit_hash,snapshot,proof) VALUES(?1,?2,NULL,?3,0,X'',?4,?5)",
-        params![gid,branch,group.epoch(),snapshot.encode()?,super::privacy::seal_payload(tx,&gid,&postcard::to_allocvec(history.last().expect("validated history"))?)?])?;
+        params![gid,branch,group.epoch(),snapshot.encode()?,crate::locked::transport::seal_payload(tx,&gid,&postcard::to_allocvec(history.last().expect("validated history"))?)?])?;
     tx.execute(
         "INSERT OR REPLACE INTO mls_join_history(group_id,inviter,history) VALUES(?1,?2,?3)",
-        params![gid, envelope.sender_ipk.0, super::privacy::seal_payload(tx,&gid,&postcard::to_allocvec(&history)?)?],
+        params![gid, envelope.sender_ipk.0, crate::locked::transport::seal_payload(tx,&gid,&postcard::to_allocvec(&history)?)?],
     )?;
     tx.execute(
         "UPDATE mls_keypackage_stash SET consumed=1 WHERE kp_ref=?1",
@@ -717,7 +717,7 @@ fn replay_needed_in(conn: &Connection, group: &[u8; 32]) -> Result<Vec<Replay>> 
                 .get::<_, Vec<u8>>(0)?
                 .try_into()
                 .map_err(|_| anyhow!("invalid dispatch id"))?,
-            payload:    super::privacy::open_payload(conn,group,&row.get::<_,Vec<u8>>(2)?)?,
+            payload:    crate::locked::transport::open_payload(conn,group,&row.get::<_,Vec<u8>>(2)?)?,
             recipients: postcard::from_bytes(&row.get::<_, Vec<u8>>(3)?)?,
             wake:       row.get(4)?,
             kind:       row.get(5)?,

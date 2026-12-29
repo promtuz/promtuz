@@ -65,7 +65,7 @@ fn wanted(group: &MlsGroupHandle, me: &[u8; 32], own: &DeviceList, main: bool) -
     let mut out = Vec::new();
     for who in group.roster() {
         let ours = who == *me;
-        let Some(list) = (if ours { Some(own.clone()) } else { crate::data::device::peer_list(&who) })
+        let Some(list) = (if ours { Some(own.clone()) } else { crate::devices::peer_list(&who) })
         else {
             continue;
         };
@@ -94,7 +94,7 @@ fn wanted(group: &MlsGroupHandle, me: &[u8; 32], own: &DeviceList, main: bool) -
 /// Our other devices need every commit too, or they fall an epoch behind. Only when there are any:
 /// a dispatch to ourselves with no other device has nowhere to land.
 pub(crate) fn with_siblings(mut recipients: Vec<[u8; 32]>, me: [u8; 32]) -> Vec<[u8; 32]> {
-    if crate::data::device::own_list().is_some_and(|l| l.devices.len() > 1) {
+    if crate::devices::own_list().is_some_and(|l| l.devices.len() > 1) {
         recipients.push(me);
     }
     recipients
@@ -106,7 +106,7 @@ static SEATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Seating a device tells everyone in the chat about it, which someone blocked needn't hear unless
 /// we share a group with them anyway.
 fn is_hushed(conversation: &[u8; 16], group: &MlsGroupHandle) -> bool {
-    group.roster().iter().any(crate::requests::is_blocked)
+    group.roster().iter().any(crate::people::requests::is_blocked)
         && Conversation::get(conversation).is_none_or(|c| c.kind != KIND_GROUP)
 }
 
@@ -126,7 +126,7 @@ async fn seat_once(gid: [u8; 32]) -> bool {
     let _one = SEATING.lock().await;
     // A pair made by pairing has no chat yet; seating a pair names one only in its log.
     let conversation = Conversation::for_group(&gid).unwrap_or_default();
-    let (Some(me), Some(own)) = (Identity::local_ipk(), crate::data::device::own_list()) else {
+    let (Some(me), Some(own)) = (Identity::local_ipk(), crate::devices::own_list()) else {
         return true;
     };
     if own.devices.len() < 2 {
@@ -170,8 +170,8 @@ pub(crate) async fn reconcile() {
     let Ok(next) = NEXT.try_lock() else { return };
     let _one = SEATING.lock().await;
     drop(next);
-    let main = crate::data::device::is_main();
-    let (Some(me), Some(own)) = (Identity::local_ipk(), crate::data::device::own_list()) else {
+    let main = crate::devices::is_main();
+    let (Some(me), Some(own)) = (Identity::local_ipk(), crate::devices::own_list()) else {
         return;
     };
     for row in Conversation::list() {
@@ -217,7 +217,7 @@ pub(crate) async fn ask_reseat() {
 /// Whether a chat is still inside its ten minutes.
 async fn ask_reseat_once() -> bool {
     let (Some(me), Ok(device), Some(own)) =
-        (Identity::local_ipk(), crate::data::device::ThisDevice::get(), crate::sync::own_group())
+        (Identity::local_ipk(), crate::devices::ThisDevice::get(), crate::sync::own_group())
     else {
         return false;
     };
@@ -267,7 +267,7 @@ pub(crate) async fn reseat(device: DeviceId, gid: [u8; 32], sig: [u8; 64]) {
     static RECENT: parking_lot::Mutex<BTreeMap<(DeviceId, [u8; 32]), u64>> = parking_lot::Mutex::new(BTreeMap::new());
     super::after_drain().await;
     let _one = SEATING.lock().await;
-    let (Some(me), Some(own)) = (Identity::local_ipk(), crate::data::device::own_list()) else { return };
+    let (Some(me), Some(own)) = (Identity::local_ipk(), crate::devices::own_list()) else { return };
     let Some(entry) = own.entry(device) else { return };
     let input = common::proto::sync::reseat_input(&me, device, &gid);
     if common::crypto::verify_ed25519(&entry.device_pk.0, &input, &sig).is_err() {
@@ -277,7 +277,7 @@ pub(crate) async fn reseat(device: DeviceId, gid: [u8; 32], sig: [u8; 64]) {
     let Ok(Some(group)) = MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid) else { return };
     let seated = present(&group, &me);
     // Any other seated device answers; two answering at once settle on one branch.
-    let this = crate::data::device::ThisDevice::get().ok().map(|d| d.id());
+    let this = crate::devices::ThisDevice::get().ok().map(|d| d.id());
     if this.is_none_or(|this| this == device || !seated.contains(&this)) {
         return;
     }
@@ -322,8 +322,8 @@ pub(crate) async fn carry_in_pair(conversation: [u8; 16], signed: SignedChange) 
     ensure!(list.ipk == signed.by, "asks to change someone else's devices");
     ensure!(list.verify() && list.lists(&signed.device), "asked by a device its list doesn't name");
     // Keep it, so its new devices' KeyPackages pass the listed filter.
-    crate::data::device::store_peer_list(list)?;
-    let newest = crate::data::device::peer_list(&list.ipk.0);
+    crate::devices::store_peer_list(list)?;
+    let newest = crate::devices::peer_list(&list.ipk.0);
     ensure!(newest.is_none_or(|n| !n.newer_than(list)), "carries an outdated device list");
     let gid = Conversation::group_of(&conversation).ok_or_else(|| anyhow!("no pair group"))?;
     commit_pair(conversation, gid, signed).await
@@ -387,7 +387,7 @@ async fn commit_pair(conversation: [u8; 16], gid: [u8; 32], signed: SignedChange
             )?;
             let mut jobs = recovery::addressed(
                 &sealed,
-                crate::data::message::next_dispatch_id(),
+                crate::chats::message::next_dispatch_id(),
                 &with_siblings(vec![peer], me),
                 &signer,
                 OpType::Control,
@@ -458,12 +458,12 @@ mod tests {
         let ours = list(&alice, 2, &[alice.device.auth, laptop.device.auth]);
         let theirs = list(&bob, 2, &[Party::device(2, 9).device.auth]);
         let bobs_view = list(&bob, 2, &[bob.device.auth]);
-        crate::data::device::store_peer_list(&theirs).unwrap();
+        crate::devices::store_peer_list(&theirs).unwrap();
         assert_eq!(wanted(&ga, &alice.ipk, &ours, true), [
             GroupChange::Devices { list: ours, add: vec![2], remove: vec![] },
             GroupChange::Devices { list: theirs, add: vec![], remove: vec![1] },
         ]);
-        crate::data::device::store_peer_list(&list(&alice, 3, &[laptop.device.auth])).unwrap();
+        crate::devices::store_peer_list(&list(&alice, 3, &[laptop.device.auth])).unwrap();
         assert!(wanted(&gb, &bob.ipk, &bobs_view, true).is_empty(), "a member leaves eviction to the committer");
     }
 }

@@ -105,7 +105,7 @@ impl KeyPackageStash {
     }
 
     pub fn generate_one(
-        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::data::device::ThisDevice,
+        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::devices::ThisDevice,
     ) -> Result<KeyPackageRecord> {
         self.mint(provider, ipk_signer, false)
     }
@@ -114,7 +114,7 @@ impl KeyPackageStash {
     /// empty the stash. openmls keeps its keys after a join; once one is used it is kept like any
     /// consumed record and the next refill mints a fresh one.
     fn mint(
-        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::data::device::ThisDevice,
+        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::devices::ThisDevice,
         last_resort: bool,
     ) -> Result<KeyPackageRecord> {
         let ipk: [u8; 32] = ipk_signer.ipk();
@@ -282,7 +282,7 @@ impl KeyPackageStash {
     }
 
     pub fn ensure_stash_full(
-        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::data::device::ThisDevice,
+        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::devices::ThisDevice,
     ) -> Result<Vec<KeyPackageRecord>> {
         let now = now_ms();
         let existing = self.count_unconsumed_in_lifetime(now);
@@ -335,7 +335,7 @@ impl KeyPackageStash {
     /// Mints a new generation and retires the old one (`consumed = 2`), so only the new one is
     /// published. A retired record stays usable until it expires: its Welcome may be on its way.
     pub fn rotate_periodic(
-        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::data::device::ThisDevice, now_ms: u64,
+        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::devices::ThisDevice, now_ms: u64,
     ) -> Result<Vec<KeyPackageRecord>> {
         if !self.should_rotate(now_ms) {
             return Ok(Vec::new());

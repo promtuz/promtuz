@@ -12,6 +12,8 @@ use rusqlite::Row;
 use rusqlite_migration::Migrations;
 use zeroize::Zeroizing;
 
+pub mod app_prefs;
+pub mod ulid;
 mod macros;
 pub(crate) use macros::from_row;
 
@@ -21,7 +23,6 @@ pub mod mls;
 pub mod network;
 pub mod outbox;
 pub mod peers;
-pub mod utils;
 
 const PACKAGE_NAME: &str = "com.promtuz.chat";
 

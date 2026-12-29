@@ -22,10 +22,10 @@ use gpui::Global;
 use gpui::SharedString;
 use gpui::Task;
 use pz::api::recovery;
-use pz::data::backup::BackupMergeReport;
-use pz::data::backup::UNNUMBERED;
-use pz::data::backup::VERSION;
-use pz::presence::presence_is_active;
+use pz::account::backup::BackupMergeReport;
+use pz::account::backup::UNNUMBERED;
+use pz::account::backup::VERSION;
+use pz::people::presence::presence_is_active;
 
 use crate::Change;
 use crate::Session;
