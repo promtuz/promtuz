@@ -13,3 +13,4 @@ session = { path = "../../session" }
 ui = { path = "../../ui" }
 
 gpui.workspace = true
+log.workspace = true

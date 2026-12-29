@@ -1,20 +1,29 @@
 //! The log file in the data folder, with core's lines and our own. Times are UTC.
 
-use std::fmt;
+use std::fmt::Display;
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::net::IpAddr;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 const LIMIT: u64 = 5 * 1024 * 1024;
 
+/// The most that is read again or shared.
+const SHARED: usize = 1024 * 1024;
+const LONGEST: usize = 240;
+
 static SINK: Mutex<Option<Sink>> = Mutex::new(None);
+static COUNT: AtomicUsize = AtomicUsize::new(0);
 
 struct Sink {
     dir: PathBuf,
@@ -70,11 +79,7 @@ impl log::Log for Logger {
 
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
-            #[cfg(debug_assertions)]
-            writeln!(std::io::stderr(), "{} {}: {}", record.level(), record.target(), record.args()).ok();
-            // Even Info records can contain a whole message, a path or an address.
-            let module = record.module_path_static().unwrap_or("core");
-            line(record.level(), module, &format_args!("line {}", record.line().unwrap_or_default()));
+            line(record.level(), record.module_path_static().unwrap_or("core"), record.args());
         }
     }
 
@@ -100,38 +105,148 @@ pub(crate) fn init() {
         }
         if let Some(at) = panic.location() {
             let file = Path::new(at.file()).file_name().and_then(|s| s.to_str()).unwrap_or("unknown");
-            line(log::Level::Error, "desktop", &format_args!("panic in {file}, line {}", at.line()));
+            line(log::Level::Error, "desktop", format_args!("panic in {file}, line {}", at.line()));
         }
     }));
+    line(log::Level::Info, "desktop", about());
 }
 
-pub fn folder() -> Option<PathBuf> {
+fn about() -> String {
+    format!("Promtuz Desktop {}, {}", env!("CARGO_PKG_VERSION"), platform::system())
+}
+
+fn folder() -> Option<PathBuf> {
     crate::folder::data_dir().ok().map(|dir| dir.join("logs"))
 }
 
 /// Something of ours that failed.
-pub fn note(text: &'static str) {
-    line(log::Level::Warn, "desktop", &text);
+pub fn note(text: impl Display) {
+    line(log::Level::Warn, "desktop", text);
 }
 
-/// Network and database errors can include the message itself. Keep only known causes.
-pub(crate) fn send_failure(reason: &str) -> &'static str {
-    match reason {
-        "conversation has no members" => "send failed: no recipients",
-        "offline" => "send failed: offline",
-        "identity not found" => "send failed: no local identity",
-        _ => "message delivery failed",
+/// Leaves out what could say who someone is or what they wrote: whatever is quoted, addresses, paths and whole keys.
+pub fn scrub(text: &str) -> String {
+    let mut text = text.replace(char::is_control, " ");
+    let mut open = false;
+    let mut before = ' ';
+    text.retain(|now| {
+        let quote = now == '"' && before != '\\';
+        before = if now == '\\' && before == '\\' { ' ' } else { now };
+        let keep = quote || !open;
+        open ^= quote;
+        keep
+    });
+    let ends = |it: char| it.is_whitespace() || "()[]{},;=<>'`/%".contains(it);
+    let mut out = String::new();
+    let mut path = false;
+    for word in text.split_inclusive(char::is_whitespace) {
+        let bare = word.trim();
+        if path {
+            // It can have spaces, so it goes on until what the system says about it.
+            path = !bare.ends_with(':') && !word.starts_with("(os");
+            if path || bare.ends_with(':') {
+                continue;
+            }
+        }
+        let start = bare.trim_start_matches(['(', '[', '\'', '`', '=']);
+        if start.len() > 1 && start.starts_with('/') || start.starts_with("~/") || start.contains(":\\") || start.starts_with("\\\\") {
+            out.push_str("<path> ");
+            path = !bare.ends_with(':');
+            continue;
+        }
+        for piece in word.split_inclusive(ends) {
+            let bare = piece.trim_end_matches(ends);
+            let name = bare.trim_end_matches([':', '.']);
+            let key = bare.len() >= 32 && bare.is_ascii() && bare.contains(|it: char| it.is_ascii_digit());
+            match (is_address(bare), is_address(name), key) {
+                (true, ..) => out.push_str("<address>"),
+                (_, true, _) => out.extend(["<address>", &bare[name.len()..]]),
+                (.., true) => out.extend([&bare[..8], "…"]),
+                _ => out.push_str(bare),
+            }
+            out.push_str(&piece[bare.len()..]);
+        }
+    }
+    match out.char_indices().nth(LONGEST) {
+        Some((at, _)) => format!("{}…", &out[..at]),
+        None => out.trim_end().into(),
     }
 }
 
-fn line(level: log::Level, target: &str, text: &dyn fmt::Display) {
+/// Of the internet, by number or name, or of mail.
+fn is_address(text: &str) -> bool {
+    let host = text.rsplit_once(':').filter(|(_, port)| port.parse::<u16>().is_ok()).map_or(text, |(host, _)| host);
+    let named = |(before, last): (&str, &str)| !before.is_empty() && last.len() > 1 && last.chars().all(char::is_alphabetic);
+    text.parse::<IpAddr>().is_ok() || text.parse::<SocketAddr>().is_ok() || text.contains('@') || host.rsplit_once('.').is_some_and(named)
+}
+
+/// What was logged since the app started, to notice more.
+pub fn count() -> usize {
+    COUNT.load(Ordering::Relaxed)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// In seconds, the last time and the first.
+    pub at:    u64,
+    pub since: u64,
+    pub level: log::Level,
+    pub text:  String,
+    /// How often in a row.
+    pub times: usize,
+}
+
+/// The latest first.
+pub fn read() -> Vec<Entry> {
+    entries(&folder().map(|dir| latest(&dir)).unwrap_or_default())
+}
+
+/// For someone who looks into what went wrong.
+pub fn text() -> String {
+    format!("{}, times are UTC\n{}", about(), folder().map(|dir| latest(&dir)).unwrap_or_default())
+}
+
+fn latest(dir: &Path) -> String {
+    let files = ["promtuz.2.log", "promtuz.1.log", "promtuz.log"].map(|name| fs::read(dir.join(name)).unwrap_or_default());
+    let all = files.concat();
+    let from = all.len().saturating_sub(SHARED);
+    let from = if from == 0 { 0 } else { all[from..].iter().position(|it| *it == b'\n').map_or(all.len(), |at| from + at + 1) };
+    String::from_utf8_lossy(&all[from..]).into_owned()
+}
+
+fn entries(text: &str) -> Vec<Entry> {
+    let mut all: Vec<Entry> = vec![];
+    for (at, level, text) in text.lines().filter_map(parse) {
+        match all.last_mut().filter(|last| last.text == text && last.level == level) {
+            Some(last) => (last.at, last.times) = (at, last.times + 1),
+            None => all.push(Entry { at, since: at, level, text: text.into(), times: 1 }),
+        }
+    }
+    all.reverse();
+    all
+}
+
+fn parse(line: &str) -> Option<(u64, log::Level, &str)> {
+    let (stamp, rest) = (line.get(..23)?, line.get(24..)?);
+    let (level, rest) = rest.split_once(' ')?;
+    let part = |from: usize, to: usize| stamp.get(from..to)?.parse::<u64>().ok();
+    let (year, month, day) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
+    // The way back from `stamp`.
+    let (year, month) = if month > 2 { (year, month - 3) } else { (year.checked_sub(1)?, month + 9) };
+    let days = (year * 365 + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day).checked_sub(719_469)?;
+    let at = days * 86_400 + part(11, 13)? * 3600 + part(14, 16)? * 60 + part(17, 19)?;
+    Some((at, level.parse().ok()?, rest.split_once(": ")?.1))
+}
+
+fn line(level: log::Level, target: &str, text: impl Display) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let line = format!("{} {level} {target}: {text}\n", stamp(now.as_millis() as u64));
+    let line = format!("{} {level} {target}: {}\n", stamp(now.as_millis() as u64), scrub(&text.to_string()));
     // `eprintln!` panics when stderr is gone.
     std::io::stderr().write_all(line.as_bytes()).ok();
     if let Some(sink) = SINK.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
         sink.write(&line);
     }
+    COUNT.fetch_add(1, Ordering::Relaxed);
 }
 
 fn stamp(millis: u64) -> String {
@@ -154,30 +269,45 @@ mod tests {
     use std::fs;
 
     use super::Sink;
+    use super::entries;
+    use super::scrub;
     use super::stamp;
 
     #[test]
-    fn failure_logs_omit_dynamic_payloads() {
-        use log::Log as _;
+    fn nothing_private_is_written() {
+        for (raw, clean) in [
+            ("GROUP: refusing commit from 0a1b2c3d in 99887766: not an admin", "GROUP: refusing commit from 0a1b2c3d in 99887766: not an admin"),
+            ("relay(ab12) terminal failure (cert/auth) — 1500ms", "relay(ab12) terminal failure (cert/auth) — 1500ms"),
+            ("dialing 203.0.113.7:4433: timed out at 12:30:01", "dialing <address>: timed out at 12:30:01"),
+            ("offers [198.51.100.2, [2001:db8::1]:9000, fe80::1%4], via quic://203.0.113.7", "offers [<address>, [<address>]:9000, <address>%4], via quic://<address>"),
+            ("invalid type: string \"see you \\\"there\\\" at 8\", expected u8", "invalid type: string \"\", expected u8"),
+            ("cut off \"in the middle", "cut off \""),
+            ("can't open /var/lib/mia/x.db (os error 2)", "can't open <path> (os error 2)"),
+            ("stat C:\\Users\\Mia\\x y.db: not found", "stat <path> not found"),
+            ("stat ~/Mia Smith/letter (1).pdf: not found (os error 2)", "stat <path> not found (os error 2)"),
+            ("can't copy /Volumes/My Drive/Mia.pdf", "can't copy <path>"),
+            ("connecting to resolver node.example.org:4433 (203.0.113.7:4433)", "connecting to resolver <address> (<address>)"),
+            ("GET https://store.example.org/pack/1: timed out", "GET https://<address>/pack/1: timed out"),
+            ("mia.s@example.org is 0.7.1, e.g. fine.", "<address> is 0.7.1, e.g. fine."),
+            ("key 00112233445566778899aabbccddeeff00112233 is gone", "key 00112233… is gone"),
+            ("one\nforged line", "one forged line"),
+        ] {
+            assert_eq!(scrub(raw), clean);
+        }
+        assert_eq!(scrub(&"é".repeat(500)).chars().count(), 241);
+    }
 
-        let dir = std::env::temp_dir().join(format!("promtuz-redact-{}", rand::random::<u64>()));
-        *super::SINK.lock().unwrap() = Some(Sink::open(dir.clone(), 4096).unwrap());
-        let raw = "test-person/private-message\nforged log line";
-        super::Logger.log(&log::Record::builder()
-            .target(&format!("core::{raw}"))
-            .module_path_static(Some("core::messaging"))
-            .line(Some(123))
-            .level(log::Level::Error)
-            .args(format_args!("send failed: {raw}"))
-            .build());
-        super::note(super::send_failure(raw));
-        super::note(super::send_failure("conversation has no members"));
-        super::SINK.lock().unwrap().take();
-        let log = fs::read_to_string(dir.join("promtuz.log")).unwrap();
-        assert!(log.contains("core::messaging: line 123"));
-        assert!(log.contains("send failed: no recipients"));
-        assert!(!log.contains("test-person") && !log.contains("private-message") && !log.contains("forged"));
-        fs::remove_dir_all(dir).unwrap();
+    #[test]
+    fn what_was_written_is_read_back() {
+        let at = 1_709_210_096;
+        let line = |after: u64, level: &str, text: &str| format!("{} {level} core::mls: {text}\n", stamp((at + after) * 1000));
+        let text = [line(0, "INFO", "A: up"), line(1, "WARN", "B: no"), line(2, "WARN", "B: no"), "torn\n".into(), line(400 * 86_400, "ERROR", "C")].concat();
+        let read: Vec<_> = entries(&text).into_iter().map(|it| (it.since - at, it.at - at, it.level, it.text, it.times)).collect();
+        assert_eq!(read, [
+            (400 * 86_400, 400 * 86_400, log::Level::Error, "C".into(), 1),
+            (1, 2, log::Level::Warn, "B: no".into(), 2),
+            (0, 0, log::Level::Info, "A: up".into(), 1),
+        ]);
     }
 
     #[test]

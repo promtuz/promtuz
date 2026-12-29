@@ -28,8 +28,8 @@ use ui::mix;
 use ui::surface;
 
 /// Rows on a card, with a title above and a remark below.
-pub fn section(title: &'static str, rows: Vec<AnyElement>, note: impl Into<SharedString>, theme: Theme) -> Div {
-    let (note, small) = (note.into(), || div().px(px(16.)).text_size(px(13.)).line_height(px(18.)).text_color(theme.muted));
+pub fn section(title: impl Into<SharedString>, rows: Vec<AnyElement>, note: impl Into<SharedString>, theme: Theme) -> Div {
+    let (title, note, small) = (title.into(), note.into(), || div().px(px(16.)).text_size(px(13.)).line_height(px(18.)).text_color(theme.muted));
     div()
         .mt(px(22.))
         .when(!title.is_empty(), |it| it.child(small().mb(px(8.)).font_weight(FontWeight::MEDIUM).child(title)))

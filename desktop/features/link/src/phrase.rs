@@ -8,6 +8,7 @@ use gpui::PathPromptOptions;
 use platform::DateStyle;
 use pz::data::backup::Look;
 use pz::data::recovery;
+use settings::logs::Logs;
 use ui::Choice;
 
 use super::*;
@@ -261,10 +262,20 @@ impl LinkScreen {
     }
 
     fn open(&mut self, title: &'static str, text: &str, choices: Vec<Choice>, window: &mut Window, cx: &mut Context<Self>) {
+        self.put(window, cx, |window, cx| Popup::dialog(title, text.to_string(), choices, window, cx));
+    }
+
+    pub(crate) fn show_logs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let why = self.linking.read(cx).why.clone();
+        let logs = cx.new(|cx| Logs::new(Some(why), window, cx));
+        self.put(window, cx, |window, cx| Popup::view(None, logs, window, cx));
+    }
+
+    fn put(&mut self, window: &mut Window, cx: &mut Context<Self>, popup: impl FnOnce(&mut Window, &mut Context<Popup>) -> Popup) {
         if self.create.popup.as_ref().is_some_and(|popup| !popup.read(cx).closing) {
             return;
         }
-        let popup = cx.new(|cx| Popup::dialog(title, text.to_string(), choices, window, cx));
+        let popup = cx.new(|cx| popup(window, cx));
         cx.subscribe(&popup, |this, _, _: &DismissEvent, cx| {
             this.create.popup = None;
             cx.notify();

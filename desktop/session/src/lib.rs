@@ -95,7 +95,7 @@ impl Session {
                 let initial = match start_core(dir, tx, cx).await {
                     Ok(state) => state,
                     Err(error) => {
-                        logs::note("core did not start");
+                        logs::note(format!("core did not start: {error:#}"));
                         return set(Self::Failed(error.to_string().into()), cx);
                     },
                 };
@@ -180,7 +180,7 @@ async fn give_name() {
     if let (Some(device), Some(name)) = (unnamed, name) {
         match link::rename_device(device.id, name).await {
             Ok(()) => drop(app_prefs::remove(NAME)),
-            Err(_) => logs::note("this computer has no name on the account"),
+            Err(error) => logs::note(format!("this computer has no name on the account: {error}")),
         }
     }
 }
@@ -236,7 +236,7 @@ impl CoreEvents for Events {
     }
     fn on_message(&self, event: MessageEvent) {
         if let MessageEvent::Failed { reason, .. } = event {
-            logs::note(logs::send_failure(&reason));
+            logs::note(format!("a message failed: {reason}"));
         }
     }
     fn on_activity(&self, chat: Vec<u8>, person: Vec<u8>, bits: u16) {
@@ -269,9 +269,10 @@ pub async fn run(act: impl Future<Output = Result<(), CoreError>> + Send + 'stat
         Err(error) if error.is_panic() => return Some("Try again in a moment.".into()),
         _ => return None,
     };
+    // What is refused can name someone.
     logs::note(match &error {
-        CoreError::Refused { .. } => "core refused the operation",
-        CoreError::Internal { .. } => "internal operation failed",
+        CoreError::Refused { .. } => "core refused the operation".into(),
+        CoreError::Internal { msg } => format!("that didn't work: {msg}"),
     });
     Some(match error {
         CoreError::Refused { msg } => msg,

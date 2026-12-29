@@ -4,6 +4,7 @@ mod art;
 mod devices;
 mod except;
 pub mod kit;
+pub mod logs;
 mod look;
 mod me;
 mod pages;
@@ -89,6 +90,8 @@ pub enum Event {
     /// The code others write to us with.
     Code,
     ResetLocks,
+    /// The logs are to go to a chat.
+    Logs,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -105,6 +108,7 @@ enum Page {
     Notifications,
     Appearance,
     Storage,
+    Logs,
     About,
 }
 
@@ -115,7 +119,7 @@ const GROUPS: [(&str, &[Page]); 5] = [
     ("Privacy", &[Reaching, Others, Encryption]),
     ("Network", &[Connections]),
     ("This computer", &[General, Notifications, Appearance, Storage]),
-    ("", &[About]),
+    ("", &[Logs, About]),
 ];
 
 gpui::actions!(settings, [OpenAtLogin]);
@@ -208,6 +212,7 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("Clear photos and files", Storage, "delete media videos voice space"),
     ("Review chat files", Storage, "delete media videos voice messages"),
     ("Sticker cache", Storage, "stickers downloads clear space"),
+    ("Logs", Logs, "problem error debug report bug share diagnose what went wrong"),
     ("About Promtuz", About, "app"),
     ("Version", About, "update"),
     ("Source code", About, "github open"),
@@ -229,6 +234,7 @@ impl Page {
             Notifications => (icon::settings::filled::BELL, "Notifications"),
             Appearance => (icon::settings::filled::PALETTE, "Appearance"),
             Storage => (icon::settings::filled::STORAGE, "Storage"),
+            Logs => (icon::settings::filled::LOGS, "Logs"),
             About => (icon::settings::filled::CODE, "About and source code"),
         }
     }
@@ -290,6 +296,7 @@ pub struct Settings {
     /// The top and height of the highlight in the list.
     mark:     [Motion; 2],
     me:       me::Me,
+    logs:     Entity<logs::Logs>,
     field:    Entity<TextField>,
     query:    SharedString,
     focus:    FocusHandle,
@@ -352,6 +359,8 @@ impl Settings {
             }
         })
         .detach();
+        let logs = cx.new(|cx| logs::Logs::new(None, window, cx));
+        cx.subscribe(&logs, |_, _, _: &logs::Share, cx| cx.emit(Event::Logs)).detach();
         let mut this = Self {
             logging_out: false,
             linking: devices::Linking::default(),
@@ -378,6 +387,7 @@ impl Settings {
             list: ScrollHandle::new(),
             mark: [0., OWN_ROW].map(|it| Motion::snappy(it, 0.3)),
             me: me::Me::new(window, cx),
+            logs,
             field,
             query: SharedString::default(),
             focus,

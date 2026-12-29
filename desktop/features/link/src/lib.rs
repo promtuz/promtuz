@@ -395,12 +395,12 @@ impl Render for LinkScreen {
                     (true, true) => words.child(self.steps(left, &name, page, theme, cx)),
                     (true, false) => words.child(self.form_beside(left, at_page > 1.5, page, theme, cx)),
                     (false, true) => words
-                        .child(self.heading("Link to your phone", HINT, top, h, page, theme))
+                        .child(self.heading("Link to your phone", HINT, (top, h), page, theme, cx))
                         .child(self.name_below(bottom, h, &name, page, theme, cx)),
                     (false, false) => words
                         .child(match at_page > 1.5 {
-                            true => self.heading(phrase::TITLE, self.restoring_line(self.linking.read(cx)), top, h, page, theme),
-                            false => self.heading(create::TITLE, create::LINE, top, h, page, theme),
+                            true => self.heading(phrase::TITLE, self.restoring_line(self.linking.read(cx)), (top, h), page, theme, cx),
+                            false => self.heading(create::TITLE, create::LINE, (top, h), page, theme, cx),
                         })
                         .child(self.form_below(bottom, at_page > 1.5, page, theme, cx)),
                 })
@@ -516,7 +516,7 @@ impl LinkScreen {
     }
 
     /// `hint` stands in for a sentence that isn't a warning, in the middle of a narrow window.
-    fn line(&self, theme: Theme, hint: Option<&'static str>) -> impl IntoElement {
+    fn line(&self, theme: Theme, hint: Option<&'static str>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let turn = self.line.turn.get();
         let text = |(text, warn): &(SharedString, bool)| hint.filter(|_| !warn).map_or(text.clone(), Into::into);
         let line = |now: &(SharedString, bool), opacity: f32, down: f32| {
@@ -524,18 +524,23 @@ impl LinkScreen {
                 .absolute()
                 .w_full()
                 .top(px(down))
-                .when(hint.is_some(), |line| line.text_center())
+                .flex()
+                .gap(px(6.))
+                .when(hint.is_some(), |line| line.justify_center().text_center())
                 .text_color(if now.1 { theme.warn } else { theme.muted })
                 .opacity(opacity.clamp(0., 1.))
                 .child(text(now))
         };
+        let linking = self.linking.read(cx);
+        let failed = self.line.now.1 && (linking.failed || linking.stage == Stage::Offline) && !self.create.restoring;
+        let why = failed.then(|| create::text_button("Why?", &self.create.why, theme).on_click(cx.listener(|this, _, window, cx| this.show_logs(window, cx))));
         let status = div().id("status").role(Role::Status).aria_label(text(&self.line.now));
         status
             .relative()
             .w_full()
             .h(px(if hint.is_some() { 40. } else { 22. }))
             .when(turn < 1., |status| status.child(line(&self.line.was, 1. - turn * 2.2, turn * -8.)))
-            .child(line(&self.line.now, turn * 1.6 - 0.6, (1. - turn) * 8.))
+            .child(line(&self.line.now, turn * 1.6 - 0.6, (1. - turn) * 8.).children(why))
     }
 
     fn steps(
@@ -579,7 +584,7 @@ impl LinkScreen {
             .justify_center()
             .child(page.part(0, div().child(img(ui::LOGO).h(px(44.)).w(px(42.)))))
             .child(page.part(1, div().mt(px(20.)).child(title("Link to your phone", 28.))))
-            .child(page.part(2, div().mt(px(6.)).child(self.line(theme, None))))
+            .child(page.part(2, div().mt(px(6.)).child(self.line(theme, None, cx))))
             .child(div().mt(px(26.)).child(steps))
             .child(page.part(6, div().mt(px(28.)).child(shows_up_as(theme)).child(self.chip(name, theme, cx))))
             .child(page.part(7, div().mt(px(24.)).child(self.way_here(theme, cx))))
@@ -587,10 +592,10 @@ impl LinkScreen {
 
     /// Above the code when nothing fits beside it.
     fn heading(
-        &self, words: &'static str, hint: &'static str, bottom: f32, height: f32, page: Leaving, theme: Theme,
-    ) -> impl IntoElement {
+        &self, words: &'static str, hint: &'static str, (bottom, height): (f32, f32), page: Leaving, theme: Theme, cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let low = height < 620.;
-        let below = div().mt(px(6.)).w_full().text_size(px(14.)).line_height(px(20.)).child(self.line(theme, Some(hint)));
+        let below = div().mt(px(6.)).w_full().text_size(px(14.)).line_height(px(20.)).child(self.line(theme, Some(hint), cx));
         div()
             .absolute()
             .left_0()

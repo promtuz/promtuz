@@ -163,6 +163,7 @@ icons! {
             CODE = "i_code",
             CONNECTIONS = "i_connections",
             GEAR = "i_settings",
+            LOGS = "i_logs",
             PALETTE = "i_palette",
             REACH = "i_comment_user",
             RELAY = "i_relay",

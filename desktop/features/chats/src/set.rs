@@ -3,6 +3,7 @@
 use pz::api::profile;
 
 use super::*;
+use crate::forward::What;
 
 impl ChatsScreen {
     pub(crate) fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
@@ -33,6 +34,7 @@ impl ChatsScreen {
             settings::Event::Code => this.add_someone(window, cx),
             settings::Event::ResetLocks => this.reset_options(None, window, cx),
             settings::Event::Backup => this.open_backup(window, cx),
+            settings::Event::Logs => this.send_to(What::Logs, "Promtuz logs".into(), window, cx),
         })
         .detach();
         self.settings = Some(settings);

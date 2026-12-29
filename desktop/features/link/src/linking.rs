@@ -71,6 +71,8 @@ pub struct Linking {
     pub stage:  Stage,
     /// The last try was scanned but never finished.
     pub failed: bool,
+    /// What core said about it.
+    pub why:    SharedString,
     pub name:   SharedString,
     /// The most recent ones, once all have arrived.
     pub chats:  Vec<Chat>,
@@ -90,7 +92,7 @@ impl Linking {
             }
         })
         .detach();
-        let mut this = Self { stage: Stage::GettingCode, failed: false, name, chats: vec![], leaving: false, bringing: false, task: Task::ready(()) };
+        let mut this = Self { stage: Stage::GettingCode, failed: false, why: SharedString::default(), name, chats: vec![], leaving: false, bringing: false, task: Task::ready(()) };
         this.restart(cx);
         this
     }
@@ -157,6 +159,16 @@ impl Linking {
         }
     }
 
+    fn fail(&mut self, what: &str, error: impl std::fmt::Display) {
+        self.failed = false;
+        session::logs::note(format!("{what}: {error}"));
+        let mut why = session::logs::scrub(&error.to_string());
+        if let Some(first) = why.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        self.why = why.into();
+    }
+
     fn set(&mut self, stage: Stage, cx: &mut Context<Self>) {
         self.stage = stage;
         cx.notify();
@@ -171,9 +183,11 @@ async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Res
         }
         let code = match api::link::link_offer(name.clone(), DESKTOP).await {
             Ok(code) => code,
-            Err(_) => {
-                session::logs::note("no link code");
-                this.update(cx, |this, cx| this.set(Stage::Offline, cx))?;
+            Err(error) => {
+                this.update(cx, |this, cx| {
+                    this.fail("no link code", error);
+                    this.set(Stage::Offline, cx)
+                })?;
                 cx.background_executor().timer(RETRY).await;
                 continue;
             },
@@ -191,12 +205,16 @@ async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Res
                 }
                 Account { name: main.name.into(), ipk: main.ipk }
             },
-            Err(_) => {
-                session::logs::note("the link code ended");
+            Err(error) => {
                 // Codes last minutes. One that ends at once was turned down.
                 let refused = cx.background_executor().now() - shown < RETRY;
                 let stage = if refused { Stage::Offline } else { Stage::GettingCode };
-                this.update(cx, |this, cx| this.set(stage, cx))?;
+                this.update(cx, |this, cx| {
+                    if refused {
+                        this.fail("the link code ended", error);
+                    }
+                    this.set(stage, cx)
+                })?;
                 if refused {
                     cx.background_executor().timer(RETRY).await;
                 }
@@ -207,9 +225,9 @@ async fn run(name: String, this: &WeakEntity<Linking>, cx: &mut AsyncApp) -> Res
             this.failed = false;
             this.set(Stage::Approve(account.clone()), cx)
         })?;
-        if api::link::link_await_grant().await.is_err() {
-            session::logs::note("linking didn't finish");
+        if let Err(error) = api::link::link_await_grant().await {
             this.update(cx, |this, cx| {
+                this.fail("linking didn't finish", error);
                 this.failed = true;
                 this.set(Stage::GettingCode, cx)
             })?;
@@ -279,9 +297,9 @@ async fn create(
         },
         // The approval of a code can land just before the code is put away.
         Err(_) if api::should_launch_app() => return this.update(cx, |_, cx| cx.emit(Linked { phrase: false })),
-        Err(_) => {
-            session::logs::note("no new account");
+        Err(error) => {
             return this.update(cx, |this, cx| {
+                this.fail("no new account", format!("{error:#}"));
                 (this.failed, this.bringing) = (true, false);
                 this.set(Stage::Naming, cx)
             });

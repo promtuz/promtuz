@@ -1,5 +1,6 @@
 //! Picks the chats that messages are forwarded to.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use conversation::stay;
@@ -26,6 +27,11 @@ use gpui::svg;
 use pz::api::messaging;
 use pz::data::message::Message;
 use pz::platform::CoreError;
+use session::logs;
+use session::outbox;
+use session::outbox::Item;
+use session::outbox::Quality;
+use session::outbox::Source;
 use ui::FieldEvent;
 use ui::FocusNext;
 use ui::FocusPrevious;
@@ -54,9 +60,15 @@ const BAR: f32 = 52.;
 /// Where to, unless it went to several chats, or what went wrong.
 pub struct Sent(Result<Option<Id>, SharedString>);
 
+#[derive(Clone)]
+pub enum What {
+    /// Messages of a chat.
+    Messages(Id, Vec<Id>),
+    Logs,
+}
+
 pub struct Forward {
-    from:    Id,
-    items:   Vec<Id>,
+    what:    What,
     subject: SharedString,
     picker:  Entity<Picker>,
     comment: Entity<TextField>,
@@ -78,17 +90,20 @@ impl Focusable for Forward {
 impl ChatsScreen {
     pub(crate) fn forward(&mut self, items: Vec<Id>, subject: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         let Some(from) = self.list.selected.clone() else { return };
-        let epoch = self.private.epoch;
+        self.send_to(What::Messages(from, items), subject, window, cx);
+    }
+
+    pub(crate) fn send_to(&mut self, what: What, subject: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let (epoch, selected) = (self.private.epoch, self.list.selected.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let chat = from.clone();
-            let (mut chats, items) = cx.background_spawn(async move { (targets(), still_there(&chat, items)) }).await;
+            let (mut chats, what) = cx.background_spawn(async move { (targets(), what.still_there()) }).await;
             this.update_in(cx, |this, window, cx| {
-                if this.private.epoch != epoch || this.list.selected.as_ref() != Some(&from) { return }
+                if this.private.epoch != epoch || this.list.selected != selected { return }
                 for chat in &mut chats {
                     let status = this.status_of(chat);
                     (chat.line, chat.here) = (status.text, status.here);
                 }
-                let forward = cx.new(|cx| Forward::new(from, items, subject, chats, window, cx));
+                let forward = cx.new(|cx| Forward::new(what, subject, chats, window, cx));
                 this.close_popup(window, cx);
                 let popup = cx.new(|cx| Popup::view(None, forward.clone(), window, cx));
                 let at = popup.downgrade();
@@ -115,16 +130,41 @@ impl ChatsScreen {
     }
 }
 
-/// Leaves out what was deleted meanwhile, unless nothing is left. Core refuses all of them for one.
-fn still_there(chat: &Id, items: Vec<Id>) -> Vec<Id> {
-    let there = |item: &Id| Some(Message::get_live(chat.as_slice().try_into().ok()?, item.as_slice().try_into().ok()?).is_some());
-    let left: Vec<Id> = items.iter().filter(|item| there(item) == Some(true)).cloned().collect();
-    if left.is_empty() { items } else { left }
+impl What {
+    /// Leaves out what was deleted meanwhile, unless nothing is left. Core refuses all of them for one.
+    fn still_there(self) -> Self {
+        let Self::Messages(chat, items) = self else { return self };
+        let there = |item: &Id| Some(Message::get_live(chat.as_slice().try_into().ok()?, item.as_slice().try_into().ok()?).is_some());
+        let left: Vec<Id> = items.iter().filter(|item| there(item) == Some(true)).cloned().collect();
+        Self::Messages(chat, if left.is_empty() { items } else { left })
+    }
+
+    /// Gives back the chats it didn't get to.
+    fn send(self, to: Vec<Id>, comment: String) -> Result<Vec<Id>, CoreError> {
+        match self {
+            Self::Messages(from, items) => messaging::forward_messages(from, items, to, comment),
+            Self::Logs => {
+                let text: Arc<[u8]> = logs::text().into_bytes().into();
+                let item = || Item {
+                    bytes: text.len() as u64,
+                    source: Source::Bytes(text.clone()),
+                    name: settings::logs::NAME.into(),
+                    mime: "text/plain".into(),
+                    size: None,
+                    ms: 0,
+                    thumb: None,
+                    quality: Quality::File,
+                    cut: None,
+                };
+                Ok(to.into_iter().filter(|chat| outbox::send(chat, vec![item()], comment.trim(), None).is_err()).collect())
+            },
+        }
+    }
 }
 
 impl Forward {
     fn new(
-        from: Id, items: Vec<Id>, subject: SharedString, chats: Vec<Chat>, window: &mut Window, cx: &mut Context<Self>,
+        what: What, subject: SharedString, chats: Vec<Chat>, window: &mut Window, cx: &mut Context<Self>,
     ) -> Self {
         let picker = cx.new(|cx| Picker::new(chats, "No chats yet", window, cx));
         cx.subscribe_in(&picker, window, |this, picker, event, window, cx| match event {
@@ -147,7 +187,7 @@ impl Forward {
             FieldEvent::Cancel => cx.emit(DismissEvent),
         })
         .detach();
-        Self { from, items, subject, picker, comment, bar: Motion::smooth(0., 0.3), busy: false, error: None, drawn: None }
+        Self { what, subject, picker, comment, bar: Motion::smooth(0., 0.3), busy: false, error: None, drawn: None }
     }
 
     fn turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -163,10 +203,10 @@ impl Forward {
         }
         self.set_busy(true, cx);
         self.error = None;
-        let (from, items) = (self.from.clone(), self.items.clone());
+        let what = self.what.clone();
         let one = to.first().filter(|_| to.len() == 1).cloned();
         let comment = self.comment.read(cx).text().to_string();
-        let sent = cx.background_spawn(async move { messaging::forward_messages(from, items, to, comment) });
+        let sent = cx.background_spawn(async move { what.send(to, comment) });
         let this = cx.entity();
         cx.spawn(async move |_, cx| {
             let sent = sent.await;
@@ -181,14 +221,14 @@ impl Forward {
                     Ok(failed) => {
                         this.picker.update(cx, |picker, _| picker.picked.retain(|id| failed.contains(id)));
                         match failed.len() {
-                            1 => "Couldn't forward to one chat. Try again.".into(),
-                            n => format!("Couldn't forward to {n} chats. Try again.").into(),
+                            1 => "Couldn't send to one chat. Try again.".into(),
+                            n => format!("Couldn't send to {n} chats. Try again.").into(),
                         }
                     },
                     Err(CoreError::Refused { msg }) => msg.into(),
                     Err(error) => {
                         eprintln!("forwarding failed: {error}");
-                        "Couldn't forward this".into()
+                        "Couldn't send this".into()
                     },
                 };
                 this.error = Some(error.clone());
@@ -196,6 +236,10 @@ impl Forward {
             });
         })
         .detach();
+    }
+
+    fn title(&self) -> &'static str {
+        if matches!(self.what, What::Logs) { "Share with" } else { "Forward to" }
     }
 
     fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
@@ -266,7 +310,7 @@ impl Render for Forward {
             .text_size(px(16.))
             .line_height(px(22.))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(div().flex_none().child("Forward to"))
+            .child(div().flex_none().child(self.title()))
             .child(div().min_w_0().truncate().text_color(theme.accent).opacity(bar).child(names));
         let foot = (bar > 0.).then(|| {
             div()
@@ -285,7 +329,7 @@ impl Render for Forward {
         div()
             .id("forward")
             .role(Role::Dialog)
-            .aria_label("Forward to")
+            .aria_label(self.title())
             .relative()
             .w(px(WIDE.min(f32::from(window.viewport_size().width) - 40.)))
             .h(px(height))

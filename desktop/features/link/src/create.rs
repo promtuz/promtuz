@@ -27,6 +27,8 @@ pub struct Create {
     /// The way here, the button, and the way back.
     pub focus:   [FocusHandle; 3],
     /// The way to the recovery phrase.
+    /// Shows what went wrong.
+    pub why:     FocusHandle,
     pub restore: FocusHandle,
     /// 0 is the code's page, 1 this one, 2 the recovery phrase's.
     pub shown:   Motion,
@@ -67,6 +69,7 @@ impl Create {
         Self {
             name,
             focus: [0; 3].map(|_| cx.focus_handle().tab_stop(true)),
+            why: cx.focus_handle().tab_stop(true),
             restore: cx.focus_handle().tab_stop(true),
             shown: Motion::smooth(0., 0.4),
             empty: false,
@@ -231,7 +234,7 @@ impl LinkScreen {
             .flex_col()
             .justify_center()
             .child(page.part(0, div().child(title(if restoring { phrase::TITLE } else { TITLE }, 28.))))
-            .child(page.part(1, div().mt(px(6.)).child(self.line(theme, None))))
+            .child(page.part(1, div().mt(px(6.)).child(self.line(theme, None, cx))))
             .child(div().mt(px(22.)).child(self.form(restoring, page, false, theme, cx)))
     }
 
@@ -273,7 +276,7 @@ pub(crate) fn beside(words: &'static str, theme: Theme) -> Div {
     div().flex().gap(px(5.)).text_size(px(14.)).line_height(px(20.)).text_color(theme.muted).child(words)
 }
 
-fn text_button(words: &'static str, focus: &FocusHandle, theme: Theme) -> Stateful<Div> {
+pub(crate) fn text_button(words: &'static str, focus: &FocusHandle, theme: Theme) -> Stateful<Div> {
     let (ring, accent) = (focus.clone(), theme.accent);
     div()
         .id(words)

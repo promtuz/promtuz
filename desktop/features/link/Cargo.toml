@@ -12,6 +12,7 @@ platform = { path = "../../platform" }
 pz = { package = "core", path = "../../../libcore" }
 recovery = { path = "../recovery" }
 session = { path = "../../session" }
+settings = { path = "../settings" }
 ui = { path = "../../ui" }
 
 anyhow.workspace = true

@@ -5520,6 +5520,7 @@ dependencies = [
  "platform",
  "recovery",
  "session",
+ "settings",
  "ui",
 ]
 
@@ -8673,6 +8674,7 @@ name = "settings"
 version = "0.7.1"
 dependencies = [
  "gpui",
+ "log",
  "platform",
  "session",
  "ui",

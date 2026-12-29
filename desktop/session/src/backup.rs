@@ -177,7 +177,7 @@ impl Backups {
                         this.trouble = None;
                     },
                     Err(error) => {
-                        crate::logs::note("no backup was made");
+                        crate::logs::note(format!("no backup was made: {error:#}"));
                         (this.changed, this.trouble) = (true, Some(why(&error)));
                     },
                 }
