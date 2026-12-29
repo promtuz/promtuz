@@ -256,6 +256,14 @@ impl TurnRoutes {
     }
 }
 
+/// Apple's systems refuse a plain IPv4 address on an IPv6 socket.
+fn on_v6(to: SocketAddr) -> SocketAddr {
+    match to {
+        SocketAddr::V4(v4) => (v4.ip().to_ipv6_mapped(), v4.port()).into(),
+        v6 => v6,
+    }
+}
+
 #[derive(Clone)]
 pub struct PokeSender {
     io: Arc<UdpSocket>,
@@ -263,7 +271,7 @@ pub struct PokeSender {
 
 impl PokeSender {
     pub async fn send(&self, to: SocketAddr, bytes: &[u8]) -> io::Result<()> {
-        self.io.send_to(bytes, to).await.map(|_| ())
+        self.io.send_to(bytes, on_v6(to)).await.map(|_| ())
     }
 }
 
@@ -307,6 +315,18 @@ impl PunchSocket {
             turn,
         })
     }
+
+    /// An error ends quinn's whole connection, and one datagram that can't leave is only loss.
+    fn send_or_lose(&self, bytes: &[u8], to: SocketAddr) -> io::Result<()> {
+        match self.io.try_send_to(bytes, on_v6(to)) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(e),
+            Err(e) => {
+                log::debug!("P2P: nothing sent to {}: {e}", addr_short(to));
+                Ok(())
+            },
+            Ok(_) => Ok(()),
+        }
+    }
 }
 
 impl AsyncUdpSocket for PunchSocket {
@@ -324,7 +344,7 @@ impl AsyncUdpSocket for PunchSocket {
             Some(Egress::Relay { relay, token }) => {
                 let framed = RelayMsg::TurnData { token, payload: transmit.contents }.encode();
                 log::trace!("P2P: TURN send {}B -> {}", transmit.contents.len(), addr_short(relay));
-                let udp = self.io.try_send_to(&framed, relay).map(|_| ());
+                let udp = self.send_or_lose(&framed, relay);
                 if udp.is_ok() {
                     super::diagnostics::sent_datagram(true, transmit.contents.len());
                 }
@@ -354,10 +374,8 @@ impl AsyncUdpSocket for PunchSocket {
                 },
                 None => Err(io::Error::new(io::ErrorKind::NotConnected, "TCP route retired")),
             },
-            Some(Egress::Direct { addr }) => {
-                self.io.try_send_to(transmit.contents, addr).map(|_| ())
-            },
-            None => self.io.try_send_to(transmit.contents, transmit.destination).map(|_| ()),
+            Some(Egress::Direct { addr }) => self.send_or_lose(transmit.contents, addr),
+            None => self.send_or_lose(transmit.contents, transmit.destination),
         };
         if result.is_ok() {
             super::diagnostics::sent_datagram(
@@ -533,6 +551,21 @@ pub fn build_endpoint() -> Result<BuiltEndpoint> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_v6_socket_reaches_ipv4_and_outlives_a_failed_send() {
+        let bound = PunchSocket::bind((Ipv6Addr::UNSPECIFIED, 0).into()).unwrap();
+        let there = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let to = there.local_addr().unwrap();
+        bound.pokes.send(to, b"poke").await.unwrap();
+        bound.socket.send_or_lose(b"quic", to).unwrap();
+        let mut buf = [0; 8];
+        for sent in [b"poke", b"quic"] {
+            let n = tokio::time::timeout(std::time::Duration::from_secs(5), there.recv(&mut buf)).await.unwrap().unwrap();
+            assert_eq!(&buf[..n], sent);
+        }
+        bound.socket.send_or_lose(&[0; 70_000], to).unwrap();
+    }
 
     #[test]
     fn turn_routes_count_owners_and_admit_relay_ingress_only_from_the_registered_relay() {
