@@ -156,10 +156,7 @@ impl Identity {
     }
 
     pub fn set_details(name: &str, bio: &str) -> Result<()> {
-        set_details_tx(&core().db.identity().lock(), name, bio)?;
-        crate::people::profile_sync::store::wake();
-        crate::people::avatar::notify_changed();
-        Ok(())
+        crate::people::profile_sync::store::edit(|conn| set_details_tx(conn, name, bio))
     }
 
     pub fn avatar(&self) -> Option<Vec<u8>> {
@@ -167,10 +164,7 @@ impl Identity {
     }
 
     pub fn set_avatar(avif: Option<&[u8]>) -> Result<()> {
-        set_avatar_tx(&core().db.identity().lock(), avif)?;
-        crate::people::avatar::notify_changed();
-        crate::people::profile_sync::store::wake();
-        Ok(())
+        crate::people::profile_sync::store::edit(|conn| set_avatar_tx(conn, avif))
     }
 
     pub(super) fn restore(isk: &[u8; 32], name: &str) -> Result<()> {

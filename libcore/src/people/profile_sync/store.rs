@@ -252,6 +252,23 @@ fn stage(owner: &[u8; 32], field: Field, fingerprint: &[u8], value: &Value) -> R
         ON CONFLICT(owner,field) DO UPDATE SET fingerprint=excluded.fingerprint,publication=excluded.publication",
         (owner.as_slice(), field.id(), fingerprint, value.ser()?),
     )?;
+    crate::sync::app_prefs::remove(&edited_pref(field))
+}
+fn edited_pref(field: Field) -> String {
+    format!("profile-edited:{}", field.id())
+}
+/// Runs `write` on our profile and marks what it changed, so a first fetch can't replace the edit.
+pub(crate) fn edit(write: impl FnOnce(&Connection) -> Result<()>) -> Result<()> {
+    let conn = core().db.identity().lock();
+    let before = Field::ALL.map(|f| local_fingerprint(&conn, f).ok());
+    write(&conn)?;
+    let after = Field::ALL.map(|f| local_fingerprint(&conn, f).ok());
+    drop(conn);
+    for (_, field) in Field::ALL.into_iter().enumerate().filter(|(i, _)| before[*i] != after[*i]) {
+        crate::sync::app_prefs::set(&edited_pref(field), "1")?;
+    }
+    wake();
+    crate::people::avatar::notify_changed();
     Ok(())
 }
 fn rotate(field: Field) -> Result<[u8; 32]> {
@@ -578,7 +595,7 @@ async fn fetch_own(session: &std::sync::Arc<crate::net::server::Session>, owner:
             let access = vec![crypto::access(&key).into()];
             let request = Request::Fetch { owner: owner.into(), field, known_version: known, access };
             let Response::Value(value) = rpc(session, request).await? else { return Ok(()) };
-            if known.is_some_and(|k| value.version <= k) {
+            if known.map_or_else(|| crate::sync::app_prefs::get(&edited_pref(field)).is_some(), |k| value.version <= k) {
                 return Ok(());
             }
             crypto::verify(&value, &owner, field)?;

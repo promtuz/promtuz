@@ -387,6 +387,7 @@ fn dump(db: &Stores) -> Result<(BackupPayload<Packed>, Suffixes)> {
         && !k.starts_with("downloads_")
         && !k.starts_with("group_refresh:")
         && !k.starts_with("sync_")
+        && !k.starts_with("profile-edited:")
         && !k.starts_with("desktop_"));
     prefs.push(("profile_bio".into(), identity.bio));
     let payload = BackupPayload {
