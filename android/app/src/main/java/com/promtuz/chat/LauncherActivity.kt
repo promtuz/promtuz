@@ -45,7 +45,7 @@ import com.promtuz.core.CoreBridge
 import com.promtuz.core.adapter.CoreEventBus
 import com.promtuz.core.push.PushNotifier
 import org.koin.android.ext.android.inject
-import uniffi.core.MediaAlert
+import uniffi.media.MediaAlert
 
 class LauncherActivity : ComponentActivity() {
     private val viewModel: AppVM by inject()

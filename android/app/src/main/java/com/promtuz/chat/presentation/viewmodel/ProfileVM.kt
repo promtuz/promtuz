@@ -63,7 +63,7 @@ class ProfileVM(private val group: String? = null) : ViewModel() {
         val bytes = CoreBridge.prepareImportedAvatar(
             context,
             source.uri,
-            uniffi.core.ImageCropRecord(crop.centerX, crop.centerY, crop.zoom),
+            uniffi.media.ImageCropRecord(crop.centerX, crop.centerY, crop.zoom),
         ).bytes
         if (group == null) CoreBridge.setProfilePictureEncoded(bytes)
         else CoreBridge.setGroupPictureEncoded(group.fromHex(), bytes)

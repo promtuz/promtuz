@@ -771,7 +771,7 @@ mod tests {
     #[test]
     fn malformed_avif_never_panics_or_bypasses_dimension_limit() {
         let pixels = vec![0xff; 16 * 8 * 4];
-        let original = crate::media::encode_avif(&pixels, 16, 8, 60.0).unwrap();
+        let original = crate::image::encode_sdr_avif(&pixels, 16, 8, 60.0).unwrap();
         let info = inspect_avif(&original).unwrap().unwrap();
         assert_eq!((info.width, info.height, info.bit_depth), (16, 8, 8));
         for end in 8..original.len() {
@@ -793,7 +793,7 @@ mod tests {
         // A crafted container advertises a 4096px colour+alpha image cropped to
         // a 512px sticker. Both images share ispe, as an ordinary AVIF encoder does.
         let rgba = vec![120; 16 * 16 * 4];
-        let mut source = crate::media::encode_avif(&rgba, 16, 16, 60.0).unwrap();
+        let mut source = crate::image::encode_sdr_avif(&rgba, 16, 16, 60.0).unwrap();
         let top = boxes(&source, 0).unwrap();
         let meta = child(&top, b"meta").unwrap();
         let meta_children = children(meta, 4).unwrap();

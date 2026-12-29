@@ -30,10 +30,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import uniffi.core.VideoAudioProbeRecord
-import uniffi.core.VideoEncodingPlanRecord
-import uniffi.core.VideoProbeRecord
-import uniffi.core.TimeRangeRecord
+import uniffi.media.VideoAudioProbeRecord
+import uniffi.media.VideoEncodingPlanRecord
+import uniffi.media.VideoProbeRecord
+import uniffi.media.TimeRangeRecord
 
 class VideoPreparationException(message: String, cause: Throwable? = null) : IOException(message, cause)
 

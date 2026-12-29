@@ -12,7 +12,7 @@ use crate::events::connection::ConnectionState;
 use crate::platform::CallEvent;
 use crate::platform::CoreError;
 use crate::platform::CoreEvents;
-use crate::platform::MediaAlert;
+use media::MediaAlert;
 use crate::platform::MessageEvent;
 use crate::platform::Presence;
 use crate::platform::SecureStore;

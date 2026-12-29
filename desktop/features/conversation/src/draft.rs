@@ -2,7 +2,7 @@
 
 use pz::chats::draft;
 use pz::chats::draft::Draft;
-use pz::media::voice::Recorder;
+use ::media::voice::Recorder;
 
 use super::*;
 use crate::message::one_line;

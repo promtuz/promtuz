@@ -34,7 +34,7 @@ use pz::events::connection::ConnectionState;
 use pz::platform::CallEvent;
 use pz::platform::CoreError;
 use pz::platform::CoreEvents;
-use pz::platform::MediaAlert;
+use media::MediaAlert;
 use pz::platform::MessageEvent;
 use pz::platform::Presence;
 use pz::platform::SecureStore;

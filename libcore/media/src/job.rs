@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering}}};
+use std::{any::Any, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 use anyhow::{Result, bail};
 
@@ -6,97 +6,76 @@ use super::{MediaRequest, image, import::ImportedSource, ports::SourceLease, vid
 
 /// A media import is consumed exactly once. Its private source disappears when
 /// the job completes, is cancelled, or is dropped.
-pub(crate) struct MediaJob {
-    source: Option<JobSource>,
+pub struct MediaJob {
+    source: Option<SourceLease>,
     request: MediaRequest,
     import_directory: PathBuf,
     cancellation: MediaCancellation,
 }
 
+type Check = Arc<dyn Fn() -> Result<()> + Send + Sync>;
+/// Serves the output at a path while it is written, until the returned guard drops.
+type Publish = Arc<dyn Fn(&Path) -> Box<dyn Any> + Send + Sync>;
+
 #[derive(Clone, Default)]
-pub(crate) struct MediaCancellation {
+pub struct MediaCancellation {
     cancelled: Arc<AtomicBool>,
     on_cancel: Option<Arc<dyn Fn() + Send + Sync>>,
-    privacy: Option<([u8;16],u64)>,
-    stream: Option<([u8;16],[u8;16])>,
+    check: Option<Check>,
+    publish: Option<Publish>,
 }
 
 impl MediaCancellation {
-    pub(crate) fn with_callback(on_cancel: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Self { cancelled: Arc::new(AtomicBool::new(false)), on_cancel: Some(on_cancel), privacy:None, stream:None }
+    pub fn with_callback(on_cancel: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self { on_cancel: Some(on_cancel), ..Self::default() }
     }
 
-    pub(crate) fn cancel(&self) {
+    pub fn cancel(&self) {
         if !self.cancelled.swap(true, Ordering::AcqRel)
             && let Some(on_cancel) = &self.on_cancel { on_cancel() }
     }
 
-    pub(crate) fn with_private(mut self,conv:[u8;16],generation:u64)->Self {self.privacy=Some((conv,generation));self}
-    pub(crate) fn privacy(&self)->Option<([u8;16],u64)> {self.privacy}
-    /// The message whose recipients may pull the output while it is written. Never a locked chat's.
-    pub(crate) fn stream(&self)->Option<([u8;16],[u8;16])> {self.stream.filter(|_| self.privacy.is_none())}
-    pub(crate) fn check(&self) -> Result<()> {
-        if let Some((conv,generation))=self.privacy {
-            anyhow::ensure!(generation==crate::state::core().db.generation.load(Ordering::SeqCst),"Chat is locked");
-            let _access = crate::locked::require_access(&conv)?;
-        }
+    pub fn with_check(mut self, check: Check) -> Self {self.check=Some(check);self}
+    pub(crate) fn publisher(&self) -> Option<&Publish> {self.publish.as_ref()}
+    pub fn check(&self) -> Result<()> {
+        if let Some(check) = &self.check { check()? }
         if self.cancelled.load(Ordering::Acquire) { bail!("Media preparation was cancelled.") }
         Ok(())
     }
 }
 
-enum JobSource {
-    Lease(SourceLease),
-}
-
-pub(crate) enum PreparedMedia {
+pub enum PreparedMedia {
     Image(image::PreparedImage),
     Video(video::PreparedVideo),
 }
 
-pub(crate) struct StagedImage {
-    pub(crate) id: u64,
-    pub(crate) avif: Vec<u8>,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) animated: bool,
-}
-
-pub(crate) struct StagedVideo {
-    pub(crate) id: u64,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) poster: Vec<u8>,
-}
-
 impl MediaJob {
-    pub(crate) fn from_source_with_cancellation(
+    pub fn from_source_with_cancellation(
         source: SourceLease, request: MediaRequest, import_directory: PathBuf,
         cancellation: MediaCancellation,
     ) -> Result<Self> {
         request.validate().map_err(|error| anyhow::anyhow!(error))?;
         Ok(Self {
-            source: Some(JobSource::Lease(source)), request, import_directory,
+            source: Some(source), request, import_directory,
             cancellation,
         })
     }
 
-    pub(crate) fn cancellation(&self) -> MediaCancellation { self.cancellation.clone() }
-    pub(crate) fn stream_to(&mut self, conversation: [u8; 16], target: [u8; 16]) { self.cancellation.stream = Some((conversation, target)); }
+    pub fn request(&self) -> MediaRequest { self.request }
+    pub fn cancellation(&self) -> MediaCancellation { self.cancellation.clone() }
+    pub fn stream_to(&mut self, publish: Publish) { self.cancellation.publish = Some(publish); }
 
-    pub(crate) fn cancel(&mut self) {
+    pub fn cancel(&mut self) {
         self.cancellation.cancel();
         self.source.take();
     }
 
-    pub(crate) fn run(&mut self) -> Result<PreparedMedia> {
+    pub fn run(&mut self) -> Result<PreparedMedia> {
         self.cancellation.check()?;
-        let source =
+        let mut source =
             self.source.take().ok_or_else(|| anyhow::anyhow!("This media job is finished."))?;
-        let JobSource::Lease(mut source) = source;
         source.set_cancellation(self.cancellation.clone());
-        if matches!(self.request, MediaRequest::ChatVideo { .. }) {
-            let MediaRequest::ChatVideo { trim, hd } = self.request else { unreachable!() };
+        if let MediaRequest::ChatVideo { trim, hd } = self.request {
             return Ok(PreparedMedia::Video(video::prepare_video(
                 &mut source,
                 &self.import_directory,
@@ -111,8 +90,7 @@ impl MediaJob {
                     self.cancellation.check()?;
                     return Ok(PreparedMedia::Image(image));
                 }
-                if matches!(self.request, MediaRequest::Sticker { .. }) {
-                    let MediaRequest::Sticker { trim } = self.request else { unreachable!() };
+                if let MediaRequest::Sticker { trim } = self.request {
                     return Ok(PreparedMedia::Image(video::prepare_video_sticker(
                         &mut source,
                         trim,
@@ -124,49 +102,9 @@ impl MediaJob {
             _ => ImportedSource::from_lease(source, &self.import_directory)?,
         };
         self.cancellation.check()?;
-        let prepared = match self.request {
-            MediaRequest::ChatImage { .. }
-            | MediaRequest::Avatar { .. }
-            | MediaRequest::Sticker { .. } => {
-                PreparedMedia::Image(image::prepare_image_path(source.path(), self.request)?)
-            },
-            MediaRequest::ChatVideo { .. } => unreachable!("handled before image import"),
-        };
+        let prepared = PreparedMedia::Image(image::prepare_image_path(source.path(), self.request)?);
         self.cancellation.check()?;
         Ok(prepared)
-    }
-
-    pub(crate) fn stage(&mut self) -> Result<StagedImage> {
-        if !matches!(self.request, MediaRequest::ChatImage { .. }) {
-            bail!("Only chat images can be staged as message media.");
-        }
-        match self.run()? {
-            PreparedMedia::Image(image) => {
-                let hd = matches!(self.request, MediaRequest::ChatImage { hd_enabled: true }) && !image.animated;
-                let staged = StagedImage {
-                    avif: image.bytes.clone(),
-                    width: image.width,
-                    height: image.height,
-                    animated: image.animated,
-                    id: if hd { crate::transfer::staging::stage_hd_image(image, self.cancellation.privacy())? }
-                        else { crate::transfer::staging::stage_prepared_image(image, self.cancellation.privacy())? },
-                };
-                Ok(staged)
-            },
-            PreparedMedia::Video(_) => unreachable!("chat image request cannot prepare video"),
-        }
-    }
-
-    pub(crate) fn stage_video(&mut self) -> Result<StagedVideo> {
-        if !matches!(self.request, MediaRequest::ChatVideo { .. }) {
-            bail!("Only chat videos can be staged as video media.");
-        }
-        let PreparedMedia::Video(mut video) = self.run()? else {
-            unreachable!("chat video request cannot prepare an image")
-        };
-        let poster = video.poster.bytes.clone();
-        let id = crate::transfer::staging::stage_prepared_video(&mut video,self.cancellation.privacy())?;
-        Ok(StagedVideo { id, width: video.width, height: video.height, poster })
     }
 }
 
@@ -178,7 +116,7 @@ mod tests {
     use anyhow::Result;
 
     use super::*;
-    use crate::media::{
+    use crate::{
         ports::{DecodedImageFrameRecord, ImageFrameRequestRecord, ImageProbeRecord, MediaSource, VideoFrameRequestRecord},
         video::VideoProbeRecord,
     };

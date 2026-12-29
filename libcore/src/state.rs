@@ -92,6 +92,11 @@ impl Core {
                 events.on_db_changed(tables.to_vec());
             }
         });
+        let _ = media::ON_ALERT.set(|alert| {
+            if let Some(events) = core().events.get() {
+                events.on_media_alert(alert);
+            }
+        });
         Self {
             db,
             runtime,

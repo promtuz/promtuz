@@ -123,12 +123,12 @@ impl SourceLease {
         Ok(())
     }
 
-    pub(crate) fn ensure_live(&mut self) -> Result<()> {
+    pub fn ensure_live(&mut self) -> Result<()> {
         self.check_cancelled()?;
         self.source.as_deref_mut().expect("released source").check()
     }
 
-    pub(crate) fn file(&mut self) -> Option<File> {
+    pub fn file(&mut self) -> Option<File> {
         self.source.as_deref_mut().expect("released source").file()
     }
 
@@ -217,7 +217,7 @@ impl SourceLease {
     }
 
     /// Transfer manifests support up to 64 GiB; document staging preserves that contract.
-    pub(crate) fn attachment_size(&mut self)->Result<u64> {
+    pub fn attachment_size(&mut self)->Result<u64> {
         const LIMIT:u64=64*1024*1024*1024;
         if let Some(size)=self.length {ensure!(size<=LIMIT,"The file exceeds the transfer limit");return Ok(size)}
         let mut size=0;

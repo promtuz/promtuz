@@ -6,6 +6,7 @@ members = [
     "common",
     "libcore",
     "libcore/store",
+    "libcore/media",
     "desktop/app",
     "desktop/features/backup",
     "desktop/features/chats",

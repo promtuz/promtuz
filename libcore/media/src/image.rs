@@ -1,5 +1,5 @@
 use std::{
-    io::{BufReader, Cursor, Read},
+    io::{BufRead, BufReader, Cursor, Read, Seek},
     path::Path,
     sync::OnceLock,
 };
@@ -58,6 +58,62 @@ pub struct DecodedFrames {
     pub frames: FrameStore,
 }
 
+trait Reader: BufRead + Seek {}
+impl<T: BufRead + Seek> Reader for T {}
+
+/// Encoded media in memory, or in the private import.
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    Bytes(&'a [u8]),
+    File(&'a Path),
+}
+
+impl<'a> Input<'a> {
+    fn kind(self) -> Result<ImageKind> {
+        match self {
+            Self::Bytes(bytes) => inspect(bytes),
+            Self::File(path) => inspect_path(path),
+        }
+    }
+
+    fn reader(self) -> Result<Box<dyn Reader + 'a>> {
+        Ok(match self {
+            Self::Bytes(bytes) => Box::new(Cursor::new(bytes)),
+            Self::File(path) => Box::new(BufReader::new(open(path)?)),
+        })
+    }
+
+    fn is_apng(self) -> Result<bool> {
+        Ok(::image::codecs::png::PngDecoder::new(self.reader()?)?.is_apng()?)
+    }
+
+    fn avif(self) -> Result<DecodedAvif> {
+        match self {
+            Self::Bytes(bytes) => decode_avif(bytes),
+            Self::File(path) => decode_avif(&read_source(path)?),
+        }
+    }
+
+    fn avif_frames(self) -> Result<(DecodedAvif, FrameStore)> {
+        match self {
+            Self::Bytes(bytes) => decode_avif_frames(bytes),
+            Self::File(path) => decode_avif_frames(&read_source(path)?),
+        }
+    }
+}
+
+fn open(path: &Path) -> Result<store::files::StorageFile> {
+    store::files::StorageFile::open(&path.to_string_lossy(), false)
+}
+
+fn read_source(path: &Path) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+    let mut source = open(path)?;
+    ensure!(source.len()<=super::policy::MAX_SOURCE_BYTES,"The image exceeds the import limit");
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    source.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Content classification is deliberately independent of picker MIME types.
 pub fn inspect(bytes: &[u8]) -> Result<ImageKind> {
     if is_jxl(bytes) {
@@ -66,7 +122,7 @@ pub fn inspect(bytes: &[u8]) -> Result<ImageKind> {
     if is_isobmff(bytes) {
         return Ok(if has_avif_brand(bytes) { ImageKind::Avif } else { ImageKind::Platform });
     }
-    if crate::media::inspect_avif(bytes)?.is_some() {
+    if crate::inspect_avif(bytes)?.is_some() {
         return Ok(ImageKind::Avif);
     }
     guess_kind(bytes)
@@ -93,7 +149,7 @@ pub fn platform_image_candidate(header: &[u8]) -> bool {
 /// never reach this layer, and ordinary formats stream from that private copy.
 pub fn inspect_path(path: &Path) -> Result<ImageKind> {
     let mut header = [0_u8; 64];
-    let used = store::files::StorageFile::open(&path.to_string_lossy(),false)?.read(&mut header)?;
+    let used = open(path)?.read(&mut header)?;
     let header = &header[..used];
     if is_jxl(header) || is_isobmff(header) {
         return Ok(if has_avif_brand(header) { ImageKind::Avif } else { ImageKind::Platform });
@@ -124,18 +180,11 @@ fn has_avif_brand(header: &[u8]) -> bool {
 /// Decodes a core-owned SDR still with orientation baked into pixels. Animated
 /// sources take the frame path instead, so this can never silently discard them.
 pub fn decode_sdr_still(bytes: &[u8]) -> Result<DecodedStill> {
-    let kind = inspect(bytes)?;
-    decode_sdr_still_reader(kind, Cursor::new(bytes))
+    still_from(Input::Bytes(bytes))
 }
 
-pub fn decode_sdr_still_path(path: &Path) -> Result<DecodedStill> {
-    let kind = inspect_path(path)?;
-    decode_sdr_still_reader(kind, BufReader::new(store::files::StorageFile::open(&path.to_string_lossy(),false)?))
-}
-
-fn decode_sdr_still_reader(
-    reader_kind: ImageKind, reader: impl std::io::BufRead + std::io::Seek,
-) -> Result<DecodedStill> {
+fn still_from(input: Input) -> Result<DecodedStill> {
+    let reader_kind = input.kind()?;
     ensure!(
         matches!(reader_kind, ImageKind::Jpeg | ImageKind::Png),
         "This image needs animated or platform decoding."
@@ -145,7 +194,7 @@ fn decode_sdr_still_reader(
         ImageKind::Png => ImageFormat::Png,
         _ => unreachable!(),
     };
-    let mut decoder = ImageReader::with_format(reader, format).into_decoder()?;
+    let mut decoder = ImageReader::with_format(input.reader()?, format).into_decoder()?;
     let (width, height) = decoder.dimensions();
     validate_dimensions(width, height)?;
     let orientation = decoder.orientation()?;
@@ -153,58 +202,6 @@ fn decode_sdr_still_reader(
     image.apply_orientation(orientation);
     let rgba = image.into_rgba8();
     Ok(DecodedStill { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
-}
-
-pub fn decode_animation_path(path: &Path) -> Result<DecodedFrames> {
-    let kind = inspect_path(path)?;
-    match kind {
-        ImageKind::Gif => collect_frames(
-            ::image::codecs::gif::GifDecoder::new(BufReader::new(store::files::StorageFile::open(&path.to_string_lossy(),false)?))?.into_frames(),
-        ),
-        ImageKind::Png => {
-            let decoder = ::image::codecs::png::PngDecoder::new(BufReader::new(store::files::StorageFile::open(&path.to_string_lossy(),false)?))?;
-            ensure!(decoder.is_apng()?, "The PNG is not animated.");
-            collect_frames(decoder.apng()?.into_frames())
-        },
-        ImageKind::WebP => collect_frames(
-            ::image::codecs::webp::WebPDecoder::new(BufReader::new(store::files::StorageFile::open(&path.to_string_lossy(),false)?))?
-                .into_frames(),
-        ),
-        _ => bail!("This image format does not use the core animation decoder."),
-    }
-}
-
-/// The common SDR image path. Every successful result is a freshly encoded
-/// AVIF with no source container metadata.
-pub fn prepare_sdr_image(bytes: &[u8], profile: ImageProfile) -> Result<PreparedImage> {
-    prepare_sdr_image_with_crop(bytes, profile, None)
-}
-
-pub fn prepare_sdr_image_with_crop(
-    bytes: &[u8], profile: ImageProfile, crop: Option<ImageCropRecord>,
-) -> Result<PreparedImage> {
-    let kind = inspect(bytes)?;
-    let (still, animation_fallback) = match kind {
-        ImageKind::Jpeg => (decode_sdr_still(bytes)?, false),
-        ImageKind::Png => {
-            let png = ::image::codecs::png::PngDecoder::new(Cursor::new(bytes))?;
-            if png.is_apng()? {
-                (first_frame(decode_animation(bytes)?)?, true)
-            } else {
-                (decode_sdr_still(bytes)?, false)
-            }
-        },
-        ImageKind::Gif | ImageKind::WebP => {
-            (first_frame(decode_animation(bytes)?)?, true)
-        },
-        ImageKind::Avif => {
-            let decoded = decode_avif(bytes)?;
-            let animated = decoded.frame_count > 1;
-            (avif_still_to_sdr(decoded), animated)
-        },
-        ImageKind::Platform => bail!("This image format needs a platform decoder."),
-    };
-    finish_still(still, crop, profile, animation_fallback)
 }
 
 /// Prepare a selected image for one of the product uses. Still and animated
@@ -216,26 +213,7 @@ pub fn prepare_image(bytes: &[u8], request: MediaRequest) -> Result<PreparedImag
         u64::try_from(bytes.len())? <= MediaRequest::resource_limits().source_bytes,
         "The image exceeds the 100 MiB import limit."
     );
-    let kind = inspect(bytes)?;
-    let animation = request.animation_profile();
-    let profile = request
-        .image_profile()
-        .or_else(|| animation.map(|profile| profile.image))
-        .ok_or_else(|| anyhow::anyhow!("This request expects video input."))?;
-    let animated = match kind {
-        ImageKind::Gif | ImageKind::WebP => true,
-        ImageKind::Png => ::image::codecs::png::PngDecoder::new(Cursor::new(bytes))?.is_apng()?,
-        ImageKind::Avif => decode_avif(bytes)?.frame_count > 1,
-        _ => false,
-    };
-    if !animated || animation.is_none() {
-        let crop = match request {
-            MediaRequest::Avatar { crop } => Some(crop),
-            _ => None,
-        };
-        return prepare_sdr_image_with_crop(bytes, profile, crop);
-    }
-    prepare_animation(bytes, kind, animation.expect("checked above"))
+    prepare(Input::Bytes(bytes), request)
 }
 
 pub fn validate_avatar_avif(bytes: &[u8]) -> Result<PreparedImage> {
@@ -253,7 +231,11 @@ pub fn validate_avatar_avif(bytes: &[u8]) -> Result<PreparedImage> {
 /// source lease has become a bounded, private core import.
 pub fn prepare_image_path(path: &Path, request: MediaRequest) -> Result<PreparedImage> {
     request.validate().map_err(|error| anyhow::anyhow!(error))?;
-    let kind = inspect_path(path)?;
+    prepare(Input::File(path), request)
+}
+
+fn prepare(input: Input, request: MediaRequest) -> Result<PreparedImage> {
+    let kind = input.kind()?;
     let animation = request.animation_profile();
     let profile = request
         .image_profile()
@@ -261,16 +243,14 @@ pub fn prepare_image_path(path: &Path, request: MediaRequest) -> Result<Prepared
         .ok_or_else(|| anyhow::anyhow!("This request expects video input."))?;
     let animated = match kind {
         ImageKind::Gif | ImageKind::WebP => true,
-        ImageKind::Png => {
-            ::image::codecs::png::PngDecoder::new(BufReader::new(store::files::StorageFile::open(&path.to_string_lossy(),false)?))?.is_apng()?
-        },
-        ImageKind::Avif => decode_avif_path(path)?.frame_count > 1,
+        ImageKind::Png => input.is_apng()?,
+        ImageKind::Avif => input.avif()?.frame_count > 1,
         _ => false,
     };
     if animated && let Some(animation) = animation {
         let frames = match kind {
-            ImageKind::Avif => decode_avif_animation_path(path)?,
-            _ => decode_animation_path(path)?,
+            ImageKind::Avif => avif_animation(input)?,
+            _ => animation_from(input)?,
         };
         return prepare_animation_frames(frames, animation);
     }
@@ -278,7 +258,7 @@ pub fn prepare_image_path(path: &Path, request: MediaRequest) -> Result<Prepared
         MediaRequest::Avatar { crop } => Some(crop),
         _ => None,
     };
-    prepare_sdr_image_path(path, kind, profile, crop)
+    prepare_still(input, kind, profile, crop)
 }
 
 /// Normalizes a platform-only image format without letting the platform choose
@@ -307,10 +287,10 @@ pub fn prepare_platform_image(
         "This device cannot convert the image to SDR pixels."
     );
     if probe.source_is_hdr || decoded.source_is_hdr {
-        super::alert(crate::platform::MediaAlert::HdrConvertedToSdr);
+        super::alert(crate::MediaAlert::HdrConvertedToSdr);
     }
     if probe.animated {
-        super::alert(crate::platform::MediaAlert::AnimationSimplified);
+        super::alert(crate::MediaAlert::AnimationSimplified);
     }
     let still = DecodedStill { rgba: decoded.pixels, width: decoded.width, height: decoded.height };
     finish_still(still, crop, profile, probe.animated)
@@ -325,16 +305,6 @@ fn platform_decode_edge(
     edge.clamp(1, source_width.max(source_height))
 }
 
-fn prepare_animation(
-    bytes: &[u8], kind: ImageKind, profile: super::policy::AnimationProfile,
-) -> Result<PreparedImage> {
-    let frames = match kind {
-        ImageKind::Avif => decode_avif_animation(bytes)?,
-        _ => decode_animation(bytes)?,
-    };
-    prepare_animation_frames(frames, profile)
-}
-
 pub(crate) fn prepare_animation_frames(
     mut frames: DecodedFrames, profile: super::policy::AnimationProfile,
 ) -> Result<PreparedImage> {
@@ -345,30 +315,31 @@ pub(crate) fn prepare_animation_frames(
             Ok(PreparedImage { bytes, width, height, animated: true, animation_fallback: false })
         },
         Err(_) => {
-            super::alert(crate::platform::MediaAlert::AnimationSimplified);
+            super::alert(crate::MediaAlert::AnimationSimplified);
             finish_still(fallback, None, profile.image, true)
         },
     }
 }
 
-fn prepare_sdr_image_path(
-    path: &Path, kind: ImageKind, profile: ImageProfile, crop: Option<ImageCropRecord>,
+/// The common SDR image path. Every successful result is a freshly encoded
+/// AVIF with no source container metadata.
+fn prepare_still(
+    input: Input, kind: ImageKind, profile: ImageProfile, crop: Option<ImageCropRecord>,
 ) -> Result<PreparedImage> {
     let (still, animation_fallback) = match kind {
-        ImageKind::Jpeg => (decode_sdr_still_path(path)?, false),
+        ImageKind::Jpeg => (still_from(input)?, false),
         ImageKind::Png => {
-            let decoder = ::image::codecs::png::PngDecoder::new(BufReader::new(store::files::StorageFile::open(&path.to_string_lossy(),false)?))?;
-            if !decoder.is_apng()? {
-                (decode_sdr_still_path(path)?, false)
+            if input.is_apng()? {
+                (first_frame(animation_from(input)?)?, true)
             } else {
-                (first_frame(decode_animation_path(path)?)?, true)
+                (still_from(input)?, false)
             }
         },
         ImageKind::Gif | ImageKind::WebP => {
-            (first_frame(decode_animation_path(path)?)?, true)
+            (first_frame(animation_from(input)?)?, true)
         },
         ImageKind::Avif => {
-            let decoded = decode_avif_path(path)?;
+            let decoded = input.avif()?;
             let animated = decoded.frame_count > 1;
             (avif_still_to_sdr(decoded), animated)
         },
@@ -402,13 +373,13 @@ fn finish_still(
 fn avif_still_to_sdr(decoded: DecodedAvif) -> DecodedStill {
     let hdr = matches!(decoded.color.transfer, 16 | 18);
     if hdr {
-        super::alert(crate::platform::MediaAlert::HdrConvertedToSdr);
+        super::alert(crate::MediaAlert::HdrConvertedToSdr);
     }
     let rgba = rgba16_to_sdr(&decoded.frame.pixels, decoded.color.transfer);
     DecodedStill { rgba, width: decoded.frame.width, height: decoded.frame.height }
 }
 
-pub(crate) fn rgba16_to_sdr(pixels: &[u8], transfer: u16) -> Vec<u8> {
+pub fn rgba16_to_sdr(pixels: &[u8], transfer: u16) -> Vec<u8> {
     pixels
         .as_chunks::<8>()
         .0
@@ -470,19 +441,14 @@ fn hlg_to_nits(encoded: f32) -> f32 {
     linear * 1_000.0
 }
 
-fn decode_avif_animation(bytes: &[u8]) -> Result<DecodedFrames> {
-    let (first, source) = decode_avif_frames(bytes)?;
-    normalize_avif_frames(first, source)
-}
-
-fn decode_avif_animation_path(path: &Path) -> Result<DecodedFrames> {
-    let (first, source) = decode_avif_frames_path(path)?;
+fn avif_animation(input: Input) -> Result<DecodedFrames> {
+    let (first, source) = input.avif_frames()?;
     normalize_avif_frames(first, source)
 }
 
 fn normalize_avif_frames(first: DecodedAvif, mut source: FrameStore) -> Result<DecodedFrames> {
     if matches!(first.color.transfer, 16 | 18) {
-        super::alert(crate::platform::MediaAlert::HdrConvertedToSdr);
+        super::alert(crate::MediaAlert::HdrConvertedToSdr);
     }
     let limits = MediaRequest::resource_limits();
     let mut frames = FrameStore::new(limits.frame_store_memory, limits.job_bytes);
@@ -517,17 +483,21 @@ pub fn crop_still(decoded: DecodedStill, crop: ImageCropRecord) -> Result<Decode
 /// Fully composited frames from core-owned animated formats. The caller can
 /// sample, resize, or collapse this same store without re-decoding the source.
 pub fn decode_animation(bytes: &[u8]) -> Result<DecodedFrames> {
-    match inspect(bytes)? {
+    animation_from(Input::Bytes(bytes))
+}
+
+fn animation_from(input: Input) -> Result<DecodedFrames> {
+    match input.kind()? {
         ImageKind::Gif => {
-            collect_frames(::image::codecs::gif::GifDecoder::new(Cursor::new(bytes))?.into_frames())
+            collect_frames(::image::codecs::gif::GifDecoder::new(input.reader()?)?.into_frames())
         },
         ImageKind::Png => {
-            let decoder = ::image::codecs::png::PngDecoder::new(Cursor::new(bytes))?;
+            let decoder = ::image::codecs::png::PngDecoder::new(input.reader()?)?;
             ensure!(decoder.is_apng()?, "The PNG is not animated.");
             collect_frames(decoder.apng()?.into_frames())
         },
         ImageKind::WebP => collect_frames(
-            ::image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))?.into_frames(),
+            ::image::codecs::webp::WebPDecoder::new(input.reader()?)?.into_frames(),
         ),
         _ => bail!("This image format does not use the core animation decoder."),
     }
@@ -797,9 +767,15 @@ fn fit_dimensions(width: u32, height: u32, edge: u32) -> (u32, u32) {
 }
 
 pub fn decode_avif(bytes: &[u8]) -> Result<DecodedAvif> {
-    let decoder = promtuz_avif::Decoder::open(bytes, avif_limits()?)
-        .map_err(|error| anyhow::anyhow!("AVIF decoder rejected the image: {error:?}"))?;
-    decode_avif_decoder(decoder)
+    decode_avif_decoder(avif_decoder(bytes, avif_limits()?)?)
+}
+
+fn avif_decoder(bytes: &[u8], limits: promtuz_avif::DecodeLimits) -> Result<promtuz_avif::Decoder> {
+    promtuz_avif::Decoder::open(bytes, limits).map_err(avif_rejected)
+}
+
+fn avif_rejected(error: promtuz_avif::DecodeError) -> anyhow::Error {
+    anyhow::anyhow!("AVIF decoder rejected the image: {error:?}")
 }
 
 /// Decode an AVIF display frame through the same SDR normalization used for
@@ -820,18 +796,7 @@ pub fn decode_avif_sdr(bytes: &[u8], max_edge: u32) -> Result<DecodedStill> {
 /// file claims.
 pub fn decode_avatar(bytes: &[u8]) -> Result<DecodedStill> {
     let limits = promtuz_avif::DecodeLimits { max_pixels: 1024 * 1024, max_edge: 1024, ..avif_limits()? };
-    let decoder = promtuz_avif::Decoder::open(bytes, limits)
-        .map_err(|error| anyhow::anyhow!("AVIF decoder rejected the image: {error:?}"))?;
-    Ok(avif_still_to_sdr(decode_avif_decoder(decoder)?))
-}
-
-pub fn decode_avif_path(path: &Path) -> Result<DecodedAvif> {
-    let mut source=store::files::StorageFile::open(&path.to_string_lossy(),false)?;
-    ensure!(source.len()<=super::policy::MAX_SOURCE_BYTES,"The image exceeds the import limit");
-    let mut bytes=zeroize::Zeroizing::new(Vec::new());source.read_to_end(&mut bytes)?;
-    let decoder = promtuz_avif::Decoder::open(&bytes, avif_limits()?)
-        .map_err(|error| anyhow::anyhow!("AVIF decoder rejected the image: {error:?}"))?;
-    decode_avif_decoder(decoder)
+    Ok(avif_still_to_sdr(decode_avif_decoder(avif_decoder(bytes, limits)?)?))
 }
 
 fn avif_limits() -> Result<promtuz_avif::DecodeLimits> {
@@ -843,14 +808,10 @@ fn avif_limits() -> Result<promtuz_avif::DecodeLimits> {
     })
 }
 
-fn decode_avif_decoder(mut decoder: promtuz_avif::Decoder) -> Result<DecodedAvif> {
-    let image = decoder
-        .decode_next()
-        .map_err(|error| anyhow::anyhow!("AVIF decoder rejected the image: {error:?}"))?
-        .ok_or_else(|| anyhow::anyhow!("AVIF contains no frames"))?;
+fn decoded_avif(image: &promtuz_avif::Image, duration_ms: u32) -> Result<DecodedAvif> {
     let pixels = image.rgba16().iter().flat_map(|pixel| pixel.to_ne_bytes()).collect();
     Ok(DecodedAvif {
-        frame: Frame::new(pixels, image.width, image.height, PixelFormat::Rgba16, 0)?,
+        frame: Frame::new(pixels, image.width, image.height, PixelFormat::Rgba16, duration_ms)?,
         color: image.color,
         source_depth: image.source_depth,
         frame_count: image.frame_count,
@@ -859,45 +820,27 @@ fn decode_avif_decoder(mut decoder: promtuz_avif::Decoder) -> Result<DecodedAvif
     })
 }
 
+fn decode_avif_decoder(mut decoder: promtuz_avif::Decoder) -> Result<DecodedAvif> {
+    let image = decoder
+        .decode_next()
+        .map_err(avif_rejected)?
+        .ok_or_else(|| anyhow::anyhow!("AVIF contains no frames"))?;
+    decoded_avif(&image, 0)
+}
+
 pub fn decode_avif_frames(bytes: &[u8]) -> Result<(DecodedAvif, FrameStore)> {
-    let decoder = promtuz_avif::Decoder::open(bytes, avif_limits()?)
-        .map_err(|error| anyhow::anyhow!("AVIF decoder rejected the image: {error:?}"))?;
-    decode_avif_frames_decoder(decoder)
-}
-
-pub fn decode_avif_frames_path(path: &Path) -> Result<(DecodedAvif, FrameStore)> {
-    let mut source=store::files::StorageFile::open(&path.to_string_lossy(),false)?;
-    ensure!(source.len()<=super::policy::MAX_SOURCE_BYTES,"The image exceeds the import limit");
-    let mut bytes=zeroize::Zeroizing::new(Vec::new());source.read_to_end(&mut bytes)?;
-    let decoder = promtuz_avif::Decoder::open(&bytes, avif_limits()?)
-        .map_err(|error| anyhow::anyhow!("AVIF decoder rejected the image: {error:?}"))?;
-    decode_avif_frames_decoder(decoder)
-}
-
-fn decode_avif_frames_decoder(
-    mut decoder: promtuz_avif::Decoder,
-) -> Result<(DecodedAvif, FrameStore)> {
+    let mut decoder = avif_decoder(bytes, avif_limits()?)?;
     let limits = MediaRequest::resource_limits();
     let mut frames = FrameStore::new(limits.frame_store_memory, limits.job_bytes);
     let mut first = None;
-    while let Some(image) = decoder
-        .decode_next()
-        .map_err(|error| anyhow::anyhow!("AVIF decoder rejected the image: {error:?}"))?
-    {
-        let pixels = image.rgba16().iter().flat_map(|pixel| pixel.to_ne_bytes()).collect();
-        let frame =
-            Frame::new(pixels, image.width, image.height, PixelFormat::Rgba16, image.duration_ms)?;
-        if first.is_none() {
-            first = Some(DecodedAvif {
-                frame: frame.clone(),
-                color: image.color,
-                source_depth: image.source_depth,
-                frame_count: image.frame_count,
-                has_alpha: image.has_alpha,
-                has_gain_map: image.has_gain_map,
-            });
+    while let Some(image) = decoder.decode_next().map_err(avif_rejected)? {
+        let decoded = decoded_avif(&image, image.duration_ms)?;
+        if first.is_some() {
+            frames.push(decoded.frame)?;
+        } else {
+            frames.push(decoded.frame.clone())?;
+            first = Some(decoded);
         }
-        frames.push(frame)?;
     }
     Ok((first.ok_or_else(|| anyhow::anyhow!("AVIF contains no frames"))?, frames))
 }
@@ -916,7 +859,7 @@ mod tests {
     #[test]
     fn avif_decode_preserves_16_bit_frame_shape_and_color_description() {
         let encoded =
-            super::super::encode_avif(&[255, 0, 0, 255, 0, 255, 0, 255], 2, 1, 60.0).unwrap();
+            super::encode_sdr_avif(&[255, 0, 0, 255, 0, 255, 0, 255], 2, 1, 60.0).unwrap();
         let decoded = decode_avif(&encoded).unwrap();
         assert_eq!((decoded.frame.width, decoded.frame.height), (2, 1));
         assert_eq!(decoded.frame.format, PixelFormat::Rgba16);
@@ -947,7 +890,7 @@ mod tests {
 
     #[test]
     fn avif_frames_share_the_bounded_frame_store() {
-        let encoded = super::super::encode_avif(&[255, 0, 0, 255], 1, 1, 60.0).unwrap();
+        let encoded = super::encode_sdr_avif(&[255, 0, 0, 255], 1, 1, 60.0).unwrap();
         let (first, mut frames) = decode_avif_frames(&encoded).unwrap();
         assert_eq!(frames.len(), 1);
         assert_eq!(frames.frame(0).unwrap(), first.frame);
@@ -1024,7 +967,7 @@ mod tests {
             .unwrap();
         std::fs::File::create(&path).unwrap().write_all(&png).unwrap();
         assert_eq!(inspect_path(&path).unwrap(), ImageKind::Png);
-        assert_eq!(decode_sdr_still_path(&path).unwrap().rgba, vec![1, 2, 3, 4]);
+        assert_eq!(still_from(Input::File(&path)).unwrap().rgba, vec![1, 2, 3, 4]);
         let prepared =
             prepare_image_path(&path, MediaRequest::ChatImage { hd_enabled: false }).unwrap();
         assert_eq!(inspect(&prepared.bytes).unwrap(), ImageKind::Avif);
@@ -1036,7 +979,7 @@ mod tests {
         let path = directory.path().join("picked.avif");
         std::fs::File::create(&path)
             .unwrap()
-            .write_all(&super::super::encode_avif(&[1, 2, 3, 4], 1, 1, 60.0).unwrap())
+            .write_all(&super::encode_sdr_avif(&[1, 2, 3, 4], 1, 1, 60.0).unwrap())
             .unwrap();
         let prepared =
             prepare_image_path(&path, MediaRequest::ChatImage { hd_enabled: false }).unwrap();
@@ -1097,9 +1040,11 @@ mod tests {
     #[test]
     fn animated_input_has_one_composited_fallback_image() {
         const GIF: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff\x21\xf9\x04\x01\0\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\x3b";
-        let prepared = prepare_sdr_image(
-            GIF,
+        let prepared = prepare_still(
+            Input::Bytes(GIF),
+            ImageKind::Gif,
             ImageProfile { max_edge: 512, max_bytes: 256 * 1024, emergency_edge: 128 },
+            None,
         )
         .unwrap();
         assert!(prepared.animation_fallback);

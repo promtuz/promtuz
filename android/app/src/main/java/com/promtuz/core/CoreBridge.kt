@@ -453,7 +453,7 @@ object CoreBridge {
     }
 
     suspend fun prepareImportedAvatar(
-        context: Context, uri: Uri, crop: uniffi.core.ImageCropRecord,
+        context: Context, uri: Uri, crop: uniffi.media.ImageCropRecord,
     ): uniffi.core.PreparedImageRecord = withContext(Dispatchers.IO) {
         importMedia(context, uri, forChat = false).beginAvatar(crop).prepare()
     }
@@ -461,9 +461,9 @@ object CoreBridge {
     suspend fun prepareImportedSticker(context: Context, uri: Uri): uniffi.core.PreparedStickerRecord =
         withContext(Dispatchers.IO) { importMedia(context, uri, forChat = false).beginSticker(null).prepare() }
 
-    fun inspectAvif(bytes: ByteArray): uniffi.core.AvifInfoRecord? = uniffi.core.inspectAvif(bytes)
+    fun inspectAvif(bytes: ByteArray): uniffi.media.AvifInfoRecord? = uniffi.core.inspectAvif(bytes)
 
-    fun decodeAvifSdr(bytes: ByteArray, maxEdge: UInt): uniffi.core.DecodedImageFrameRecord =
+    fun decodeAvifSdr(bytes: ByteArray, maxEdge: UInt): uniffi.media.DecodedImageFrameRecord =
         uniffi.core.decodeAvifSdr(bytes, maxEdge)
 
     suspend fun stageRawAttachment(sourcePath: String, name: String, mime: String): ULong =

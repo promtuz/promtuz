@@ -95,7 +95,7 @@ mod tests {
     use anyhow::Result;
 
     use super::*;
-    use crate::media::ports::MediaSource;
+    use crate::ports::MediaSource;
 
     struct Source {
         bytes: Vec<u8>,

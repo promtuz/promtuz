@@ -20,7 +20,7 @@ import uniffi.core.CoreEvents
 import uniffi.core.MessageEvent
 import uniffi.core.ConnectionState as FfiConnectionState
 import uniffi.core.Presence as FfiPresence
-import uniffi.core.MediaAlert
+import uniffi.media.MediaAlert
 
 /** [bits] is an OR of Activity bits; 0 is idle. */
 class ActivitySignal(val conversation: ByteArray, val peer: ByteArray, val bits: Int)

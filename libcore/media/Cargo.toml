@@ -1,0 +1,23 @@
+[package]
+name = "media"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+store = { path = "../store" }
+uniffi = { version = "0.33.0", default-features = false, features = ["macro-scaffolding"] }
+# Core-owned decoders for ordinary still and animated image formats. HEIF/JXL
+# stay platform ports because their platform support is materially better.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+promtuz-avif = { path = "../../media/avif" }
+opus = "0.4"
+tempfile = "3.27.0"
+zeroize = "1.9.2"
+
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+libc = "0.2.191"
+
+[dev-dependencies]
+gif = "0.14.2"

@@ -6,19 +6,21 @@ use common::types::bytes::fixed;
 
 use crate::platform::CoreError;
 use crate::state::core;
-pub use crate::media::TimeRangeRecord;
-pub use crate::media::ports::DecodedImageFrameRecord;
-pub use crate::media::ports::ImageFrameRequestRecord;
-pub use crate::media::ports::ImageProbeRecord;
-pub use crate::media::ports::VideoFrameRequestRecord;
-pub use crate::media::ports::VideoRenderReportRecord;
-pub use crate::media::ports::VideoRenderRequestRecord;
-pub use crate::media::video::VideoAudioProbeRecord;
-pub use crate::media::video::VideoEncodingPlanRecord;
-pub use crate::media::video::VideoProbeRecord;
+use media::MediaRequest;
+use media::voice::VOICE_MAX_BYTES;
+pub use media::TimeRangeRecord;
+pub use media::ports::DecodedImageFrameRecord;
+pub use media::ports::ImageFrameRequestRecord;
+pub use media::ports::ImageProbeRecord;
+pub use media::ports::VideoFrameRequestRecord;
+pub use media::ports::VideoRenderReportRecord;
+pub use media::ports::VideoRenderRequestRecord;
+pub use media::video::VideoAudioProbeRecord;
+pub use media::video::VideoEncodingPlanRecord;
+pub use media::video::VideoProbeRecord;
 pub use crate::transfer::stream::FollowingRecord;
-use crate::media::AvifInfoRecord;
-use crate::media::ImageCropRecord;
+use media::AvifInfoRecord;
+use media::ImageCropRecord;
 use crate::transfer::progress::TransferChunkGroupRecord;
 
 /// The host keeps URI, browser-file, or platform bookmark details on its side.
@@ -44,24 +46,27 @@ pub trait MediaSourceAdapter: Send + Sync {
     fn release(&self);
 }
 
-struct SourceAdapter(Arc<dyn MediaSourceAdapter>,Option<([u8;16],u64)>);
-impl SourceAdapter {
-    fn check(&self)->anyhow::Result<()> {
-        if let Some((conv,generation))=self.1 {
-            if generation!=core().db.generation.load(std::sync::atomic::Ordering::SeqCst) {return Err(anyhow::anyhow!("Chat is locked"))}
-            let _access = crate::locked::require_access(&conv)?;
-        } Ok(())
+/// A private chat and the lock generation a source was opened in.
+type Binding = Option<([u8;16],u64)>;
+
+fn check_binding(binding: Binding) -> anyhow::Result<()> {
+    if let Some((conv,generation))=binding {
+        anyhow::ensure!(generation==core().db.generation.load(std::sync::atomic::Ordering::SeqCst),"Chat is locked");
+        let _access = crate::locked::require_access(&conv)?;
     }
+    Ok(())
 }
 
-impl crate::media::ports::MediaSource for SourceAdapter {
+struct SourceAdapter(Arc<dyn MediaSourceAdapter>,Binding);
+
+impl media::ports::MediaSource for SourceAdapter {
     fn length(&self) -> anyhow::Result<Option<u64>> {
-        self.check()?;
+        check_binding(self.1)?;
         self.0.length().map_err(source_error)
     }
 
     fn read(&mut self, offset: u64, max_bytes: u32) -> anyhow::Result<Vec<u8>> {
-        self.check()?;
+        check_binding(self.1)?;
         self.0.read(offset, max_bytes).map_err(source_error)
     }
 
@@ -70,11 +75,11 @@ impl crate::media::ports::MediaSource for SourceAdapter {
     }
 
     fn check(&mut self) -> anyhow::Result<()> {
-        SourceAdapter::check(self)
+        check_binding(self.1)
     }
 
     fn file(&mut self) -> Option<std::fs::File> {
-        self.check().ok()?;
+        check_binding(self.1).ok()?;
         let fd = self.0.duplicate_fd()?;
         #[cfg(unix)]
         // SAFETY: the host hands over a fresh duplicate that nothing else closes.
@@ -84,33 +89,33 @@ impl crate::media::ports::MediaSource for SourceAdapter {
     }
 
     fn inspect_image(&mut self) -> anyhow::Result<ImageProbeRecord> {
-        self.check()?;
+        check_binding(self.1)?;
         self.0.inspect_image().map_err(source_error)
     }
 
     fn decode_image(
         &mut self, request: ImageFrameRequestRecord,
     ) -> anyhow::Result<DecodedImageFrameRecord> {
-        self.check()?;
+        check_binding(self.1)?;
         self.0.decode_image(request).map_err(source_error)
     }
 
     fn inspect_video(&mut self) -> anyhow::Result<VideoProbeRecord> {
-        self.check()?;
+        check_binding(self.1)?;
         self.0.inspect_video().map_err(source_error)
     }
 
     fn open_video_frame(
         &mut self, request: VideoFrameRequestRecord,
     ) -> anyhow::Result<DecodedImageFrameRecord> {
-        self.check()?;
+        check_binding(self.1)?;
         self.0.open_video_frame(request).map_err(source_error)
     }
 
     fn render_video(
         &mut self, request: VideoRenderRequestRecord,
     ) -> anyhow::Result<VideoRenderReportRecord> {
-        self.check()?;
+        check_binding(self.1)?;
         self.0.render_video(request).map_err(source_error)
     }
 }
@@ -125,25 +130,23 @@ fn source_error(error: CoreError) -> anyhow::Error {
 /// Owns one opaque source lease until a media job consumes or discards it.
 #[derive(uniffi::Object)]
 pub struct MediaImport {
-    source: parking_lot::Mutex<Option<crate::media::ports::SourceLease>>,
-    cancellation: crate::media::MediaCancellation,
+    source: parking_lot::Mutex<Option<media::ports::SourceLease>>,
+    cancellation: media::MediaCancellation,
+    privacy: Binding,
 }
 
 /// An owned media job. Its source lease moves here and cannot be used
 /// again, including when Kotlin abandons the object.
 struct JobSlot {
-    job: parking_lot::Mutex<Option<crate::media::MediaJob>>,
-    cancellation: crate::media::MediaCancellation,
+    job: parking_lot::Mutex<Option<media::MediaJob>>,
+    cancellation: media::MediaCancellation,
+    privacy: Binding,
 }
 
 impl JobSlot {
-    fn new(job: crate::media::MediaJob) -> Self {
-        Self { cancellation: job.cancellation(), job: parking_lot::Mutex::new(Some(job)) }
-    }
-
     /// The job is spent once `step` returns; `retry` keeps it after a failure.
     fn run<T>(
-        &self, retry: bool, step: impl FnOnce(&mut crate::media::MediaJob) -> anyhow::Result<T>,
+        &self, retry: bool, step: impl FnOnce(&mut media::MediaJob) -> anyhow::Result<T>,
     ) -> Result<T, CoreError> {
         let mut job = self.job.lock();
         let result = step(job.as_mut().ok_or_else(|| CoreError::Refused {
@@ -177,7 +180,7 @@ pub struct MediaStickerJob(JobSlot);
 
 #[derive(uniffi::Object)]
 pub struct StickerArtifact {
-    image: parking_lot::Mutex<Option<crate::media::image::PreparedImage>>,
+    image: parking_lot::Mutex<Option<media::image::PreparedImage>>,
 }
 
 #[derive(uniffi::Record)]
@@ -209,13 +212,13 @@ pub struct PreparedStickerRecord {
 impl MediaImport {
     #[uniffi::constructor]
     pub fn from_source(source: Arc<dyn MediaSourceAdapter>) -> Result<Arc<Self>, CoreError> {
-        let cancellation = crate::media::MediaCancellation::with_callback({
+        let cancellation = media::MediaCancellation::with_callback({
             let source = source.clone();
             Arc::new(move || source.cancel())
         });
-        let source = crate::media::ports::SourceLease::open(Box::new(SourceAdapter(source,None)))?;
+        let source = media::ports::SourceLease::open(Box::new(SourceAdapter(source,None)))?;
         Ok(Arc::new(Self {
-            source: parking_lot::Mutex::new(Some(source)), cancellation,
+            source: parking_lot::Mutex::new(Some(source)), cancellation, privacy: None,
         }))
     }
 
@@ -225,9 +228,11 @@ impl MediaImport {
         let _access=match crate::locked::require_access(&conv) {Ok(gate)=>gate,Err(error)=>{source.release();return Err(error.into())}};
         if !crate::locked::is_private(&conv) {source.release();return Err(anyhow::anyhow!("Chat is not hidden").into())}
         let generation=core().db.generation.load(std::sync::atomic::Ordering::SeqCst);
-        let cancellation=crate::media::MediaCancellation::with_callback({let source=source.clone();Arc::new(move||source.cancel())}).with_private(conv,generation);
-        let source=crate::media::ports::SourceLease::open(Box::new(SourceAdapter(source.clone(),Some((conv,generation))))).inspect_err(|_| source.release())?;
-        Ok(Arc::new(Self{source:parking_lot::Mutex::new(Some(source)),cancellation}))
+        let privacy=Some((conv,generation));
+        let cancellation=media::MediaCancellation::with_callback({let source=source.clone();Arc::new(move||source.cancel())})
+            .with_check(Arc::new(move||check_binding(privacy)));
+        let source=media::ports::SourceLease::open(Box::new(SourceAdapter(source.clone(),privacy))).inspect_err(|_| source.release())?;
+        Ok(Arc::new(Self{source:parking_lot::Mutex::new(Some(source)),cancellation,privacy}))
     }
 
     /// Documents stream directly into encrypted staging, without an intermediate plaintext file.
@@ -235,7 +240,7 @@ impl MediaImport {
         let release=||if let Some(uri)=&original {::store::files::remove_temporary(uri)};
         if let Err(error)=self.cancellation.check() {release();return Err(error.into())}
         let Some(source)=self.source.lock().take() else {release();return Err(anyhow::anyhow!("This media import was discarded").into())};
-        let id=crate::transfer::staging::stage_source_attachment(source,name,mime,self.cancellation.privacy(),original.clone()).inspect_err(|_|release())?;
+        let id=crate::transfer::staging::stage_source_attachment(source,name,mime,self.privacy,original.clone()).inspect_err(|_|release())?;
         Ok(id)
     }
 
@@ -243,7 +248,7 @@ impl MediaImport {
         let source = self.source.lock();
         source
             .as_ref()
-            .and_then(crate::media::ports::SourceLease::known_length)
+            .and_then(media::ports::SourceLease::known_length)
             .ok_or_else(|| CoreError::Refused { msg: "This media import was discarded.".into() })
     }
 
@@ -258,13 +263,13 @@ impl MediaImport {
         let mut source = self.source.lock();
         let Some(source) = source.as_mut() else { return 0 };
         let Ok(header) = source.read_chunk(0, 64) else { return 0 };
-        match crate::media::image::inspect(&header) {
-            Ok(crate::media::image::ImageKind::Platform) => {
+        match media::image::inspect(&header) {
+            Ok(media::image::ImageKind::Platform) => {
                 if source.inspect_image().is_ok() {
                     1
                 } else if source.inspect_video().is_ok() {
                     2
-                } else if crate::media::image::platform_image_candidate(&header) {
+                } else if media::image::platform_image_candidate(&header) {
                     3
                 } else {
                     0
@@ -277,18 +282,13 @@ impl MediaImport {
     }
 
     pub fn begin_chat_image(&self, hd_enabled: bool) -> Result<Arc<MediaImageJob>, CoreError> {
-        let job = take_import_job(self, crate::media::MediaRequest::ChatImage { hd_enabled })?;
-        Ok(Arc::new(MediaImageJob(JobSlot::new(job))))
+        Ok(Arc::new(MediaImageJob(self.slot(MediaRequest::ChatImage { hd_enabled })?)))
     }
 
     pub fn begin_chat_video(
         &self, trim: Option<TimeRangeRecord>, hd: bool,
     ) -> Result<Arc<MediaVideoJob>, CoreError> {
-        let job = take_import_job(
-            self,
-            crate::media::MediaRequest::ChatVideo { trim, hd },
-        )?;
-        Ok(Arc::new(MediaVideoJob(JobSlot::new(job))))
+        Ok(Arc::new(MediaVideoJob(self.slot(MediaRequest::ChatVideo { trim, hd })?)))
     }
 
     /// A chat video whose recipients may pull it while it is encoded.
@@ -297,59 +297,55 @@ impl MediaImport {
     ) -> Result<Arc<MediaVideoJob>, CoreError> {
         let conversation = fixed::<16>(&conversation_id, "conversation id")?;
         let target = fixed::<16>(&dispatch_id, "dispatch_id")?;
-        let mut job = take_import_job(
-            self,
-            crate::media::MediaRequest::ChatVideo { trim, hd },
-        )?;
-        job.stream_to(conversation, target);
-        Ok(Arc::new(MediaVideoJob(JobSlot::new(job))))
+        let mut slot = self.slot(MediaRequest::ChatVideo { trim, hd })?;
+        // The message whose recipients may pull the output while it is written. Never a locked chat's.
+        if slot.privacy.is_none() && let Some(job) = slot.job.get_mut() {
+            job.stream_to(Arc::new(move |output| {
+                Box::new(crate::transfer::stream::publish(conversation, target, output.to_string_lossy().into_owned()))
+            }));
+        }
+        Ok(Arc::new(MediaVideoJob(slot)))
     }
 
     pub fn begin_avatar(
         &self, crop: ImageCropRecord,
     ) -> Result<Arc<MediaPreparedImageJob>, CoreError> {
         let crop = crop.validate().map_err(anyhow::Error::msg)?;
-        let job = take_import_job(self, crate::media::MediaRequest::Avatar { crop })?;
-        Ok(Arc::new(MediaPreparedImageJob(JobSlot::new(job))))
+        Ok(Arc::new(MediaPreparedImageJob(self.slot(MediaRequest::Avatar { crop })?)))
     }
 
     pub fn begin_sticker(
         &self, trim: Option<TimeRangeRecord>,
     ) -> Result<Arc<MediaStickerJob>, CoreError> {
-        let job = take_import_job(
-            self,
-            crate::media::MediaRequest::Sticker { trim },
-        )?;
-        Ok(Arc::new(MediaStickerJob(JobSlot::new(job))))
+        Ok(Arc::new(MediaStickerJob(self.slot(MediaRequest::Sticker { trim })?)))
     }
 }
 
-fn take_import_job(
-    import: &MediaImport, request: crate::media::MediaRequest,
-) -> Result<crate::media::MediaJob, CoreError> {
-    import.cancellation.check()?;
-    let source = import.source.lock().take().ok_or_else(|| CoreError::Refused {
-        msg: "This media import was already used or discarded.".into(),
-    })?;
-    Ok(crate::media::MediaJob::from_source_with_cancellation(
-        source,
-        request,
-        core().db.files_dir("media-imports").into(),
-        import.cancellation.clone(),
-    )?)
+impl MediaImport {
+    fn slot(&self, request: MediaRequest) -> Result<JobSlot, CoreError> {
+        self.cancellation.check()?;
+        let source = self.source.lock().take().ok_or_else(|| CoreError::Refused {
+            msg: "This media import was already used or discarded.".into(),
+        })?;
+        let job = media::MediaJob::from_source_with_cancellation(
+            source,
+            request,
+            core().db.files_dir("media-imports").into(),
+            self.cancellation.clone(),
+        )?;
+        Ok(JobSlot {
+            cancellation: job.cancellation(),
+            job: parking_lot::Mutex::new(Some(job)),
+            privacy: self.privacy,
+        })
+    }
 }
 
 #[uniffi::export]
 impl MediaImageJob {
     pub fn stage(&self) -> Result<StagedImageRecord, CoreError> {
-        let image = self.0.run(true, |job| job.stage())?;
-        Ok(StagedImageRecord {
-            id: image.id,
-            avif: image.avif,
-            width: image.width,
-            height: image.height,
-            animated: image.animated,
-        })
+        let privacy = self.0.privacy;
+        self.0.run(true, |job| crate::transfer::staging::stage_image(job, privacy))
     }
 
     pub fn cancel(&self) {
@@ -360,13 +356,8 @@ impl MediaImageJob {
 #[uniffi::export]
 impl MediaVideoJob {
     pub fn stage(&self) -> Result<StagedVideoRecord, CoreError> {
-        let video = self.0.run(true, |job| job.stage_video())?;
-        Ok(StagedVideoRecord {
-            id: video.id,
-            width: video.width,
-            height: video.height,
-            poster: video.poster,
-        })
+        let privacy = self.0.privacy;
+        self.0.run(true, |job| crate::transfer::staging::stage_video(job, privacy))
     }
 
     pub fn cancel(&self) {
@@ -377,7 +368,7 @@ impl MediaVideoJob {
 #[uniffi::export]
 impl MediaPreparedImageJob {
     pub fn prepare(&self) -> Result<PreparedImageRecord, CoreError> {
-        let crate::media::PreparedMedia::Image(image) = self.0.run(false, |job| job.run())? else {
+        let media::PreparedMedia::Image(image) = self.0.run(false, |job| job.run())? else {
             unreachable!("avatar job cannot prepare video")
         };
         Ok(PreparedImageRecord {
@@ -397,7 +388,7 @@ impl MediaPreparedImageJob {
 #[uniffi::export]
 impl MediaStickerJob {
     pub fn prepare(&self) -> Result<PreparedStickerRecord, CoreError> {
-        let crate::media::PreparedMedia::Image(image) = self.0.run(false, |job| job.run())? else {
+        let media::PreparedMedia::Image(image) = self.0.run(false, |job| job.run())? else {
             unreachable!("sticker job cannot prepare video")
         };
         Ok(PreparedStickerRecord {
@@ -414,7 +405,7 @@ impl MediaStickerJob {
 }
 
 impl StickerArtifact {
-    pub(crate) fn take(&self) -> Result<crate::media::image::PreparedImage, CoreError> {
+    pub(crate) fn take(&self) -> Result<media::image::PreparedImage, CoreError> {
         self.image.lock().take().ok_or_else(|| CoreError::Refused {
             msg: "This prepared sticker was already used.".into(),
         })
@@ -449,14 +440,14 @@ pub struct AvifAnimationFrameRecord {
 
 #[uniffi::export]
 pub fn inspect_avif(bytes: Vec<u8>) -> Result<Option<AvifInfoRecord>, CoreError> {
-    Ok(crate::media::inspect_avif(&bytes)?)
+    Ok(media::inspect_avif(&bytes)?)
 }
 
 #[uniffi::export]
 pub fn decode_avif_sdr(
     bytes: Vec<u8>, max_edge: u32,
 ) -> Result<DecodedImageFrameRecord, CoreError> {
-    let frame = crate::media::image::decode_avif_sdr(&bytes, max_edge)
+    let frame = media::image::decode_avif_sdr(&bytes, max_edge)
         .map_err(|_| CoreError::Refused { msg: "This AVIF cannot be decoded safely.".into() })?;
     Ok(DecodedImageFrameRecord {
         pixels: frame.rgba,
@@ -488,7 +479,7 @@ impl AvifDecoder {
             let rgba16 =
                 frame.rgba16().iter().flat_map(|sample| sample.to_ne_bytes()).collect::<Vec<_>>();
             AvifAnimationFrameRecord {
-                pixels: crate::media::image::rgba16_to_sdr(&rgba16, transfer),
+                pixels: media::image::rgba16_to_sdr(&rgba16, transfer),
                 width: frame.width,
                 height: frame.height,
                 duration_ms: frame.duration_ms,
@@ -516,7 +507,7 @@ mod tests {
     #[test]
     fn sticker_artifact_is_consumed_once() {
         let artifact = StickerArtifact {
-            image: parking_lot::Mutex::new(Some(crate::media::image::PreparedImage {
+            image: parking_lot::Mutex::new(Some(media::image::PreparedImage {
                 bytes: vec![1],
                 width: 1,
                 height: 1,
@@ -608,14 +599,11 @@ pub fn send_voice(
     Ok(())
 }
 
-/// Same ceiling as an inline image: the frame is what holds it.
-pub const VOICE_MAX_BYTES: usize = 256 * 1024;
-
 /// The small AVIF a recipient sees while a video is still being prepared.
 #[uniffi::export]
 pub fn encode_poster(rgba: Vec<u8>, width: u32, height: u32) -> Result<Vec<u8>, CoreError> {
-    let still = crate::media::image::DecodedStill { rgba, width, height };
-    Ok(crate::media::image::encode_sdr_still(still, crate::media::policy::POSTER)?.bytes)
+    let still = media::image::DecodedStill { rgba, width, height };
+    Ok(media::image::encode_sdr_still(still, media::policy::POSTER)?.bytes)
 }
 
 /// Downloads a video while its sender is still preparing it, or once it is ready.
@@ -654,7 +642,7 @@ pub fn following_preparing() -> Vec<FollowingRecord> {
 /// About how big a video still being prepared will be, from its announced size and length.
 #[uniffi::export]
 pub fn estimated_video_size(width: u32, height: u32, duration_ms: u32) -> u64 {
-    crate::media::video::estimated_size(width, height, duration_ms)
+    media::video::estimated_size(width, height, duration_ms)
 }
 
 /// Dials or reverse-wakes the sender; progress surfaces through `get_media`'s `transfer_state`.

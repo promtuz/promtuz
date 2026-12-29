@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 pz = { package = "core", path = "../../libcore", features = ["host-tests"] }
+media = { path = "../../libcore/media" }
 anyhow.workspace = true
 clap.workspace = true
 hex.workspace = true

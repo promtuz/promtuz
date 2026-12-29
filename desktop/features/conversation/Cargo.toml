@@ -13,6 +13,7 @@ session = { path = "../../session" }
 common = { path = "../../../common" }
 platform = { path = "../../platform" }
 pz = { package = "core", path = "../../../libcore" }
+media = { path = "../../../libcore/media" }
 ui = { path = "../../ui" }
 
 anyhow.workspace = true

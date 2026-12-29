@@ -35,7 +35,7 @@ pub use pz::events::connection::ConnectionState;
 use pz::platform::CallEvent;
 use pz::platform::CoreError;
 use pz::platform::CoreEvents;
-use pz::platform::MediaAlert;
+use media::MediaAlert;
 use pz::platform::MessageEvent;
 pub use pz::platform::Presence;
 use pz::people::presence::presence_is_active;

@@ -8,8 +8,13 @@ use std::sync::atomic::Ordering;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
+use media::MediaJob;
+use media::MediaRequest;
+use media::PreparedMedia;
 use parking_lot::Mutex;
 
+use crate::api::media::StagedImageRecord;
+use crate::api::media::StagedVideoRecord;
 use crate::chats::media::KIND_ATTACHMENT;
 use crate::chats::media::KIND_IMAGE;
 use crate::chats::media::MediaRow;
@@ -156,9 +161,34 @@ fn blank(kind: u8) -> Staged {
     }
 }
 
+pub(crate) fn stage_image(job: &mut MediaJob, binding: Option<([u8;16],u64)>) -> Result<StagedImageRecord> {
+    if !matches!(job.request(), MediaRequest::ChatImage { .. }) {
+        bail!("Only chat images can be staged as message media.");
+    }
+    let PreparedMedia::Image(image) = job.run()? else {
+        unreachable!("chat image request cannot prepare video")
+    };
+    let hd = matches!(job.request(), MediaRequest::ChatImage { hd_enabled: true }) && !image.animated;
+    let (avif, width, height, animated) = (image.bytes.clone(), image.width, image.height, image.animated);
+    let id = if hd { stage_hd_image(image, binding)? } else { stage_prepared_image(image, binding)? };
+    Ok(StagedImageRecord { id, avif, width, height, animated })
+}
+
+pub(crate) fn stage_video(job: &mut MediaJob, binding: Option<([u8;16],u64)>) -> Result<StagedVideoRecord> {
+    if !matches!(job.request(), MediaRequest::ChatVideo { .. }) {
+        bail!("Only chat videos can be staged as video media.");
+    }
+    let PreparedMedia::Video(mut video) = job.run()? else {
+        unreachable!("chat video request cannot prepare an image")
+    };
+    let poster = video.poster.bytes.clone();
+    let id = stage_prepared_video(&mut video, binding)?;
+    Ok(StagedVideoRecord { id, width: video.width, height: video.height, poster })
+}
+
 /// A media job has already normalized and validated this fresh AVIF. Staging
 /// only takes ownership; it never reinterprets an original container.
-pub fn stage_prepared_image(image: crate::media::image::PreparedImage, binding: Option<([u8;16],u64)>) -> Result<u64> {
+pub fn stage_prepared_image(image: media::image::PreparedImage, binding: Option<([u8;16],u64)>) -> Result<u64> {
     let mut staged = blank(KIND_IMAGE);
     staged.mime = "image/avif".into();
     staged.size = image.bytes.len() as u64;
@@ -170,12 +200,12 @@ pub fn stage_prepared_image(image: crate::media::image::PreparedImage, binding: 
 }
 
 /// An HD photo is too big to ride inside the message, so it goes peer to peer with a poster.
-pub fn stage_hd_image(image: crate::media::image::PreparedImage, binding: Option<([u8;16],u64)>) -> Result<u64> {
-    use crate::media::policy::POSTER;
+pub fn stage_hd_image(image: media::image::PreparedImage, binding: Option<([u8;16],u64)>) -> Result<u64> {
+    use media::policy::POSTER;
     let size = image.bytes.len() as u64;
     let (path, manifest) = store::files::stage_reader(&mut std::io::Cursor::new(&image.bytes), size)?;
-    let still = crate::media::image::decode_avif_sdr(&image.bytes, POSTER.max_edge * 2)
-        .and_then(|frame| crate::media::image::encode_sdr_still(frame, POSTER));
+    let still = media::image::decode_avif_sdr(&image.bytes, POSTER.max_edge * 2)
+        .and_then(|frame| media::image::encode_sdr_still(frame, POSTER));
     let mut staged = blank(KIND_ATTACHMENT);
     staged.mime = "image/avif".into(); staged.name = "photo.avif".into(); staged.size = size;
     staged.width = image.width; staged.height = image.height;
@@ -185,7 +215,7 @@ pub fn stage_hd_image(image: crate::media::image::PreparedImage, binding: Option
 }
 
 /// Consume the anonymous codec output before its file descriptor is released.
-pub fn stage_prepared_video(video: &mut crate::media::video::PreparedVideo, binding: Option<([u8;16],u64)>) -> Result<u64> {
+pub fn stage_prepared_video(video: &mut media::video::PreparedVideo, binding: Option<([u8;16],u64)>) -> Result<u64> {
     let size = video.size()?;
     let (path, manifest) = store::files::stage_reader(&mut video.reader()?, size)?;
     let mut staged = blank(KIND_ATTACHMENT);
@@ -311,7 +341,7 @@ pub(crate) fn lock_private() {
 /// `original` is a document URI the host can reopen; an ordinary chat then serves it in place.
 /// A locked chat still copies, since its files stay encrypted at rest. The chip shows at once and
 /// fills in off-thread.
-pub(crate) fn stage_source_attachment(mut source:crate::media::ports::SourceLease,name:String,mime:String,binding:Option<([u8;16],u64)>,original:Option<String>)->Result<u64> {
+pub(crate) fn stage_source_attachment(mut source:media::ports::SourceLease,name:String,mime:String,binding:Option<([u8;16],u64)>,original:Option<String>)->Result<u64> {
     let size=source.attachment_size()?;
     let mut staged=blank(KIND_ATTACHMENT);
     staged.mime=mime.clone();staged.name=name;staged.size=size;
@@ -325,11 +355,11 @@ pub(crate) fn stage_source_attachment(mut source:crate::media::ports::SourceLeas
     Ok(id)
 }
 
-fn prepare_source(id:u64,source:&mut crate::media::ports::SourceLease,size:u64,mime:&str,binding:Option<([u8;16],u64)>,original:Option<String>)->Result<()> {
+fn prepare_source(id:u64,source:&mut media::ports::SourceLease,size:u64,mime:&str,binding:Option<([u8;16],u64)>,original:Option<String>)->Result<()> {
     use std::io::{self,Read,Seek};
     // A descriptor reads at disk speed; chunked reads through the host are the fallback.
     let file=source.file().and_then(|mut f|f.rewind().ok().map(|_|f));
-    struct Reader<'a>{id:u64,source:&'a mut crate::media::ports::SourceLease,file:Option<std::fs::File>,offset:u64,shown:u64,step:u64}
+    struct Reader<'a>{id:u64,source:&'a mut media::ports::SourceLease,file:Option<std::fs::File>,offset:u64,shown:u64,step:u64}
     impl Read for Reader<'_> {
         fn read(&mut self,out:&mut[u8])->io::Result<usize> {
             if out.is_empty(){return Ok(0)}
@@ -381,8 +411,8 @@ fn prepare_source(id:u64,source:&mut crate::media::ports::SourceLease,size:u64,m
     Ok(())
 }
 
-fn attachment_poster(source:&mut crate::media::ports::SourceLease,mime:&str)->Option<(Vec<u8>,u32,u32,u32)> {
-    use crate::media::{policy::POSTER,ports::{ImageFrameRequestRecord,VideoFrameRequestRecord}};
+fn attachment_poster(source:&mut media::ports::SourceLease,mime:&str)->Option<(Vec<u8>,u32,u32,u32)> {
+    use media::{policy::POSTER,ports::{ImageFrameRequestRecord,VideoFrameRequestRecord}};
     let edge=POSTER.max_edge*2;
     let (frame,width,height,duration_ms)=if mime.starts_with("video/") {
         let probe=source.inspect_video().ok()?;
@@ -394,7 +424,7 @@ fn attachment_poster(source:&mut crate::media::ports::SourceLease,mime:&str)->Op
         (frame,w,h,0)
     } else {return None};
     if frame.rgba16 {return None}
-    let still=crate::media::image::encode_sdr_still(crate::media::image::DecodedStill{rgba:frame.pixels,width:frame.width,height:frame.height},POSTER).ok()?;
+    let still=media::image::encode_sdr_still(media::image::DecodedStill{rgba:frame.pixels,width:frame.width,height:frame.height},POSTER).ok()?;
     Some((still.bytes,width,height,duration_ms))
 }
 
@@ -539,7 +569,7 @@ mod tests {
         scope.core.db.messages().lock().execute("INSERT INTO conversations(id) VALUES(?1)",[conv]).unwrap();
         crate::locked::lock(&conv,"staging-code").unwrap(); crate::locked::unlock("staging-code").unwrap();
         let generation = scope.core.db.generation.load(Ordering::SeqCst);
-        let image = || crate::media::image::PreparedImage { bytes: b"private pixels".to_vec(), width:1,height:1,animated:false,animation_fallback:false };
+        let image = || media::image::PreparedImage { bytes: b"private pixels".to_vec(), width:1,height:1,animated:false,animation_fallback:false };
         let id = stage_prepared_image(image(),Some((conv,generation))).unwrap();
         assert_eq!(list()[0].id,id);
         crate::api::privacy::lock_private_conversations(); assert!(list().is_empty());

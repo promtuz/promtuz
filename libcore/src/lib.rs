@@ -6,7 +6,6 @@ pub mod devices;
 pub mod events;
 pub mod groups;
 pub(crate) mod locked;
-pub mod media;
 pub mod messaging;
 pub mod mls;
 pub mod net;
@@ -23,3 +22,4 @@ pub use store::messages as rows;
 mod test_support;
 
 uniffi::setup_scaffolding!();
+media::uniffi_reexport_scaffolding!();

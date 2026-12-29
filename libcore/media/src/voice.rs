@@ -14,7 +14,9 @@ const BARS: usize = 48;
 /// The longest that fits into a message.
 pub const MOST_MS: u32 = 120_000;
 /// One more page still fits.
-const MOST_BYTES: usize = crate::api::media::VOICE_MAX_BYTES - 8 * 1024;
+/// Same ceiling as an inline image: the frame is what holds it.
+pub const VOICE_MAX_BYTES: usize = 256 * 1024;
+const MOST_BYTES: usize = VOICE_MAX_BYTES - 8 * 1024;
 
 pub struct Recorder {
     encoder: Encoder,
@@ -165,7 +167,7 @@ mod tests {
         }
         let note = it.end().unwrap();
         assert!(it.is_full() && note.ms > 60_000 && note.ms <= MOST_MS);
-        assert!(note.data.len() <= crate::api::media::VOICE_MAX_BYTES);
+        assert!(note.data.len() <= VOICE_MAX_BYTES);
         assert_eq!((note.waveform.len(), note.waveform.iter().max()), (BARS, Some(&255)));
         // Once more, as after sending failed.
         assert_eq!(it.end().unwrap().data, note.data);

@@ -27,9 +27,12 @@ cargo run -q -p uniffi-bindgen -- generate --library target/aarch64-apple-darwin
     --language swift --out-dir "$GEN"
 mkdir -p "$OUT/include" ios/Promtuz/Generated
 # uniffi escapes Swift keywords like `open` in the C header too, which C can't parse.
-sed 's/`\([a-z]*\)`/\1/g' "$GEN/coreFFI.h" > "$OUT/include/coreFFI.h"
-cp "$GEN/coreFFI.modulemap" "$OUT/include/module.modulemap"
-cp "$GEN/core.swift" ios/Promtuz/Generated/
+: > "$OUT/include/module.modulemap"
+for c in core media; do
+    sed 's/`\([a-z]*\)`/\1/g' "$GEN/${c}FFI.h" > "$OUT/include/${c}FFI.h"
+    cat "$GEN/${c}FFI.modulemap" >> "$OUT/include/module.modulemap"
+    cp "$GEN/$c.swift" ios/Promtuz/Generated/
+done
 # The bundled resolver seeds, as Android takes them from secrets.properties.
 SEEDS=$(sed -n 's/^RESOLVER_SEEDS=//p' android/secrets.properties 2>/dev/null || true)
 printf 'let resolverSeeds = "%s"\n' "$SEEDS" > ios/Promtuz/Generated/Secrets.swift

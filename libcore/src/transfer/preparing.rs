@@ -88,7 +88,7 @@ fn announcement(
         && u64::from(p.width) * u64::from(p.height) <= 32_000_000 && p.duration_ms > 0;
     let thumb = p.thumb.clone().unwrap_or_default();
     // The encoded size, which lets recipients estimate how big it will be.
-    let (width, height) = if fits { crate::media::video::output_size(p.width, p.height, p.quality == QUALITY_HD) } else { (0, 0) };
+    let (width, height) = if fits { media::video::output_size(p.width, p.height, p.quality == QUALITY_HD) } else { (0, 0) };
     (p.mime.starts_with("video/") && p.quality != QUALITY_ORIGINAL && fits && thumb.len() <= 32 * 1024).then(|| PreparingMedia {
         target,
         attempt: MediaAttempt { generation: 0, id: target },
@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(jobs.len(), 1);
         assert_eq!((jobs[0].source.as_str(), jobs[0].quality), ("content://x/1", 1));
 
-        let image = crate::media::image::PreparedImage { bytes: b"pixels".to_vec(), width: 4, height: 3, animated: false, animation_fallback: false };
+        let image = media::image::PreparedImage { bytes: b"pixels".to_vec(), width: 4, height: 3, animated: false, animation_fallback: false };
         let staged = crate::transfer::staging::stage_prepared_image(image, None).unwrap();
         let rest = swap(conv, did, staged).unwrap();
         assert!(rest.is_some());
@@ -318,7 +318,7 @@ mod tests {
         let did: [u8; 16] = msg.inner.dispatch_id.as_slice().try_into().unwrap();
         cancel(conv, did).unwrap();
         assert_eq!(status(&conv, &did), None);
-        let image = crate::media::image::PreparedImage { bytes: b"p".to_vec(), width: 1, height: 1, animated: false, animation_fallback: false };
+        let image = media::image::PreparedImage { bytes: b"p".to_vec(), width: 1, height: 1, animated: false, animation_fallback: false };
         let staged = crate::transfer::staging::stage_prepared_image(image, None).unwrap();
         assert!(!finish(conv, did, staged).unwrap(), "finishing a cancelled message does nothing");
         assert!(crate::transfer::staging::list().is_empty(), "and its staged item is released");

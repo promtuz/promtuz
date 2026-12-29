@@ -2,37 +2,39 @@
 
 mod avif;
 pub mod frames;
-#[path = "image.rs"]
 pub mod image;
 pub mod import;
 mod job;
-pub(crate) mod policy;
+pub mod policy;
 pub mod ports;
-pub(crate) mod video;
+pub mod video;
 pub mod voice;
 
 pub use avif::AvifContentLightLevelRecord;
 pub use avif::AvifInfoRecord;
 pub use avif::AvifMasteringDisplayRecord;
 pub use avif::inspect_avif;
-pub(crate) use job::MediaCancellation;
-pub(crate) use job::{MediaJob, PreparedMedia};
+pub use job::{MediaCancellation, MediaJob, PreparedMedia};
 pub use policy::ImageCropRecord;
 pub use policy::MediaRequest;
 pub use policy::TimeRangeRecord;
 
-use crate::state::core;
 use anyhow::Result;
+use std::sync::OnceLock;
 
-pub(crate) fn alert(alert: crate::platform::MediaAlert) {
-    if let Some(events) = core().events.get() {
-        events.on_media_alert(alert);
-    }
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaAlert {
+    AnimationSimplified,
+    HdrConvertedToSdr,
+    VideoAudioRemoved,
 }
 
-#[cfg(test)]
-fn encode_avif(rgba: &[u8], w: u32, h: u32, quality: f32) -> Result<Vec<u8>> {
-    image::encode_sdr_avif(rgba, w, h, quality)
+pub static ON_ALERT: OnceLock<fn(MediaAlert)> = OnceLock::new();
+
+fn alert(alert: MediaAlert) {
+    if let Some(on_alert) = ON_ALERT.get() {
+        on_alert(alert);
+    }
 }
 
 const MAX_IMAGE_PIXELS: u64 = 32_000_000;
@@ -48,3 +50,5 @@ fn validate_dimensions(width: u32, height: u32) -> Result<()> {
     );
     Ok(())
 }
+
+uniffi::setup_scaffolding!();

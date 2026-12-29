@@ -15,8 +15,8 @@ use gpui::size;
 use gpui::svg;
 use platform::Denied;
 use platform::Mic;
-use pz::media::voice::MOST_MS;
-use pz::media::voice::Recorder;
+use ::media::voice::MOST_MS;
+use ::media::voice::Recorder;
 use ui::clear;
 use ui::icon;
 

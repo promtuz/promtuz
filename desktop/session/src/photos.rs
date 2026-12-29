@@ -1,6 +1,6 @@
 use image::RgbaImage;
 use pz::api::profile;
-use pz::media::image::decode_avatar;
+use media::image::decode_avatar;
 
 /// The photo of a person, by key, or of a group, by id. Blocks.
 pub fn photo_of(key: &[u8]) -> Option<RgbaImage> {

@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 pz = { package = "core", path = "../libcore", features = ["host-tests"] }
+media = { path = "../libcore/media" }
 anyhow.workspace = true
 hex.workspace = true
 blake3 = "1.8.9"

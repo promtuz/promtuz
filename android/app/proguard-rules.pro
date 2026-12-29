@@ -22,6 +22,7 @@
 
 # --- uniffi generated bindings + JNA (JNI/reflection, must survive R8) ---
 -keep class uniffi.core.** { *; }
+-keep class uniffi.media.** { *; }
 -keep class com.sun.jna.** { *; }
 -keepclassmembers class * extends com.sun.jna.** { *; }
 -keep class * implements com.sun.jna.Library { *; }

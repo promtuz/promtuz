@@ -21,10 +21,10 @@ use pz::api::media::AvifDecoder;
 use pz::api::media::get_message_media;
 use pz::api::stickers::StickerRecord;
 use pz::api::stickers::sticker_image;
-use pz::media::image::DecodedStill;
-use pz::media::image::decode_avatar;
-use pz::media::image::decode_avif_sdr;
-use pz::media::image::decode_sdr_still;
+use ::media::image::DecodedStill;
+use ::media::image::decode_avatar;
+use ::media::image::decode_avif_sdr;
+use ::media::image::decode_sdr_still;
 use session::outbox;
 use ui::Motion;
 

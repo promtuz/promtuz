@@ -80,7 +80,7 @@ pub fn prepare_video_sticker(
         "This video is too long to turn into a sticker."
     );
     if probe.hdr {
-        super::alert(crate::platform::MediaAlert::HdrConvertedToSdr);
+        super::alert(crate::MediaAlert::HdrConvertedToSdr);
     }
 
     let frame_count =
@@ -88,7 +88,7 @@ pub fn prepare_video_sticker(
             / 1_000_000)
             .clamp(2, 600)) as u32;
     let frame_duration_ms = (probe.duration_us / u64::from(frame_count) / 1_000).max(10) as u32;
-    let limits = crate::media::MediaRequest::resource_limits();
+    let limits = crate::MediaRequest::resource_limits();
     // A 512px RGBA frame is 1 MiB. Long sticker timelines still need to fit
     // the same bounded FrameStore, so choose the largest edge that can hold
     // every requested frame before the adapter allocates pixels.
@@ -106,7 +106,7 @@ pub fn prepare_video_sticker(
             !frame.rgba16,
             "This device cannot convert video frames to SDR pixels."
         );
-        crate::media::validate_dimensions(frame.width, frame.height)?;
+        crate::validate_dimensions(frame.width, frame.height)?;
         if let Some((width, height)) = dimensions {
             ensure!(
                 (frame.width, frame.height) == (width, height),
@@ -129,11 +129,11 @@ pub fn prepare_video_sticker(
 }
 
 impl PreparedVideo {
-    pub(crate) fn size(&self) -> Result<u64> {
+    pub fn size(&self) -> Result<u64> {
         self.file.size()
     }
 
-    pub(crate) fn reader(&self) -> Result<std::fs::File> {
+    pub fn reader(&self) -> Result<std::fs::File> {
         self.file.reader()
     }
 }
@@ -209,11 +209,9 @@ pub(crate) fn prepare_video(
         cancellation.check()?;
         // An HD clip can run to gigabytes, too much for a memfd held in RAM. A streamed one is
         // reopened for serving, which Android refuses for a memfd.
-        let anonymous=if hd || cancellation.stream().is_some() {super::import::AnonymousFile::on_disk(import_directory)?} else {super::import::AnonymousFile::new()?};
+        let anonymous=if hd || cancellation.publisher().is_some() {super::import::AnonymousFile::on_disk(import_directory)?} else {super::import::AnonymousFile::new()?};
         let output=anonymous.path().to_owned();
-        let _served = cancellation.stream().map(|(conversation, target)| {
-            crate::transfer::stream::publish(conversation, target, output.to_string_lossy().into_owned())
-        });
+        let _served = cancellation.publisher().map(|publish| publish(&output));
         let result = (|| {
             let report = source.render_video(VideoRenderRequestRecord {
                 plan: plan.clone(),
@@ -241,7 +239,7 @@ pub(crate) fn prepare_video(
                 POSTER,
             )?;
             if report.audio_removed {
-                super::alert(crate::platform::MediaAlert::VideoAudioRemoved);
+                super::alert(crate::MediaAlert::VideoAudioRemoved);
             }
             Ok(PreparedVideo {
                 file:anonymous,
@@ -301,14 +299,14 @@ fn trim_range(duration_us: u64, trim: Option<TimeRangeRecord>) -> Result<(u64, u
 }
 
 /// What an encode of a `width`×`height` source comes out as.
-pub(crate) fn output_size(width: u32, height: u32, hd: bool) -> (u32, u32) {
+pub fn output_size(width: u32, height: u32, hd: bool) -> (u32, u32) {
     let profile = if hd { VIDEO_HD } else { VIDEO };
     fit(f64::from(width), f64::from(height), profile.max_width, profile.max_height)
 }
 
 /// Encoders land close to their target bitrate, so this is near the final size. An HD encode of a
 /// small source reads as Standard and comes out larger.
-pub(crate) fn estimated_size(width: u32, height: u32, duration_ms: u32) -> u64 {
+pub fn estimated_size(width: u32, height: u32, duration_ms: u32) -> u64 {
     let hd = width.max(height) > VIDEO.max_width || width.min(height) > VIDEO.max_height;
     let bitrate = if hd { VIDEO_HD.video_bitrate } else { VIDEO_BITRATE } + AUDIO_BITRATE;
     u64::from(bitrate) * u64::from(duration_ms) / 8_000
@@ -440,7 +438,7 @@ fn validate_probe(probe: &VideoProbeRecord) -> Result<()> {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use crate::media::{
+    use crate::{
         ports::{DecodedImageFrameRecord, MediaSource, SourceLease, VideoRenderReportRecord},
     };
 
@@ -722,7 +720,7 @@ mod tests {
     #[test]
     fn long_video_sticker_reduces_the_decode_edge_before_frame_storage() {
         let frame_count = 600_u32;
-        let limits = crate::media::MediaRequest::resource_limits();
+        let limits = crate::MediaRequest::resource_limits();
         let frame_bytes = limits.job_bytes / u64::from(frame_count);
         let edge = ((frame_bytes / 4) as f64).sqrt() as u32;
         assert!(edge < STICKER.image.max_edge);

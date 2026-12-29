@@ -1,6 +1,7 @@
 //! Contracts the host client implements for core: key custody and event delivery. They live
 //! outside `api` because the engine must not depend on the FFI layer.
 
+use media::MediaAlert;
 use crate::events::connection::ConnectionState;
 use crate::events::messaging::MessageEv;
 
@@ -51,13 +52,6 @@ pub trait CoreEvents: Send + Sync {
     fn on_call_video_bitrate(&self, kbps: u32);
     /// A completed media job used a valid lower rung. The host may show this once.
     fn on_media_alert(&self, alert: MediaAlert);
-}
-
-#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MediaAlert {
-    AnimationSimplified,
-    HdrConvertedToSdr,
-    VideoAudioRemoved,
 }
 
 /// `call` is the 16-byte id every call API takes; `conversation` is where the call row lands.

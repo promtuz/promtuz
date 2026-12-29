@@ -18,9 +18,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import uniffi.core.TimeRangeRecord
-import uniffi.core.VideoEncodingPlanRecord
-import uniffi.core.VideoRenderRequestRecord
+import uniffi.media.TimeRangeRecord
+import uniffi.media.VideoEncodingPlanRecord
+import uniffi.media.VideoRenderRequestRecord
 
 @RunWith(AndroidJUnit4::class)
 class AndroidVideoAdapterInstrumentedTest {

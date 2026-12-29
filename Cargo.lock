@@ -1593,6 +1593,7 @@ dependencies = [
  "hex",
  "image",
  "jiff 1.1.1",
+ "media",
  "platform",
  "rand 0.10.5",
  "session",
@@ -1624,17 +1625,15 @@ dependencies = [
  "common",
  "ed25519-dalek 3.0.0",
  "expect-test",
- "gif",
  "hex",
  "hkdf 0.13.0",
  "hpke-rs 0.8.2",
  "hpke-rs-crypto 0.8.1",
  "hpke-rs-libcrux 0.8.2",
  "if-addrs",
- "image",
- "libc",
  "log",
  "lz4_flex 0.14.2",
+ "media",
  "openmls",
  "openmls_basic_credential",
  "openmls_libcrux_crypto",
@@ -5732,6 +5731,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "media"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gif",
+ "image",
+ "libc",
+ "opus",
+ "promtuz-avif",
+ "store",
+ "tempfile",
+ "uniffi",
+ "zeroize",
+]
+
+[[package]]
 name = "media-bench"
 version = "0.7.1"
 dependencies = [
@@ -8649,6 +8664,7 @@ dependencies = [
  "gpui",
  "image",
  "log",
+ "media",
  "mime_guess",
  "netwatcher",
  "platform",
@@ -8802,6 +8818,7 @@ dependencies = [
  "core",
  "hex",
  "libc",
+ "media",
  "reqwest",
  "rusqlite",
  "rustls",
@@ -9370,6 +9387,7 @@ dependencies = [
  "ed25519-dalek 3.0.0",
  "hex",
  "image",
+ "media",
  "serde_json",
  "tempfile",
  "tokio",

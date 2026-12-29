@@ -96,7 +96,7 @@ impl Default for Stickers {
 }
 
 pub struct SourceImage {
-    pub image: crate::media::image::PreparedImage,
+    pub image: media::image::PreparedImage,
 }
 
 pub struct PackView {
