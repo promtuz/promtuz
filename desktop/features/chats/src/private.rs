@@ -244,12 +244,12 @@ impl ChatsScreen {
             }).icon(icon::privacy::outlined::LOCK));
             choices.push(Choice::new("Lock settings", move |window, cx| {
                 screen.update(cx, |this, cx| this.lock_settings(id, window, cx)).ok();
-            }));
+            }).icon(icon::settings::outlined::GEAR));
         } else if chat.locked {
             choices.push(entry("Unlock chat", Mode::Unlock).icon(icon::privacy::outlined::LOCK));
         } else {
             choices.push(entry("Lock chat", Mode::Lock).icon(icon::privacy::outlined::LOCK));
-            if !chat.is_group() { choices.push(entry("Hide chat", Mode::Hide)) }
+            if !chat.is_group() { choices.push(entry("Hide chat", Mode::Hide).icon(icon::privacy::outlined::HIDDEN_CHAT)) }
         }
     }
 

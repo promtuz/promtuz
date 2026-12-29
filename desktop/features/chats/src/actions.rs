@@ -67,7 +67,7 @@ impl ChatsScreen {
             }))
     }
 
-    /// `whole` when it stands for the open chat, not a row.
+    /// `whole` when it stands for the open chat. A row has only what is done often.
     pub(crate) fn open_menu(&mut self, id: Id, at: Point<Pixels>, whole: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.list.chats.iter().find(|chat| chat.id == id) else { return };
         let act = |act: fn(Id) -> Done| {
@@ -82,6 +82,9 @@ impl ChatsScreen {
         };
         let mut choices = if chat.request { Self::answers(&id, cx) } else { vec![] };
         if !chat.locked && !chat.request {
+            if chat.unread > 0 && !whole {
+                choices.push(Choice::new("Mark read", act(messaging::mark_conversation_read)).icon(icon::chat::outlined::MESSAGE_CHECK));
+            }
             choices.push(match chat.pinned {
                 true => Choice::new("Unpin", act(|id| messaging::set_conversation_pinned(id, false))).icon(icon::chat::outlined::UNPIN),
                 false => Choice::new("Pin", act(|id| messaging::set_conversation_pinned(id, true))).icon(icon::chat::outlined::PIN),
@@ -93,17 +96,18 @@ impl ChatsScreen {
                 false => Choice::new("Mute", act(|id| messaging::set_conversation_muted(id, true))).icon(icon::media::outlined::VOLUME_OFF),
             });
         }
-        if self.people.names.contains_key(&chat.key) && !chat.locked && !chat.request {
+        if whole && self.people.names.contains_key(&chat.key) && !chat.locked && !chat.request {
             let (screen, peer) = (cx.weak_entity(), chat.key.clone());
             let nickname = move |window: &mut Window, cx: &mut App| drop(screen.update(cx, |this, cx| this.ask_nickname(peer, window, cx)));
             choices.push(Choice::new("Nickname", nickname).icon(icon::actions::outlined::EDIT));
         }
-        self.private_choices(chat, &mut choices, cx);
+        if whole {
+            self.private_choices(chat, &mut choices, cx);
+        }
         if !chat.locked && !chat.request {
-            if chat.unread > 0 {
-                choices.push(Choice::new("Mark read", act(messaging::mark_conversation_read)).icon(icon::chat::outlined::MESSAGE_CHECK));
+            if whole || chat.saved {
+                choices.push(Choice::new("Clear history", ask(Self::ask_clear)).icon(icon::actions::outlined::BROOM));
             }
-            choices.push(Choice::new("Clear history", ask(Self::ask_clear)).icon(icon::actions::outlined::BROOM));
             if !chat.saved {
                 choices.push(Choice::new("Delete chat", ask(Self::ask_delete)).icon(icon::actions::outlined::TRASH).danger());
             }

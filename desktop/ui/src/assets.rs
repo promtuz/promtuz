@@ -150,6 +150,7 @@ icons! {
             LOCK = "i_lock",
         }
         outlined {
+            HIDDEN_CHAT = "oi_hidden_chat",
             LOCK = "oi_lock",
         }
     }
