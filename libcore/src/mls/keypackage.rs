@@ -20,6 +20,7 @@ use common::utils::now_ms;
 use ed25519_dalek::Signer;
 use openmls::prelude::Capabilities;
 use openmls::prelude::CredentialWithKey;
+use openmls::prelude::ExtensionType;
 use openmls::prelude::KeyPackage;
 use openmls::prelude::Lifetime;
 use openmls::prelude::tls_codec::Serialize as _;
@@ -151,7 +152,7 @@ impl KeyPackageStash {
                 Some(&[PROMTUZ_CIPHERSUITE]),
                 // Groups carry their metadata in a context extension, and RFC 9420 refuses to add
                 // a leaf that does not declare every extension in the context.
-                Some(&[GROUP_META_EXTENSION]),
+                Some(&[GROUP_META_EXTENSION, ExtensionType::LastResort]),
                 None, /* proposals */
                 None, /* credentials */
             ))
@@ -481,6 +482,7 @@ mod tests {
         assert!(common::proto::mls_wire::kp_batch_fits(&published));
         let last = published[0].clone();
         assert!(last.last_resort && published[1..].iter().all(|r| !r.last_resort));
+        assert_eq!(stash.purge_invalid_records(now_ms()), 0);
 
         // A group joined through it keeps its leaf key past the record's expiry.
         stash.on_consumed(&last.kp_ref.0).unwrap();
