@@ -10,7 +10,7 @@
       android:strokeLineCap="round"
       android:strokeLineJoin="round"/>
   <path
-      android:pathData="M14.601 14.601C17.4946 14.8962 19.8309 17.0658 20.3417 19.875C20.3417 20.0306 20.3313 20.1758 20.3106 20.3106M17.0288 21.625L5.4083 21.625C4.2417 21.625 3.6583 21.0416 3.6583 19.875C4.2024 16.8827 6.8175 14.6162 9.9713 14.5675"
+      android:pathData="M17.0288 21.625L5.4083 21.625C4.2417 21.625 3.6583 21.0416 3.6583 19.875C4.2024 16.8827 6.8175 14.6162 9.9713 14.5675"
       android:strokeColor="#e3e3e3"
       android:strokeWidth="1.75"
       android:strokeLineCap="round"
