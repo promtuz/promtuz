@@ -326,6 +326,8 @@ private final class Film: NSObject, AVAssetResourceLoaderDelegate {
     let output: AVPlayerItemVideoOutput
     let work = DispatchQueue(label: "com.promtuz.film", attributes: .concurrent)
     var goal: CMTime?
+    /// Where it is on its way to.
+    var aim: CMTime?
     var seeking = false
 
     init(_ source: UnsafeRawPointer, _ length: Int64, _ type: String, _ read: @escaping Read, _ drop: @escaping Drop) {
@@ -400,10 +402,10 @@ private final class Film: NSObject, AVAssetResourceLoaderDelegate {
 
     private func next() {
         guard let to = goal else {
-            seeking = false
+            (seeking, aim) = (false, nil)
             return
         }
-        goal = nil
+        (goal, aim) = (nil, to)
         player.seek(to: to, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             DispatchQueue.main.async { self?.next() }
         }
@@ -448,7 +450,7 @@ public func filmAt(_ it: UnsafeMutableRawPointer, _ length: UnsafeMutablePointer
     let it = film(it)
     state.pointee = it.player.currentItem?.status == .failed ? -1 : it.player.rate != 0 ? 1 : 0
     length.pointee = it.player.currentItem?.duration.seconds ?? 0
-    return (it.goal ?? it.player.currentTime()).seconds
+    return (it.goal ?? it.aim ?? it.player.currentTime()).seconds
 }
 
 /// The picture for now, when it is another one than before. The caller releases it.
@@ -688,7 +690,7 @@ private func convert(
     ])
     var pairs: [(AVAssetReaderOutput, AVAssetWriterInput)] = [(seen, seenIn)]
     // Phones add a second one for sound from all around, which few can play.
-    if let sound = asset.tracks(withMediaType: .audio).first {
+    if let sound = asset.tracks(withMediaType: .audio).first, sound.timeRange.intersection(part).duration > .zero {
         let about = sound.formatDescriptions.first.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0 as! CMAudioFormatDescription)?.pointee }
         let channels = min(2, max(1, about?.mChannelsPerFrame ?? 2)), hertz = about?.mSampleRate == 44_100 ? 44_100 : 48_000
         pairs.append((

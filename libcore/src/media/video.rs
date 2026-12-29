@@ -202,8 +202,7 @@ pub(crate) fn prepare_video(
 ) -> Result<PreparedVideo> {
     let profile: VideoProfile = if hd { VIDEO_HD } else { VIDEO };
     let mut input = source.inspect_video()?;
-    let (start_us, end_us) = trim_range(input.duration_us, trim)?;
-    input.duration_us = end_us - start_us;
+    keep_only(&mut input, trim)?;
     let mut last_error = None;
 
     for plan in plans(&input, hd)? {
@@ -270,6 +269,21 @@ pub(crate) fn prepare_video(
         }
     }
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("This video could not be compressed.")))
+}
+
+/// What is known of a video becomes what is known of the part that is kept.
+fn keep_only(input: &mut VideoProbe, trim: Option<TimeRange>) -> Result<()> {
+    let (start_us, end_us) = trim_range(input.duration_us, trim)?;
+    input.duration_us = end_us - start_us;
+    if trim.is_none() { return Ok(()) }
+    if let Some(long) = input.audio.as_mut().and_then(|it| it.duration_us.as_mut()) {
+        *long = (*long).min(end_us).saturating_sub(start_us);
+    }
+    // The sound ended before this part.
+    if input.audio.as_ref().is_some_and(|it| it.duration_us == Some(0)) {
+        (input.audio, input.audio_tracks) = (None, 0);
+    }
+    Ok(())
 }
 
 fn trim_range(duration_us: u64, trim: Option<TimeRange>) -> Result<(u64, u64)> {
@@ -494,6 +508,22 @@ mod tests {
         encoded.frame_rate = Some(30.0);
         encoded.duration_us = 400_000;
         assert!(validate_output_with_audio_fallback(&source, &encoded, &plan, false).is_err());
+    }
+
+    #[test]
+    fn the_sound_is_trimmed_with_the_pictures() {
+        let kept = |sound_us, start_ms, end_ms| {
+            let mut input = source();
+            input.duration_us = 6_000_000;
+            input.audio = Some(VideoAudioProbe { mime: "audio/mp4a-latm".into(), duration_us: sound_us, bitrate: None, channels: Some(2) });
+            input.audio_tracks = 1;
+            keep_only(&mut input, Some(TimeRange { start_ms, end_ms })).unwrap();
+            (input.duration_us, input.audio.map(|it| it.duration_us), input.audio_tracks)
+        };
+        assert_eq!(kept(Some(6_000_000), 1_200, 5_000), (3_800_000, Some(Some(3_800_000)), 1));
+        assert_eq!(kept(Some(2_000_000), 1_200, 5_000), (3_800_000, Some(Some(800_000)), 1));
+        assert_eq!(kept(Some(1_000_000), 1_200, 5_000), (3_800_000, None, 0));
+        assert_eq!(kept(None, 1_200, 5_000), (3_800_000, Some(None), 1));
     }
 
     #[test]

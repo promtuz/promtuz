@@ -294,7 +294,16 @@ impl Render for Trim {
         let (long, part, at, frames, kept) = (self.long, self.part, self.at, self.frames.clone(), self.line.clone());
         let rings = self.ends.clone();
         let (accent, dim, back, card) = (theme.accent_fill, Rgba { a: 0.72, ..theme.card }, theme.grouped_page, theme.card);
+        let (this, held) = (cx.weak_entity(), self.held.is_some());
         let strip = canvas(move |bounds, _, _| kept.set(bounds), move |bounds: Bounds<Pixels>, _, window, _| {
+            if held {
+                // Beyond the dialog too.
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase.capture() && event.dragging() {
+                        this.update(cx, |this, cx| this.drag(event.position.x, cx)).ok();
+                    }
+                });
+            }
             let across = bounds.size.width;
             let whole = Bounds::new(bounds.origin - point(px(GRIP), px(0.)), size(across + px(2. * GRIP), bounds.size.height));
             Squircle::new(whole, px(13.)).fill(back, window);
@@ -365,7 +374,6 @@ impl Render for Trim {
             .p(px(6.))
             .on_mouse_down(MouseButton::Left, stay)
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| if event.dragging() { this.drag(event.position.x, cx) }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.held = None))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.held = None))
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| next_within(&this.all, false, window, cx)))
