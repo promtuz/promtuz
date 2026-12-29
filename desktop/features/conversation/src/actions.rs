@@ -60,6 +60,50 @@ impl Conversation {
         if self.picks.on() {
             return self.picks_menu(event.position, window, cx);
         }
+        self.menu_of(message, event.position, window, cx);
+    }
+
+    /// Whether the menu of a message is open.
+    pub fn has_menu(&self, cx: &gpui::App) -> bool {
+        self.menu.as_ref().and_then(|(_, menu)| menu.upgrade()).is_some_and(|menu| !menu.read(cx).closing)
+    }
+
+    /// Opens the menu of the last message in view, then that of the one before or after.
+    pub fn step_menu(&mut self, up: bool, window: &mut Frame, cx: &mut Context<Self>) {
+        let open = self.menu.take().filter(|(_, menu)| menu.upgrade().is_some_and(|menu| !menu.read(cx).closing));
+        if self.picks.on() || self.left {
+            return;
+        }
+        let rows = &self.stage.rows;
+        let height = px(self.height());
+        let place = |at: usize| {
+            let (_, y) = self.stage.placed.iter().find(|(i, _)| *i == at)?;
+            Some(rows[at].bounds(*y)).filter(|it| it.bottom() > px(24.) && it.bottom() <= height + px(1.))
+        };
+        let has = |at: &usize| !rows[*at].leaving && !matches!(rows[*at].message.kind, Kind::Event | Kind::Typing);
+        let from = open.as_ref().and_then(|(id, _)| rows.iter().position(|row| row.message.id == *id));
+        let next = match from {
+            Some(from) if up => (0..from).rev().find(has),
+            Some(from) => (from + 1..rows.len()).find(has),
+            None => (0..rows.len()).rev().find(|at| has(at) && place(*at).is_some()),
+        };
+        let Some(next) = next else {
+            self.menu = open;
+            return;
+        };
+        let (message, seen) = (rows[next].message.clone(), place(next));
+        let at = seen.map_or(point(px(self.column / 3.), px(SHOWN)), |it| it.bottom_left() + point(px(16.), px(-6.)));
+        if seen.is_none() {
+            self.stage.show(&message.id, SHOWN, Some(self.height()));
+        }
+        if let Some(menu) = open.and_then(|(_, menu)| menu.upgrade()) {
+            menu.update(cx, |menu, cx| menu.close(window, cx));
+        }
+        let at = at - self.local(Point::default(), window);
+        self.menu_of(message, at, window, cx);
+    }
+
+    fn menu_of(&mut self, message: Rc<Message>, at: Point<Pixels>, window: &mut Frame, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let act = |act: Act| {
             let (this, id) = (this.clone(), message.id.clone());
@@ -82,7 +126,6 @@ impl Conversation {
                 let given = message.given.iter().any(|it| it.mine && it.emoji == emoji);
                 Choice::new(emoji, act(Box::new(move |this, message, _, cx| this.react(&message, emoji.into(), cx)))).emoji(given)
             }));
-            let at = event.position;
             choices.push(Choice::new("More reactions", act(Box::new(move |this, message, window, cx| {
                 this.pick_emoji(at, false, window, cx, move |this, emoji, cx| {
                     // Taking one back is for the chip below it.
@@ -103,9 +146,9 @@ impl Conversation {
             let text = text.to_string();
             choices.push(Choice::new(label, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text))).icon(icon::actions::outlined::COPY));
         }
-        let under = if let Some(Hit::Tile(i)) = self.hit(event.position, window) { message.media.get(i) } else { None };
+        let under = if let Some(Hit::Tile(i)) = self.hit(at, window) { message.media.get(i) } else { None };
         choices.extend(self.media_choices(&message.media, under, cx));
-        if let Some(Hit::Text { link: Some(link), .. }) = self.hit(event.position, window) {
+        if let Some(Hit::Text { link: Some(link), .. }) = self.hit(at, window) {
             choices.push(Choice::new("Copy link", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(link))).icon(icon::actions::outlined::LINK));
         }
         if self.closed.is_none() && !self.records() && message.editable() {
@@ -120,7 +163,7 @@ impl Conversation {
         }
         choices.push(Choice::new("Select", act(Box::new(|this, message, window, cx| this.pick(&message, window, cx)))).icon(icon::actions::outlined::CHECK_CIRCLE));
         choices.push(Choice::new("Delete", act(Box::new(|this, message, window, cx| this.ask_delete(vec![message], window, cx)))).icon(icon::actions::outlined::TRASH).danger());
-        let menu = cx.new(|cx| Popup::menu(event.position, choices, window, cx));
+        let menu = cx.new(|cx| Popup::menu(at, choices, window, cx));
         self.menu = Some((message.id.clone(), menu.downgrade()));
         cx.emit(Event::Open(menu));
     }

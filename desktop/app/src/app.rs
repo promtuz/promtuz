@@ -127,6 +127,9 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Previous Chat", chats::PreviousChat),
             MenuItem::separator(),
             MenuItem::action("Group Info", chats::GroupInfo),
+            MenuItem::separator(),
+            MenuItem::action("Actions for the Message Before", chats::MessageBefore),
+            MenuItem::action("Actions for the Message After", chats::MessageAfter),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
@@ -175,7 +178,13 @@ fn open_window(cx: &mut App) {
             cx.new(|cx| {
                 // The person may have been in System Settings.
                 cx.observe_window_activation(window, |_, _, cx| {
-                    cx.set_reduce_motion(platform::reduce_motion());
+                    // Linux asks another program for it.
+                    let still = cx.background_spawn(async { platform::reduce_motion() });
+                    cx.spawn(async move |_, cx| {
+                        let still = still.await;
+                        cx.update(|cx| cx.set_reduce_motion(still))
+                    })
+                    .detach();
                     set_menus(cx);
                 })
                 .detach();

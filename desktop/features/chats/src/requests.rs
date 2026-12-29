@@ -27,6 +27,7 @@ impl ChatsScreen {
 
     pub(crate) fn see_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.end_search(window, cx);
+        self.unfold(window, cx);
         self.show_requests(true, cx);
         self.settle(window, cx);
     }

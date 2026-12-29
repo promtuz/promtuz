@@ -5,7 +5,8 @@ mod faces;
 mod root;
 
 fn main() -> anyhow::Result<()> {
-    // ponytail: GNOME draws no frame around Wayland windows. Draw our own if XWayland looks blurry there.
+    // ponytail: GNOME draws no frame around Wayland windows. What we open from here gets XWayland too.
+    // Draw our own if either is a bother.
     #[cfg(target_os = "linux")]
     if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|it| it.contains("GNOME")) && std::env::var_os("DISPLAY").is_some() {
         // SAFETY: nothing else runs yet.

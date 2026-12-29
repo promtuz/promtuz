@@ -95,6 +95,8 @@ pub use commands::Attach;
 pub use commands::Find;
 pub use commands::FindAll;
 pub use commands::GroupInfo;
+pub use commands::MessageAfter;
+pub use commands::MessageBefore;
 pub use commands::NewChat;
 pub use commands::NewGroup;
 pub use commands::NextChat;
@@ -587,7 +589,13 @@ impl ChatsScreen {
 
     fn search_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.relock(cx);
-        // The strip has no room for it.
+        self.unfold(window, cx);
+        self.field.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// For what the strip has no room for.
+    pub(crate) fn unfold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.side.as_ref().is_some_and(|side| side.get() < SNAP) {
             if f32::from(window.viewport_size().width) < NARROW {
                 self.close_chat(cx);
@@ -595,8 +603,6 @@ impl ChatsScreen {
             self.want = self.want.max(SIDE);
             self.keep_side(cx);
         }
-        self.field.focus_handle(cx).focus(window, cx);
-        cx.notify();
     }
 
     fn first_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {

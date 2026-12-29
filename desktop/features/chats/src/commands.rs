@@ -44,7 +44,7 @@ use ui::surface;
 use crate::ChatsScreen;
 use crate::chat::Id;
 
-actions!(chats, [Find, FindAll, OpenSettings, NewChat, NewGroup, NextChat, PreviousChat, GroupInfo, Attach, Shortcuts]);
+actions!(chats, [Find, FindAll, OpenSettings, NewChat, NewGroup, NextChat, PreviousChat, GroupInfo, Attach, MessageBefore, MessageAfter, Shortcuts]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -58,6 +58,8 @@ pub fn bind_keys(cx: &mut App) {
         shortcut("secondary-i", GroupInfo, cx),
         shortcut("secondary-o", Attach, cx),
         shortcut("secondary-s", Save, cx),
+        shortcut("alt-up", MessageBefore, cx),
+        shortcut("alt-down", MessageAfter, cx),
         shortcut("secondary-/", Shortcuts, cx),
     ]);
 }
@@ -79,6 +81,7 @@ const GROUPS: [(&str, &[Line]); 4] = [
         ("Group info", "chats::GroupInfo"),
         ("Attach files", "chats::Attach"),
         ("Edit your last message", "up"),
+        ("Actions for a message", "chats::MessageBefore"),
         ("Select a message", "secondary-click"),
         ("Scroll back", "pageup"),
         ("Scroll on", "pagedown"),
@@ -121,6 +124,7 @@ impl ChatsScreen {
         let free = known && self.popups.iter().all(|popup| popup.read(cx).closing);
         let here = free && self.settings.is_none();
         let writes = self.chat.as_ref().is_some_and(|chat| chat.read(cx).field().is_some());
+        let menu = self.chat.as_ref().is_some_and(|chat| free || chat.read(cx).has_menu(cx));
         page.on_action(cx.listener(Self::open_settings))
             .when(known, |page| page.on_action(cx.listener(Self::toggle_guide)))
             .when(free, |page| page.on_action(cx.listener(Self::find_here)))
@@ -131,6 +135,10 @@ impl ChatsScreen {
                     .on_action(cx.listener(|this, _: &NextChat, window, cx| this.go_by(1, window, cx)))
                     .on_action(cx.listener(|this, _: &PreviousChat, window, cx| this.go_by(-1, window, cx)))
             })
+            .when(menu && known && self.settings.is_none() && !self.group.covers, |page| {
+                page.on_action(cx.listener(|this, _: &MessageBefore, window, cx| this.step_menu(true, window, cx)))
+                    .on_action(cx.listener(|this, _: &MessageAfter, window, cx| this.step_menu(false, window, cx)))
+            })
             .when(here && self.group.id.is_some(), |page| page.on_action(cx.listener(|this, _: &GroupInfo, window, cx| this.toggle_group(window, cx))))
             .when(here && writes && !self.group.covers, |page| {
                 page.on_action(cx.listener(|this, _: &Attach, window, cx| {
@@ -139,6 +147,12 @@ impl ChatsScreen {
                     }
                 }))
             })
+    }
+
+    fn step_menu(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = &self.chat {
+            chat.update(cx, |chat, cx| chat.step_menu(up, window, cx));
+        }
     }
 
     fn go_by(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
