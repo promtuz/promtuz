@@ -8,7 +8,7 @@ use common::utils::now_ms;
 use rusqlite::params;
 
 use super::session::MlsContext;
-use crate::mls::MlsGroupHandle;
+use mls::MlsGroupHandle;
 use crate::net::dht_client::DhtClient;
 
 /// Longer than any reconnect or redelivery of a Retained Welcome.
@@ -26,7 +26,7 @@ fn sweep(conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
 
 /// False when the message isn't worth holding or a cap is hit; the caller then drops it as before.
 pub(crate) fn hold(
-    provider: &crate::mls::PromtuzMlsProvider, gid: &[u8; 32], device: &DeviceAuth, payload: &[u8],
+    provider: &mls::PromtuzMlsProvider, gid: &[u8; 32], device: &DeviceAuth, payload: &[u8],
     accepted_at_ms: u64, dispatch: &[u8; 16], stranger: bool,
 ) -> Result<bool> {
     let sender = device.ipk.0;

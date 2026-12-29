@@ -19,11 +19,11 @@ use crate::people::contact::Contact;
 use crate::chats::conversation::Conversation;
 use crate::account::identity::Identity;
 use crate::messaging::delivery::send_pair_decline;
-use crate::mls::EpochCatchupBuffer;
-use crate::mls::KeyPackageStash;
-use crate::mls::MlsGroupHandle;
-use crate::mls::PromtuzMlsProvider;
-use crate::mls::process_welcome;
+use mls::EpochCatchupBuffer;
+use mls::KeyPackageStash;
+use mls::MlsGroupHandle;
+use mls::PromtuzMlsProvider;
+use mls::process_welcome;
 use crate::net::dht_client::DhtClient;
 use crate::state::core;
 
@@ -79,7 +79,7 @@ pub(crate) async fn pair_with_consent(
     to: [u8; 32], peer_name: String, pairing: Option<PairingP>, held: Option<tokio::sync::OwnedMutexGuard<()>>,
 ) -> Result<()> {
     let our_ipk = Identity::require_ipk()?;
-    let ipk_signer = crate::devices::ThisDevice::for_ipk(&our_ipk)?;
+    let ipk_signer = crate::devices::this_for(&our_ipk)?;
 
     let client = core()
         .session()
@@ -332,7 +332,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
     }
     let accepted = if let Some(history) = history {
         let kp_ref = env.kp_ref_used.0;
-        let accepted = crate::mls::recovery::accept_welcome(
+        let accepted = mls::recovery::accept_welcome(
             ctx.provider,
             &env,
             history,
@@ -391,7 +391,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
 
     if history.is_some() {
         let path =
-            crate::mls::recovery::history(ctx.provider, &group.group_id(), group.branch_id())?;
+            mls::recovery::history(ctx.provider, &group.group_id(), group.branch_id())?;
         crate::groups::member_requests::anchor(&group.group_id(), path[0].branch.0)?;
         if left.is_some() {
             crate::groups::came_back(&group.group_id())?;
@@ -606,8 +606,8 @@ mod tests {
     use crate::messaging::react;
     use crate::messaging::session::build_self_credential;
     use crate::messaging::session::fetch_verified_keypackages;
-    use crate::mls::GroupMeta;
-    use crate::mls::make_welcome_envelope;
+    use mls::GroupMeta;
+    use mls::make_welcome_envelope;
     use crate::test_support::ScopedCore;
     use crate::test_support::data::identity;
     use crate::test_support::net::Device;

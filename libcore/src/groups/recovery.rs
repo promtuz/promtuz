@@ -23,14 +23,14 @@ use crate::chats::conversation::Conversation;
 use store::outbox::OpType;
 use crate::messaging::receive::InboundDecoded;
 use crate::messaging::send::SealedMessage;
-use crate::mls::MlsGroupHandle;
-use crate::mls::PromtuzMlsProvider;
-use crate::mls::recovery::Candidate;
-use crate::mls::recovery::DispatchJob;
-use crate::mls::recovery::Received;
-use crate::mls::recovery::Replay;
-use crate::mls::recovery::Transaction;
-use crate::mls::recovery::{
+use mls::MlsGroupHandle;
+use mls::PromtuzMlsProvider;
+use mls::recovery::Candidate;
+use mls::recovery::DispatchJob;
+use mls::recovery::Received;
+use mls::recovery::Replay;
+use mls::recovery::Transaction;
+use mls::recovery::{
     self as journal,
 };
 use crate::state::core;
@@ -81,7 +81,7 @@ pub fn copies(jobs: &[DispatchJob]) -> Vec<Copy> {
 }
 
 pub fn welcome_envelope(
-    welcome: common::proto::mls_wire::WelcomeEnvelopeP, history: &[u8], signer: &crate::devices::ThisDevice,
+    welcome: common::proto::mls_wire::WelcomeEnvelopeP, history: &[u8], signer: &mls::ThisDevice,
 ) -> Result<MlsEnvelopeP> {
     use ed25519_dalek::Signer;
     let signature =
@@ -94,7 +94,7 @@ pub fn welcome_envelope(
 }
 
 pub fn addressed(
-    sealed: &SealedMessage, logical_id: [u8; 16], recipients: &[[u8; 32]], signer: &crate::devices::ThisDevice,
+    sealed: &SealedMessage, logical_id: [u8; 16], recipients: &[[u8; 32]], signer: &mls::ThisDevice,
     kind: OpType, wake: Wake, ttl_ms: u64,
 ) -> Result<Vec<DispatchJob>> {
     let id =
@@ -179,7 +179,7 @@ pub struct Outbound<'a> {
     pub id:         [u8; 16],
     pub payload:    Vec<u8>,
     pub recipients: &'a [[u8; 32]],
-    pub signer:     &'a crate::devices::ThisDevice,
+    pub signer:     &'a mls::ThisDevice,
     pub kind:       OpType,
     pub wake:       Wake,
     pub ttl_ms:     u64,
@@ -358,7 +358,7 @@ pub fn receive(
             [gid],
             |r| r.get(0),
         )?;
-        ensure!(count < crate::mls::MAX_EPOCH_AHEAD_BUFFER as u32, "group recovery inbox full");
+        ensure!(count < mls::MAX_EPOCH_AHEAD_BUFFER as u32, "group recovery inbox full");
         conn.execute("INSERT OR IGNORE INTO mls_branch_inbox(group_id,branch,sender,dispatch_id,accepted_at_ms,envelope) VALUES(?1,?2,?3,?4,?5,?6)",
             params![gid, branch, sender, dispatch, accepted_at_ms, bytes])?;
         drop(conn);
@@ -383,10 +383,10 @@ pub fn receive(
                 Option<common::proto::mls_wire::GroupBranch>,
                 common::proto::mls_wire::GroupBranch,
             )> {
-                let bytes = crate::mls::branch_proof::open(
+                let bytes = mls::branch_proof::open(
                     &operation.provider,
                     &parent_group,
-                    crate::mls::branch_proof::COMMIT_LABEL,
+                    mls::branch_proof::COMMIT_LABEL,
                     &bytes,
                 )?;
                 Ok(postcard::from_bytes(&bytes)?)
@@ -439,7 +439,7 @@ pub fn receive(
             {
                 let history = journal::history(provider, &gid, operation.parent)?;
                 ensure!(
-                    !crate::mls::branch_proof::member_requests(&history)?
+                    !mls::branch_proof::member_requests(&history)?
                         .iter()
                         .any(|old| old.who == request.who && old.nonce == request.nonce),
                     "replayed member request"
@@ -450,11 +450,11 @@ pub fn receive(
                 *staged,
                 author,
             )? {
-                crate::mls::CommitOutcome::Refused => return Ok(InboundDecoded::ApplicationStale),
-                crate::mls::CommitOutcome::Merged(change) => changed = change,
+                mls::CommitOutcome::Refused => return Ok(InboundDecoded::ApplicationStale),
+                mls::CommitOutcome::Merged(change) => changed = change,
             }
             let (_, proof) = proof.ok_or_else(|| anyhow!("group commit has no recovery proof"))?;
-            crate::mls::branch_proof::verify_commit(
+            mls::branch_proof::verify_commit(
                 &parent_group,
                 &operation.group,
                 &proof,
@@ -537,7 +537,7 @@ fn deliver_with(
                 author:         r.get(0)?,
                 id:             r.get(1)?,
                 accepted_at_ms: r.get(2)?,
-                payload:        crate::locked::transport::open_payload(conn, &gid, &r.get::<_,Vec<u8>>(3)?)
+                payload:        mls::sealing::open_payload(conn, &gid, &r.get::<_,Vec<u8>>(3)?)
                     .map_err(|_|rusqlite::Error::InvalidQuery)?,
             })
         })?
@@ -689,7 +689,7 @@ fn reconcile_events(
     let history = journal::history(provider, &gid, group.branch_id())?;
     let mut accepted = Vec::new();
     for pair in history.windows(2) {
-        let Some(change) = crate::mls::branch_proof::change_between(&pair[0], &pair[1])? else {
+        let Some(change) = mls::branch_proof::change_between(&pair[0], &pair[1])? else {
             continue;
         };
         accepted.push(Sha256::digest(postcard::to_allocvec(&change.signed)?).into());
@@ -706,7 +706,7 @@ fn reconcile_events(
     }
     // Also when another device of ours left.
     if !group.is_active()
-        && let Some(request) = crate::mls::branch_proof::member_requests(&history[history.len() - 1..])?.pop()
+        && let Some(request) = mls::branch_proof::member_requests(&history[history.len() - 1..])?.pop()
         && request.action == common::proto::mls_wire::GroupMemberAction::Leave
         && crate::account::identity::Identity::local_ipk() == Some(request.who.0)
     {
@@ -772,7 +772,7 @@ fn restore_requests(
             .collect::<Vec<_>>()
     };
     for (branch, bytes) in lost {
-        let bytes = provider.storage().with_conn(|conn| crate::locked::transport::open_payload(conn,&gid,&bytes))?;
+        let bytes = provider.storage().with_conn(|conn| mls::sealing::open_payload(conn,&gid,&bytes))?;
         let signed: common::proto::mls_wire::SignedChange = postcard::from_bytes(&bytes)?;
         if signed.by.0 == *me
             && !matches!(
@@ -800,13 +800,18 @@ fn restore_requests(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mls::branch_proof as proof;
+    use mls::recovery as journal;
+    use mls::test_support::{commit, founded};
+    use common::proto::mls_wire::{GroupBranch, GroupChange, GroupRules};
+    use ed25519_dalek::Signer as _;
     use crate::test_support::ScopedCore;
     use crate::test_support::net::Device;
 
     #[test]
     fn one_group_job_preserves_every_recipient_signature_and_fixes_the_audience() {
         use common::proto::client_rel::{CRelayPacket, dispatch_sig_message};
-        let signer = crate::test_support::device(31, 1);
+        let signer = mls::test_support::device(31, 1);
         let sealed = SealedMessage {
             group_id: [32; 32],
             epoch: 3,
@@ -854,7 +859,7 @@ mod tests {
             epoch:  0,
             branch: [0; 32].into(),
             change: common::proto::mls_wire::GroupChange::Takeover,
-            device: crate::test_support::unsigned_device([0; 32]),
+            device: mls::test_support::unsigned_device([0; 32]),
             sig:    common::types::bytes::Bytes([0; 64]),
         };
         let mls = scope.core.db.mls();
@@ -927,5 +932,78 @@ mod tests {
         .unwrap();
         assert_eq!(stored, [2, 3, 4]);
         deliver_with(&device.provider, gid, |_| panic!("nothing is left to apply")).unwrap();
+    }
+
+    /// Live ingress refuses a substituted proof without consuming the genuine commit, which then
+    /// applies, and a correctly signed envelope in the retired format cannot bypass the journal.
+    #[tokio::test]
+    async fn live_ingress_rejects_substituted_proof_without_consuming_the_valid_commit() {
+        use common::proto::mls_wire::MLS_ENVELOPE_VERSION;
+        use common::proto::mls_wire::MlsApplicationEnvelopeP;
+        use common::proto::mls_wire::MlsEnvelopeP;
+        use common::proto::mls_wire::group_envelope_signing_input;
+        use common::proto::pack::Unpacker;
+
+        use crate::messaging::session::MlsContext;
+
+        let scope = ScopedCore::new();
+        let (gid, a, b, c) = founded();
+        let conversation = [211; 16];
+        let sql = "INSERT INTO conversations(id,kind,created_by,mls_group_id) VALUES(?1,1,?2,?3)";
+        let row = rusqlite::params![conversation, a.ipk, gid];
+        scope.core.db.messages().lock().execute(sql, row).unwrap();
+        let joined = c.group(&gid);
+        Conversation::sync_group(&conversation, &joined.roster(), joined.group_meta().as_ref()).unwrap();
+        let before = a.group(&gid);
+        let rules = GroupRules { members_send: false, ..GroupRules::default() };
+        let change = commit(&a, gid, Some(GroupChange::Rules(rules)), vec![]).unwrap();
+        let transcript = group_envelope_signing_input(
+            common::PROTOCOL_VERSION,
+            &c.ipk,
+            &gid,
+            before.epoch(),
+            &change.parent,
+            &change.bytes,
+        );
+        let envelope = MlsApplicationEnvelopeP {
+            version:     MLS_ENVELOPE_VERSION,
+            group_id:    gid.into(),
+            epoch:       before.epoch(),
+            mls_message: change.bytes.clone().into(),
+            sender_sig:  a.device.sign(&transcript).to_bytes().into(),
+        };
+        let seal = |claimed: &GroupBranch| {
+            let parent = journal::Transaction::open(&a.provider, gid, Some(change.parent)).unwrap();
+            let parent = parent.unwrap();
+            let bytes = postcard::to_allocvec(&(None::<GroupBranch>, claimed)).unwrap();
+            proof::seal(&parent.provider, &parent.group, proof::COMMIT_LABEL, &bytes).unwrap()
+        };
+        let receive = |sealed| {
+            let envelope = envelope.clone();
+            let frame = Frame { branch: change.parent, message: envelope, proof: Some(sealed) };
+            receive(&c.provider, &c.ipk, &a.device.auth, frame, [1; 16], 1000)
+        };
+        let mut forged = change.proof.clone();
+        forged.author = b.ipk.into();
+        assert!(receive(seal(&forged)).is_err());
+        assert_eq!(c.group(&gid).branch_id(), before.branch_id());
+        receive(seal(&change.proof)).unwrap();
+        assert_eq!(c.group(&gid).branch_id(), a.group(&gid).branch_id());
+        assert!(!Conversation::state(&conversation).unwrap().rules.members_send);
+
+        let stash = mls::KeyPackageStash::new(c.db.clone());
+        let buffer = mls::EpochCatchupBuffer::new(c.db.clone());
+        let dht = crate::test_support::net::FakeDhtClient::default();
+        let ctx = MlsContext { provider: &c.provider, stash: &stash, buffer: &buffer, dht: &dht };
+        let epoch = a.group(&gid).epoch();
+        let old = SealedMessage { group_id: gid, epoch, mls_bytes: vec![], branch: None, proof: None };
+        let Ok(MlsEnvelopeP::Application(old)) =
+            MlsEnvelopeP::deser(&old.address_to(&c.ipk, &a.device).unwrap())
+        else {
+            panic!("not an application envelope")
+        };
+        let outcome =
+            crate::messaging::receive::process_application_inbound_for(&ctx, &a.device.auth, &c.ipk, old, 1000, [2; 16]);
+        assert!(matches!(outcome.unwrap(), InboundDecoded::ApplicationStale));
     }
 }

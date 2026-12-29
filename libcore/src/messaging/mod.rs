@@ -26,9 +26,9 @@ use store::outbox::OpType;
 use crate::events::Emittable;
 use crate::events::messaging::MessageEv;
 use crate::events::messaging::ReactionEv;
-use crate::mls::EpochCatchupBuffer;
-use crate::mls::KeyPackageStash;
-use crate::mls::PromtuzMlsProvider;
+use mls::EpochCatchupBuffer;
+use mls::KeyPackageStash;
+use mls::PromtuzMlsProvider;
 use crate::state::core;
 
 pub mod delivery;
@@ -108,8 +108,8 @@ pub async fn delete(conversation: [u8; 16], target: [u8; 16], for_everyone: bool
         {
             let provider = PromtuzMlsProvider::shared();
             if let Some(gid) = Conversation::group_of(&conversation) {
-                let _operation = crate::mls::recovery::operation_lock(&gid).lock();
-                crate::mls::recovery::discard_message_replay(&provider, &gid, &target)?;
+                let _operation = mls::recovery::operation_lock(&gid).lock();
+                mls::recovery::discard_message_replay(&provider, &gid, &target)?;
             }
         }
         // Never sent: nothing to tombstone, and a pending tombstone would spin forever since resends
@@ -268,7 +268,7 @@ pub(crate) fn queue_control(
         && !matches!(&payload, AppPayload::Receipt { .. } | AppPayload::ReceiptDetails(_));
     ensure!(!crate::people::requests::is_request_chat(&conversation), "request not accepted");
     let our_ipk = Identity::require_ipk()?;
-    let ipk_signer = crate::devices::ThisDevice::for_ipk(&our_ipk)?;
+    let ipk_signer = crate::devices::this_for(&our_ipk)?;
 
     if Conversation::get(&conversation).is_some_and(|c| c.kind == crate::chats::conversation::KIND_SELF) {
         return Ok(QueuedControl {

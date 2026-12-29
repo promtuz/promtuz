@@ -31,7 +31,7 @@ pub fn enroll(name: String) -> Result<(), CoreError> {
 /// True once our KeyPackage is on a quorum of homes, so a QR shared now can be paired with.
 #[uniffi::export]
 pub fn kp_publish_ready() -> bool {
-    crate::mls::scheduler::kp_publish_ready()
+    crate::devices::key_packages::kp_publish_ready()
 }
 
 /// Whoever scans it may add us until the invite expires after 10 minutes. Several scanners can use

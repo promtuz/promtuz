@@ -116,7 +116,7 @@ fn transcript(gid: &[u8; 32], parent: Option<&[u8; 32]>, proof: &GroupBranch) ->
 }
 
 pub fn sign(
-    group: &MlsGroupHandle, parent: Option<[u8; 32]>, rank: u8, message: &[u8], signer: &crate::devices::ThisDevice,
+    group: &MlsGroupHandle, parent: Option<[u8; 32]>, rank: u8, message: &[u8], signer: &crate::ThisDevice,
 ) -> Result<GroupBranch> {
     let hash: [u8; 32] = Sha256::digest(message).into();
     let mut proof = GroupBranch {
@@ -263,7 +263,7 @@ pub fn follows(history: &[GroupBranch], who: &[u8; 32], way_out: &[u8]) -> Resul
         }))
 }
 
-pub fn matches_group(proof: &GroupBranch, group: &MlsGroupHandle) -> Result<()> {
+pub(crate) fn matches_group(proof: &GroupBranch, group: &MlsGroupHandle) -> Result<()> {
     ensure!(proof.branch.0 == group.branch_id(), "proof identifies another MLS state");
     ensure!(
         postcard::from_bytes::<PublicState>(&proof.context.0)? == PublicState::read(group)?,

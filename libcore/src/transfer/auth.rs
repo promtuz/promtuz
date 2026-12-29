@@ -8,7 +8,7 @@ use crate::net::peer_config::extract_peer_tls_pubkey;
 use crate::transfer::wire;
 
 pub fn local_auth() -> Result<wire::Auth> {
-    let device = crate::devices::ThisDevice::get()?.auth;
+    let device = crate::devices::this()?.auth;
     Ok(wire::Auth { ipk: device.ipk.0, tls_pub: device.tls_pk.0, device })
 }
 

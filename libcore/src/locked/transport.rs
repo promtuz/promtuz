@@ -2,40 +2,9 @@
 //! never acquires the messages mutex. Locked chats retain only code-protected state and ciphertext
 //! inbox entries; no MLS key capable of reading old traffic remains in readable storage.
 use crate::state::core;
+use mls::sealing::{metadata, open_payload, open_storage, seal_payload, seal_storage, sealed};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
-
-fn metadata(conn: &Connection, key: &[u8], storage: bool) -> Result<Option<([u8; 16], Vec<u8>)>> {
-    let sql = if storage {
-        "SELECT conversation_id,public_key FROM mls_private_conversations WHERE storage_key=?1"
-    } else {
-        "SELECT conversation_id,public_key FROM mls_private_conversations WHERE group_id=?1"
-    };
-    Ok(conn.query_row(sql, [key], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
-}
-pub(crate) fn seal_storage(conn: &Connection, key: &[u8], bytes: &[u8]) -> Result<Vec<u8>> {
-    seal(conn, key, bytes, true)
-}
-pub(crate) fn open_storage(conn: &Connection, key: &[u8], bytes: &[u8]) -> Result<Vec<u8>> {
-    open(conn, key, bytes, true)
-}
-pub(crate) fn seal_payload(conn: &Connection, gid: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>> {
-    seal(conn, gid, bytes, false)
-}
-pub(crate) fn open_payload(conn: &Connection, gid: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>> {
-    open(conn, gid, bytes, false)
-}
-fn seal(conn: &Connection, key: &[u8], bytes: &[u8], storage: bool) -> Result<Vec<u8>> {
-    let Some((conv, public)) = metadata(conn, key, storage)? else { return Ok(bytes.to_vec()) };
-    store::vault::seal_with_public(&conv, &public, bytes)
-}
-fn open(conn: &Connection, key: &[u8], bytes: &[u8], storage: bool) -> Result<Vec<u8>> {
-    let Some((conv, _)) = metadata(conn, key, storage)? else { return Ok(bytes.to_vec()) };
-    store::vault::open_bytes(&conv, bytes)
-}
-fn sealed(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"pz-private-v1:")
-}
 
 /// Whether this group already carries the wanted private mirror.
 pub(crate) fn installed(gid: &[u8; 32], conv: &[u8; 16], public: &[u8]) -> bool {
@@ -69,11 +38,7 @@ fn recode_group(tx: &Connection, gid: &[u8; 32], key: &[u8], seal: bool) -> Resu
             )?;
         }
     }
-    if seal {
-        crate::mls::recovery::privatize_snapshots(tx, gid, key)?;
-    } else {
-        crate::mls::recovery::publicize_snapshots(tx, gid, key)?;
-    }
+    mls::recovery::recode_snapshots(tx, gid, key, seal)?;
     // Signed proofs carry historical names, roles and changes. They have no transport
     // secrets, but must share the history code boundary rather than becoming a readable log.
     for (table, column) in [("mls_replay", "payload"), ("mls_group_received", "payload"),
@@ -210,7 +175,7 @@ fn envelope_group(envelope: &common::proto::mls_wire::MlsEnvelopeP) -> Option<[u
 /// Group variants are deliberately excluded: sharing a peer does not make their other groups
 /// private. Inspect messages first, release that mutex, then acquire the MLS operation lock.
 pub(crate) fn prepare_direct_envelope(
-    provider: &crate::mls::PromtuzMlsProvider, envelope: &common::proto::mls_wire::MlsEnvelopeP,
+    provider: &mls::PromtuzMlsProvider, envelope: &common::proto::mls_wire::MlsEnvelopeP,
     device: &common::proto::device::DeviceAuth,
 ) -> Result<bool> {
     use common::proto::mls_wire::MlsEnvelopeP;
@@ -289,7 +254,7 @@ pub(crate) fn prepare_direct_envelope(
         };
         (device.verify_for(sender, &transcript, signature))
             .map_err(|_| anyhow::anyhow!("private session envelope signature failed"))?;
-        let _operation = crate::mls::recovery::operation_lock(&gid).lock();
+        let _operation = mls::recovery::operation_lock(&gid).lock();
         install(&gid, &conv, &public, &salt, &wrapped)?;
     }
     Ok(true)
@@ -298,7 +263,7 @@ pub(crate) fn prepare_direct_envelope(
 /// Install protection before creating a replacement outgoing direct session. This must run
 /// before OpenMLS writes its first value, including on a restore with no bound group.
 pub(crate) fn prepare_outgoing_direct(
-    provider: &crate::mls::PromtuzMlsProvider, peer: &[u8; 32], gid: &[u8; 32],
+    provider: &mls::PromtuzMlsProvider, peer: &[u8; 32], gid: &[u8; 32],
 ) -> Result<()> {
     if !core().db.owns_mls_connection(&provider.storage().connection()) {
         return Ok(());
@@ -319,7 +284,7 @@ pub(crate) fn prepare_outgoing_direct(
     // Someone hidden is unreachable from any other chat until their own chat is unlocked.
     ensure!(private.is_some() || crate::locked::hidden::concealed_sender(peer).is_none(), "peer is unreachable");
     if let Some((conv, public, salt, wrapped)) = private {
-        let _operation = crate::mls::recovery::operation_lock(gid).lock();
+        let _operation = mls::recovery::operation_lock(gid).lock();
         ensure!(core().db.sessions.read().contains_key(&conv), "Chat is locked");
         install(gid, &conv, &public, &salt, &wrapped)?;
     }
@@ -327,7 +292,7 @@ pub(crate) fn prepare_outgoing_direct(
 }
 
 /// Whether a Welcome's group maps to a private chat that is locked or sealed for backup.
-pub(crate) fn welcome_deferred(provider: &crate::mls::PromtuzMlsProvider, gid: &[u8; 32]) -> Result<bool> {
+pub(crate) fn welcome_deferred(provider: &mls::PromtuzMlsProvider, gid: &[u8; 32]) -> Result<bool> {
     let target = provider.storage().with_conn(|conn| metadata(conn, gid, false))?;
     Ok(target.is_some_and(|(conv, _)| {
         crate::locked::hidden::sealed_for_backup(&conv)
@@ -339,7 +304,7 @@ pub(crate) fn welcome_deferred(provider: &crate::mls::PromtuzMlsProvider, gid: &
 /// Only called on authenticated transport dispatches. The inner MLS signature and authorization
 /// are rechecked when draining. A full inbox is a storage failure so delivery stays unacknowledged.
 pub(crate) fn maybe_buffer(
-    provider: &crate::mls::PromtuzMlsProvider, envelope: &common::proto::mls_wire::MlsEnvelopeP,
+    provider: &mls::PromtuzMlsProvider, envelope: &common::proto::mls_wire::MlsEnvelopeP,
     device: &common::proto::device::DeviceAuth, payload: &[u8], accepted: u64, id: &[u8; 16],
 ) -> Result<bool> {
     let sender = &device.ipk.0;
@@ -347,7 +312,7 @@ pub(crate) fn maybe_buffer(
     let Some(conv) = provider.storage().with_conn(|conn| metadata(conn, &gid, false))?.map(|(conv, _)| conv) else {
         return Ok(false);
     };
-    let _operation = crate::mls::recovery::operation_lock(&gid).lock();
+    let _operation = mls::recovery::operation_lock(&gid).lock();
     let vaulted = crate::locked::hidden::vault_present(&conv);
     let hidden_target = crate::locked::hidden::is_hidden(&conv);
     let concealed = crate::locked::hidden::concealed_sender(sender);
@@ -403,10 +368,10 @@ pub(crate) fn maybe_buffer(
 
 pub(crate) async fn drain(conv: [u8; 16]) -> Result<()> {
     let Some(session) = core().session() else { return Ok(()) };
-    let provider = crate::mls::PromtuzMlsProvider::shared();
+    let provider = mls::PromtuzMlsProvider::shared();
     let db = core().db.mls();
-    let stash = crate::mls::KeyPackageStash::new(db.clone());
-    let buffer = crate::mls::EpochCatchupBuffer::new(db);
+    let stash = mls::KeyPackageStash::new(db.clone());
+    let buffer = mls::EpochCatchupBuffer::new(db);
     let ctx = crate::messaging::session::MlsContext {
         provider: &provider,
         stash: &stash,
@@ -497,7 +462,7 @@ async fn drain_generation<C: crate::net::dht_client::DhtClient>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mls::PromtuzMlsProvider;
+    use mls::PromtuzMlsProvider;
     use common::proto::pack::Packer;
     #[tokio::test]
     async fn private_mls_conversion_seals_live_archive_and_journal_and_buffers_ciphertext() {
@@ -566,8 +531,8 @@ mod tests {
             },
         );
         let bytes = envelope.ser().unwrap();
-        assert!(maybe_buffer(&provider, &envelope, &crate::test_support::unsigned_device([116; 32]), &bytes, 9, &[117; 16]).unwrap());
-        assert!(maybe_buffer(&provider, &envelope, &crate::test_support::unsigned_device([116; 32]), &bytes, 9, &[117; 16]).unwrap());
+        assert!(maybe_buffer(&provider, &envelope, &mls::test_support::unsigned_device([116; 32]), &bytes, 9, &[117; 16]).unwrap());
+        assert!(maybe_buffer(&provider, &envelope, &mls::test_support::unsigned_device([116; 32]), &bytes, 9, &[117; 16]).unwrap());
         assert_eq!(
             mls.lock()
                 .query_row("SELECT count(*) FROM mls_private_inbox", [], |r| r.get::<_, u32>(0))
@@ -588,7 +553,7 @@ mod tests {
                 .unwrap();
             assert_eq!(open_payload(&db, &gid, &raw).unwrap(), b"old-journal-message");
         }
-        assert!(!maybe_buffer(&provider, &envelope, &crate::test_support::unsigned_device([116; 32]), &bytes, 9, &[118; 16]).unwrap());
+        assert!(!maybe_buffer(&provider, &envelope, &mls::test_support::unsigned_device([116; 32]), &bytes, 9, &[118; 16]).unwrap());
         crate::api::privacy::lock_private_conversations();
         let db = mls.lock();
         assert!(
@@ -631,15 +596,15 @@ mod transport_tests {
     async fn a_hidden_chat_buffers_real_traffic_and_a_rebind_without_naming_the_sender() {
         let scope = ScopedCore::new();
         let signer = identity(&scope.core.db.identity().lock(), 131);
-        let device = crate::devices::ThisDevice::get().unwrap();
+        let device = crate::devices::this().unwrap();
         let ipk = signer.verifying_key().to_bytes();
         let bob = Device::new(132);
         let dht = FakeDhtClient::default();
         Contact::save(bob.ipk, "Bob".into()).unwrap();
         let conv = Conversation::for_peer(&bob.ipk).unwrap();
-        let provider = crate::mls::PromtuzMlsProvider::shared();
-        let stash = crate::mls::KeyPackageStash::new(scope.core.db.mls());
-        let buffer = crate::mls::EpochCatchupBuffer::new(scope.core.db.mls());
+        let provider = mls::PromtuzMlsProvider::shared();
+        let stash = mls::KeyPackageStash::new(scope.core.db.mls());
+        let buffer = mls::EpochCatchupBuffer::new(scope.core.db.mls());
         let ctx = MlsContext { provider: &provider, stash: &stash, buffer: &buffer, dht: &dht };
         bob.publish_keypackage(&dht).await;
         let group = lazy_create_group(&ctx, &ipk, &device, &bob.ipk).await.unwrap();
@@ -687,15 +652,15 @@ mod transport_tests {
     async fn private_real_transport_buffers_then_decrypts_and_relocks() {
         let scope = ScopedCore::new();
         let signer = identity(&scope.core.db.identity().lock(), 121);
-        let device = crate::devices::ThisDevice::get().unwrap();
+        let device = crate::devices::this().unwrap();
         let ipk = signer.verifying_key().to_bytes();
         let bob = Device::new(122);
         let dht = FakeDhtClient::default();
         Contact::save(bob.ipk, "Bob".into()).unwrap();
         let conv = Conversation::for_peer(&bob.ipk).unwrap();
-        let provider = crate::mls::PromtuzMlsProvider::shared();
-        let stash = crate::mls::KeyPackageStash::new(scope.core.db.mls());
-        let buffer = crate::mls::EpochCatchupBuffer::new(scope.core.db.mls());
+        let provider = mls::PromtuzMlsProvider::shared();
+        let stash = mls::KeyPackageStash::new(scope.core.db.mls());
+        let buffer = mls::EpochCatchupBuffer::new(scope.core.db.mls());
         let ctx = MlsContext { provider: &provider, stash: &stash, buffer: &buffer, dht: &dht };
         bob.publish_keypackage(&dht).await;
         let group = lazy_create_group(&ctx, &ipk, &device, &bob.ipk).await.unwrap();
@@ -744,7 +709,7 @@ mod transport_tests {
             .unwrap();
         assert!(!raw.contains("buffered real secret"));
         crate::api::privacy::lock_private_conversations();
-        assert!(crate::mls::MlsGroupHandle::load(&provider, &gid).is_err());
+        assert!(mls::MlsGroupHandle::load(&provider, &gid).is_err());
         assert!(crate::api::messaging::get_messages(conv.to_vec(), 100, "".into()).is_err());
         // A restored/unbound hidden conversation still protects its very first key write.
         crate::locked::unlock("transport-code").unwrap();
@@ -753,7 +718,7 @@ mod transport_tests {
         let (leaf, credential) = crate::messaging::session::build_self_credential(&device).unwrap();
         leaf.store(provider.storage()).unwrap();
         let g =
-            crate::mls::MlsGroupHandle::create(&provider, &leaf, credential, &replacement, None)
+            mls::MlsGroupHandle::create(&provider, &leaf, credential, &replacement, None)
                 .unwrap();
         drop(g);
         let raw:Vec<Vec<u8>>=store::all(&scope.core.db.mls().lock(),"SELECT value FROM mls_storage WHERE group_id=(SELECT storage_key FROM mls_private_conversations WHERE group_id=?1)",[replacement],|r|r.get(0)).unwrap();
@@ -771,13 +736,13 @@ mod transport_tests {
         process_inbound_envelope(&ctx,&bob.device.auth,&bytes,2000,[125;16]).await.unwrap();
         let raw:Vec<u8>=scope.core.db.mls().lock().query_row("SELECT envelope FROM mls_private_inbox WHERE group_id=?1",[next_gid],|r|r.get(0)).unwrap();
         assert!(sealed(&raw));assert_ne!(raw,bytes);
-        assert!(crate::mls::MlsGroupHandle::load(&provider,&next_gid).unwrap().is_none());
+        assert!(mls::MlsGroupHandle::load(&provider,&next_gid).unwrap().is_none());
         crate::locked::unlock("transport-code").unwrap();
         drain_with(&ctx,conv).await.unwrap();
         assert_eq!(Conversation::group_of(&conv),Some(next_gid));
-        assert!(crate::mls::MlsGroupHandle::load(&provider,&next_gid).unwrap().is_some());
+        assert!(mls::MlsGroupHandle::load(&provider,&next_gid).unwrap().is_some());
         crate::api::privacy::lock_private_conversations();
-        assert!(crate::mls::MlsGroupHandle::load(&provider,&next_gid).is_err());
+        assert!(mls::MlsGroupHandle::load(&provider,&next_gid).is_err());
 
     }
 
@@ -789,8 +754,9 @@ mod group_transport_tests {
     use crate::chats::conversation::Conversation;
     use crate::chats::message::Message;
     use crate::messaging::{receive::process_inbound_envelope, send::seal_application_message, session::MlsContext};
-    use crate::mls::{MlsGroupHandle, GroupMeta, branch_proof as proof, recovery as journal};
-    use crate::test_support::{ScopedCore, mls::{Party, kp_ref}, net::FakeDhtClient};
+    use mls::{MlsGroupHandle, GroupMeta, branch_proof as proof, recovery as journal};
+    use crate::test_support::{ScopedCore, net::FakeDhtClient};
+    use mls::test_support::{Party, kp_ref};
     use common::proto::{mls_wire::{AppPayload, Body, GroupChange, GroupMessage}, pack::Packer};
     use openmls::prelude::{KeyPackage, MlsMessageOut, tls_codec::Serialize as _};
 
@@ -833,10 +799,10 @@ mod group_transport_tests {
     async fn signed_group_lock_buffers_real_traffic_and_reset_recovers_only_fresh_membership() {
         let scope=ScopedCore::new();
         let signer=crate::test_support::data::identity(&scope.core.db.identity().lock(),141);
-        let device = crate::devices::ThisDevice::get().unwrap();
+        let device = crate::devices::this().unwrap();
         let ipk=signer.verifying_key().to_bytes();
         let (leaf,_)=crate::messaging::session::build_self_credential(&device).unwrap();
-        let provider=crate::mls::PromtuzMlsProvider::shared();
+        let provider=mls::PromtuzMlsProvider::shared();
         leaf.store(provider.storage()).unwrap();
         let local=Party{ipk,identity:signer,device,leaf,db:scope.core.db.mls(),provider};
         let remote=Party::new(142);
@@ -857,8 +823,8 @@ mod group_transport_tests {
         Conversation::sync_group(&conv,&group.roster(),group.group_meta().as_ref()).unwrap();
         crate::groups::member_requests::anchor(&gid,anchor).unwrap();
         drop(group);
-        let stash=crate::mls::KeyPackageStash::new(scope.core.db.mls());
-        let buffer=crate::mls::EpochCatchupBuffer::new(scope.core.db.mls());
+        let stash=mls::KeyPackageStash::new(scope.core.db.mls());
+        let buffer=mls::EpochCatchupBuffer::new(scope.core.db.mls());
         let dht=FakeDhtClient::default();
         let ctx=MlsContext{provider:&local.provider,stash:&stash,buffer:&buffer,dht:&dht};
         Message::save_incoming(conv,remote.ipk,&[144;16],"before locking",1,None).unwrap();
@@ -914,7 +880,7 @@ mod group_transport_tests {
         let kp=local.kp();
         scope.core.db.mls().lock().execute("INSERT INTO mls_keypackage_stash(kp_ref,generated_at_ms,expires_at_ms) VALUES (?1,0,0)",[&kp_ref(&kp)[..]]).unwrap();
         let (welcome,history)=commit(&remote,gid,Some(GroupChange::MemberRequest(request)),vec![kp.clone()]);
-        let envelope=crate::mls::make_welcome_envelope(welcome,gid,remote.ipk,ipk,kp_ref(&kp),&remote.device).unwrap();
+        let envelope=mls::make_welcome_envelope(welcome,gid,remote.ipk,ipk,kp_ref(&kp),&remote.device).unwrap();
         let recovery=crate::groups::recovery::welcome_envelope(envelope,&history,&remote.device).unwrap().ser().unwrap();
         scope.core.db.mls().lock().execute_batch("CREATE TRIGGER refuse_recovery_welcome BEFORE INSERT ON mls_storage WHEN length(NEW.group_id)>0 BEGIN SELECT RAISE(ABORT,'injected Welcome storage failure'); END").unwrap();
         let failure=process_inbound_envelope(&ctx,&remote.device.auth,&recovery,3000,[146;16]).await.unwrap_err();

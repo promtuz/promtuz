@@ -2,10 +2,12 @@
 
 use std::sync::Arc;
 
+use common::proto::mls_wire::GroupBranch;
 use common::proto::mls_wire::GroupChange;
 use common::proto::mls_wire::SignedChange;
 use common::proto::mls_wire::WelcomeEnvelopeP;
 use common::proto::mls_wire::group_change_signing_input;
+use anyhow::Result;
 use ed25519_dalek::Signer as _;
 use ed25519_dalek::SigningKey;
 use openmls::prelude::Capabilities;
@@ -25,18 +27,23 @@ use openmls_traits::types::SignatureScheme;
 use parking_lot::Mutex;
 use rusqlite::Connection;
 
+use common::proto::device::DeviceAuth;
 use common::proto::device::DeviceId;
 
-use crate::devices::ThisDevice;
+use crate::CommitOutcome;
+use crate::ThisDevice;
+use crate::branch_proof as proof;
+use crate::policy;
+use crate::recovery as journal;
 use store::Stores;
-use crate::mls::GROUP_META_EXTENSION;
-use crate::mls::GroupMeta;
-use crate::mls::MLS_PADDING_SIZE;
-use crate::mls::MlsGroupHandle;
-use crate::mls::PROMTUZ_CIPHERSUITE;
-use crate::mls::PromtuzMlsProvider;
-use crate::mls::credential::bound_credential;
-use crate::mls::group::mls_message_from_bytes;
+use crate::group::GROUP_META_EXTENSION;
+use crate::GroupMeta;
+use crate::MLS_PADDING_SIZE;
+use crate::MlsGroupHandle;
+use crate::PROMTUZ_CIPHERSUITE;
+use crate::PromtuzMlsProvider;
+use crate::credential::bound_credential;
+use crate::group::mls_message_from_bytes;
 
 /// A device: an identity, its certified device key, one leaf signer and its own MLS database.
 pub struct Party {
@@ -58,7 +65,7 @@ impl Party {
         let db = Stores::in_memory(String::new()).mls();
         let provider = PromtuzMlsProvider::new(db.clone());
         let identity = SigningKey::from_bytes(&[seed; 32]);
-        let device = super::device(seed, id);
+        let device = device(seed, id);
         let leaf = SignatureKeyPair::new(SignatureScheme::ED25519).unwrap();
         leaf.store(provider.storage()).unwrap();
         Self { ipk: identity.verifying_key().to_bytes(), identity, device, leaf, db, provider }
@@ -103,7 +110,7 @@ impl Party {
             .use_ratchet_tree_extension(true)
             .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
             .padding_size(MLS_PADDING_SIZE)
-            .sender_ratchet_configuration(crate::mls::sender_ratchet(1))
+            .sender_ratchet_configuration(crate::sender_ratchet(1))
             .build();
         let welcome = welcome.clone().into_welcome().unwrap();
         let staged =
@@ -147,12 +154,12 @@ impl Party {
         &self, to: &Party, gid: [u8; 32], welcome: MlsMessageOut, kp: &KeyPackage,
     ) -> WelcomeEnvelopeP {
         let (from, signer) = (self.ipk, &self.device);
-        crate::mls::make_welcome_envelope(welcome, gid, from, to.ipk, kp_ref(kp), signer).unwrap()
+        crate::make_welcome_envelope(welcome, gid, from, to.ipk, kp_ref(kp), signer).unwrap()
     }
 }
 
 pub fn kp_ref(kp: &KeyPackage) -> [u8; 32] {
-    let reference = kp.hash_ref(&crate::mls::provider::crypto()).unwrap();
+    let reference = kp.hash_ref(&crate::provider::crypto()).unwrap();
     reference.as_slice().try_into().unwrap()
 }
 
@@ -205,4 +212,137 @@ pub fn with_failing_trigger<T>(conn: &Mutex<Connection>, event: &str, f: impl Fn
     let out = f();
     conn.lock().execute_batch("DROP TRIGGER failing").unwrap();
     out
+}
+
+/// Device `id` of the identity seeded by `seed`.
+pub fn device(seed: u8, id: DeviceId) -> ThisDevice {
+    let key = SigningKey::from_bytes(&[seed ^ id as u8 ^ 0x80; 32]);
+    let pk = key.verifying_key().to_bytes();
+    let auth = DeviceAuth::certify(&SigningKey::from_bytes(&[seed; 32]), id, pk, pk);
+    ThisDevice::from_parts(auth, key)
+}
+
+/// A device of `ipk` for signatures nobody checks.
+pub fn unsigned_device(ipk: [u8; 32]) -> DeviceAuth {
+    let mut auth = DeviceAuth::from_bytes(&[0; DeviceAuth::LEN]).unwrap();
+    auth.ipk = ipk.into();
+    auth
+}
+
+pub struct Commit {
+    pub parent:            [u8; 32],
+    pub bytes:             Vec<u8>,
+    pub proof:             GroupBranch,
+    pub history:           Vec<GroupBranch>,
+    pub welcome:           Option<MlsMessageOut>,
+    pub encrypted_history: Vec<u8>,
+}
+
+/// `by` commits `change` with `adds` on its live head, or only the adds when there is no change.
+pub fn commit(
+    by: &Party, gid: [u8; 32], change: Option<GroupChange>, adds: Vec<KeyPackage>,
+) -> Result<Commit> {
+    let signed = change.map(|c| by.sign(&by.group(&gid), c));
+    commit_signed(by, gid, signed, adds)
+}
+
+/// `by` commits a change someone else signed.
+pub fn commit_signed(
+    by: &Party, gid: [u8; 32], signed: Option<common::proto::mls_wire::SignedChange>, adds: Vec<KeyPackage>,
+) -> Result<Commit> {
+    let mut tx = journal::Transaction::open(&by.provider, gid, None)?.unwrap();
+    let parent = tx.parent;
+    let before = tx.group.meta().unwrap().effective();
+    let (message, welcome) = if let Some(signed) = &signed {
+        let mut meta = tx.group.meta().unwrap();
+        meta.state =
+            Some(tx.group.state_after_change(&by.ipk, signed).map_err(anyhow::Error::msg)?);
+        let removes = match &signed.change {
+            GroupChange::MemberRequest(request) => {
+                vec![tx.group.member_index_by_ipk(&request.who.0).unwrap()]
+            },
+            GroupChange::Remove { who } => tx.group.member_indices_by_ipk(&who.0),
+            GroupChange::Devices { list, remove, .. } => remove
+                .iter()
+                .filter_map(|d| tx.group.device_index(&list.ipk.0, *d))
+                .collect(),
+            _ => vec![],
+        };
+        tx.group.commit_meta(&tx.provider, &by.leaf, &meta, adds, removes)?
+    } else {
+        let (message, welcome) = tx.group.add_members(&tx.provider, &by.leaf, &adds)?;
+        (message, Some(welcome))
+    };
+    let bytes = message.tls_serialize_detached()?;
+    tx.group.merge_pending_commit(&tx.provider)?;
+    let rank = before.rank(&by.ipk, signed.as_ref().map(|s| &s.change));
+    let proof = proof::sign(&tx.group, Some(parent), rank, &bytes, &by.device)?;
+    let history = journal::next_history(&by.provider, &gid, parent, &proof)?;
+    proof::verify_history(&gid, &history, &tx.group)?;
+    let sealed = postcard::to_allocvec(&history)?;
+    let encrypted_history = proof::seal(&tx.provider, &tx.group, proof::INVITATION_LABEL, &sealed)?;
+    let candidate = journal::Candidate {
+        rank:    proof.rank,
+        message: bytes.clone(),
+        change:  signed,
+        proof:   Some(proof.clone()),
+    };
+    tx.publish(Some(candidate), &[], None, None)?;
+    Ok(Commit { parent, bytes, proof, history, welcome, encrypted_history })
+}
+
+pub fn receive(by: &Party, gid: [u8; 32], commit: &Commit) -> Result<()> {
+    let mut tx = journal::Transaction::open(&by.provider, gid, Some(commit.parent))?.unwrap();
+    let before = MlsGroupHandle::load(&tx.provider, &gid)?.unwrap();
+    let protocol = mls_message_from_bytes(&commit.bytes)?;
+    let processed =
+        tx.group.process_incoming(&tx.provider, protocol.try_into_protocol_message()?)?;
+    let author = processed.sender;
+    let staged = commit_of(processed.content);
+    let CommitOutcome::Merged(changed) =
+        tx.group.merge_staged_commit_if_permitted(&tx.provider, staged, author)?
+    else {
+        anyhow::bail!("commit refused");
+    };
+    proof::verify_commit(&before, &tx.group, &commit.proof, &author, &commit.bytes)?;
+    let history = journal::next_history(&by.provider, &gid, commit.parent, &commit.proof)?;
+    proof::verify_history(&gid, &history, &tx.group)?;
+    let candidate = journal::Candidate {
+        rank:    commit.proof.rank,
+        message: commit.bytes.clone(),
+        change:  changed.map(|c| c.signed),
+        proof:   Some(commit.proof.clone()),
+    };
+    tx.publish(Some(candidate), &[], None, None)?;
+    Ok(())
+}
+
+pub fn invitation(
+    from: &Party, to: &Party, gid: [u8; 32], kp: &KeyPackage, c: &Commit,
+) -> WelcomeEnvelopeP {
+    from.envelope(to, gid, c.welcome.clone().unwrap(), kp)
+}
+
+/// Alice founds a signed group of three and makes Bob and Carol admins.
+pub fn founded() -> ([u8; 32], Party, Party, Party) {
+    let (a, b, c) = (Party::new(101), Party::new(102), Party::new(103));
+    let gid = [201; 32];
+    let meta = GroupMeta::founded("Group".into(), a.ipk);
+    let group =
+        MlsGroupHandle::create(&a.provider, &a.leaf, a.credential(), &gid, Some(&meta)).unwrap();
+    journal::ensure_root(&a.provider, &group, &a.device).unwrap();
+    let (kb, kc) = (b.kp(), c.kp());
+    let initial = commit(&a, gid, None, vec![kb.clone(), kc.clone()]).unwrap();
+    for (to, kp) in [(&b, kb), (&c, kc)] {
+        let env = invitation(&a, to, gid, &kp, &initial);
+        journal::accept_welcome(&to.provider, &env, &initial.encrypted_history, None, None, None)
+            .unwrap();
+    }
+    for to in [&b, &c] {
+        let role = GroupChange::Role { who: to.ipk.into(), role: policy::ROLE_ADMIN };
+        let promotion = commit(&a, gid, Some(role), vec![]).unwrap();
+        receive(&b, gid, &promotion).unwrap();
+        receive(&c, gid, &promotion).unwrap();
+    }
+    (gid, a, b, c)
 }

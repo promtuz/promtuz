@@ -24,7 +24,7 @@ impl Departure {
     pub fn review(conversation: [u8; 16]) -> Result<Self> {
         let _access = crate::locked::require_access(&conversation)?;
         let group = require_group(&conversation)?;
-        let _operation = crate::mls::recovery::operation_lock(&group).lock();
+        let _operation = mls::recovery::operation_lock(&group).lock();
         Self::read(conversation)
     }
 
@@ -76,7 +76,7 @@ impl Departure {
 
     /// Held until the leave is durable or the appointment is queued.
     pub(super) fn check(&self) -> Result<parking_lot::MutexGuard<'static, ()>> {
-        let operation = crate::mls::recovery::operation_lock(&self.group).lock();
+        let operation = mls::recovery::operation_lock(&self.group).lock();
         ensure!(Self::read(self.conversation)? == *self,
             refused("Group members or roles changed. Review the group and try again."));
         Ok(operation)

@@ -49,7 +49,7 @@ pub(crate) type Peer = ([u8; 32], common::proto::device::DeviceId);
 
 /// This device, as its peers key it.
 pub(crate) fn me() -> Result<Peer> {
-    let d = crate::devices::ThisDevice::get()?;
+    let d = crate::devices::this()?;
     Ok((d.ipk(), d.id()))
 }
 

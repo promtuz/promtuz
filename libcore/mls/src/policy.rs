@@ -16,7 +16,7 @@ pub const ROLE_ADMIN: u8 = 1;
 pub const ROLE_OWNER: u8 = 2;
 /// The rank of a commit that removes devices its identity's newer list no longer names. Above
 /// every role, so a stolen owner device can't outrank its own eviction.
-pub const RANK_EVICTION: u8 = 3;
+pub(crate) const RANK_EVICTION: u8 = 3;
 
 /// Who runs a group and by what rules, signed into its MLS context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

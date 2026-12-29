@@ -10,8 +10,8 @@ use crate::account::identity::Identity;
 use store::all;
 use store::messages::ConversationRow;
 use store::messages::MemberRow;
-use crate::mls::GroupMeta;
-use crate::mls::GroupState;
+use mls::GroupMeta;
+use mls::GroupState;
 use crate::state::core;
 
 pub const KIND_DIRECT: u8 = 0;
@@ -19,9 +19,9 @@ pub const KIND_GROUP: u8 = 1;
 /// The identity's own group: runs on group machinery, never shown.
 pub const KIND_SELF: u8 = 2;
 
-pub use crate::mls::policy::ROLE_ADMIN;
-pub use crate::mls::policy::ROLE_MEMBER;
-pub use crate::mls::policy::ROLE_OWNER;
+pub use mls::policy::ROLE_ADMIN;
+pub use mls::policy::ROLE_MEMBER;
+pub use mls::policy::ROLE_OWNER;
 
 /// Time-sortable, so an unordered conversation list still reads oldest-first.
 fn mint_conversation_id() -> [u8; 16] {
@@ -507,7 +507,7 @@ impl Conversation {
     pub fn clear_history(id: &[u8; 16]) -> Result<()> {
         let _access = crate::locked::require_access(id)?;
         let gid = Self::group_of(id);
-        let _operation = gid.as_ref().map(|g| crate::mls::recovery::operation_lock(g).lock());
+        let _operation = gid.as_ref().map(|g| mls::recovery::operation_lock(g).lock());
         let clear = crate::groups::recovery::clear_marker(id)?;
         let mut conn = core().db.messages().lock();
         let tx = conn.transaction()?;
@@ -571,7 +571,7 @@ impl Conversation {
                 .map_err(|error| anyhow::anyhow!("private history deletion failed: {error}"))?;
         }
         let gid = Self::group_of(id);
-        let _operation = gid.as_ref().map(|g| crate::mls::recovery::operation_lock(g).lock());
+        let _operation = gid.as_ref().map(|g| mls::recovery::operation_lock(g).lock());
         let clear = crate::groups::recovery::clear_marker(id)?;
         let mut conn = core().db.messages().lock();
         let tx = conn.transaction()?;

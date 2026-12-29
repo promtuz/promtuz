@@ -101,7 +101,7 @@ pub(crate) async fn repair_pairs() {
             && Conversation::group_of(&c.id).is_some_and(|gid| {
                 // Unrooted pairs predate the branch election; their new session gets one.
                 MlsGroupHandle::load(&provider, &gid).ok().flatten().is_some_and(|g| {
-                    !g.is_current() || crate::mls::recovery::registered(&provider, &gid).is_ok_and(|r| !r)
+                    !g.is_current() || mls::recovery::registered(&provider, &gid).is_ok_and(|r| !r)
                 })
             })
     });

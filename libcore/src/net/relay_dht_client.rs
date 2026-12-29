@@ -25,7 +25,6 @@ use common::types::bytes::Bytes;
 use common::utils::now_ms;
 use quinn::Connection;
 
-use crate::devices::ThisDevice;
 use crate::net::dht_client::DhtClient;
 use crate::net::dht_client::DhtClientError;
 use crate::net::dht_client::DhtClientResult;
@@ -52,7 +51,7 @@ impl RelayDhtClient {
     }
 
     fn sign(&self, msg: &[u8]) -> DhtClientResult<[u8; 64]> {
-        ThisDevice::for_ipk(&self.user_ipk)
+        crate::devices::this_for(&self.user_ipk)
             .map(|d| ed25519_dalek::Signer::sign(&d, msg).to_bytes())
             .map_err(|e| DhtClientError::Protocol(format!("sign: {e}")))
     }
@@ -152,7 +151,7 @@ impl DhtClient for RelayDhtClient {
         let fwd = DispatchP {
             to:      Bytes(to),
             from:    Bytes(self.user_ipk),
-            from_device: ThisDevice::for_ipk(&self.user_ipk)
+            from_device: crate::devices::this_for(&self.user_ipk)
                 .map_err(|e| DhtClientError::Protocol(format!("device: {e}")))?
                 .auth,
             id:      Bytes(id),

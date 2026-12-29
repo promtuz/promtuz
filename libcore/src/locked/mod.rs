@@ -50,7 +50,7 @@ fn lock_with(conv: &[u8; 16], code: &str, open: bool) -> Result<()> {
     let _apply = crate::locked::sync::apply_lock();
     let _configuration = core().private_configuration.lock();
     let group = crate::chats::conversation::Conversation::group_of(conv);
-    let _operation = group.as_ref().map(|gid| crate::mls::recovery::operation_lock(gid).lock());
+    let _operation = group.as_ref().map(|gid| mls::recovery::operation_lock(gid).lock());
     ensure!(valid(code), "Use a code with at least 6 characters");
     // One exact trigger identifies one chat. Trying the code against every wrapped key, rather
     // than storing a fast verifier, keeps Argon2's resistance to offline guessing.
@@ -199,7 +199,7 @@ fn store_lock(conv: &[u8; 16], spec: &LockSpec<'_>) -> Result<()> {
 pub(crate) fn lock_from_record(conv: &[u8; 16], spec: &LockSpec<'_>) -> Result<()> {
     let _configuration = core().private_configuration.lock();
     let group = crate::chats::conversation::Conversation::group_of(conv);
-    let _operation = group.as_ref().map(|gid| crate::mls::recovery::operation_lock(gid).lock());
+    let _operation = group.as_ref().map(|gid| mls::recovery::operation_lock(gid).lock());
     store_lock(conv, spec)?;
     if spec.hidden {
         crate::locked::hidden::seal_held(conv)?;
@@ -215,7 +215,7 @@ pub(crate) fn update_lock_meta(conv: &[u8; 16], spec: &LockSpec<'_>) -> Result<(
     let &LockSpec { wrap_aad, salt, public, wrapped, pin, locked_at, sync_key, .. } = spec;
     let _configuration = core().private_configuration.lock();
     let group = crate::chats::conversation::Conversation::group_of(conv);
-    let _operation = group.as_ref().map(|g| crate::mls::recovery::operation_lock(g).lock());
+    let _operation = group.as_ref().map(|g| mls::recovery::operation_lock(g).lock());
     ensure!(public.len() == 32, "invalid private key record");
     ensure!((16..=64).contains(&wrap_aad.len()), "invalid private key record");
     ensure!((40..=256).contains(&wrapped.len()), "invalid private key record");
@@ -273,7 +273,7 @@ pub(crate) fn remove_lock(conv: &[u8; 16]) -> Result<()> {
     let _apply = crate::locked::sync::apply_lock();
     let _configuration = core().private_configuration.lock();
     let group = crate::chats::conversation::Conversation::group_of(conv);
-    let _operation = group.as_ref().map(|gid| crate::mls::recovery::operation_lock(gid).lock());
+    let _operation = group.as_ref().map(|gid| mls::recovery::operation_lock(gid).lock());
     remove_lock_precheck(conv)?;
     // Transport first: a vault row left behind on failure still opens it, and startup repair
     // reseals it. The reverse order could strand sealed transport with no row able to open it.
@@ -547,7 +547,7 @@ fn wrap(key: &[u8; 32], aad: &[u8], private: &[u8]) -> Result<Vec<u8>> {
 fn rewrap(conv: &[u8; 16], private: &[u8], salt: &[u8], code: &str, keys: &mut Derived, aad: &[u8]) -> Result<bool> {
     let _configuration = core().private_configuration.lock();
     let group = crate::chats::conversation::Conversation::group_of(conv);
-    let _operation = group.as_ref().map(|g| crate::mls::recovery::operation_lock(g).lock());
+    let _operation = group.as_ref().map(|g| mls::recovery::operation_lock(g).lock());
     let shared = shared_salt()?;
     let current: Option<Option<Vec<u8>>> = core().db.messages().lock()
         .query_row("SELECT wrap_aad FROM private_conversations WHERE conversation_id=?1", [conv], |r| r.get(0))
@@ -586,7 +586,7 @@ pub(crate) fn repair_transport() -> Result<()> {
     )?;
     for (conv, gid, public, salt, wrapped) in rows {
         let gid: [u8; 32] = gid.try_into().map_err(|_| anyhow!("invalid private group id"))?;
-        let _operation = crate::mls::recovery::operation_lock(&gid).lock();
+        let _operation = mls::recovery::operation_lock(&gid).lock();
         crate::locked::transport::install(&gid, &conv, &public, &salt, &wrapped)?;
     }
     Ok(())
@@ -815,7 +815,7 @@ mod tests {
         lock(&conv,"repair-race-code").unwrap();
         // Hold the operation after the repair snapshots metadata. Its configuration mutex
         // must remain held across that wait, otherwise reset could erase the code first.
-        let operation = crate::mls::recovery::operation_lock(&gid).lock();
+        let operation = mls::recovery::operation_lock(&gid).lock();
         let (started, ready) = mpsc::channel();
         let repair = std::thread::spawn(move || {
             crate::state::set_scoped(Some(state));

@@ -48,7 +48,7 @@ pub async fn set_activity(
 
     // The signature binds `to`, so each member gets their own copy. Nothing is outboxed: a late
     // typing signal is worthless.
-    let device = crate::devices::ThisDevice::for_ipk(&our_ipk)?;
+    let device = crate::devices::this_for(&our_ipk)?;
     for peer in Conversation::recipients(&conversation) {
         let sig = {
             use ed25519_dalek::Signer as _;
@@ -124,7 +124,7 @@ async fn send_presence_subscription(
         None => session.relay.id.parse().map_err(|_| anyhow!("invalid relay storage identity"))?,
     };
     let me = Identity::require_ipk()?;
-    let signer = crate::devices::ThisDevice::for_ipk(&me)?;
+    let signer = crate::devices::this_for(&me)?;
     let desired: std::collections::BTreeSet<_> = if crate::people::disclosure::presence_visible() {
         contacts
             .iter()
@@ -176,7 +176,7 @@ async fn send_presence_subscription(
 }
 
 fn subscription(
-    signer: &crate::devices::ThisDevice, relay_id: common::quic::id::NodeId, contacts: &[[u8; 32]],
+    signer: &mls::ThisDevice, relay_id: common::quic::id::NodeId, contacts: &[[u8; 32]],
     desired: &std::collections::BTreeSet<[u8; 32]>, removed: &[[u8; 32]], version: u64, now: u64,
 ) -> SubscribePresenceP {
     use common::proto::dht_p2p::{

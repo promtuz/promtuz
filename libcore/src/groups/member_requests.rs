@@ -19,8 +19,8 @@ use crate::sync::app_prefs;
 use crate::chats::conversation::Conversation;
 use crate::account::identity::Identity;
 use store::outbox::OpType;
-use crate::mls::MlsGroupHandle;
-use crate::mls::PromtuzMlsProvider;
+use mls::MlsGroupHandle;
+use mls::PromtuzMlsProvider;
 use crate::state::core;
 
 #[derive(Serialize, Deserialize)]
@@ -238,7 +238,7 @@ pub fn resume() {
 }
 
 pub fn received(gid: [u8; 32], request: GroupMemberRequest) -> Result<()> {
-    crate::mls::branch_proof::verify_member_request(&gid, &request)?;
+    mls::branch_proof::verify_member_request(&gid, &request)?;
     let provider = PromtuzMlsProvider::shared();
     let Some(group) = MlsGroupHandle::load(&provider, &gid)? else { return Ok(()) };
     if !group.roster().contains(&request.who.0) {
@@ -287,8 +287,8 @@ pub fn completed(
     provider: &PromtuzMlsProvider, gid: &[u8; 32], request: &GroupMemberRequest,
 ) -> Result<bool> {
     let Some(group) = MlsGroupHandle::load(provider, gid)? else { return Ok(false) };
-    let history = crate::mls::recovery::history(provider, gid, group.branch_id())?;
-    Ok(crate::mls::branch_proof::member_requests(&history)?
+    let history = mls::recovery::history(provider, gid, group.branch_id())?;
+    Ok(mls::branch_proof::member_requests(&history)?
         .iter()
         .any(|old| old.who == request.who && old.nonce == request.nonce))
 }

@@ -366,7 +366,7 @@ async fn reconcile_in(outbox: &Mutex<Connection>, session: &Session) {
 /// Signs and sends one dispatch of opaque bytes. With `outbox`, the framed bytes are persisted and
 /// re-sent until a durable ack; `None` sends once.
 pub(crate) async fn dispatch_envelope(
-    to: [u8; 32], ipk_signer: &crate::devices::ThisDevice, env_bytes: Vec<u8>, wake: Wake,
+    to: [u8; 32], ipk_signer: &mls::ThisDevice, env_bytes: Vec<u8>, wake: Wake,
     outbox: Option<OpType>, ttl_ms: u64, id: Option<[u8; 16]>,
 ) -> Result<()> {
     let session = core().session();
@@ -403,7 +403,7 @@ pub(crate) async fn dispatch_envelope(
 /// inviter marks us rejected and fails the messages it sent while pending.
 pub async fn send_pair_decline(to: [u8; 32], group_id: [u8; 32], reason: u8) -> Result<()> {
     let our_ipk = Identity::require_ipk()?;
-    let ipk_signer = crate::devices::ThisDevice::for_ipk(&our_ipk)?;
+    let ipk_signer = crate::devices::this_for(&our_ipk)?;
     let ts = now_ms();
     let sig = {
         use ed25519_dalek::Signer;
@@ -422,7 +422,7 @@ pub async fn send_pair_decline(to: [u8; 32], group_id: [u8; 32], reason: u8) -> 
 }
 
 pub(crate) fn prepare_dispatch(
-    to: &[u8; 32], our_ipk: &[u8; 32], ipk_signer: &crate::devices::ThisDevice, id: &[u8; 16], payload: Vec<u8>,
+    to: &[u8; 32], our_ipk: &[u8; 32], ipk_signer: &mls::ThisDevice, id: &[u8; 16], payload: Vec<u8>,
     wake: Wake, ttl_ms: u64,
 ) -> Result<Vec<u8>> {
     // `.pack()`, not `.ser()`: the relay reads length-prefixed frames. The outbox stores, sends and
@@ -431,7 +431,7 @@ pub(crate) fn prepare_dispatch(
 }
 
 fn signed_dispatch(
-    to: &[u8; 32], our_ipk: &[u8; 32], ipk_signer: &crate::devices::ThisDevice, id: &[u8; 16], payload: Vec<u8>,
+    to: &[u8; 32], our_ipk: &[u8; 32], ipk_signer: &mls::ThisDevice, id: &[u8; 16], payload: Vec<u8>,
     wake: Wake, ttl_ms: u64,
 ) -> std::result::Result<Vec<u8>, common::proto::pack::PackError> {
     let sig_message = dispatch_sig_message(common::PROTOCOL_VERSION, to, our_ipk, id, &payload);
@@ -458,7 +458,7 @@ fn signed_dispatch(
 ///
 pub(crate) async fn dispatch_to_member(
     (to_id, from_id): (&[u8; 32], &[u8; 32]), //  (ReceiverID, SenderID)
-    signer: &crate::devices::ThisDevice,
+    signer: &mls::ThisDevice,
     (id, payload, op, wake, ttl_ms): (
         &[u8; 16], // id
         Vec<u8>,   // payload
@@ -701,7 +701,7 @@ mod tests {
         let (ours, relay) = net::connection().await;
         let session = net::session(ours);
         let outbox = outbox();
-        let signer = crate::test_support::device(7, 1);
+        let signer = mls::test_support::device(7, 1);
         let (peer, id) = ([8; 32], [9; 16]);
         let frame = prepare_dispatch(
             &peer,

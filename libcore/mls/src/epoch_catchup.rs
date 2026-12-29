@@ -28,7 +28,7 @@ pub enum PushOutcome {
 }
 
 /// Cap on rows one drain processes, so a huge backlog cannot stall the caller.
-pub const EPOCH_CATCHUP_LIMIT: usize = 1024;
+pub(crate) const EPOCH_CATCHUP_LIMIT: usize = 1024;
 
 #[derive(Clone)]
 pub struct EpochCatchupBuffer {
@@ -103,8 +103,7 @@ impl EpochCatchupBuffer {
         let mut conn = self.conn.lock();
 
         // One IMMEDIATE transaction, so two pushes cannot both pass the cap check.
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| MlsGroupError::Storage(super::types::PromtuzMlsStorageError::Sqlite(e)))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         let existing: Option<i64> = tx
             .query_row(
@@ -115,9 +114,7 @@ impl EpochCatchupBuffer {
             )
             .ok();
         if existing.is_some() {
-            tx.commit().map_err(|e| {
-                MlsGroupError::Storage(super::types::PromtuzMlsStorageError::Sqlite(e))
-            })?;
+            tx.commit()?;
             return Ok(PushOutcome::Replaced);
         }
 
@@ -126,8 +123,7 @@ impl EpochCatchupBuffer {
                 "SELECT COUNT(*) FROM mls_epoch_ahead WHERE group_id = ?1",
                 params![&group_id[..]],
                 |r| r.get(0),
-            )
-            .map_err(|e| MlsGroupError::Storage(super::types::PromtuzMlsStorageError::Sqlite(e)))?;
+            )?;
 
         let bytes: i64 = tx
             .query_row(
@@ -135,8 +131,7 @@ impl EpochCatchupBuffer {
                  WHERE group_id = ?1",
                 params![&group_id[..]],
                 |r| r.get(0),
-            )
-            .map_err(|e| MlsGroupError::Storage(super::types::PromtuzMlsStorageError::Sqlite(e)))?;
+            )?;
 
         let over_rows = count as usize >= MAX_EPOCH_AHEAD_BUFFER;
         let over_bytes = bytes as u64 + msg_bytes.len() as u64 > super::MAX_EPOCH_AHEAD_BYTES;
@@ -149,9 +144,7 @@ impl EpochCatchupBuffer {
                 count,
                 bytes
             );
-            tx.commit().map_err(|e| {
-                MlsGroupError::Storage(super::types::PromtuzMlsStorageError::Sqlite(e))
-            })?;
+            tx.commit()?;
             return Ok(PushOutcome::Discarded);
         }
 
@@ -169,10 +162,8 @@ impl EpochCatchupBuffer {
                 original.as_ref().map(|(_, id)| id.as_slice()),
                 original.as_ref().map(|(sender, _)| sender.as_slice()),
             ],
-        )
-        .map_err(|e| MlsGroupError::Storage(super::types::PromtuzMlsStorageError::Sqlite(e)))?;
-        tx.commit()
-            .map_err(|e| MlsGroupError::Storage(super::types::PromtuzMlsStorageError::Sqlite(e)))?;
+        )?;
+        tx.commit()?;
         Ok(PushOutcome::Inserted)
     }
 
@@ -373,8 +364,8 @@ mod tests {
     use openmls::prelude::tls_codec::Serialize as _;
 
     use super::*;
-    use crate::mls::storage::tags;
-    use crate::test_support::mls::*;
+    use crate::storage::tags;
+    use crate::test_support::*;
 
     fn bytes(msg: &MlsMessageOut) -> Vec<u8> {
         msg.tls_serialize_detached().unwrap()

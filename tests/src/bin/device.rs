@@ -198,7 +198,7 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
                         "hidden": c.hidden,
                         "am_member": c.am_member,
                         "members": c.members.iter().map(hex::encode).collect::<Vec<_>>(),
-                        "leaves": group.and_then(|g| pz::mls::MlsGroupHandle::load(&pz::mls::PromtuzMlsProvider::shared(), &g).ok().flatten()).map(|g| g.members().count()),
+                        "leaves": group.and_then(|g| mls::MlsGroupHandle::load(&mls::PromtuzMlsProvider::shared(), &g).ok().flatten()).map(|g| g.members().count()),
                         "messages": rows.iter().map(|m| json!([m.outgoing, m.status, m.system, m.content])).collect::<Vec<_>>(),
                     })
                 })

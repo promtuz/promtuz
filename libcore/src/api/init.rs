@@ -210,7 +210,7 @@ pub fn on_task_removed() {
 }
 
 /// The crates whose records the log sinks keep.
-const OURS: [&str; 3] = ["core", "store", "media"];
+const OURS: [&str; 4] = ["core", "store", "media", "mls"];
 
 pub fn is_ours(target: &str) -> bool {
     OURS.contains(&target.split("::").next().unwrap_or_default())

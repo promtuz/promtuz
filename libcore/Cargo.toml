@@ -23,6 +23,7 @@ host-tests = []
 common = { path = "../common", features = ["crypto", "proto"] }
 store = { path = "store" }
 media = { path = "media" }
+mls = { path = "mls" }
 
 # Shared
 anyhow.workspace = true
@@ -72,12 +73,7 @@ promtuz-avif = { path = "../media/avif" }
 # MLS (RFC 9420) — see misc/specs/MLS.md
 openmls = { version = "0.9.2", features = ["0-8-1-storage-format"] }
 openmls_traits = { version = "0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
-openmls_libcrux_crypto = { version = "0.4.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
 openmls_basic_credential = { version = "0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
-tls_codec = "0.5.0"
-# RFC 9420 §5.2 mandates `KeyPackageRef = SHA-256(tls_encode(KP))[..32]`
-# for cipher suite 0x0003. Direct dep so the KP-ref computation in
-# `mls::keypackage` doesn't have to indirect through `common`.
 base64.workspace = true
 sha2 = "0.11.3"
 # Phase 4: direct dep so the MLS messaging path's `mint_group_id` and
@@ -97,12 +93,10 @@ turn = "0.17.4"
 stun = "0.17.4"
 webrtc-util = "0.17.4"
 
-# openmls `test-utils` gates `MlsMessageOut::into_welcome()`, which the fixtures need.
 [dev-dependencies]
 store = { path = "store", features = ["test-support"] }
+mls = { path = "mls", features = ["test-support"] }
 rcgen = "0.14.12"
-openmls = { version = "0.9.2", features = ["test-utils"] }
-openmls_rust_crypto = { version = "0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
 tokio = { workspace = true, features = ["full", "test-util"] }
 x509-parser = "0.18.1"
 expect-test = "1.5.1"

@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tokio_util::sync::CancellationToken;
 
 use crate::chats::conversation::KIND_GROUP;
-use crate::mls::group::MlsGroupHandle;
+use mls::group::MlsGroupHandle;
 use crate::state::Core;
 use crate::state::core;
 
@@ -117,7 +117,7 @@ fn validate(author: &[u8; 32], offer: &AttachmentSharing, now: u64) -> Result<()
     );
     ensure!(offer.size <= i64::MAX as u64, "invalid attachment size");
     ensure!(
-        (2..crate::mls::MAX_GROUP_MEMBERS).contains(&offer.recipients.len()),
+        (2..mls::MAX_GROUP_MEMBERS).contains(&offer.recipients.len()),
         "invalid sharing audience size"
     );
     ensure!(
@@ -449,7 +449,7 @@ mod tests {
     use super::*;
     use crate::chats::conversation::Conversation;
     use crate::chats::message::Message;
-    use crate::mls::policy::ROLE_MEMBER;
+    use mls::policy::ROLE_MEMBER;
     use crate::net::p2p::PeerLink;
     use crate::test_support::transfer::Device;
     use crate::test_support::transfer::attachment;

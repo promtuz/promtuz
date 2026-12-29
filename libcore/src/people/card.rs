@@ -6,7 +6,7 @@ use common::types::bytes::Bytes;
 use common::types::bytes::fixed;
 use ed25519_dalek::Signer;
 
-use crate::devices::ThisDevice;
+use mls::ThisDevice;
 use serde::{Deserialize, Serialize};
 
 const CARD_DOMAIN: &[u8] = b"promtuz-contact-card-v2";
@@ -30,7 +30,7 @@ pub(crate) fn make_card(device: &ThisDevice, name: String) -> Result<Vec<u8>> {
 }
 pub(crate) fn own_card() -> Result<Vec<u8>> {
     let me = Identity::get().ok_or_else(|| anyhow!("no identity"))?;
-    make_card(&ThisDevice::for_ipk(&me.ipk())?, me.name())
+    make_card(&crate::devices::this_for(&me.ipk())?, me.name())
 }
 pub(crate) fn verify_card(bytes: &[u8]) -> Result<Card> {
     ensure!(bytes.len() <= 512, "card too large");

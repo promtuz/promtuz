@@ -31,9 +31,9 @@ use crate::messaging::delivery::dispatch_queued;
 use crate::groups::recovery::Outbound;
 use crate::events::Emittable;
 use crate::events::messaging::MessageEv;
-use crate::mls::MlsGroupHandle;
-use crate::mls::PromtuzMlsProvider;
-use crate::mls::types::MlsGroupError;
+use mls::MlsGroupHandle;
+use mls::PromtuzMlsProvider;
+use mls::types::MlsGroupError;
 use crate::net::dht_client::DhtClient;
 use crate::net::dht_client::DhtClientError;
 use crate::state::core;
@@ -80,13 +80,13 @@ pub(crate) fn queue_application(
     outbound: Outbound<'_>,
 ) -> Result<Vec<crate::groups::recovery::Copy>> {
     use crate::groups::recovery;
-    let _operation = crate::mls::recovery::operation_lock(&gid).lock();
+    let _operation = mls::recovery::operation_lock(&gid).lock();
     let mut group =
         MlsGroupHandle::load(provider, &gid)
             .map_err(|e| anyhow!("load group: {e}"))?
             .ok_or_else(|| anyhow!("no local group state for {}", hex::encode(&gid[..4])))?;
     if group.group_meta().is_some_and(|m| m.state.is_some())
-        || crate::mls::recovery::registered(provider, &gid)?
+        || mls::recovery::registered(provider, &gid)?
     {
         return recovery::queue_locked(outbox, provider, gid, outbound);
     }
@@ -118,7 +118,7 @@ impl SealedMessage {
 
     /// Cheap: a signature over a transcript, with no MLS state touched.
     pub fn address_to(
-        &self, to: &[u8; 32], ipk_signer: &crate::devices::ThisDevice,
+        &self, to: &[u8; 32], ipk_signer: &mls::ThisDevice,
     ) -> Result<Vec<u8>, MlsGroupError> {
         use ed25519_dalek::Signer;
         let transcript = if let Some(branch) = &self.branch {
@@ -245,7 +245,7 @@ pub(super) async fn send_payload<C: DhtClient>(
             .emit();
             return Err(anyhow!("only admins can send messages in this group"));
         }
-        crate::devices::ThisDevice::for_ipk(&our_ipk)?
+        crate::devices::this_for(&our_ipk)?
     };
 
     let group = match group_for_conversation(ctx, &conversation, &our_ipk, &ipk_signer).await {
@@ -422,7 +422,7 @@ pub async fn retry_pending_sends<C: DhtClient>(ctx: &MlsContext<'_, C>) {
 /// Whether a copy of the send still waits in the outbox, so the outbox retries it, not a new seal.
 fn queued(provider: &PromtuzMlsProvider, logical_id: &[u8]) -> bool {
     delivery::any_pending(logical_id)
-        || crate::mls::recovery::dispatch_ids(provider, logical_id)
+        || mls::recovery::dispatch_ids(provider, logical_id)
             .is_ok_and(|ids| ids.iter().any(|id| delivery::any_pending(id)))
 }
 
@@ -455,8 +455,8 @@ mod tests {
         let message = crate::chats::media::save_outgoing_with_media(&conversation, "clip", None, &media).unwrap();
         let target: [u8; 16] = message.inner.dispatch_id.as_slice().try_into().unwrap();
         let provider = PromtuzMlsProvider::shared();
-        let stash = crate::mls::KeyPackageStash::new(scope.core.db.mls());
-        let buffer = crate::mls::EpochCatchupBuffer::new(scope.core.db.mls());
+        let stash = mls::KeyPackageStash::new(scope.core.db.mls());
+        let buffer = mls::EpochCatchupBuffer::new(scope.core.db.mls());
         let ctx = MlsContext { provider: &provider, stash: &stash, buffer: &buffer, dht: &dht };
         attempt_send(&ctx, conversation, message.clone()).await.unwrap();
 

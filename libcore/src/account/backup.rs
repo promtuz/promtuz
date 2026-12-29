@@ -281,7 +281,7 @@ fn key_input(ipk: &[u8; 32], generation: u32, key: &[u8; 32]) -> Vec<u8> {
 async fn send_key(own: [u8; 16], me: &[u8; 32], generation: u32) -> Result<()> {
     use ed25519_dalek::Signer;
     let key = backup_key_at(&*Identity::secret_key_with_manager()?, generation);
-    let sig = crate::devices::ThisDevice::for_ipk(me)?.sign(&key_input(me, generation, &key.key));
+    let sig = crate::devices::this_for(me)?.sign(&key_input(me, generation, &key.key));
     let msg = common::proto::sync::SyncMsg::BackupKey {
         generation,
         key: common::types::bytes::Bytes(key.key),

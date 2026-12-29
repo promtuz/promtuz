@@ -111,7 +111,7 @@ impl MlsGroupError {
     }
 
     /// A consumed or expired sender-ratchet secret cannot be recovered.
-    pub(crate) fn is_spent_secret(&self) -> bool {
+    pub fn is_spent_secret(&self) -> bool {
         matches!(
             self,
             Self::OpenMls(reason)
@@ -126,7 +126,7 @@ impl MlsGroupError {
         Self::OpenMls(format!("{e:?}"))
     }
 
-    pub(crate) fn from_codec<E: std::fmt::Display>(e: E) -> Self {
+    pub fn from_codec<E: std::fmt::Display>(e: E) -> Self {
         Self::Codec(e.to_string())
     }
 }

@@ -149,7 +149,7 @@ impl Identity {
     pub fn details(&self) -> crate::people::profile::Profile {
         crate::people::profile::Profile {
             name: self.name(), bio: self.inner.bio.clone(),
-            card: crate::devices::ThisDevice::for_ipk(&self.ipk())
+            card: crate::devices::this_for(&self.ipk())
                 .and_then(|d| crate::people::card::make_card(&d, self.name()))
                 .unwrap_or_default(),
         }
@@ -182,7 +182,7 @@ impl Identity {
         let expiry_ms = now_ms() + INVITE_TTL_MS;
 
         let msg = invite_signing_input(MLS_WIRE_VERSION, &id, expiry_ms);
-        let sig = crate::devices::ThisDevice::get()?.sign(&msg);
+        let sig = crate::devices::this()?.sign(&msg);
 
         Ok(Invite { id: id.into(), expiry_ms, sig: sig.to_bytes().into() })
     }

@@ -9,8 +9,6 @@ use rusqlite::Connection;
 
 use super::storage::PromtuzStorageProvider;
 
-use crate::state::core;
-
 /// Fails only when the OS RNG does.
 pub fn crypto() -> CryptoProvider {
     CryptoProvider::new().expect("OS RNG")
@@ -40,7 +38,7 @@ impl PromtuzMlsProvider {
     /// The provider over the core's MLS connection. Its mutex guards that one connection;
     /// `recovery::operation_lock` is what serializes a group's load and use.
     pub fn shared() -> Self {
-        Self::new(core().db.mls())
+        Self::new(store::stores().mls())
     }
 
     pub fn storage(&self) -> &PromtuzStorageProvider {

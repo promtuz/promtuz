@@ -16,10 +16,10 @@ use tokio_util::task::AbortOnDropHandle;
 
 use store::Stores;
 use crate::messaging::session::MlsContext;
-use crate::mls::EpochCatchupBuffer;
-use crate::mls::KeyPackageStash;
-use crate::mls::MlsGroupHandle;
-use crate::mls::PromtuzMlsProvider;
+use mls::EpochCatchupBuffer;
+use mls::KeyPackageStash;
+use mls::MlsGroupHandle;
+use mls::PromtuzMlsProvider;
 use crate::net::dht_client::DhtClient;
 use crate::net::dht_client::DhtClientError;
 use crate::net::dht_client::DhtClientResult;
@@ -91,7 +91,7 @@ impl DhtClient for FakeDhtClient {
 
 /// One device: its certified device key and its own in-memory databases.
 pub struct Device {
-    pub device:   crate::devices::ThisDevice,
+    pub device:   mls::ThisDevice,
     pub ipk:      [u8; 32],
     pub db:       Stores,
     pub provider: PromtuzMlsProvider,
@@ -106,7 +106,7 @@ impl Device {
         let db = Stores::in_memory(files.path().to_string_lossy().into_owned());
         Self {
             ipk: SigningKey::from_bytes(&[seed; 32]).verifying_key().to_bytes(),
-            device: super::device(seed, 1),
+            device: mls::test_support::device(seed, 1),
             provider: PromtuzMlsProvider::new(db.mls()),
             stash: KeyPackageStash::new(db.mls()),
             buffer: EpochCatchupBuffer::new(db.mls()),
@@ -126,7 +126,7 @@ impl Device {
 
     /// One message on the live branch of a rooted chat, as the envelope `to` receives.
     pub fn seal_to(&self, gid: [u8; 32], to: &[u8; 32], id: [u8; 16], payload: &[u8]) -> Vec<u8> {
-        let mut tx = crate::mls::recovery::Transaction::open(&self.provider, gid, None).unwrap().unwrap();
+        let mut tx = mls::recovery::Transaction::open(&self.provider, gid, None).unwrap().unwrap();
         let leaf = crate::messaging::session::leaf_signer_for_group(&tx.provider, &tx.group, &self.ipk).unwrap();
         let bytes = postcard::to_allocvec(&common::proto::mls_wire::GroupMessage {
             id:      id.into(),
@@ -161,7 +161,7 @@ pub async fn pair(
 }
 
 /// The Welcome as it travels, with the history it carried.
-pub fn welcome_bytes(dht: &FakeDhtClient, welcome: &WelcomeEntry, sender: &crate::devices::ThisDevice) -> Vec<u8> {
+pub fn welcome_bytes(dht: &FakeDhtClient, welcome: &WelcomeEntry, sender: &mls::ThisDevice) -> Vec<u8> {
     use common::proto::pack::Packer as _;
     match dht.histories.lock().get(&welcome.welcome_id.0) {
         Some(history) => crate::groups::recovery::welcome_envelope(welcome.envelope.clone(), history, sender).unwrap(),
@@ -174,8 +174,8 @@ pub fn welcome_bytes(dht: &FakeDhtClient, welcome: &WelcomeEntry, sender: &crate
 /// Joins from a Welcome the way receiving it does, rooted in the history it carried.
 pub fn join(device: &Device, dht: &FakeDhtClient, welcome: &WelcomeEntry) -> MlsGroupHandle {
     match dht.histories.lock().get(&welcome.welcome_id.0) {
-        Some(history) => crate::mls::recovery::accept_welcome(&device.provider, &welcome.envelope, history, None, None, None).unwrap(),
-        None => crate::mls::process_welcome(&device.provider, &welcome.envelope).unwrap(),
+        Some(history) => mls::recovery::accept_welcome(&device.provider, &welcome.envelope, history, None, None, None).unwrap(),
+        None => mls::process_welcome(&device.provider, &welcome.envelope).unwrap(),
     }
 }
 

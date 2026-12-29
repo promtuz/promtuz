@@ -30,7 +30,7 @@ use gpui::px;
 use gpui::svg;
 use pz::api::messaging;
 use pz::api::profile;
-use pz::mls::MAX_GROUP_MEMBERS;
+use pz::groups::MAX_GROUP_MEMBERS;
 use pz::platform::CoreError;
 use ui::FieldEvent;
 use ui::FocusNext;

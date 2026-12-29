@@ -50,7 +50,6 @@ use crate::platform::Refused;
 use parking_lot::Mutex;
 
 use crate::account::identity::Identity;
-use crate::devices::ThisDevice;
 use crate::stickers::store as db;
 use crate::stickers::store::PackRow;
 use crate::stickers::store::StickerRow;
@@ -453,7 +452,7 @@ fn manifest_request(pack: &PackRow, stickers: &[StickerRow]) -> Result<StoreRequ
             .collect(),
     };
     let manifest_blob = seal(&pack.token, &aad_manifest(&pack.pack_id), &manifest.ser()?);
-    let device = ThisDevice::for_ipk(&pack.creator)?;
+    let device = crate::devices::this_for(&pack.creator)?;
     let sig = ed25519_dalek::Signer::sign(
         &device,
         &manifest_signing_input(&pack.pack_id, pack.store_id, pack.version, &manifest_blob),
@@ -474,7 +473,7 @@ fn manifest_request(pack: &PackRow, stickers: &[StickerRow]) -> Result<StoreRequ
 }
 
 fn keys_sig(env: &ManifestEnvelope, keys: &[Bytes<32>]) -> Result<Bytes<64>> {
-    let device = ThisDevice::for_ipk(&env.creator.0)?;
+    let device = crate::devices::this_for(&env.creator.0)?;
     anyhow::ensure!(device.auth == env.device, "this device did not sign the manifest");
     let input = manifest_keys_signing_input(env, keys);
     Ok(Bytes(ed25519_dalek::Signer::sign(&device, &input).to_bytes()))
@@ -515,7 +514,7 @@ async fn publish(
     }
 
     let creator_ipk = Identity::local_ipk().context("no identity")?;
-    let device = ThisDevice::for_ipk(&creator_ipk)?;
+    let device = crate::devices::this_for(&creator_ipk)?;
     let mut requests = Vec::with_capacity(encoded.len() + 1);
     for (row, blob) in &encoded {
         let key = blob_key(&token, &row.sticker_id);

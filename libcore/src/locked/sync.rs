@@ -1136,7 +1136,7 @@ fn reconcile(key: &[u8; 32], target: Option<Record>) -> Result<()> {
         && !crate::locked::transport::installed(&group, &conv, &rec.public_key)
     {
         let _configuration = core().private_configuration.lock();
-        let _operation = crate::mls::recovery::operation_lock(&group).lock();
+        let _operation = mls::recovery::operation_lock(&group).lock();
         crate::locked::transport::install(&group, &conv, &rec.public_key, &rec.salt, &rec.wrapped_key)?;
     }
     if modified {

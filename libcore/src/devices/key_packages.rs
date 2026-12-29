@@ -12,8 +12,8 @@ use log::debug;
 use log::warn;
 use tokio_util::sync::CancellationToken;
 
-use super::keypackage::KeyPackageStash;
-use super::provider::PromtuzMlsProvider;
+use mls::KeyPackageStash;
+use mls::PromtuzMlsProvider;
 use store::outbox::OpType;
 use crate::net::dht_client::DhtClient;
 use crate::net::relay_dht_client::RelayDhtClient;
@@ -27,7 +27,7 @@ pub enum SchedulerOutcome {
 }
 
 pub async fn run_once<C: DhtClient>(
-    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &crate::devices::ThisDevice,
+    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &mls::ThisDevice,
     dht: &C, now_ms: u64,
 ) -> Result<SchedulerOutcome> {
     let (outcome, records) = tick(provider, stash, ipk_signer, now_ms)?;
@@ -37,7 +37,7 @@ pub async fn run_once<C: DhtClient>(
 
 /// What one tick mints, and the records it publishes.
 fn tick(
-    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &crate::devices::ThisDevice, now_ms: u64,
+    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &mls::ThisDevice, now_ms: u64,
 ) -> Result<(SchedulerOutcome, Vec<KeyPackageRecord>)> {
     if stash.should_refill(now_ms) {
         stash
@@ -92,7 +92,7 @@ async fn publish_kp_batch<C: DhtClient>(dht: &C, records: &[KeyPackageRecord]) {
 /// Republishes the stash on connect. Otherwise publishing waits for low water, and a relay that
 /// lost our KeyPackages would never get them back.
 pub async fn ensure_kp_published<C: DhtClient>(
-    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &crate::devices::ThisDevice, dht: &C,
+    provider: &PromtuzMlsProvider, stash: &KeyPackageStash, ipk_signer: &mls::ThisDevice, dht: &C,
 ) {
     // Purge records peers would reject, so the fill below mints replacements.
     let purged = stash.purge_invalid_records(now_ms());
@@ -113,9 +113,9 @@ pub async fn ensure_kp_published<C: DhtClient>(
 const KP_SCHEDULER_TICK_MS: u64 = 60_000;
 
 pub(crate) async fn run_scheduler_loop(client: Arc<RelayDhtClient>, cancel: CancellationToken) {
-    let provider = crate::mls::PromtuzMlsProvider::shared();
+    let provider = mls::PromtuzMlsProvider::shared();
     let stash_db = core().db.mls();
-    let stash = crate::mls::KeyPackageStash::new(stash_db.clone());
+    let stash = mls::KeyPackageStash::new(stash_db.clone());
     let our_ipk_bytes = match crate::account::identity::Identity::get() {
         Some(i) => i.ipk(),
         None => {
@@ -123,7 +123,7 @@ pub(crate) async fn run_scheduler_loop(client: Arc<RelayDhtClient>, cancel: Canc
             return;
         },
     };
-    let signing = match crate::devices::ThisDevice::for_ipk(&our_ipk_bytes) {
+    let signing = match crate::devices::this_for(&our_ipk_bytes) {
         Ok(s) => s,
         Err(e) => {
             warn!("MLS scheduler: signing key unavailable: {e}; loop exiting");
@@ -132,7 +132,7 @@ pub(crate) async fn run_scheduler_loop(client: Arc<RelayDhtClient>, cancel: Canc
     };
     // Republish on connect: the relay may have lost our KP while the local stash is still full,
     // so `should_refill` would never fire.
-    crate::mls::scheduler::ensure_kp_published(&provider, &stash, &signing, client.as_ref()).await;
+    crate::devices::key_packages::ensure_kp_published(&provider, &stash, &signing, client.as_ref()).await;
     run_scheduler_inner(
         &provider,
         &stash,
@@ -145,14 +145,14 @@ pub(crate) async fn run_scheduler_loop(client: Arc<RelayDhtClient>, cancel: Canc
 }
 
 async fn run_scheduler_inner<C: crate::net::dht_client::DhtClient>(
-    provider: &crate::mls::PromtuzMlsProvider, stash: &crate::mls::KeyPackageStash,
-    signing: &crate::devices::ThisDevice, dht: &C, tick_interval: Duration,
+    provider: &mls::PromtuzMlsProvider, stash: &mls::KeyPackageStash,
+    signing: &mls::ThisDevice, dht: &C, tick_interval: Duration,
     cancel: CancellationToken,
 ) {
     loop {
         let now_ms = now_ms();
-        match crate::mls::scheduler::run_once(provider, stash, signing, dht, now_ms).await {
-            Ok(crate::mls::scheduler::SchedulerOutcome::NoOp) => {},
+        match crate::devices::key_packages::run_once(provider, stash, signing, dht, now_ms).await {
+            Ok(crate::devices::key_packages::SchedulerOutcome::NoOp) => {},
             Ok(other) => {
                 debug!("MLS scheduler: {other:?}");
             },
@@ -176,7 +176,7 @@ mod tests {
     use common::proto::mls_wire::KP_STASH_TARGET;
 
     use super::*;
-    use crate::test_support::mls::Party;
+    use mls::test_support::Party;
 
     /// An aged stash rotates once, and the next tick finds the new generation fresh: the minute
     /// scheduler once minted a full batch on every tick.

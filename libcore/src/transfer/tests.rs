@@ -300,7 +300,7 @@ async fn group_media_without_pairing_is_scoped_and_revocable() {
     Conversation::deactivate_member_tx(&s.core.db.messages().lock(), &group, &receiver.ipk)
         .unwrap();
     assert_eq!(unavailable(&file).await, FailureKind::Unavailable, "removed, and never paired");
-    let member = crate::mls::policy::ROLE_MEMBER;
+    let member = mls::policy::ROLE_MEMBER;
     Conversation::put_member(&s.core.db.messages().lock(), &group, &receiver.ipk, member).unwrap();
     Conversation::deactivate_member_tx(&s.core.db.messages().lock(), &group, &sender.ipk).unwrap();
     assert_eq!(

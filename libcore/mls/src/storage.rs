@@ -20,8 +20,8 @@ use super::types::PromtuzMlsStorageError;
 use super::MLS_GROUP_STATE_BUDGET_BYTES;
 
 /// `mls_storage.key_tag` values. Stable on disk: never renumber.
-pub(crate) mod tags {
-    pub const JOIN_CONFIG: i64 = 0x01;
+pub mod tags {
+    pub(crate) const JOIN_CONFIG: i64 = 0x01;
     pub const OWN_LEAF_NODES: i64 = 0x02;
     pub const QUEUED_PROPOSAL: i64 = 0x03;
     pub const PROPOSAL_QUEUE_REFS: i64 = 0x04;
@@ -94,7 +94,7 @@ impl std::fmt::Debug for PromtuzStorageProvider {
 }
 
 impl PromtuzStorageProvider {
-    pub(crate) fn connection(&self) -> Arc<Mutex<Connection>> {
+    pub fn connection(&self) -> Arc<Mutex<Connection>> {
         self.conn.clone()
     }
 
@@ -112,7 +112,7 @@ impl PromtuzStorageProvider {
 
     /// Run `f` as one operation, so an OpenMLS call that makes several storage
     /// writes lands whole or not at all. Inside an open operation it joins it.
-    pub(crate) fn atomic<T, E: From<PromtuzMlsStorageError>>(
+    pub fn atomic<T, E: From<PromtuzMlsStorageError>>(
         &self, f: impl FnOnce() -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
         if self.operation_conn().is_some() {
@@ -137,7 +137,7 @@ impl PromtuzStorageProvider {
     }
 
     /// `f` on the connection: the open operation's, or a fresh lock.
-    pub(crate) fn with_conn<T, E: From<rusqlite::Error>>(
+    pub fn with_conn<T, E: From<rusqlite::Error>>(
         &self, f: impl FnOnce(&Connection) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
         if let Some(conn) = self.operation_conn() {
@@ -147,7 +147,7 @@ impl PromtuzStorageProvider {
     }
 
     /// `f` inside a transaction: the open operation's, or one of its own.
-    pub(crate) fn with_tx<T, E: From<rusqlite::Error>>(
+    pub fn with_tx<T, E: From<rusqlite::Error>>(
         &self, f: impl FnOnce(&Connection) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
         if let Some(conn) = self.operation_conn() {
@@ -158,14 +158,6 @@ impl PromtuzStorageProvider {
         let out = f(&tx)?;
         tx.commit()?;
         Ok(out)
-    }
-
-    fn write<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        self.with_tx(f)
-    }
-
-    fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        self.with_conn(f)
     }
     pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
         Self { conn }
@@ -189,8 +181,8 @@ impl PromtuzStorageProvider {
         sub_key: &[u8],
         value: Vec<u8>,
     ) -> Result<()> {
-        self.write(|conn| {
-            let value = crate::locked::transport::seal_storage(conn, group_id, &value)
+        self.with_tx(|conn| {
+            let value = crate::sealing::seal_storage(conn, group_id, &value)
                 .map_err(PromtuzMlsStorageError::encode)?;
             let prev_len = Self::stored_len(conn, group_id, key_tag, sub_key)?;
             if !group_id.is_empty() {
@@ -213,7 +205,7 @@ impl PromtuzStorageProvider {
     fn stored_len(conn: &Connection, group_id: &[u8], key_tag: i64, sub_key: &[u8]) -> rusqlite::Result<i64> {
         let sql = "SELECT length(value) FROM mls_storage \
                    WHERE group_id = ?1 AND key_tag = ?2 AND sub_key = ?3";
-        Ok(conn.query_row(sql, params![group_id, key_tag, sub_key], |r| r.get(0)).optional()?.unwrap_or(0))
+        Ok(store::one(conn, sql, params![group_id, key_tag, sub_key], |r| r.get(0))?.unwrap_or(0))
     }
 
     fn check_budget(
@@ -275,20 +267,18 @@ impl PromtuzStorageProvider {
     fn get<V: DeserializeOwned>(
         &self, group_id: &[u8], key_tag: i64, sub_key: &[u8],
     ) -> Result<Option<V>> {
-        let value: Option<Vec<u8>> = self.read(|conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT value FROM mls_storage \
-                 WHERE group_id = ?1 AND key_tag = ?2 AND sub_key = ?3",
-            )?;
-            let value: Option<Vec<u8>> = stmt.query_row(params![group_id, key_tag, sub_key], |r| r.get(0)).optional()?;
-            value.map(|value| crate::locked::transport::open_storage(conn, group_id, &value)
+        let value: Option<Vec<u8>> = self.with_conn(|conn| {
+            let sql = "SELECT value FROM mls_storage \
+                       WHERE group_id = ?1 AND key_tag = ?2 AND sub_key = ?3";
+            let value: Option<Vec<u8>> = store::one(conn, sql, params![group_id, key_tag, sub_key], |r| r.get(0))?;
+            value.map(|value| crate::sealing::open_storage(conn, group_id, &value)
                 .map_err(PromtuzMlsStorageError::decode)).transpose()
         })?;
         value.map(|b| Self::decode(&b)).transpose()
     }
 
     fn delete_one(&self, group_id: &[u8], key_tag: i64, sub_key: &[u8]) -> Result<()> {
-        self.write(|conn| {
+        self.with_tx(|conn| {
             let prev_len = Self::stored_len(conn, group_id, key_tag, sub_key)?;
             conn.execute(
                 "DELETE FROM mls_storage \
@@ -303,7 +293,7 @@ impl PromtuzStorageProvider {
     }
 
     fn delete_by_tag(&self, group_id: &[u8], key_tag: i64) -> Result<()> {
-        self.write(|conn| {
+        self.with_tx(|conn| {
             let total_to_remove: i64 = conn.query_row(
                 "SELECT COALESCE(SUM(length(value)), 0) FROM mls_storage \
                  WHERE group_id = ?1 AND key_tag = ?2",
@@ -322,8 +312,8 @@ impl PromtuzStorageProvider {
     }
 
     fn list_append(&self, group_id: &[u8], key_tag: i64, value: Vec<u8>) -> Result<()> {
-        self.write(|conn| {
-            let value = crate::locked::transport::seal_storage(conn, group_id, &value)
+        self.with_tx(|conn| {
+            let value = crate::sealing::seal_storage(conn, group_id, &value)
                 .map_err(PromtuzMlsStorageError::encode)?;
             let max_idx: Option<Vec<u8>> = conn
                 .query_row(
@@ -364,21 +354,17 @@ impl PromtuzStorageProvider {
     }
 
     fn list_raw(&self, group_id: &[u8], key_tag: i64) -> Result<Vec<Vec<u8>>> {
-        self.read(|conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT value FROM mls_storage \
-                 WHERE group_id = ?1 AND key_tag = ?2 \
-                 ORDER BY sub_key ASC",
-            )?;
-            let values = stmt.query_map(params![group_id, key_tag], |r| r.get::<_, Vec<u8>>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            values.into_iter().map(|value| crate::locked::transport::open_storage(conn, group_id, &value)
+        self.with_conn(|conn| {
+            let sql = "SELECT value FROM mls_storage \
+                       WHERE group_id = ?1 AND key_tag = ?2 ORDER BY sub_key ASC";
+            let values = store::all(conn, sql, params![group_id, key_tag], |r| r.get::<_, Vec<u8>>(0))?;
+            values.into_iter().map(|value| crate::sealing::open_storage(conn, group_id, &value)
                 .map_err(PromtuzMlsStorageError::decode)).collect()
         })
     }
 
     fn list_remove(&self, group_id: &[u8], key_tag: i64, value: &[u8]) -> Result<()> {
-        self.write(|conn| {
+        self.with_tx(|conn| {
             // Encrypted list elements have randomized ciphertext, so compare decoded bytes and
             // delete by their stable sub-key rather than matching plaintext in SQL.
             let candidates = store::all(conn,
@@ -386,7 +372,7 @@ impl PromtuzStorageProvider {
                 params![group_id,key_tag], |r| Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,Vec<u8>>(1)?)))?;
             let mut row = None;
             for (sub, bytes) in candidates {
-                let plain = crate::locked::transport::open_storage(conn, group_id, &bytes)
+                let plain = crate::sealing::open_storage(conn, group_id, &bytes)
                     .map_err(PromtuzMlsStorageError::decode)?;
                 if plain == value { row = Some((sub, bytes.len() as i64)); break; }
             }
@@ -618,7 +604,7 @@ impl StorageProvider<CURRENT_VERSION> for PromtuzStorageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::mls::with_failing_trigger;
+    use crate::test_support::with_failing_trigger;
 
     /// Through any mix of writes, budget refusals and failures on disk, a group's recorded size is
     /// the bytes it stores, and unscoped rows are never counted.

@@ -753,7 +753,7 @@ pub fn delete_conversation(conversation_id: Vec<u8>, force: bool) -> Result<(), 
 }
 
 pub(crate) fn purge_mls_group(gid: &[u8; 32]) {
-    if let Err(e) = crate::mls::PromtuzMlsProvider::shared().storage().forget_group(gid) {
+    if let Err(e) = mls::PromtuzMlsProvider::shared().storage().forget_group(gid) {
         log::warn!("MLS: clearing group storage rows failed: {e}");
     }
 }
@@ -964,12 +964,12 @@ pub(crate) async fn forget(ipk: [u8; 32], record: bool) -> Result<(), CoreError>
 
 #[uniffi::export]
 pub fn list_contacts_diag() -> Vec<ContactDiag> {
-    let provider = crate::mls::PromtuzMlsProvider::shared();
+    let provider = mls::PromtuzMlsProvider::shared();
     Contact::list()
         .into_iter()
         .map(|c| {
             let epoch = c.mls_group_id.and_then(|gid| {
-                crate::mls::MlsGroupHandle::load(&provider, &gid).ok().flatten().map(|g| g.epoch())
+                mls::MlsGroupHandle::load(&provider, &gid).ok().flatten().map(|g| g.epoch())
             });
             ContactDiag {
                 paired: c.mls_group_id.is_some(),

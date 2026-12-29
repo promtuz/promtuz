@@ -32,7 +32,7 @@ const PROMTUZ_GROUP_META_EXT: u16 = 0xF100;
 
 /// Every KeyPackage must declare this: RFC 9420 only adds a leaf that supports every extension in
 /// the group context.
-pub const GROUP_META_EXTENSION: ExtensionType = ExtensionType::Unknown(PROMTUZ_GROUP_META_EXT);
+pub(crate) const GROUP_META_EXTENSION: ExtensionType = ExtensionType::Unknown(PROMTUZ_GROUP_META_EXT);
 
 /// What its founder says a group is, since a group of two looks like a 1:1 on the wire. It lives in
 /// the signed group context, so a relay can neither strip nor forge it, and arrives in the Welcome.
@@ -237,19 +237,6 @@ impl MlsGroupHandle {
                 .add_members(provider, signer, new_members)
                 .map_err(MlsGroupError::from_openmls)?;
             Ok((commit, welcome))
-        })
-    }
-
-    /// The caller merges the pending commit afterwards.
-    pub fn remove_members<S: Signer>(
-        &mut self, provider: &PromtuzMlsProvider, signer: &S, members: &[LeafNodeIndex],
-    ) -> Result<MlsMessageOut> {
-        provider.storage().atomic(|| {
-            let (commit, _welcome, _group_info) = self
-                .inner
-                .remove_members(provider, signer, members)
-                .map_err(MlsGroupError::from_openmls)?;
-            Ok(commit)
         })
     }
 
@@ -471,7 +458,7 @@ impl MlsGroupHandle {
 
     /// Authorize application intent against the epoch that decrypted it. A
     /// catch-up drain can cross several role/rule changes before persistence.
-    pub(crate) fn application_is_permitted(&self, author: &[u8; 32], plaintext: &[u8]) -> bool {
+    pub fn application_is_permitted(&self, author: &[u8; 32], plaintext: &[u8]) -> bool {
         use common::proto::mls_wire::AppPayload;
         use common::proto::mls_wire::SystemEvent;
         use common::proto::pack::Unpacker;
@@ -520,7 +507,7 @@ impl MlsGroupHandle {
     }
 
     /// Signed by who it says, for this group at this epoch.
-    pub(crate) fn verify_change(
+    pub fn verify_change(
         &self, signed: &SignedChange,
     ) -> std::result::Result<(), &'static str> {
         if signed.epoch != self.epoch() {
@@ -615,7 +602,8 @@ impl MlsGroupHandle {
     }
 
     /// Drops a commit built but not sent, so the group takes the next one.
-    pub fn clear_pending_commit(&mut self, provider: &PromtuzMlsProvider) {
+    #[cfg(test)]
+    pub(crate) fn clear_pending_commit(&mut self, provider: &PromtuzMlsProvider) {
         let dropped = provider.storage().atomic(|| {
             self.inner.clear_pending_commit(provider.storage()).map_err(MlsGroupError::Storage)
         });
@@ -673,7 +661,7 @@ impl MlsGroupHandle {
         out
     }
 
-    pub fn member_count(&self) -> usize {
+    pub(crate) fn member_count(&self) -> usize {
         self.inner.members().count()
     }
 
@@ -753,7 +741,7 @@ impl MlsGroupHandle {
             .map(|m| m.index)
     }
 
-    pub fn export_secret(
+    pub(crate) fn export_secret(
         &self, provider: &PromtuzMlsProvider, label: &str, context: &[u8], length: usize,
     ) -> Result<Vec<u8>> {
         self.inner
@@ -772,13 +760,13 @@ impl MlsGroupHandle {
     }
 
     /// The openmls group, for tests that act as an old or hostile client would.
-    #[cfg(test)]
-    pub(crate) fn openmls(&mut self) -> &mut MlsGroup {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn openmls(&mut self) -> &mut MlsGroup {
         &mut self.inner
     }
 }
 
-pub fn mls_message_from_bytes(bytes: &[u8]) -> Result<MlsMessageIn> {
+pub(crate) fn mls_message_from_bytes(bytes: &[u8]) -> Result<MlsMessageIn> {
     use openmls::prelude::tls_codec::Deserialize as _;
     MlsMessageIn::tls_deserialize_exact(bytes).map_err(MlsGroupError::from_codec)
 }
@@ -792,13 +780,13 @@ mod tests {
     use sha2::Digest as _;
 
     use super::*;
-    use crate::mls::recovery::Candidate;
-    use crate::mls::recovery::Replay;
-    use crate::mls::recovery::Transaction;
-    use crate::mls::recovery::operation_lock;
-    use crate::mls::recovery::replay_needed;
-    use crate::mls::storage::tags;
-    use crate::test_support::mls::*;
+    use crate::recovery::Candidate;
+    use crate::recovery::Replay;
+    use crate::recovery::Transaction;
+    use crate::recovery::operation_lock;
+    use crate::recovery::replay_needed;
+    use crate::storage::tags;
+    use crate::test_support::*;
 
     /// What `p`'s copy of a group makes of `commit` from `author`.
     fn judge(
@@ -1081,13 +1069,13 @@ mod tests {
         let alice = Party::new(1);
         let (live, doomed) = ([0x11; 32], [0x22; 32]);
         let (provider, leaf) = (&alice.provider, &alice.leaf);
-        let buffer = crate::mls::EpochCatchupBuffer::new(alice.db.clone());
+        let buffer = crate::EpochCatchupBuffer::new(alice.db.clone());
         for gid in [live, doomed] {
             let meta = GroupMeta::founded("chat".into(), alice.ipk);
             let group =
                 MlsGroupHandle::create(provider, leaf, alice.credential(), &gid, Some(&meta))
                     .unwrap();
-            crate::mls::recovery::ensure_root(provider, &group, &alice.device).unwrap();
+            crate::recovery::ensure_root(provider, &group, &alice.device).unwrap();
             buffer.push_dispatch(&group, vec![1; 8], 9, alice.ipk, [1; 16], 1).unwrap();
         }
         // Groups holding openmls rows, group sizes, and each group's journal and buffer rows.

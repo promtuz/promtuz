@@ -51,7 +51,7 @@ const ALL: [Collection; 12] = [
 
 /// Read only: `ThisDevice::get` would mint a device as a side effect of a pref write.
 pub(crate) fn this_device() -> Option<DeviceId> {
-    let auth = crate::devices::ThisDevice::auth_tx(&core().db.identity().lock()).ok().flatten();
+    let auth = crate::devices::auth_tx(&core().db.identity().lock()).ok().flatten();
     auth.map(|a| a.device_id)
 }
 

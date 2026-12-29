@@ -24,14 +24,14 @@ use super::welcome::valid_initial_pair;
 use crate::people::contact::Contact;
 use crate::chats::conversation::Conversation;
 use crate::account::identity::Identity;
-use crate::mls::EpochCatchupBuffer;
-use crate::mls::KeyPackageStash;
-use crate::mls::MlsGroupHandle;
-use crate::mls::PROMTUZ_CIPHERSUITE;
-use crate::mls::PromtuzMlsProvider;
-use crate::mls::make_welcome_envelope;
+use mls::EpochCatchupBuffer;
+use mls::KeyPackageStash;
+use mls::MlsGroupHandle;
+use mls::PROMTUZ_CIPHERSUITE;
+use mls::PromtuzMlsProvider;
+use mls::make_welcome_envelope;
 use crate::messaging::send::SealedMessage;
-use crate::mls::types::MlsGroupError;
+use mls::types::MlsGroupError;
 use crate::net::dht_client::DhtClient;
 use crate::state::core;
 
@@ -66,7 +66,7 @@ fn decode_keypackage_bytes(kp_bytes: &[u8]) -> Result<KeyPackage, MlsGroupError>
     let kp_in = KeyPackageIn::tls_deserialize_exact(kp_bytes).map_err(MlsGroupError::from_codec)?;
     let kp = kp_in
         .validate(
-            &crate::mls::provider::crypto(),
+            &mls::provider::crypto(),
             ProtocolVersion::Mls10,
         )
         .map_err(|e| MlsGroupError::Internal(format!("KeyPackageIn::validate: {e:?}")))?;
@@ -79,11 +79,11 @@ fn decode_keypackage_bytes(kp_bytes: &[u8]) -> Result<KeyPackage, MlsGroupError>
 /// A fresh leaf signing key, distinct from the IPK so a leaf compromise cannot recover it, bound
 /// to the identity by the IPK's signature. The caller stores the key pair before creating a group.
 pub(crate) fn build_self_credential(
-    ipk_signer: &crate::devices::ThisDevice,
+    ipk_signer: &mls::ThisDevice,
 ) -> Result<(openmls_basic_credential::SignatureKeyPair, CredentialWithKey), MlsGroupError> {
     let leaf_kp = openmls_basic_credential::SignatureKeyPair::new(SignatureScheme::ED25519)
         .map_err(|e| MlsGroupError::Internal(format!("leaf signature key: {e:?}")))?;
-    let credential = crate::mls::credential::bound_credential(&ipk_signer.auth, ipk_signer.key(), leaf_kp.public());
+    let credential = mls::credential::bound_credential(&ipk_signer.auth, ipk_signer.key(), leaf_kp.public());
     let cwk = CredentialWithKey {
         credential:    credential.into(),
         signature_key: leaf_kp.public().into(),
@@ -99,7 +99,7 @@ pub struct MlsContext<'a, C: DhtClient> {
 }
 
 pub async fn lazy_create_group<C: DhtClient>(
-    ctx: &MlsContext<'_, C>, our_ipk: &[u8; 32], ipk_signer: &crate::devices::ThisDevice, to: &[u8; 32],
+    ctx: &MlsContext<'_, C>, our_ipk: &[u8; 32], ipk_signer: &mls::ThisDevice, to: &[u8; 32],
 ) -> Result<MlsGroupHandle> {
     lazy_create_group_paired(ctx, our_ipk, ipk_signer, to, None).await
 }
@@ -163,7 +163,7 @@ fn verify_record<C: DhtClient>(
     let kp = decode_keypackage_bytes(&record.kp_bytes.0)
         .map_err(|e| anyhow!("decode KP: {e}"))?;
     // The leaf must be the publishing device's, so one device cannot hand out another's KP.
-    if crate::mls::credential::leaf_node_device(kp.leaf_node()) != Some(record.device) {
+    if mls::credential::leaf_node_device(kp.leaf_node()) != Some(record.device) {
         bail!("fetched KP's leaf is not the device that published it");
     }
     let kp_ref: [u8; 32] = {
@@ -179,7 +179,7 @@ fn verify_record<C: DhtClient>(
 
 /// Attaches `pairing` to the Welcome so a recipient who is not yet a contact can accept it.
 pub async fn lazy_create_group_paired<C: DhtClient>(
-    ctx: &MlsContext<'_, C>, our_ipk: &[u8; 32], ipk_signer: &crate::devices::ThisDevice, to: &[u8; 32],
+    ctx: &MlsContext<'_, C>, our_ipk: &[u8; 32], ipk_signer: &mls::ThisDevice, to: &[u8; 32],
     pairing: Option<PairingP>,
 ) -> Result<MlsGroupHandle> {
     let kps = fetch_verified_keypackages(ctx, to).await?;
@@ -194,17 +194,17 @@ pub async fn lazy_create_group_paired<C: DhtClient>(
         leaf_kp.store(ctx.provider.storage()).map_err(|e| anyhow!("store leaf kp: {e:?}"))?;
 
         // A pair meta: rules for device changes, while the far side still opens a direct chat.
-        let meta = crate::mls::GroupMeta::pair(*our_ipk, *to);
+        let meta = mls::GroupMeta::pair(*our_ipk, *to);
         (|| -> Result<Vec<MlsEnvelopeP>> {
-            let _operation = crate::mls::recovery::operation_lock(&group_id).lock();
+            let _operation = mls::recovery::operation_lock(&group_id).lock();
             MlsGroupHandle::create(ctx.provider, &leaf_kp, cwk, &group_id, Some(&meta))
                 .map_err(|e| anyhow!("create group: {e}"))?;
             let root = MlsGroupHandle::load(ctx.provider, &group_id)?
                 .ok_or_else(|| anyhow!("new pair missing"))?;
             // Rooted like a group chat, so two of one account's devices committing at once settle
             // on one branch.
-            crate::mls::recovery::ensure_root(ctx.provider, &root, ipk_signer)?;
-            let mut operation = crate::mls::recovery::Transaction::open(ctx.provider, group_id, None)?
+            mls::recovery::ensure_root(ctx.provider, &root, ipk_signer)?;
+            let mut operation = mls::recovery::Transaction::open(ctx.provider, group_id, None)?
                 .ok_or_else(|| anyhow!("new pair missing"))?;
             let (commit, welcome) = operation.group.add_members(
                 &operation.provider,
@@ -213,13 +213,13 @@ pub async fn lazy_create_group_paired<C: DhtClient>(
             )?;
             let message = SealedMessage::from_mls_out(&commit, group_id, operation.group.epoch())?.mls_bytes;
             operation.group.merge_pending_commit(&operation.provider)?;
-            let rank = crate::mls::policy::ROLE_OWNER;
-            let proof = crate::mls::branch_proof::sign(&operation.group, Some(operation.parent), rank, &message, ipk_signer)?;
-            let history = crate::mls::recovery::next_history(ctx.provider, &group_id, operation.parent, &proof)?;
-            let history = crate::mls::branch_proof::seal(
+            let rank = mls::policy::ROLE_OWNER;
+            let proof = mls::branch_proof::sign(&operation.group, Some(operation.parent), rank, &message, ipk_signer)?;
+            let history = mls::recovery::next_history(ctx.provider, &group_id, operation.parent, &proof)?;
+            let history = mls::branch_proof::seal(
                 &operation.provider,
                 &operation.group,
-                crate::mls::branch_proof::INVITATION_LABEL,
+                mls::branch_proof::INVITATION_LABEL,
                 &postcard::to_allocvec(&history)?,
             )?;
             // One envelope per device: each joins with its own KeyPackage.
@@ -234,7 +234,7 @@ pub async fn lazy_create_group_paired<C: DhtClient>(
                 env.pairing = pairing.clone();
                 envs.push(crate::groups::recovery::welcome_envelope(env, &history, ipk_signer)?);
             }
-            let candidate = crate::mls::recovery::Candidate { rank, message, change: None, proof: Some(proof) };
+            let candidate = mls::recovery::Candidate { rank, message, change: None, proof: Some(proof) };
             operation.publish(Some(candidate), &[], None, None)?;
             Ok(envs)
         })()
@@ -274,7 +274,7 @@ pub async fn lazy_create_group_paired<C: DhtClient>(
 fn rollback_pair(provider: &PromtuzMlsProvider, gid: &[u8; 32]) {
     let _gate = crate::locked::sync::gate_read();
     let _configuration = core().private_configuration.lock();
-    let _operation = crate::mls::recovery::operation_lock(gid).lock();
+    let _operation = mls::recovery::operation_lock(gid).lock();
     if let Err(de) = provider.storage().forget_group(gid) {
         warn!("MLS: rollback of an undelivered pair failed: {de}");
     }
@@ -298,7 +298,7 @@ fn access_for_peer(
 /// Lazy-creates the group on a direct chat's first send, under a per-conversation lock so two
 /// concurrent first sends cannot both create one. Group chats are never lazy-created.
 pub(crate) async fn group_for_conversation<C: DhtClient>(
-    ctx: &MlsContext<'_, C>, conversation: &[u8; 16], our_ipk: &[u8; 32], ipk_signer: &crate::devices::ThisDevice,
+    ctx: &MlsContext<'_, C>, conversation: &[u8; 16], our_ipk: &[u8; 32], ipk_signer: &mls::ThisDevice,
 ) -> Result<MlsGroupHandle> {
     {
         let _access = crate::locked::require_access(conversation)?;
@@ -332,7 +332,7 @@ pub(crate) async fn group_for_conversation<C: DhtClient>(
                         || (Conversation::peer_of(conversation).is_some_and(|peer|
                             valid_initial_pair(&g.roster(), g.is_group_chat(), our_ipk, &peer))
                             && g.is_current()
-                            && crate::mls::recovery::registered(ctx.provider, &gid)?
+                            && mls::recovery::registered(ctx.provider, &gid)?
                             && leaf_signer_for_group(ctx.provider, &g, our_ipk).is_ok()) {
                         return Ok(g);
                     }
@@ -367,7 +367,7 @@ pub(crate) async fn group_for_conversation<C: DhtClient>(
             && let Ok(Some(g)) = MlsGroupHandle::load(ctx.provider, &gid)
             && valid_initial_pair(&g.roster(), g.is_group_chat(), our_ipk, &peer)
             && g.is_current()
-            && crate::mls::recovery::registered(ctx.provider, &gid)?
+            && mls::recovery::registered(ctx.provider, &gid)?
             && leaf_signer_for_group(ctx.provider, &g, our_ipk).is_ok()
         {
             Conversation::bind_group(conversation, &gid)?;
@@ -450,7 +450,7 @@ pub(super) async fn heal_dead_group<C: DhtClient>(
         return;
     }
     let Some(our_ipk) = Identity::local_ipk() else { return };
-    let Ok(ipk_signer) = crate::devices::ThisDevice::for_ipk(&our_ipk) else { return };
+    let Ok(ipk_signer) = crate::devices::this_for(&our_ipk) else { return };
 
     let Some(conversation) = Conversation::for_group(dead_gid) else { return };
     if Conversation::peer_of(&conversation) != Some(sender_ipk) { return; }
@@ -493,7 +493,7 @@ mod tests {
     use super::*;
     use crate::chats::message::Message;
     use crate::messaging::send::seal_application_message;
-    use crate::mls::process_welcome;
+    use mls::process_welcome;
     use crate::test_support::ScopedCore;
     use crate::test_support::data::identity;
     use crate::test_support::net::Device;
@@ -516,7 +516,7 @@ mod tests {
         let history = Message::save_outgoing(conversation, "Retain this history", None).unwrap();
         // The tree survives; its signing key does not.
         let lost = "DELETE FROM mls_storage WHERE group_id = X'' AND key_tag = ?1";
-        let tag = crate::mls::storage::tags::SIGNATURE_KEY_PAIR;
+        let tag = mls::storage::tags::SIGNATURE_KEY_PAIR;
         alice.db.mls().lock().execute(lost, [tag]).unwrap();
         assert!(leaf_signer_for_group(&alice.provider, &original, &alice.ipk).is_err());
 

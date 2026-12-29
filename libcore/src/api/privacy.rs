@@ -138,7 +138,7 @@ pub fn cancel_private_unlocks() {
 pub fn lock_private_conversations() {
     let _apply = crate::locked::sync::apply_unsealed();
     let closed = {
-        let _operations = core().mls_operations.iter().map(|lock| lock.lock()).collect::<Vec<_>>();
+        let _operations = mls::recovery::OPERATIONS.iter().map(|lock| lock.lock()).collect::<Vec<_>>();
         let mut sessions = core().db.sessions.write();
         core().db.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         core().private_lock_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -307,7 +307,7 @@ fn reset(conversation_id: Vec<u8>, expected: Option<PrivateResetOption>) -> Resu
     let sync_key = crate::locked::sync::key_of(&conv);
     let origin = crate::sync::this_device();
     let outcome: anyhow::Result<()> = (|| {
-    let _operations = core().mls_operations.iter().map(|lock| lock.lock()).collect::<Vec<_>>();
+    let _operations = mls::recovery::OPERATIONS.iter().map(|lock| lock.lock()).collect::<Vec<_>>();
     let closed = {
         let mut sessions = core().db.sessions.write();
         core().db.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

@@ -125,7 +125,7 @@ pub async fn register_push() -> Result<()> {
     let timestamp = now_ms();
     let ipk = crate::account::identity::Identity::local_ipk().context("no identity")?;
     let sig = ed25519_dalek::Signer::sign(
-        &crate::devices::ThisDevice::for_ipk(&ipk)?,
+        &crate::devices::this_for(&ipk)?,
         &push_pseudonym_signing_input(&ipk, &pseudonym, timestamp),
     )
     .to_bytes();

@@ -1,11 +1,9 @@
 //! Signed-group recovery across independent devices with genuine founder-signed histories.
 
-use anyhow::Result;
 use common::proto::device::DeviceEntry;
 use common::proto::device::DeviceId;
 use common::proto::device::DeviceKind;
 use common::proto::device::DeviceList;
-use common::proto::mls_wire::GroupBranch;
 use common::proto::mls_wire::GroupChange;
 use common::proto::mls_wire::GroupMemberAction;
 use common::proto::mls_wire::GroupMemberRequest;
@@ -13,17 +11,13 @@ use common::proto::mls_wire::GroupRules;
 use common::proto::mls_wire::WelcomeEnvelopeP;
 use common::proto::mls_wire::group_member_request_signing_input;
 use ed25519_dalek::Signer as _;
-use openmls::prelude::KeyPackage;
-use openmls::prelude::MlsMessageOut;
-use openmls::prelude::tls_codec::Serialize as _;
 
-use super::CommitOutcome;
 use super::GroupMeta;
 use super::MlsGroupHandle;
 use super::branch_proof as proof;
 use super::policy;
 use super::recovery as journal;
-use crate::test_support::mls::*;
+use crate::test_support::*;
 
 fn request(who: &Party, gid: &[u8; 32], action: GroupMemberAction) -> GroupMemberRequest {
     let nonce = [who.ipk[0]; 16];
@@ -35,124 +29,6 @@ fn request(who: &Party, gid: &[u8; 32], action: GroupMemberAction) -> GroupMembe
         action,
         signature: who.device.sign(&input).to_bytes().into(),
     }
-}
-
-struct Commit {
-    parent:            [u8; 32],
-    bytes:             Vec<u8>,
-    proof:             GroupBranch,
-    history:           Vec<GroupBranch>,
-    welcome:           Option<MlsMessageOut>,
-    encrypted_history: Vec<u8>,
-}
-
-/// `by` commits `change` with `adds` on its live head, or only the adds when there is no change.
-fn commit(
-    by: &Party, gid: [u8; 32], change: Option<GroupChange>, adds: Vec<KeyPackage>,
-) -> Result<Commit> {
-    let signed = change.map(|c| by.sign(&by.group(&gid), c));
-    commit_signed(by, gid, signed, adds)
-}
-
-/// `by` commits a change someone else signed.
-fn commit_signed(
-    by: &Party, gid: [u8; 32], signed: Option<common::proto::mls_wire::SignedChange>, adds: Vec<KeyPackage>,
-) -> Result<Commit> {
-    let mut tx = journal::Transaction::open(&by.provider, gid, None)?.unwrap();
-    let parent = tx.parent;
-    let before = tx.group.meta().unwrap().effective();
-    let (message, welcome) = if let Some(signed) = &signed {
-        let mut meta = tx.group.meta().unwrap();
-        meta.state =
-            Some(tx.group.state_after_change(&by.ipk, signed).map_err(anyhow::Error::msg)?);
-        let removes = match &signed.change {
-            GroupChange::MemberRequest(request) => {
-                vec![tx.group.member_index_by_ipk(&request.who.0).unwrap()]
-            },
-            GroupChange::Remove { who } => tx.group.member_indices_by_ipk(&who.0),
-            GroupChange::Devices { list, remove, .. } => remove
-                .iter()
-                .filter_map(|d| tx.group.device_index(&list.ipk.0, *d))
-                .collect(),
-            _ => vec![],
-        };
-        tx.group.commit_meta(&tx.provider, &by.leaf, &meta, adds, removes)?
-    } else {
-        let (message, welcome) = tx.group.add_members(&tx.provider, &by.leaf, &adds)?;
-        (message, Some(welcome))
-    };
-    let bytes = message.tls_serialize_detached()?;
-    tx.group.merge_pending_commit(&tx.provider)?;
-    let rank = before.rank(&by.ipk, signed.as_ref().map(|s| &s.change));
-    let proof = proof::sign(&tx.group, Some(parent), rank, &bytes, &by.device)?;
-    let history = journal::next_history(&by.provider, &gid, parent, &proof)?;
-    proof::verify_history(&gid, &history, &tx.group)?;
-    let sealed = postcard::to_allocvec(&history)?;
-    let encrypted_history = proof::seal(&tx.provider, &tx.group, proof::INVITATION_LABEL, &sealed)?;
-    let candidate = journal::Candidate {
-        rank:    proof.rank,
-        message: bytes.clone(),
-        change:  signed,
-        proof:   Some(proof.clone()),
-    };
-    tx.publish(Some(candidate), &[], None, None)?;
-    Ok(Commit { parent, bytes, proof, history, welcome, encrypted_history })
-}
-
-fn receive(by: &Party, gid: [u8; 32], commit: &Commit) -> Result<()> {
-    let mut tx = journal::Transaction::open(&by.provider, gid, Some(commit.parent))?.unwrap();
-    let before = MlsGroupHandle::load(&tx.provider, &gid)?.unwrap();
-    let protocol = super::group::mls_message_from_bytes(&commit.bytes)?;
-    let processed =
-        tx.group.process_incoming(&tx.provider, protocol.try_into_protocol_message()?)?;
-    let author = processed.sender;
-    let staged = commit_of(processed.content);
-    let CommitOutcome::Merged(changed) =
-        tx.group.merge_staged_commit_if_permitted(&tx.provider, staged, author)?
-    else {
-        anyhow::bail!("commit refused");
-    };
-    proof::verify_commit(&before, &tx.group, &commit.proof, &author, &commit.bytes)?;
-    let history = journal::next_history(&by.provider, &gid, commit.parent, &commit.proof)?;
-    proof::verify_history(&gid, &history, &tx.group)?;
-    let candidate = journal::Candidate {
-        rank:    commit.proof.rank,
-        message: commit.bytes.clone(),
-        change:  changed.map(|c| c.signed),
-        proof:   Some(commit.proof.clone()),
-    };
-    tx.publish(Some(candidate), &[], None, None)?;
-    Ok(())
-}
-
-fn invitation(
-    from: &Party, to: &Party, gid: [u8; 32], kp: &KeyPackage, c: &Commit,
-) -> WelcomeEnvelopeP {
-    from.envelope(to, gid, c.welcome.clone().unwrap(), kp)
-}
-
-/// Alice founds a signed group of three and makes Bob and Carol admins.
-fn founded() -> ([u8; 32], Party, Party, Party) {
-    let (a, b, c) = (Party::new(101), Party::new(102), Party::new(103));
-    let gid = [201; 32];
-    let meta = GroupMeta::founded("Group".into(), a.ipk);
-    let group =
-        MlsGroupHandle::create(&a.provider, &a.leaf, a.credential(), &gid, Some(&meta)).unwrap();
-    journal::ensure_root(&a.provider, &group, &a.device).unwrap();
-    let (kb, kc) = (b.kp(), c.kp());
-    let initial = commit(&a, gid, None, vec![kb.clone(), kc.clone()]).unwrap();
-    for (to, kp) in [(&b, kb), (&c, kc)] {
-        let env = invitation(&a, to, gid, &kp, &initial);
-        journal::accept_welcome(&to.provider, &env, &initial.encrypted_history, None, None, None)
-            .unwrap();
-    }
-    for to in [&b, &c] {
-        let role = GroupChange::Role { who: to.ipk.into(), role: policy::ROLE_ADMIN };
-        let promotion = commit(&a, gid, Some(role), vec![]).unwrap();
-        receive(&b, gid, &promotion).unwrap();
-        receive(&c, gid, &promotion).unwrap();
-    }
-    (gid, a, b, c)
 }
 
 /// A joiner invited on the losing branch converges with everyone else, never holds keys from
@@ -295,82 +171,6 @@ fn another_admin_can_restore_the_committer_after_it_loses_all_epoch_keys() {
     assert_eq!(group.branch_id(), b.group(&gid).branch_id());
     let state = group.group_meta().unwrap().effective();
     assert_eq!((state.owners, state.committer), (vec![a.ipk], b.ipk));
-}
-
-/// Live ingress refuses a substituted proof without consuming the genuine commit, which then
-/// applies, and a correctly signed envelope in the retired format cannot bypass the journal.
-#[tokio::test]
-async fn live_ingress_rejects_substituted_proof_without_consuming_the_valid_commit() {
-    use common::proto::mls_wire::MLS_ENVELOPE_VERSION;
-    use common::proto::mls_wire::MlsApplicationEnvelopeP;
-    use common::proto::mls_wire::MlsEnvelopeP;
-    use common::proto::mls_wire::group_envelope_signing_input;
-    use common::proto::pack::Unpacker;
-
-    use crate::chats::conversation::Conversation;
-    use crate::messaging::receive::InboundDecoded;
-    use crate::messaging::send::SealedMessage;
-    use crate::messaging::session::MlsContext;
-
-    let scope = crate::test_support::ScopedCore::new();
-    let (gid, a, b, c) = founded();
-    let conversation = [211; 16];
-    let sql = "INSERT INTO conversations(id,kind,created_by,mls_group_id) VALUES(?1,1,?2,?3)";
-    let row = rusqlite::params![conversation, a.ipk, gid];
-    scope.core.db.messages().lock().execute(sql, row).unwrap();
-    let joined = c.group(&gid);
-    Conversation::sync_group(&conversation, &joined.roster(), joined.group_meta().as_ref()).unwrap();
-    let before = a.group(&gid);
-    let rules = GroupRules { members_send: false, ..GroupRules::default() };
-    let change = commit(&a, gid, Some(GroupChange::Rules(rules)), vec![]).unwrap();
-    let transcript = group_envelope_signing_input(
-        common::PROTOCOL_VERSION,
-        &c.ipk,
-        &gid,
-        before.epoch(),
-        &change.parent,
-        &change.bytes,
-    );
-    let envelope = MlsApplicationEnvelopeP {
-        version:     MLS_ENVELOPE_VERSION,
-        group_id:    gid.into(),
-        epoch:       before.epoch(),
-        mls_message: change.bytes.clone().into(),
-        sender_sig:  a.device.sign(&transcript).to_bytes().into(),
-    };
-    let seal = |claimed: &GroupBranch| {
-        let parent = journal::Transaction::open(&a.provider, gid, Some(change.parent)).unwrap();
-        let parent = parent.unwrap();
-        let bytes = postcard::to_allocvec(&(None::<GroupBranch>, claimed)).unwrap();
-        proof::seal(&parent.provider, &parent.group, proof::COMMIT_LABEL, &bytes).unwrap()
-    };
-    let receive = |sealed| {
-        let envelope = envelope.clone();
-        let frame = crate::groups::recovery::Frame { branch: change.parent, message: envelope, proof: Some(sealed) };
-        crate::groups::recovery::receive(&c.provider, &c.ipk, &a.device.auth, frame, [1; 16], 1000)
-    };
-    let mut forged = change.proof.clone();
-    forged.author = b.ipk.into();
-    assert!(receive(seal(&forged)).is_err());
-    assert_eq!(c.group(&gid).branch_id(), before.branch_id());
-    receive(seal(&change.proof)).unwrap();
-    assert_eq!(c.group(&gid).branch_id(), a.group(&gid).branch_id());
-    assert!(!Conversation::state(&conversation).unwrap().rules.members_send);
-
-    let stash = super::KeyPackageStash::new(c.db.clone());
-    let buffer = super::EpochCatchupBuffer::new(c.db.clone());
-    let dht = crate::test_support::net::FakeDhtClient::default();
-    let ctx = MlsContext { provider: &c.provider, stash: &stash, buffer: &buffer, dht: &dht };
-    let epoch = a.group(&gid).epoch();
-    let old = SealedMessage { group_id: gid, epoch, mls_bytes: vec![], branch: None, proof: None };
-    let Ok(MlsEnvelopeP::Application(old)) =
-        MlsEnvelopeP::deser(&old.address_to(&c.ipk, &a.device).unwrap())
-    else {
-        panic!("not an application envelope")
-    };
-    let outcome =
-        crate::messaging::receive::process_application_inbound_for(&ctx, &a.device.auth, &c.ipk, old, 1000, [2; 16]);
-    assert!(matches!(outcome.unwrap(), InboundDecoded::ApplicationStale));
 }
 
 fn device_list(owner: &Party, version: u64, devices: &[&Party]) -> DeviceList {

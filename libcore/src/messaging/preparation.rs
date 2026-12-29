@@ -308,7 +308,8 @@ fn complete(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{ScopedCore, mls::with_failing_trigger};
+    use crate::test_support::ScopedCore;
+    use mls::test_support::with_failing_trigger;
     use common::proto::media::MediaAttempt;
 
     const CONVERSATION: [u8; 16] = [1; 16];
@@ -478,7 +479,7 @@ mod tests {
 
     #[tokio::test]
     async fn deleting_a_message_discards_its_media_replay_without_affecting_other_messages() {
-        use crate::mls::{PromtuzMlsProvider, recovery};
+        use mls::{PromtuzMlsProvider, recovery};
         use common::proto::pack::Packer;
 
         let scope = ScopedCore::new();

@@ -24,7 +24,7 @@ type Result<T> = std::result::Result<T, MlsGroupError>;
 
 pub fn make_welcome_envelope(
     welcome_msg: MlsMessageOut, group_id: [u8; 32], sender_ipk: [u8; 32],
-    recipient_ipk: [u8; 32], kp_ref_used: [u8; 32], signer: &crate::devices::ThisDevice,
+    recipient_ipk: [u8; 32], kp_ref_used: [u8; 32], signer: &crate::ThisDevice,
 ) -> Result<WelcomeEnvelopeP> {
     seal_welcome_blob(
         encode_welcome(&welcome_msg)?,
@@ -45,7 +45,7 @@ pub fn encode_welcome(welcome_msg: &MlsMessageOut) -> Result<Vec<u8>> {
 /// Welcome to someone who knows them but not the founder.
 pub fn seal_welcome_blob(
     welcome_blob: Vec<u8>, group_id: [u8; 32], sender_ipk: [u8; 32],
-    recipient_ipk: [u8; 32], kp_ref_used: [u8; 32], signer: &crate::devices::ThisDevice,
+    recipient_ipk: [u8; 32], kp_ref_used: [u8; 32], signer: &crate::ThisDevice,
 ) -> Result<WelcomeEnvelopeP> {
     if welcome_blob.len() > MAX_WELCOME_BYTES {
         return Err(MlsGroupError::Internal(format!(
@@ -194,10 +194,10 @@ mod tests {
     use openmls::prelude::UnknownExtension;
 
     use super::*;
-    use crate::mls::GROUP_META_EXTENSION;
-    use crate::mls::GroupMeta;
-    use crate::mls::PROMTUZ_CIPHERSUITE;
-    use crate::test_support::mls::*;
+    use crate::group::GROUP_META_EXTENSION;
+    use crate::GroupMeta;
+    use crate::PROMTUZ_CIPHERSUITE;
+    use crate::test_support::*;
 
     /// `founder`, seated under `credential`, founds `gid` with `leaves` and returns the Welcome.
     fn welcome(

@@ -39,14 +39,15 @@ use crate::events::messaging::MessageEv;
 use crate::messaging::send::SealedMessage;
 use crate::messaging::send_control;
 use crate::messaging::session::MlsContext;
-use crate::mls::Changed;
-use crate::mls::EpochCatchupBuffer;
-use crate::mls::GroupMeta;
-use crate::mls::GroupState;
-use crate::mls::KeyPackageStash;
-use crate::mls::MlsGroupHandle;
-use crate::mls::PromtuzMlsProvider;
-use crate::mls::policy;
+pub use mls::MAX_GROUP_MEMBERS;
+use mls::Changed;
+use mls::EpochCatchupBuffer;
+use mls::GroupMeta;
+use mls::GroupState;
+use mls::KeyPackageStash;
+use mls::MlsGroupHandle;
+use mls::PromtuzMlsProvider;
+use mls::policy;
 use crate::net::dht_client::DhtClientError;
 use crate::state::core;
 
@@ -103,7 +104,7 @@ pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 
     if members.is_empty() {
         bail!("a group needs at least one other member");
     }
-    if members.len() + 1 > crate::mls::MAX_GROUP_MEMBERS {
+    if members.len() + 1 > MAX_GROUP_MEMBERS {
         return Err(too_many());
     }
     let our_ipk = Identity::require_ipk()?;
@@ -155,12 +156,12 @@ async fn found_group(
         MlsGroupHandle::create(ctx.provider, &leaf_kp, cwk, &group_id, Some(meta))
             .map_err(|e| anyhow!("create group: {e}"))?;
         let root = load_group(ctx.provider, &group_id)?;
-        crate::mls::recovery::ensure_root(ctx.provider, &root, &ipk_signer)?;
+        mls::recovery::ensure_root(ctx.provider, &root, &ipk_signer)?;
         let root_history =
-            crate::mls::recovery::history(ctx.provider, &group_id, root.branch_id())?;
+            mls::recovery::history(ctx.provider, &group_id, root.branch_id())?;
         member_requests::anchor(&group_id, root_history[0].branch.0)?;
         // The held transaction ends before the network is awaited.
-        let mut operation = crate::mls::recovery::Transaction::open(ctx.provider, group_id, None)?
+        let mut operation = mls::recovery::Transaction::open(ctx.provider, group_id, None)?
             .ok_or_else(|| anyhow!("group state missing"))?;
         let (commit, welcome) = operation.group.add_members(
             &operation.provider,
@@ -169,13 +170,13 @@ async fn found_group(
         )?;
         let sealed = SealedMessage::from_mls_out(&commit, group_id, operation.group.epoch())?;
         operation.group.merge_pending_commit(&operation.provider)?;
-        let mut candidate = crate::mls::recovery::Candidate {
+        let mut candidate = mls::recovery::Candidate {
             rank:    policy::ROLE_OWNER,
             message: sealed.mls_bytes,
             change:  None,
             proof:   None,
         };
-        let proof = crate::mls::branch_proof::sign(
+        let proof = mls::branch_proof::sign(
             &operation.group,
             Some(operation.parent),
             candidate.rank,
@@ -184,11 +185,11 @@ async fn found_group(
         )?;
         candidate.proof = Some(proof.clone());
         let history =
-            crate::mls::recovery::next_history(ctx.provider, &group_id, operation.parent, &proof)?;
-        let encrypted_history = crate::mls::branch_proof::seal(
+            mls::recovery::next_history(ctx.provider, &group_id, operation.parent, &proof)?;
+        let encrypted_history = mls::branch_proof::seal(
             &operation.provider,
             &operation.group,
-            crate::mls::branch_proof::INVITATION_LABEL,
+            mls::branch_proof::INVITATION_LABEL,
             &postcard::to_allocvec(&history)?,
         )?;
         let jobs = kps
@@ -313,7 +314,7 @@ async fn ask_reviewed(
 }
 
 fn overfills(members: &[[u8; 32]], change: &GroupChange) -> bool {
-    matches!(change, GroupChange::Add { who } if members.len() + who.len() > crate::mls::MAX_GROUP_MEMBERS)
+    matches!(change, GroupChange::Add { who } if members.len() + who.len() > MAX_GROUP_MEMBERS)
 }
 
 /// Whether the committer would carry `change` for `me`. Removing the committer is allowed: it
@@ -377,7 +378,7 @@ async fn carry_request(conversation: [u8; 16], from: [u8; 32], signed: SignedCha
     // A committer can't commit its own removal. Hand the role to whoever may
     // remove us, and they carry it.
     if matches!(&signed.change, GroupChange::Remove { who } if who.0 == me) {
-        let provider = crate::mls::PromtuzMlsProvider::shared();
+        let provider = mls::PromtuzMlsProvider::shared();
         load_group(&provider, &require_group(&conversation)?)?
             .verify_change(&signed)
             .map_err(|e| anyhow!("{e}"))?;
@@ -446,14 +447,14 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
         }
         let copies = {
             let _access = crate::locked::require_access(&conversation)?;
-            let _operation = crate::mls::recovery::operation_lock(&group_id).lock();
+            let _operation = mls::recovery::operation_lock(&group_id).lock();
             let root = load_group(ctx.provider, &group_id)?;
-            crate::mls::recovery::ensure_root(ctx.provider, &root, &ipk_signer)?;
+            mls::recovery::ensure_root(ctx.provider, &root, &ipk_signer)?;
             let root_history =
-                crate::mls::recovery::history(ctx.provider, &group_id, root.branch_id())?;
+                mls::recovery::history(ctx.provider, &group_id, root.branch_id())?;
             member_requests::anchor(&group_id, root_history[0].branch.0)?;
             let mut operation =
-                crate::mls::recovery::Transaction::open(ctx.provider, group_id, None)?
+                mls::recovery::Transaction::open(ctx.provider, group_id, None)?
                     .ok_or_else(|| anyhow!("group state missing"))?;
             let group = &mut operation.group;
             let provider = &operation.provider;
@@ -463,7 +464,7 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             let roster = group.roster();
             let new_people: std::collections::HashSet<_> =
                 joiners.iter().map(|(w, _, _)| *w).filter(|w| !roster.contains(w)).collect();
-            if group.roster().len() + new_people.len() > crate::mls::MAX_GROUP_MEMBERS
+            if group.roster().len() + new_people.len() > MAX_GROUP_MEMBERS
             {
                 return Err(too_many());
             }
@@ -499,14 +500,14 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
             )?;
             let mut sealed = SealedMessage::from_mls_out(&commit, group_id, group.epoch())?;
             sealed.branch = Some(operation.parent);
-            let mut candidate = crate::mls::recovery::Candidate {
+            let mut candidate = mls::recovery::Candidate {
                 rank:    before.rank(&our_ipk, Some(&signed.change)),
                 message: sealed.mls_bytes.clone(),
                 change:  Some(signed.clone()),
                 proof:   None,
             };
             group.merge_pending_commit(provider)?;
-            let proof = crate::mls::branch_proof::sign(
+            let proof = mls::branch_proof::sign(
                 group,
                 Some(operation.parent),
                 candidate.rank,
@@ -514,24 +515,24 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
                 &ipk_signer,
             )?;
             let bootstrap: Option<common::proto::mls_wire::GroupBranch> = None;
-            sealed.proof = Some(crate::mls::branch_proof::seal(
+            sealed.proof = Some(mls::branch_proof::seal(
                 ctx.provider,
                 &root,
-                crate::mls::branch_proof::COMMIT_LABEL,
+                mls::branch_proof::COMMIT_LABEL,
                 &postcard::to_allocvec(&(bootstrap, &proof))?,
             )?);
             candidate.proof = Some(proof.clone());
-            let history = crate::mls::recovery::next_history(
+            let history = mls::recovery::next_history(
                 ctx.provider,
                 &group_id,
                 operation.parent,
                 &proof,
             )?;
-            crate::mls::branch_proof::verify_history(&group_id, &history, group)?;
-            let encrypted_history = crate::mls::branch_proof::seal(
+            mls::branch_proof::verify_history(&group_id, &history, group)?;
+            let encrypted_history = mls::branch_proof::seal(
                 provider,
                 group,
-                crate::mls::branch_proof::INVITATION_LABEL,
+                mls::branch_proof::INVITATION_LABEL,
                 &postcard::to_allocvec(&history)?,
             )?;
             let mut jobs = recovery::addressed(
@@ -559,7 +560,7 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
                 } else {
                     use common::proto::pack::Packer;
                     use openmls::prelude::tls_codec::Serialize as _;
-                    let blob = crate::mls::encode_welcome(&welcome)?;
+                    let blob = mls::encode_welcome(&welcome)?;
                     for (who, _, kp_ref) in &joiners {
                         let id = crate::chats::message::next_dispatch_id();
                         let payload = AppPayload::GroupInvitation {
@@ -620,14 +621,14 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
 
 fn welcome_job(
     welcome: &openmls::prelude::MlsMessageOut, group_id: [u8; 32], from: [u8; 32], who: [u8; 32],
-    kp_ref: [u8; 32], signer: &crate::devices::ThisDevice, history: &[u8],
-) -> Result<crate::mls::recovery::DispatchJob> {
+    kp_ref: [u8; 32], signer: &mls::ThisDevice, history: &[u8],
+) -> Result<mls::recovery::DispatchJob> {
     use common::proto::pack::Packer;
     let env =
-        crate::mls::make_welcome_envelope(welcome.clone(), group_id, from, who, kp_ref, signer)?;
+        mls::make_welcome_envelope(welcome.clone(), group_id, from, who, kp_ref, signer)?;
     let payload = recovery::welcome_envelope(env, history, signer)?.ser()?;
     let id = crate::chats::message::next_dispatch_id();
-    Ok(crate::mls::recovery::DispatchJob {
+    Ok(mls::recovery::DispatchJob {
         recipient: who,
         id,
         logical_id: id,
@@ -873,7 +874,7 @@ pub(crate) fn delete_pending(conversation: &[u8; 16]) -> bool {
 /// a leave after another commit makes our original request stale.
 pub(crate) fn delete_after_leave(conversation: &[u8; 16]) -> Result<()> {
     let gid = Conversation::group_of(conversation);
-    let _operation = gid.as_ref().map(|g| crate::mls::recovery::operation_lock(g).lock());
+    let _operation = gid.as_ref().map(|g| mls::recovery::operation_lock(g).lock());
     let clear = recovery::clear_marker(conversation)?;
     let mut conn = core().db.messages().lock();
     let tx = conn.transaction()?;
@@ -942,7 +943,7 @@ pub(crate) fn on_reconnect() {
         let provider = PromtuzMlsProvider::shared();
         // Publication may have completed just before the messages database
         // acquired its conversation mapping. Home it before draining jobs.
-        if let Ok(gids) = crate::mls::recovery::recoverable_groups(&provider) {
+        if let Ok(gids) = mls::recovery::recoverable_groups(&provider) {
             for gid in gids {
                 if !member_requests::left(&gid)
                     && Conversation::for_group(&gid).is_none()
@@ -1229,7 +1230,7 @@ pub(crate) fn forward_welcome(
     }
     let (me, signer) = local_signer()?;
     let gid = require_group(&conversation)?;
-    let env = crate::mls::seal_welcome_blob(welcome, gid, me, who, kp_ref, &signer)?;
+    let env = mls::seal_welcome_blob(welcome, gid, me, who, kp_ref, &signer)?;
     let envelope = recovery::welcome_envelope(env, &history, &signer)?;
     let mut copies = vec![welcome_copy(who, &envelope, &me, &signer)?];
     crate::messaging::delivery::enqueue_batch(&mut copies)?;
@@ -1246,7 +1247,7 @@ fn asked_key(conversation: &[u8; 16], who: &[u8; 32]) -> String {
 
 /// `envelope` framed for `who`'s outbox row.
 fn welcome_copy(
-    who: [u8; 32], envelope: &MlsEnvelopeP, me: &[u8; 32], signer: &crate::devices::ThisDevice,
+    who: [u8; 32], envelope: &MlsEnvelopeP, me: &[u8; 32], signer: &mls::ThisDevice,
 ) -> Result<recovery::Copy> {
     use common::proto::pack::Packer;
     let id = crate::chats::message::next_dispatch_id();
@@ -1303,7 +1304,7 @@ fn refused(why: impl Into<String>) -> anyhow::Error {
 }
 
 fn too_many() -> anyhow::Error {
-    refused(format!("A group is limited to {} people.", crate::mls::MAX_GROUP_MEMBERS))
+    refused(format!("A group is limited to {} people.", MAX_GROUP_MEMBERS))
 }
 
 /// A committer must hand over management before deleting a group they still belong to.
@@ -1336,7 +1337,7 @@ fn require_state(conversation: &[u8; 16]) -> Result<GroupState> {
 fn journaled_pair(conversation: &[u8; 16]) -> bool {
     Conversation::get(conversation).is_some_and(|c| c.kind == crate::chats::conversation::KIND_DIRECT)
         && Conversation::group_of(conversation).is_some_and(|gid| {
-            crate::mls::recovery::registered(&PromtuzMlsProvider::shared(), &gid).unwrap_or(false)
+            mls::recovery::registered(&PromtuzMlsProvider::shared(), &gid).unwrap_or(false)
         })
 }
 
@@ -1348,9 +1349,9 @@ fn require_group(conversation: &[u8; 16]) -> Result<[u8; 32]> {
     Conversation::group_of(conversation).ok_or_else(|| anyhow!("this group has no MLS state"))
 }
 
-fn local_signer() -> Result<([u8; 32], crate::devices::ThisDevice)> {
+fn local_signer() -> Result<([u8; 32], mls::ThisDevice)> {
     let ipk = Identity::require_ipk()?;
-    let signer = crate::devices::ThisDevice::for_ipk(&ipk)?;
+    let signer = crate::devices::this_for(&ipk)?;
     Ok((ipk, signer))
 }
 

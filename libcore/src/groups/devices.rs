@@ -28,7 +28,7 @@ type Joiner = ([u8; 32], KeyPackage, [u8; 32]);
 pub(crate) fn seat(
     who: [u8; 32], fetched: Vec<(KeyPackage, [u8; 32])>, wanted: Option<&[DeviceId]>,
 ) -> Result<Vec<Joiner>> {
-    let device = |kp: &KeyPackage| crate::mls::credential::leaf_node_device(kp.leaf_node());
+    let device = |kp: &KeyPackage| mls::credential::leaf_node_device(kp.leaf_node());
     let joiners: Vec<Joiner> = fetched
         .into_iter()
         .filter(|(kp, _)| wanted.is_none_or(|ids| device(kp).is_some_and(|d| ids.contains(&d.device_id))))
@@ -52,7 +52,7 @@ pub(crate) fn leaves(group: &MlsGroupHandle, ipk: &[u8; 32], ids: &[DeviceId]) -
 pub(crate) fn present(group: &MlsGroupHandle, ipk: &[u8; 32]) -> Vec<DeviceId> {
     group
         .members()
-        .filter_map(|m| crate::mls::credential::member_who(&m))
+        .filter_map(|m| mls::credential::member_who(&m))
         .filter(|(who, _)| who == ipk)
         .map(|(_, id)| id)
         .collect()
@@ -217,7 +217,7 @@ pub(crate) async fn ask_reseat() {
 /// Whether a chat is still inside its ten minutes.
 async fn ask_reseat_once() -> bool {
     let (Some(me), Ok(device), Some(own)) =
-        (Identity::local_ipk(), crate::devices::ThisDevice::get(), crate::sync::own_group())
+        (Identity::local_ipk(), crate::devices::this(), crate::sync::own_group())
     else {
         return false;
     };
@@ -277,7 +277,7 @@ pub(crate) async fn reseat(device: DeviceId, gid: [u8; 32], sig: [u8; 64]) {
     let Ok(Some(group)) = MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid) else { return };
     let seated = present(&group, &me);
     // Any other seated device answers; two answering at once settle on one branch.
-    let this = crate::devices::ThisDevice::get().ok().map(|d| d.id());
+    let this = crate::devices::this().ok().map(|d| d.id());
     if this.is_none_or(|this| this == device || !seated.contains(&this)) {
         return;
     }
@@ -345,12 +345,12 @@ async fn commit_pair(conversation: [u8; 16], gid: [u8; 32], signed: SignedChange
             seat(list.ipk.0, fetched, Some(add))?
         };
         let copies = {
-            let _operation = crate::mls::recovery::operation_lock(&gid).lock();
+            let _operation = mls::recovery::operation_lock(&gid).lock();
             let provider = ctx.provider;
             // An old pair has no root; main moves it to a rooted one, which seats everyone anew.
-            ensure!(crate::mls::recovery::registered(provider, &gid)?, "this chat awaits its new session");
+            ensure!(mls::recovery::registered(provider, &gid)?, "this chat awaits its new session");
             let root = load_group(provider, &gid)?;
-            let mut operation = crate::mls::recovery::Transaction::open(provider, gid, None)?
+            let mut operation = mls::recovery::Transaction::open(provider, gid, None)?
                 .ok_or_else(|| anyhow!("pair state missing"))?;
             let parent = operation.parent;
             let group = &mut operation.group;
@@ -370,19 +370,19 @@ async fn commit_pair(conversation: [u8; 16], gid: [u8; 32], signed: SignedChange
             sealed.branch = Some(parent);
             group.merge_pending_commit(&operation.provider)?;
             let rank = before.rank(&me, Some(&signed.change));
-            let proof = crate::mls::branch_proof::sign(group, Some(parent), rank, &sealed.mls_bytes, &signer)?;
+            let proof = mls::branch_proof::sign(group, Some(parent), rank, &sealed.mls_bytes, &signer)?;
             let bootstrap: Option<common::proto::mls_wire::GroupBranch> = None;
-            sealed.proof = Some(crate::mls::branch_proof::seal(
+            sealed.proof = Some(mls::branch_proof::seal(
                 provider,
                 &root,
-                crate::mls::branch_proof::COMMIT_LABEL,
+                mls::branch_proof::COMMIT_LABEL,
                 &postcard::to_allocvec(&(bootstrap, &proof))?,
             )?);
-            let history = crate::mls::recovery::next_history(provider, &gid, parent, &proof)?;
-            let history = crate::mls::branch_proof::seal(
+            let history = mls::recovery::next_history(provider, &gid, parent, &proof)?;
+            let history = mls::branch_proof::seal(
                 &operation.provider,
                 group,
-                crate::mls::branch_proof::INVITATION_LABEL,
+                mls::branch_proof::INVITATION_LABEL,
                 &postcard::to_allocvec(&history)?,
             )?;
             let mut jobs = recovery::addressed(
@@ -399,7 +399,7 @@ async fn commit_pair(conversation: [u8; 16], gid: [u8; 32], signed: SignedChange
                     jobs.push(welcome_job(&welcome, gid, me, *who, *kp_ref, &signer, &history)?);
                 }
             }
-            let candidate = crate::mls::recovery::Candidate {
+            let candidate = mls::recovery::Candidate {
                 rank,
                 message: sealed.mls_bytes,
                 change: Some(signed.clone()),
@@ -424,7 +424,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::ScopedCore;
-    use crate::test_support::mls::*;
+    use mls::test_support::*;
 
     fn list(owner: &Party, version: u64, devices: &[DeviceAuth]) -> DeviceList {
         let entry = |a: &DeviceAuth| DeviceEntry {
@@ -478,7 +478,7 @@ mod tests {
         crate::devices::store_peer_list(&list(&alice, 2, &[alice.device.auth, laptop.device.auth])).unwrap();
         assert_eq!(crate::devices::listed(&laptop.device.auth), Some(true));
         let change = GroupChange::Devices { list: list(&alice, 3, &[alice.device.auth]), add: vec![], remove: vec![2] };
-        let merged = crate::mls::Changed { signed: alice.sign(&ga, change), before: meta.effective() };
+        let merged = mls::Changed { signed: alice.sign(&ga, change), before: meta.effective() };
         super::super::changed(Conversation::for_peer(&alice.ipk).unwrap(), &merged, 0).unwrap();
         assert_eq!(crate::devices::listed(&laptop.device.auth), Some(false));
     }

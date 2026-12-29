@@ -85,7 +85,7 @@ fn is_current(kp_bytes: &[u8]) -> bool {
         return false;
     }
     let Ok(kp_in) = KeyPackageIn::tls_deserialize_exact(kp_bytes) else { return false };
-    let crypto = crate::mls::provider::crypto();
+    let crypto = crate::provider::crypto();
     let kp = match kp_in.validate(&crypto, ProtocolVersion::Mls10) {
         Ok(kp) => kp,
         // openmls checks the lifetime against the device clock, which may be far off; ours are
@@ -105,7 +105,7 @@ impl KeyPackageStash {
     }
 
     pub fn generate_one(
-        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::devices::ThisDevice,
+        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::ThisDevice,
     ) -> Result<KeyPackageRecord> {
         self.mint(provider, ipk_signer, false)
     }
@@ -114,7 +114,7 @@ impl KeyPackageStash {
     /// empty the stash. openmls keeps its keys after a join; once one is used it is kept like any
     /// consumed record and the next refill mints a fresh one.
     fn mint(
-        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::devices::ThisDevice,
+        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::ThisDevice,
         last_resort: bool,
     ) -> Result<KeyPackageRecord> {
         let ipk: [u8; 32] = ipk_signer.ipk();
@@ -282,7 +282,7 @@ impl KeyPackageStash {
     }
 
     pub fn ensure_stash_full(
-        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::devices::ThisDevice,
+        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::ThisDevice,
     ) -> Result<Vec<KeyPackageRecord>> {
         let now = now_ms();
         let existing = self.count_unconsumed_in_lifetime(now);
@@ -335,7 +335,7 @@ impl KeyPackageStash {
     /// Mints a new generation and retires the old one (`consumed = 2`), so only the new one is
     /// published. A retired record stays usable until it expires: its Welcome may be on its way.
     pub fn rotate_periodic(
-        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::devices::ThisDevice, now_ms: u64,
+        &self, provider: &PromtuzMlsProvider, ipk_signer: &crate::ThisDevice, now_ms: u64,
     ) -> Result<Vec<KeyPackageRecord>> {
         if !self.should_rotate(now_ms) {
             return Ok(Vec::new());
@@ -373,7 +373,7 @@ impl KeyPackageStash {
 
     /// Deletes expired records that never joined a group, with the KeyPackage bundle and leaf
     /// signing key openmls holds for them.
-    pub fn sweep_expired(&self, provider: &PromtuzMlsProvider, now_ms: u64) -> Result<()> {
+    pub(crate) fn sweep_expired(&self, provider: &PromtuzMlsProvider, now_ms: u64) -> Result<()> {
         use openmls::prelude::KeyPackageIn;
         use openmls::prelude::KeyPackageRef;
         use openmls::prelude::tls_codec::Deserialize as _;
@@ -428,7 +428,7 @@ impl KeyPackageStash {
             .is_ok()
     }
 
-    pub fn count_unconsumed_in_lifetime(&self, now_ms: u64) -> usize {
+    pub(crate) fn count_unconsumed_in_lifetime(&self, now_ms: u64) -> usize {
         let conn = self.db.lock();
         conn.query_row(
             "SELECT COUNT(*) FROM mls_keypackage_stash \
@@ -444,7 +444,7 @@ impl KeyPackageStash {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::mls::Party;
+    use crate::test_support::Party;
 
     /// After a wire-version bump, records signed under the old version are purged rather than
     /// republished: peers reject their owner signature, so pairing with them fails.

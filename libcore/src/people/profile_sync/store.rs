@@ -432,7 +432,7 @@ pub(super) async fn reconcile() -> Result<()> {
             &session.relay.id,
         )?;
     }
-    let device = crate::devices::ThisDevice::for_ipk(&owner)?;
+    let device = crate::devices::this_for(&owner)?;
     let peers: Vec<_> = Contact::list()
         .into_iter()
         .filter(|p| p.status == PAIR_STATUS_PAIRED)

@@ -715,7 +715,7 @@ pub(crate) fn this_info(from: DeviceId) -> common::proto::sync::SyncMsg {
 
 /// True when `from` is new to us, so it hasn't heard about this device either.
 pub(crate) fn told(from: DeviceId, platform: &str, app: &str, system: &str, open: bool) -> bool {
-    let me = crate::devices::ThisDevice::get().map(|d| d.id()).ok();
+    let me = crate::devices::this().map(|d| d.id()).ok();
     let listed = crate::devices::own_list().is_some_and(|l| l.entry(from).is_some());
     if !listed || Some(from) == me {
         return false;
@@ -758,7 +758,7 @@ fn statuses() -> std::collections::HashMap<DeviceId, (u64, String, String, Strin
 }
 
 pub fn own_devices() -> Vec<OwnDevice> {
-    let me = crate::devices::ThisDevice::get().map(|d| d.id()).ok();
+    let me = crate::devices::this().map(|d| d.id()).ok();
     let Some(list) = crate::devices::own_list() else { return Vec::new() };
     let mut statuses = statuses();
     let now = now_ms();
@@ -829,7 +829,7 @@ pub async fn rename(id: DeviceId, name: String) -> Result<()> {
 /// note is out; offline, it fails and main keeps listing the device until removed by hand.
 pub async fn leave() -> Result<()> {
     ensure!(!crate::devices::is_main(), "your main device can't leave the account");
-    let device = crate::devices::ThisDevice::get()?;
+    let device = crate::devices::this()?;
     let sig = ed25519_dalek::Signer::sign(device.key(), &common::proto::sync::leaving_input(&device.ipk(), device.id()));
     let msg = common::proto::sync::SyncMsg::Leaving { from: device.id(), sig: common::types::bytes::Bytes(sig.to_bytes()) };
     // Delivery bounds its own wait; Ok means a relay holds the note.
@@ -960,7 +960,7 @@ mod tests {
 
     #[test]
     fn a_grant_from_before_hidden_chats_still_links() {
-        let device = crate::test_support::device(7, 2);
+        let device = mls::test_support::device(7, 2);
         let grant = LinkMsg::Grant {
             auth: Box::new(device.auth),
             list: Box::new(DeviceList {

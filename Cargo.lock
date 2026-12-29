@@ -1634,10 +1634,9 @@ dependencies = [
  "log",
  "lz4_flex 0.14.2",
  "media",
+ "mls",
  "openmls",
  "openmls_basic_credential",
- "openmls_libcrux_crypto",
- "openmls_rust_crypto",
  "openmls_traits",
  "opus",
  "parking_lot 0.13.0",
@@ -1657,7 +1656,6 @@ dependencies = [
  "stun",
  "tempfile",
  "thiserror 2.0.21",
- "tls_codec",
  "tokio",
  "tokio-util",
  "turn",
@@ -5875,6 +5873,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "mls"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "chacha20poly1305 0.11.0",
+ "ciborium",
+ "common",
+ "ed25519-dalek 3.0.0",
+ "expect-test",
+ "hex",
+ "log",
+ "lz4_flex 0.14.2",
+ "openmls",
+ "openmls_basic_credential",
+ "openmls_libcrux_crypto",
+ "openmls_rust_crypto",
+ "openmls_traits",
+ "parking_lot 0.13.0",
+ "postcard",
+ "rusqlite",
+ "serde",
+ "serde_bytes",
+ "sha2 0.11.3",
+ "store",
+ "thiserror 2.0.21",
+ "tls_codec",
+ "zeroize",
+]
+
+[[package]]
 name = "module-lattice"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9388,6 +9417,7 @@ dependencies = [
  "hex",
  "image",
  "media",
+ "mls",
  "serde_json",
  "tempfile",
  "tokio",

@@ -15,7 +15,6 @@ use common::proto::device::DeviceList;
 use common::proto::pack::Unpacker as _;
 use common::types::bytes::Bytes;
 use common::utils::now_ms;
-use ed25519_dalek::Signature;
 use ed25519_dalek::Signer as _;
 use ed25519_dalek::SigningKey;
 use parking_lot::Mutex;
@@ -25,77 +24,47 @@ use rusqlite::OptionalExtension as _;
 use crate::account::identity::Identity;
 use crate::account::identity::cached_or_open;
 use crate::state::core;
+use mls::ThisDevice;
 
 pub mod channel;
+pub(crate) mod key_packages;
 pub mod link;
 
-/// Signs everything except device certificates and the device list.
-pub struct ThisDevice {
-    pub auth: DeviceAuth,
-    key:      SigningKey,
+/// Main mints its own device on first use.
+pub(crate) fn this() -> Result<ThisDevice> {
+    let stored = auth_tx(&core().db.identity().lock())?;
+    let auth = match stored {
+        Some(auth) => auth,
+        None => mint_main_device()?,
+    };
+    let secret = cached_or_open(&core().dsk, auth.device_pk.0, || {
+        let store = core().secure_store.get().ok_or(anyhow!("API is not initialized"))?;
+        let sealed: Vec<u8> = core().db.identity().lock().query_row(
+            "SELECT enc_dsk FROM identity WHERE id = 0",
+            [],
+            |r| r.get(0),
+        )?;
+        let secret = store.open(sealed).map_err(|e| anyhow!("open failed: {e}"))?;
+        secret.try_into().map_err(|_| anyhow!("device secret has the wrong length"))
+    })?;
+    let key = SigningKey::from_bytes(&secret);
+    anyhow::ensure!(key.verifying_key().to_bytes() == auth.device_pk.0, "device secret mismatch");
+    Ok(ThisDevice::from_parts(auth, key))
 }
 
-impl ThisDevice {
-    /// Main mints its own device on first use.
-    pub fn get() -> Result<Self> {
-        let stored = Self::auth_tx(&core().db.identity().lock())?;
-        let auth = match stored {
-            Some(auth) => auth,
-            None => mint_main_device()?,
-        };
-        let secret = cached_or_open(&core().dsk, auth.device_pk.0, || {
-            let store = core().secure_store.get().ok_or(anyhow!("API is not initialized"))?;
-            let sealed: Vec<u8> = core().db.identity().lock().query_row(
-                "SELECT enc_dsk FROM identity WHERE id = 0",
-                [],
-                |r| r.get(0),
-            )?;
-            let secret = store.open(sealed).map_err(|e| anyhow!("open failed: {e}"))?;
-            secret.try_into().map_err(|_| anyhow!("device secret has the wrong length"))
-        })?;
-        let key = SigningKey::from_bytes(&secret);
-        anyhow::ensure!(key.verifying_key().to_bytes() == auth.device_pk.0, "device secret mismatch");
-        Ok(Self { auth, key })
-    }
+/// This device, refusing when local state belongs to another identity.
+pub(crate) fn this_for(expected: &[u8; 32]) -> Result<ThisDevice> {
+    let device = this()?;
+    anyhow::ensure!(device.ipk() == *expected, "device belongs to another identity");
+    Ok(device)
+}
 
-    /// This device, refusing when local state belongs to another identity.
-    pub(crate) fn for_ipk(expected: &[u8; 32]) -> Result<Self> {
-        let device = Self::get()?;
-        anyhow::ensure!(device.ipk() == *expected, "device belongs to another identity");
-        Ok(device)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_parts(auth: DeviceAuth, key: SigningKey) -> Self {
-        Self { auth, key }
-    }
-
-    pub(crate) fn auth_tx(conn: &Connection) -> Result<Option<DeviceAuth>> {
-        let bytes: Option<Vec<u8>> = conn
-            .query_row("SELECT device_auth FROM identity WHERE id = 0", [], |r| r.get(0))
-            .optional()?
-            .flatten();
-        Ok(bytes.and_then(|b| DeviceAuth::from_bytes(&b)))
-    }
-
-    pub fn ipk(&self) -> [u8; 32] {
-        self.auth.ipk.0
-    }
-
-    pub fn id(&self) -> DeviceId {
-        self.auth.device_id
-    }
-
-
-    /// For sends that sign many times; drop it promptly.
-    pub fn key(&self) -> &SigningKey {
-        &self.key
-    }
-
-    /// TLS-only, so rustls never signs with the device key.
-    pub fn tls_key(&self) -> SigningKey {
-        derive_p2p_tls_key(self.key.as_bytes(), &self.auth.device_pk.0)
-    }
+pub(crate) fn auth_tx(conn: &Connection) -> Result<Option<DeviceAuth>> {
+    let bytes: Option<Vec<u8>> = conn
+        .query_row("SELECT device_auth FROM identity WHERE id = 0", [], |r| r.get(0))
+        .optional()?
+        .flatten();
+    Ok(bytes.and_then(|b| DeviceAuth::from_bytes(&b)))
 }
 
 pub(crate) fn tls_public(device: &SigningKey) -> [u8; 32] {
@@ -120,7 +89,7 @@ pub(crate) fn sign_list(mut list: DeviceList) -> Result<DeviceList> {
 fn mint_main_device() -> Result<DeviceAuth> {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock();
-    if let Some(auth) = ThisDevice::auth_tx(&core().db.identity().lock())? {
+    if let Some(auth) = auth_tx(&core().db.identity().lock())? {
         return Ok(auth);
     }
     let store = core().secure_store.get().ok_or(anyhow!("API is not initialized"))?;
@@ -281,7 +250,7 @@ pub(crate) fn note_removal(list: &DeviceList) -> bool {
     if ignores_removal() {
         return false;
     }
-    let Ok(device) = ThisDevice::get() else { return false };
+    let Ok(device) = this() else { return false };
     if list.ipk.0 == device.ipk() && !list.lists(&device.auth) && list.verify() && adopt_after_restore(list) {
         return false;
     }
@@ -448,10 +417,4 @@ async fn request(session: &crate::net::server::Session, packet: CRelayPacket) ->
         anyhow::Ok(SRelayPacket::unpack(&mut rx).await?)
     };
     tokio::time::timeout(std::time::Duration::from_secs(15), exchange).await?
-}
-
-impl ed25519_dalek::Signer<Signature> for ThisDevice {
-    fn try_sign(&self, msg: &[u8]) -> std::result::Result<Signature, ed25519_dalek::SignatureError> {
-        self.key.try_sign(msg)
-    }
 }

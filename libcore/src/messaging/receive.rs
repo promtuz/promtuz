@@ -34,10 +34,10 @@ use crate::account::identity::Identity;
 use crate::chats::message::Message;
 use crate::events::Emittable;
 use crate::events::messaging::MessageEv;
-use crate::mls::MlsGroupHandle;
-use crate::mls::epoch_catchup::Drained;
-use crate::mls::recovery::Received;
-use crate::mls::types::MlsGroupError;
+use mls::MlsGroupHandle;
+use mls::epoch_catchup::Drained;
+use mls::recovery::Received;
+use mls::types::MlsGroupError;
 use crate::net::dht_client::DhtClient;
 use crate::state::core;
 
@@ -110,7 +110,7 @@ pub(crate) async fn process_deliver<C: DhtClient>(our_ipk: VerifyingKey, msg: De
     {
         // A first message can beat the pairing Welcome that makes its sender known.
         if let Some(gid) = early_group(&msg.payload)
-            && super::early::hold(&crate::mls::PromtuzMlsProvider::shared(), &gid, &msg.from_device, &msg.payload, msg.accepted_at_ms, &msg.id.0, true)?
+            && super::early::hold(&mls::PromtuzMlsProvider::shared(), &gid, &msg.from_device, &msg.payload, msg.accepted_at_ms, &msg.id.0, true)?
         {
             return Ok(());
         }
@@ -118,10 +118,10 @@ pub(crate) async fn process_deliver<C: DhtClient>(our_ipk: VerifyingKey, msg: De
         return Ok(());
     }
 
-    let provider = crate::mls::PromtuzMlsProvider::shared();
+    let provider = mls::PromtuzMlsProvider::shared();
     let stash_db = core().db.mls();
-    let stash = crate::mls::KeyPackageStash::new(stash_db.clone());
-    let buffer = crate::mls::EpochCatchupBuffer::new(stash_db);
+    let stash = mls::KeyPackageStash::new(stash_db.clone());
+    let buffer = mls::EpochCatchupBuffer::new(stash_db);
     let ctx = MlsContext {
         provider: &provider,
         stash:    &stash,
@@ -345,7 +345,7 @@ pub async fn process_inbound_envelope<C: DhtClient>(
         Ok(InboundDecoded::ApplicationNoGroup { group_id }) => {
             // A Welcome handled alongside can create the group at any point here. Checking again
             // after the hold means either we replay or its replay finds the row.
-            let loaded = || crate::mls::MlsGroupHandle::load(ctx.provider, &group_id).ok().flatten().is_some();
+            let loaded = || mls::MlsGroupHandle::load(ctx.provider, &group_id).ok().flatten().is_some();
             // No chat points at the group yet, or it's a group chat, or a pair this device doesn't
             // seat: its Welcome is still on the way, so hold the message. Healing a pair from a
             // linked device would replace the account's working one.
@@ -476,13 +476,13 @@ pub fn process_application_inbound_for<C: DhtClient>(
 
     // A recovery-enabled group must publish every ratchet and commit through
     // its journal. The retired envelope cannot bypass branch validation.
-    if crate::mls::recovery::registered(ctx.provider, &env.group_id.0)? {
+    if mls::recovery::registered(ctx.provider, &env.group_id.0)? {
         return Ok(InboundDecoded::ApplicationStale);
     }
 
     // No local state is a typed outcome, not an error, so the caller acks instead of being
     // redelivered forever.
-    let operation = crate::mls::recovery::operation_lock(&env.group_id.0).lock();
+    let operation = mls::recovery::operation_lock(&env.group_id.0).lock();
     let Some(mut group) = MlsGroupHandle::load(ctx.provider, &env.group_id.0)
         .map_err(|e| anyhow!("load group: {e}"))?
     else {
@@ -521,12 +521,12 @@ pub fn process_application_inbound_for<C: DhtClient>(
                 accepted_at_ms,
             )
             .map_err(|e| anyhow!("epoch-ahead buffer push: {e}"))?;
-        if pushed == crate::mls::epoch_catchup::PushOutcome::Discarded {
+        if pushed == mls::epoch_catchup::PushOutcome::Discarded {
             bail!("epoch-ahead buffer full for group {}", hex::encode(&env.group_id.0[..4]));
         }
         return Ok(InboundDecoded::ApplicationBuffered);
     }
-    if env.epoch + (crate::mls::PAST_EPOCHS as u64) < current {
+    if env.epoch + (mls::PAST_EPOCHS as u64) < current {
         // Stale: `process_incoming` would error and the relay redeliver forever, so return a typed
         // outcome the caller acks.
         warn!(
@@ -618,10 +618,10 @@ pub fn process_application_inbound_for<C: DhtClient>(
         // Every honest device refuses it alike, and a refused commit holds the epoch for all but
         // the committer. Acked as stale: redelivery would only be refused again.
         Inbound::Message { staged: false }
-        | Inbound::Commit(crate::mls::CommitOutcome::Refused) => {
+        | Inbound::Commit(mls::CommitOutcome::Refused) => {
             return Ok(InboundDecoded::ApplicationStale);
         },
-        Inbound::Commit(crate::mls::CommitOutcome::Merged(changed)) => (false, changed),
+        Inbound::Commit(mls::CommitOutcome::Merged(changed)) => (false, changed),
         // External join proposals; commits were merged above.
         Inbound::Content => return Ok(InboundDecoded::ApplicationBuffered),
     };
@@ -679,7 +679,7 @@ pub fn process_application_inbound_for<C: DhtClient>(
 /// it, the outcome of merging a commit, or other content.
 enum Inbound {
     Message { staged: bool },
-    Commit(crate::mls::CommitOutcome),
+    Commit(mls::CommitOutcome),
     Content,
 }
 
@@ -1103,14 +1103,14 @@ mod tests {
     use crate::messaging::send::seal_application_message;
     use crate::messaging::session::lazy_create_group;
     use crate::messaging::session::leaf_signer_for_group;
-    use crate::mls::EpochCatchupBuffer;
-    use crate::mls::GroupMeta;
-    use crate::mls::KeyPackageStash;
+    use mls::EpochCatchupBuffer;
+    use mls::GroupMeta;
+    use mls::KeyPackageStash;
     use crate::test_support::ScopedCore;
     use crate::test_support::data::identity;
-    use crate::test_support::mls::Party;
-    use crate::test_support::mls::found;
-    use crate::test_support::mls::with_failing_trigger;
+    use mls::test_support::Party;
+    use mls::test_support::found;
+    use mls::test_support::with_failing_trigger;
     use crate::test_support::net::Device;
     use crate::test_support::net::FakeDhtClient;
     use crate::test_support::net::pair;
@@ -1180,7 +1180,7 @@ mod tests {
 
     #[test]
     fn dispatch_sig_binds_sender_recipient_and_payload() {
-        let sender = crate::test_support::device(0x11, 1);
+        let sender = mls::test_support::device(0x11, 1);
         let me = SigningKey::from_bytes(&[0x22; 32]).verifying_key();
         let deliver = |to: &VerifyingKey| {
             let from = sender.ipk();
@@ -1315,7 +1315,7 @@ mod tests {
         let fail_merge = format!(
             "CREATE TEMP TRIGGER fail_merge BEFORE INSERT ON mls_storage WHEN NEW.key_tag = {}
              BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
-            crate::mls::storage::tags::TREE
+            mls::storage::tags::TREE
         );
         bob.db.mls().lock().execute_batch(&fail_merge).unwrap();
         let ctx = bob.ctx(&dht);

@@ -188,11 +188,11 @@ fn cut_off(device: DeviceId, or: &str, cuts: Vec<([u8; 16], String)>) -> Result<
 /// The chats `device` isn't seated in yet, each with its newest message id.
 fn cuts(device: DeviceId) -> Result<Vec<([u8; 16], String)>> {
     let Some(ipk) = crate::account::identity::Identity::local_ipk() else { return Ok(vec![]) };
-    let provider = crate::mls::PromtuzMlsProvider::shared();
+    let provider = mls::PromtuzMlsProvider::shared();
     let mut out = vec![];
     for row in crate::chats::conversation::Conversation::list() {
         let Some(gid) = row.mls_group_id.as_deref().and_then(|g| <[u8; 32]>::try_from(g).ok()) else { continue };
-        let seated = matches!(crate::mls::MlsGroupHandle::load(&provider, &gid), Ok(Some(g))
+        let seated = matches!(mls::MlsGroupHandle::load(&provider, &gid), Ok(Some(g))
             if crate::groups::devices::present(&g, &ipk).contains(&device));
         if !seated {
             let newest: Option<String> = core().db.messages().lock().query_row(
@@ -315,7 +315,7 @@ async fn flush_cuts() {
     if cuts.is_empty() {
         return;
     }
-    let provider = crate::mls::PromtuzMlsProvider::shared();
+    let provider = mls::PromtuzMlsProvider::shared();
     for (device, conversation, after, since) in cuts {
         let Some(gid) = crate::chats::conversation::Conversation::get(&conversation)
             .and_then(|r| r.mls_group_id)
@@ -323,7 +323,7 @@ async fn flush_cuts() {
         else {
             continue;
         };
-        let seated = matches!(crate::mls::MlsGroupHandle::load(&provider, &gid), Ok(Some(g))
+        let seated = matches!(mls::MlsGroupHandle::load(&provider, &gid), Ok(Some(g))
             if crate::groups::devices::present(&g, &ipk).contains(&device));
         if !seated {
             continue;

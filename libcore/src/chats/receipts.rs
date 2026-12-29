@@ -130,7 +130,7 @@ pub(crate) fn send_result(
 pub(crate) fn send_results(
     dispatch: &[u8], members: &[[u8; 32]], status: u8, at: Option<u64>,
 ) -> Result<()> {
-    let dispatch = crate::mls::recovery::logical_dispatch(dispatch)?;
+    let dispatch = mls::recovery::logical_dispatch(dispatch)?;
     let at = at.filter(|time| *time > 0 && *time <= i64::MAX as u64);
     let mut conn = core().db.messages().lock();
     let tx = conn.transaction()?;

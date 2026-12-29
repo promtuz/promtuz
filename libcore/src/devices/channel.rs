@@ -20,7 +20,6 @@ use common::proto::mls_wire::MlsEnvelopeP;
 use common::proto::pack::Packer as _;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::devices::ThisDevice;
 use store::outbox::OpType;
 
 /// Keys kept per sender for messages that arrive out of order.
@@ -388,7 +387,7 @@ async fn send_own(envelope: MlsEnvelopeP) -> Result<()> {
 /// To our other devices. `ttl_ms` 0 is durable and retried from the outbox; otherwise it is sent
 /// once and expires.
 async fn dispatch(envelope: MlsEnvelopeP, wake: Wake, ttl_ms: u64, op: OpType, id: Option<[u8; 16]>) -> Result<()> {
-    let device = ThisDevice::get()?;
+    let device = crate::devices::this()?;
     let bytes = envelope.ser().map_err(|e| anyhow!("encode device channel message: {e}"))?;
     let outbox = (ttl_ms == 0).then_some(op);
     crate::messaging::delivery::dispatch_envelope(device.ipk(), &device, bytes, wake, outbox, ttl_ms, id).await
@@ -423,7 +422,7 @@ fn seal(payload: &[u8]) -> Result<Option<DeviceEnvelope>> {
     if list.devices.len() < 2 {
         return Ok(None);
     }
-    let device = ThisDevice::get()?;
+    let device = crate::devices::this()?;
     let env = with_state(|s| {
         ensure!(
             s.channel.current().is_some_and(|k| k.list_version >= list.version),
@@ -442,7 +441,7 @@ pub(crate) fn received(sender: &DeviceAuth, env: DeviceEnvelope, dispatch_id: [u
         log::warn!("DEVICES: dropped a device envelope from someone else");
         return Ok(true);
     }
-    let me = ThisDevice::get()?.id();
+    let me = crate::devices::this()?.id();
     let list = crate::devices::own_list().ok_or_else(|| anyhow!("no device list"))?;
     Channel::verify(me, &list, &env)?;
     crate::devices::link::seen(sender.device_id, accepted_at_ms);
@@ -501,7 +500,7 @@ fn deliver(plaintext: &[u8], dispatch_id: [u8; 16], accepted_at_ms: u64) -> Resu
 /// Opens what waited for a key that has now arrived, one at a time, so a failed store keeps the
 /// rest and the failed one waiting. Run on every grant and tick, so a failed one is tried again.
 fn replay_held() {
-    let Ok(me) = ThisDevice::get().map(|d| d.id()) else { return };
+    let Ok(me) = crate::devices::this().map(|d| d.id()) else { return };
     let Some(list) = crate::devices::own_list() else { return };
     loop {
         let more = with_state(|s| {
@@ -543,7 +542,7 @@ pub(crate) fn list_changed() {
 async fn rotate(force: bool) -> Result<()> {
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ONE.lock().await;
-    let device = ThisDevice::get()?;
+    let device = crate::devices::this()?;
     let list = crate::devices::own_list().ok_or_else(|| anyhow!("no device list"))?;
     if list.devices.first().map(|d| d.device_id) != Some(device.id()) {
         return Ok(());
@@ -575,7 +574,7 @@ async fn rotate(force: bool) -> Result<()> {
 }
 
 async fn ask(force: bool) -> Result<()> {
-    let device = ThisDevice::get()?;
+    let device = crate::devices::this()?;
     let list = crate::devices::own_list().ok_or_else(|| anyhow!("no device list"))?;
     let now = common::utils::now_ms();
     let pk = with_state(|s| {
@@ -612,7 +611,7 @@ async fn on_kem(kem: DeviceKem) -> Result<()> {
     let list = crate::devices::own_list().ok_or_else(|| anyhow!("no device list"))?;
     listed_kem(&kem, &list)?;
     let id = kem.auth.device_id;
-    let device = ThisDevice::get()?;
+    let device = crate::devices::this()?;
     let now = common::utils::now_ms();
     if SENT.lock().get(&id).is_some_and(|at| now.saturating_sub(*at) < RESEND_EVERY_MS) {
         return Ok(());
@@ -649,7 +648,7 @@ pub(crate) fn grants_received(sender: &DeviceAuth, grants: Grants) {
 async fn on_grants(grants: Grants) -> Result<()> {
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ONE.lock().await;
-    let device = ThisDevice::get()?;
+    let device = crate::devices::this()?;
     let mut list = crate::devices::own_list().ok_or_else(|| anyhow!("no device list"))?;
     if grants.list_version > list.version {
         list = crate::devices::refresh_peer_list(device.ipk())

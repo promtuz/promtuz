@@ -166,7 +166,7 @@ pub(super) fn start(
             let name = refreshed_name(discovery, || known_relay_name(relay), || refresh_descriptors(relay))
                 .await.ok_or_else(|| anyhow::anyhow!("offered relay has no trusted identity"))?;
             anyhow::ensure!(needed(&weak, synth), "route no longer needs TCP");
-            let device = crate::devices::ThisDevice::for_ipk(&ipk)?;
+            let device = crate::devices::this_for(&ipk)?;
             let request = Request::Assist {
                 token, device: device.auth, peer,
                 sign: Arc::new(move |message| Ok(ed25519_dalek::Signer::sign(&device, message).to_bytes())),

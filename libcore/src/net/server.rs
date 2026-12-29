@@ -38,12 +38,11 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::devices::ThisDevice;
 use crate::net::relays::Relay;
 use crate::events::Emittable;
 use crate::events::connection::ConnectionState;
 use crate::messaging::receive::process_deliver;
-use crate::mls::scheduler::run_scheduler_loop;
+use crate::devices::key_packages::run_scheduler_loop;
 use crate::people::presence::handle_activity;
 use crate::people::presence::handle_presence;
 use crate::net::relay_dht_client::RelayDhtClient;
@@ -103,7 +102,7 @@ async fn authenticate(conn: &quinn::Connection, ipk: VerifyingKey) -> Result<SHS
     tokio::time::timeout(Duration::from_secs(15), async {
         let (mut tx, mut rx) = conn.open_bi().await?;
 
-        let device = ThisDevice::for_ipk(&ipk.to_bytes())?;
+        let device = crate::devices::this_for(&ipk.to_bytes())?;
         let list = crate::devices::is_main().then(crate::devices::own_list).flatten();
         CHandshakePacket::Hello { device: device.auth, list }.send(&mut tx).await?;
 
@@ -406,7 +405,7 @@ impl Session {
             .map_err(|e| anyhow!("relay id {:?} not parseable as NodeId: {e:?}", self.relay.id))?;
         let self_ipk = ipk.to_bytes();
         let transcript = queue_fetch_signing_input(&self_ipk, &relay_node_id, timestamp);
-        let sig = ThisDevice::for_ipk(&self_ipk)?.sign(&transcript);
+        let sig = crate::devices::this_for(&self_ipk)?.sign(&transcript);
 
         let packet = CRelayPacket::DrainAuth { timestamp, sig: Bytes::from(sig.to_bytes()) };
         packet.send(tx).await?;
@@ -701,7 +700,7 @@ async fn handle_ack_auth_request(
         &delivered_ids,
         suggested_timestamp,
     );
-    let sig = ThisDevice::for_ipk(&self_ipk)?.sign(&transcript);
+    let sig = crate::devices::this_for(&self_ipk)?.sign(&transcript);
     CRelayPacket::AckAuth {
         sig:       Bytes::from(sig.to_bytes()),
         timestamp: suggested_timestamp,
@@ -714,10 +713,10 @@ async fn handle_ack_auth_request(
 /// Binds `$ctx` to an MLS context over this relay client.
 macro_rules! with_relay_mls {
     ($client:ident, $ctx:ident, $body:block) => {{
-        let provider = crate::mls::PromtuzMlsProvider::shared();
+        let provider = mls::PromtuzMlsProvider::shared();
         let stash_db = core().db.mls();
-        let stash = crate::mls::KeyPackageStash::new(stash_db.clone());
-        let buffer = crate::mls::EpochCatchupBuffer::new(stash_db);
+        let stash = mls::KeyPackageStash::new(stash_db.clone());
+        let buffer = mls::EpochCatchupBuffer::new(stash_db);
         let $ctx = crate::messaging::session::MlsContext {
             provider: &provider,
             stash:    &stash,

@@ -30,7 +30,7 @@ pub fn bound_credential(
 }
 
 /// `None` unless the device is cert-valid and signed for this leaf key.
-pub fn leaf_device(credential: &Credential, leaf_signature_key: &[u8]) -> Option<DeviceAuth> {
+pub(crate) fn leaf_device(credential: &Credential, leaf_signature_key: &[u8]) -> Option<DeviceAuth> {
     let bytes = credential.serialized_content();
     if bytes.len() != LEN {
         return None;
@@ -40,7 +40,7 @@ pub fn leaf_device(credential: &Credential, leaf_signature_key: &[u8]) -> Option
     auth.verify(&binding_input(leaf_signature_key), sig).then_some(auth)
 }
 
-pub fn member_device(m: &Member) -> Option<DeviceAuth> {
+pub(crate) fn member_device(m: &Member) -> Option<DeviceAuth> {
     leaf_device(&m.credential, &m.signature_key)
 }
 
@@ -52,7 +52,7 @@ pub fn leaf_node_device(leaf: &LeafNode) -> Option<DeviceAuth> {
     leaf_device(leaf.credential(), leaf.signature_key().as_slice())
 }
 
-pub fn leaf_node_ipk(leaf: &LeafNode) -> Option<[u8; 32]> {
+pub(crate) fn leaf_node_ipk(leaf: &LeafNode) -> Option<[u8; 32]> {
     leaf_node_device(leaf).map(|a| a.ipk.0)
 }
 

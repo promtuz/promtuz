@@ -7,7 +7,6 @@ pub mod events;
 pub mod groups;
 pub(crate) mod locked;
 pub mod messaging;
-pub mod mls;
 pub mod net;
 pub mod people;
 pub mod platform;
