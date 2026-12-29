@@ -426,7 +426,13 @@ async fn resume_upload(pending: &db::PendingUpload) -> Result<()> {
                 pending.stickers = stickers;
                 db::save_upload(&pending)?;
             },
-            Err(e) => return Err(e),
+            Err(e) => {
+                let reject = e.downcast_ref::<StoreReject>();
+                if reject.is_some_and(|it| *it != StoreReject::Unavailable) {
+                    db::drop_upload(&pending.pack.pack_id)?;
+                }
+                return Err(e);
+            },
         }
     }
     Err(Refused("The pack changed on another device. Try again.".into()).into())
@@ -538,7 +544,12 @@ async fn publish(
     requests.push(manifest_request(&row, &all)?);
     let pending = db::PendingUpload { pack: row, stickers: all, requests };
     db::save_upload(&pending)?;
-    resume_upload(&pending).await
+    let done = resume_upload(&pending).await;
+    if done.is_err() {
+        // Kept only for when the app dies: whoever is told it failed may retry with other pictures.
+        db::drop_upload(&pack)?;
+    }
+    done
 }
 
 /// A gateway may serve no sticker store or another one; either way the request is safe to retry.

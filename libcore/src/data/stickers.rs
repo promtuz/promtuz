@@ -154,6 +154,11 @@ pub fn pending_uploads() -> Result<Vec<PendingUpload>> {
     bytes.into_iter().map(|b| PendingUpload::deser(&b).map_err(Into::into)).collect()
 }
 
+pub fn drop_upload(pack: &[u8; 16]) -> Result<()> {
+    core().db.messages().lock().execute("DELETE FROM sticker_uploads WHERE pack_id = ?1", [pack])?;
+    Ok(())
+}
+
 pub fn finish_upload(upload: &PendingUpload) -> Result<()> {
     let mut conn = core().db.messages().lock();
     let tx = conn.transaction()?;
