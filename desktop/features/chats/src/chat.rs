@@ -46,7 +46,7 @@ pub struct Chat {
     pub locked: bool,
     /// From someone who isn't a contact, and not accepted yet.
     pub request: bool,
-    /// Nothing was written in it, and it is with someone who isn't a contact.
+    /// Listed only while it is open: nothing was written in it, and it isn't with a contact.
     pub bare:   bool,
     /// Of a group, with us.
     pub members: usize,
@@ -94,10 +94,9 @@ pub fn load(keep: Vec<Id>) -> (Account, Vec<Chat>, Known) {
         if chat.hidden { return None }
         let newest = newest.remove(&chat.id).filter(|_| !chat.locked);
         let contact = chat.peer.as_ref().and_then(|peer| contacts.get(peer));
-        // Opened before and never written in. Saved Messages joins with its first message.
         let started = newest.is_some() || chat.locked || chat.request;
-        let bare = !started && chat.kind == KIND_DIRECT && contact.is_none();
-        if !started && chat.kind == KIND_SELF || bare && !keep.contains(&chat.id) {
+        let bare = !started && (chat.kind == KIND_SELF || chat.kind == KIND_DIRECT && contact.is_none());
+        if bare && !keep.contains(&chat.id) {
             return None;
         }
         let status = contact.map(|c| c.status);
@@ -145,6 +144,13 @@ pub fn contacts() -> Vec<Chat> {
     let mut people: Vec<_> = paired.map(|it| Chat { id: it.ipk.clone(), key: it.ipk, name: it.name.into(), ..Chat::default() }).collect();
     people.sort_by_cached_key(|person| person.name.to_lowercase());
     people
+}
+
+/// Who can be written to: ourselves first, then our contacts.
+pub fn everyone() -> Vec<Chat> {
+    let own = messaging::saved_messages_id()
+        .map(|id| Chat { key: id.clone(), id, name: "Saved Messages".into(), saved: true, ..Chat::default() });
+    own.into_iter().chain(contacts()).collect()
 }
 
 /// Every chat that can be written in, for picking one. Saved Messages first.

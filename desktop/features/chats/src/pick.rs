@@ -204,7 +204,7 @@ impl Picker {
         let line = (!chat.line.is_empty()).then(|| {
             div().truncate().text_color(if chat.here { theme.accent } else { theme.muted }).text_size(px(13.)).child(chat.line.clone())
         });
-        let about = self.one.then(|| {
+        let about = (self.one && !chat.saved).then(|| {
             let (id, label) = (chat.id.clone(), format!("About {}", chat.name));
             let button = kit::tool(label, icon::settings::outlined::INFO, theme, window, cx).on_click(cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();

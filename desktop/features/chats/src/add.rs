@@ -30,15 +30,18 @@ impl ChatsScreen {
         cx.spawn_in(window, async move |this, cx| {
             let chat = chat.await;
             this.update_in(cx, |this, window, cx| match chat {
-                Some(id) => {
-                    this.go_to(id, cx);
-                    this.wake.try_send(()).ok();
-                },
+                Some(id) => this.go_to_new(id, cx),
                 None => this.failed("Try again in a moment.".into(), window, cx),
             })
             .ok();
         })
         .detach();
+    }
+
+    /// It may not be listed yet.
+    pub(crate) fn go_to_new(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.go_to(id, cx);
+        self.wake.try_send(()).ok();
     }
 
     /// Theirs, if it is listed, and whether it is locked now.

@@ -36,7 +36,7 @@ use ui::icon;
 use crate::ChatsScreen;
 use crate::GroupInfo;
 use crate::chat::Id;
-use crate::chat::contacts;
+use crate::chat::everyone;
 use crate::group::tile;
 use crate::person::Person;
 use crate::pick::Pick;
@@ -98,12 +98,17 @@ pub fn next_within(around: &FocusHandle, back: bool, window: &mut Window, cx: &m
 impl Directory {
     fn new(screen: WeakEntity<ChatsScreen>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let picker = cx.new(|cx| {
-            let mut picker = Picker::new(vec![], "No contacts yet", window, cx);
+            let mut picker = Picker::new(vec![], "Nothing here yet", window, cx);
             (picker.one, picker.gap) = (true, MORE);
             picker
         });
         cx.subscribe_in(&picker, window, |this, _, event, window, cx| match event {
-            Pick::One(who) => drop(this.screen.update(cx, |screen, cx| screen.write_to(who.clone(), window, cx))),
+            Pick::One(who) => {
+                let saved = this.is_saved(who, cx);
+                this.screen
+                    .update(cx, |screen, cx| if saved { screen.go_to_new(who.clone(), cx) } else { screen.write_to(who.clone(), window, cx) })
+                    .ok();
+            },
             Pick::About(who) => this.show(who.clone(), window, cx),
             Pick::Cancel => cx.emit(DismissEvent),
             Pick::Changed => {},
@@ -124,8 +129,12 @@ impl Directory {
         this
     }
 
+    fn is_saved(&self, who: &Id, cx: &App) -> bool {
+        self.picker.read(cx).list.chats.iter().any(|it| it.saved && it.id == *who)
+    }
+
     fn read(&self, window: &Window, cx: &mut Context<Self>) {
-        let people = cx.background_spawn(async { contacts() });
+        let people = cx.background_spawn(async { everyone() });
         cx.spawn_in(window, async move |this, cx| {
             let people = people.await;
             this.update_in(cx, |this, window, cx| {
@@ -144,7 +153,7 @@ impl Directory {
         let Some(screen) = self.screen.upgrade() else { return };
         for person in &mut people {
             let status = screen.read(cx).status_of(person);
-            (person.line, person.here) = (status.text, status.here);
+            (person.line, person.here) = (if person.saved { "Notes, links and files for yourself".into() } else { status.text }, status.here);
         }
         self.picker.update(cx, |picker, cx| picker.show(people, cx));
     }
@@ -215,8 +224,8 @@ impl Render for Directory {
             .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| next_within(&this.focus, true, window, cx)))
             .on_action(cx.listener(|this, _: &GroupInfo, window, cx| match this.picker.read(cx).list.selected.clone() {
                 _ if this.deep => this.back(window, cx),
-                Some(who) => this.show(who, window, cx),
-                None => {},
+                Some(who) if !this.is_saved(&who, cx) => this.show(who, window, cx),
+                _ => {},
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.deep && event.keystroke.key == "escape" {
