@@ -1,4 +1,4 @@
-//! Sending a sticker, and the pack of one.
+//! Choosing a sticker and sending it.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,21 +9,16 @@ use gpui::Bounds;
 use gpui::DismissEvent;
 use gpui::Entity;
 use gpui::Focusable;
-use gpui::FontWeight;
 use gpui::KeyDownEvent;
 use gpui::ScrollHandle;
 use gpui::canvas;
 use gpui::size;
 use gpui::svg;
-use pz::api::stickers::StickerPackRecord;
-use pz::api::stickers::install_sticker_pack;
 use pz::api::stickers::recent_stickers;
-use pz::api::stickers::remove_sticker_pack;
-use pz::api::stickers::sticker_pack_preview;
+use pz::api::stickers::refresh_sticker_packs;
 use pz::api::stickers::sticker_packs;
 use pz::data::app_prefs;
 use ui::EmojiPicker;
-use ui::button;
 use ui::clear;
 use ui::frame_time;
 use ui::glide;
@@ -39,18 +34,25 @@ use crate::media::State;
 use crate::pictures::Shows;
 
 /// The room of the emoji beside them.
-const WIDE: f32 = 348.;
-const TALL: f32 = 287.;
-const ACROSS: usize = 4;
-const CELL: f32 = WIDE / ACROSS as f32;
-const SIDE: f32 = CELL - 14.;
+pub const WIDE: f32 = 348.;
+pub const TALL: f32 = 287.;
+pub const ACROSS: usize = 4;
+pub const CELL: f32 = WIDE / ACROSS as f32;
+pub const SIDE: f32 = CELL - 14.;
 const TITLE: f32 = 32.;
 const TABS: f32 = 32.;
 /// Which of the two was open last.
 const LAST: &str = "sticker_tab";
+/// No pack's name ends in a space.
+const RECENT: &str = "Recent ";
 
-/// The one that was picked, and where it is in the window.
-struct Picked(StickerRecord, Bounds<Pixels>);
+pub enum Picked {
+    /// And where it is in the window.
+    Sticker(StickerRecord, Bounds<Pixels>),
+    /// The pack that one is of.
+    Pack(StickerRecord),
+    New,
+}
 
 struct Pack {
     title: SharedString,
@@ -60,12 +62,12 @@ struct Pack {
 }
 
 /// Packs of stickers, one below the other.
-struct Grid {
+pub struct Grid {
     packs:    Vec<Pack>,
     loaded:   bool,
     pictures: Pictures,
     /// The one under the pointer or the arrow keys: its pack and its place there.
-    at:       (usize, usize),
+    pub at:   (usize, usize),
     scroll:   ScrollHandle,
     place:    Rc<Cell<Bounds<Pixels>>>,
     focus:    FocusHandle,
@@ -98,7 +100,7 @@ fn media(sticker: StickerRecord) -> Media {
 }
 
 impl Grid {
-    fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         cx.on_release(|this, cx| this.pictures.clear(cx)).detach();
         Self {
             packs: vec![],
@@ -112,7 +114,7 @@ impl Grid {
         }
     }
 
-    fn fill(&mut self, packs: Vec<(SharedString, Vec<StickerRecord>)>, cx: &mut Context<Self>) {
+    pub fn fill(&mut self, packs: Vec<(SharedString, Vec<StickerRecord>)>, cx: &mut Context<Self>) {
         let mut top = 0.;
         let packs = packs.into_iter().filter(|(_, all)| !all.is_empty()).map(|(title, all)| {
             let pack = Pack { title, all: all.into_iter().map(media).collect(), top };
@@ -127,7 +129,7 @@ impl Grid {
         let Some(pack) = self.packs.get(at.0) else { return };
         if let Some(sticker) = pack.all.get(at.1).and_then(|it| it.sticker.clone()) {
             let cell = pack.cell(at.1);
-            cx.emit(Picked(sticker, cell + self.place.get().origin + point(px(0.), self.scroll.offset().y)));
+            cx.emit(Picked::Sticker(sticker, cell + self.place.get().origin + point(px(0.), self.scroll.offset().y)));
         }
     }
 
@@ -168,13 +170,13 @@ impl Grid {
     fn tabs(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let at = -f32::from(self.scroll.offset().y);
         let end = at > 0. && at + 1. >= f32::from(self.scroll.max_offset().y);
-        let now = if end { self.packs.len() - 1 } else { self.packs.iter().rposition(|it| it.top <= at + CELL / 2.).unwrap_or(0) };
+        let now = if end { self.packs.len().saturating_sub(1) } else { self.packs.iter().rposition(|it| it.top <= at + CELL / 2.).unwrap_or(0) };
         let tabs = self.packs.iter().enumerate().map(|(i, pack)| {
             let (on, high, top) = (i == now, theme.card_high, pack.top);
             let cover = pack.all.first().and_then(|it| self.pictures.get(&it.item)).and_then(|it| it.image.clone());
-            let cover = match cover.filter(|_| pack.title != "Recent") {
+            let cover = match cover.filter(|_| pack.title != RECENT) {
                 Some(image) => gpui::img(image).size(px(24.)).object_fit(gpui::ObjectFit::Contain).into_any_element(),
-                None => svg().path(if pack.title == "Recent" { icon::chat::outlined::CLOCK } else { icon::chat::outlined::STICKER }).size(px(17.)).text_color(theme.text).into_any_element(),
+                None => svg().path(if pack.title == RECENT { icon::chat::outlined::CLOCK } else { icon::chat::outlined::STICKER }).size(px(17.)).text_color(theme.text).into_any_element(),
             };
             div()
                 .id(("pack", i))
@@ -198,7 +200,24 @@ impl Grid {
                     cx.notify();
                 }))
         });
-        div().id("packs").mt(px(6.)).h(px(TABS)).flex().overflow_x_scroll().children(tabs.collect::<Vec<_>>())
+        let tabs = div().id("packs").flex_1().min_w_0().flex().overflow_x_scroll().children(tabs.collect::<Vec<_>>());
+        let new = div()
+            .id("new pack")
+            .role(Role::Button)
+            .aria_label("New sticker pack")
+            .relative()
+            .flex_none()
+            .w(px(40.))
+            .h(px(TABS))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|style| style)
+            .child(surface(11., move |over, _| (if over { theme.card_high } else { clear(theme.card_high) }, clear(theme.card_high))))
+            .child(svg().path(icon::morph::outlined::PLUS).relative().size(px(17.)).text_color(theme.text))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Picked::New)));
+        div().mt(px(6.)).h(px(TABS)).flex().child(tabs).child(new)
     }
 }
 
@@ -233,8 +252,31 @@ impl Render for Grid {
         self.pictures.begin();
         for (p, pack) in self.packs.iter().enumerate(){
             if !pack.title.is_empty() && seen(pack.top, TITLE) {
-                let title = div().absolute().top(px(pack.top + 10.)).left(px(6.)).right(px(12.)).truncate().text_size(px(12.5)).text_color(theme.muted);
-                parts.push(title.child(pack.title.clone()).into_any_element());
+                let title = div()
+                    .id(SharedString::from(format!("pack {p}")))
+                    .absolute()
+                    .top(px(pack.top + 6.))
+                    .left(px(6.))
+                    .max_w(px(WIDE - 18.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .text_size(px(12.5))
+                    .text_color(theme.muted)
+                    .child(div().min_w_0().truncate().child(pack.title.clone()));
+                let first = pack.all[0].sticker.clone().filter(|_| pack.title != RECENT);
+                parts.push(match first {
+                    None => title.into_any_element(),
+                    Some(first) => title
+                        .role(Role::Button)
+                        .aria_label(format!("About {}", pack.title))
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(theme.text))
+                        .child(svg().path(icon::morph::outlined::CHEVRON_RIGHT).flex_none().size(px(11.)).text_color(theme.muted))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(Picked::Pack(first.clone()))))
+                        .into_any_element(),
+                });
             }
             for (i, media) in pack.all.iter().enumerate() {
                 let (cell, at) = (pack.cell(i), self.at == (p, i));
@@ -327,9 +369,10 @@ impl Focusable for Panel {
 
 pub fn panel(emoji: Entity<EmojiPicker>, stickers: bool, window: &mut Frame, cx: &mut Context<Conversation>) -> Entity<Panel> {
     let grid = cx.new(Grid::new);
+    refresh_sticker_packs();
     let packs = cx.background_spawn(async {
         let packs = sticker_packs().into_iter().map(|it| (it.name.into(), it.stickers));
-        std::iter::once(("Recent".into(), recent_stickers(2 * ACROSS as u32))).chain(packs).collect()
+        std::iter::once((RECENT.into(), recent_stickers(2 * ACROSS as u32))).chain(packs).collect()
     });
     let filled = grid.downgrade();
     cx.spawn(async move |_, cx| {
@@ -342,15 +385,23 @@ pub fn panel(emoji: Entity<EmojiPicker>, stickers: bool, window: &mut Frame, cx:
         Panel { emoji, grid: grid.clone(), stickers }
     });
     let shown = panel.downgrade();
-    cx.subscribe_in(&grid, window, move |this, _, Picked(sticker, place), window, cx| {
+    cx.subscribe_in(&grid, window, move |this, _, picked, window, cx| {
         // It takes clicks until it has faded out.
         if this.left || this.closed.is_some() {
             return;
         }
-        this.send_sticker(sticker.clone(), *place, window, cx);
         // Shift is for several.
-        if !window.modifiers().shift {
+        if !matches!(picked, Picked::Sticker(..)) || !window.modifiers().shift {
             shown.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+        }
+        match picked {
+            Picked::Sticker(sticker, place) => this.send_sticker(sticker.clone(), *place, window, cx),
+            // Later, so that what opens finds the keyboard already given back.
+            Picked::Pack(sticker) => {
+                let sticker = sticker.clone();
+                cx.defer_in(window, move |this, window, cx| this.view_pack(sticker, window, cx));
+            },
+            Picked::New => cx.emit(Event::MakePack(None)),
         }
     })
     .detach();
@@ -371,7 +422,7 @@ impl Render for Panel {
         let page = if at < 0.5 {
             self.emoji.clone().into_any_element()
         } else {
-            let tabs = self.grid.update(cx, |grid, cx| (!grid.packs.is_empty()).then(|| grid.tabs(theme, cx).into_any_element()));
+            let tabs = self.grid.update(cx, |grid, cx| grid.loaded.then(|| grid.tabs(theme, cx).into_any_element()));
             div().w_full().child(div().h(px(TALL)).child(self.grid.clone())).children(tabs).into_any_element()
         };
         let this = cx.entity();
@@ -403,119 +454,5 @@ impl Conversation {
         self.flights.push(Flight { turn: self.turn, item: sticker.id.clone(), from: bounds });
         self.jobs.try_send(Job::Sticker(sticker, to, From { bounds, field: true, turn: self.turn })).ok();
         cx.notify();
-    }
-
-    pub(crate) fn view_pack(&mut self, sticker: StickerRecord, window: &mut Frame, cx: &mut Context<Self>) {
-        let pack = cx.new(|cx| PackView::new(sticker, window, cx));
-        let popup = cx.new(|cx| Popup::view(None, pack, window, cx));
-        cx.emit(Event::Open(popup));
-    }
-}
-
-/// The pack of a sticker in a chat, to add or to remove.
-struct PackView {
-    sticker: StickerRecord,
-    grid:    Entity<Grid>,
-    pack:    Option<(StickerPackRecord, bool)>,
-    why:     Option<&'static str>,
-    busy:    bool,
-    focus:   FocusHandle,
-}
-
-impl EventEmitter<DismissEvent> for PackView {}
-
-impl Focusable for PackView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl PackView {
-    fn new(sticker: StickerRecord, window: &mut Frame, cx: &mut Context<Self>) -> Self {
-        // This one is here while the others are on their way.
-        let grid = cx.new(|cx| {
-            let mut grid = Grid::new(cx);
-            grid.fill(vec![(SharedString::default(), vec![sticker.clone()])], cx);
-            grid.at.0 = usize::MAX;
-            grid
-        });
-        let of = sticker.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let kept = cx.background_spawn({
-                let pack = of.pack.clone();
-                async move { sticker_packs().into_iter().find(|it| it.pack == pack) }
-            });
-            let kept = kept.await;
-            let has = kept.is_some();
-            if let Some(kept) = kept {
-                this.update(cx, |this, cx| this.show(kept, true, cx)).ok();
-            }
-            let found = sticker_pack_preview(of).await;
-            this.update(cx, |this, cx| match found {
-                Ok(it) => this.show(StickerPackRecord { pack: it.pack, name: it.name, mine: it.mine, stickers: it.stickers }, it.installed, cx),
-                Err(_) if !has => {
-                    this.why = Some("Couldn’t load the others");
-                    cx.notify();
-                },
-                Err(_) => {},
-            })
-            .ok();
-        })
-        .detach();
-        Self { sticker, grid, pack: None, why: None, busy: false, focus: cx.focus_handle().tab_stop(true) }
-    }
-
-    fn show(&mut self, pack: StickerPackRecord, installed: bool, cx: &mut Context<Self>) {
-        self.grid.update(cx, |grid, cx| grid.fill(vec![(SharedString::default(), pack.stickers.clone())], cx));
-        self.pack = Some((pack, installed));
-        cx.notify();
-    }
-
-    fn act(&mut self, _: &ClickEvent, window: &mut Frame, cx: &mut Context<Self>) {
-        let Some((pack, installed)) = &self.pack else { return };
-        if std::mem::replace(&mut self.busy, true) {
-            return;
-        }
-        let (id, sticker, has) = (pack.pack.clone(), self.sticker.clone(), *installed);
-        cx.spawn_in(window, async move |this, cx| {
-            let done = cx.background_spawn(async move { if has { remove_sticker_pack(id) } else { install_sticker_pack(sticker).await } });
-            let done = done.await;
-            this.update(cx, |this, cx| {
-                this.busy = false;
-                match done {
-                    Ok(()) => cx.emit(DismissEvent),
-                    Err(_) => this.why = Some("That didn’t work. Try again."),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-}
-
-impl Render for PackView {
-    fn render(&mut self, window: &mut Frame, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(window);
-        let (name, note) = match &self.pack {
-            Some((pack, _)) if pack.stickers.len() == 1 => (pack.name.clone(), "1 sticker".into()),
-            Some((pack, _)) => (pack.name.clone(), format!("{} stickers", pack.stickers.len())),
-            None => ("Stickers".into(), "Loading".into()),
-        };
-        let (note, color) = self.why.map_or((note, theme.muted), |why| (why.into(), theme.danger));
-        let act = self.pack.as_ref().map(|(_, has)| {
-            button(if *has { "Remove stickers" } else { "Add stickers" }, !has, &self.focus, theme)
-                .opacity(if self.busy { 0.6 } else { 1. })
-                .on_click(cx.listener(Self::act))
-        });
-        div()
-            .relative()
-            .w(px(WIDE))
-            .p(px(8.))
-            .child(div().px(px(6.)).truncate().text_size(px(17.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(name))
-            .child(div().px(px(6.)).truncate().text_size(px(13.)).text_color(color).child(note))
-            .child(div().mt(px(8.)).mx(px(-8.)).h(px(TALL)).child(self.grid.clone()))
-            .child(div().mt(px(8.)).h(px(44.)).children(act))
     }
 }

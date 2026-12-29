@@ -77,6 +77,7 @@ pub use text_field::SelectAll;
 pub use text_field::TextField;
 pub use text_field::Undo;
 pub use text_field::Up;
+pub use text_field::field;
 pub use theme::Look;
 pub use theme::Theme;
 pub use theme::text_scale;

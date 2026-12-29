@@ -9,7 +9,6 @@ use gpui::EventEmitter;
 use gpui::FocusHandle;
 use gpui::Focusable;
 use gpui::FontWeight;
-use gpui::MouseButton;
 use gpui::Render;
 use gpui::Role;
 use gpui::SharedString;
@@ -25,7 +24,7 @@ use ui::TextField;
 use ui::Theme;
 use ui::avatar;
 use ui::clear;
-use ui::focused;
+use ui::field;
 use ui::frame_time;
 use ui::icon;
 use ui::mix;
@@ -267,27 +266,4 @@ impl Render for Picker {
             )
             .child(div().absolute().top(px(TOP)).left_0().w_full().h(px(self.list.height)).child(scroll))
     }
-}
-
-/// A field as it stands in a popup.
-pub fn field(field: &Entity<TextField>, theme: Theme, window: &Window, cx: &App) -> gpui::Div {
-    let (page, accent) = (if theme.card == theme.page { theme.grouped_page } else { theme.page }, theme.accent);
-    let focus = field.focus_handle(cx);
-    let ring = focused(&focus, window);
-    div()
-        .relative()
-        .h(px(36.))
-        .px(px(11.))
-        .flex()
-        .items_center()
-        .cursor_text()
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| focus.focus(window, cx))
-        .child(surface(14., move |_, _| (page, mix(clear(accent), accent, ring))))
-        .child(
-            div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .child(field.clone()),
-        )
 }

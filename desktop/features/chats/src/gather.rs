@@ -44,6 +44,7 @@ use ui::avatar;
 use ui::avatar_radius;
 use ui::button;
 use ui::clear;
+use ui::field;
 use ui::focused;
 use ui::frame_time;
 use ui::icon;
@@ -56,7 +57,6 @@ use crate::chat::Id;
 use crate::chat::contacts;
 use crate::pick::Pick;
 use crate::pick::Picker;
-use crate::pick::field;
 use crate::presence::hop;
 
 const WIDE: f32 = 380.;

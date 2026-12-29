@@ -30,6 +30,7 @@ use pz::api::media::ImageFrameRequestRecord;
 use pz::api::media::ImageProbeRecord;
 use pz::api::media::MediaImport;
 use pz::api::media::MediaSourceAdapter;
+use pz::api::media::StickerArtifact;
 use pz::api::media::VideoAudioProbeRecord;
 use pz::api::media::VideoFrameRequestRecord;
 use pz::api::media::VideoProbeRecord;
@@ -302,6 +303,13 @@ fn png(still: DecodedStill) -> Result<Vec<u8>> {
 pub fn portrait(path: PathBuf) -> Result<Vec<u8>> {
     let middle = NormalizedCrop { center_x: 0.5, center_y: 0.5, zoom: 1. };
     Ok(prepare_image(&png(Source::Path(path).pixels(1024)?)?, MediaRequest::Avatar { crop: middle })?.bytes)
+}
+
+/// As core takes it for a pack of stickers. Blocks.
+pub fn sticker(item: &Item) -> Result<Arc<StickerArtifact>> {
+    let source = if item.mime.starts_with("image/") { photo(&item.source)?.context("This picture can’t be used")? } else { item.source.clone() };
+    let made = || Ok(MediaImport::from_source(Arc::new(Reader::open(&source)?))?.begin_sticker(None)?.prepare()?.artifact);
+    catch_unwind(AssertUnwindSafe(made)).unwrap_or_else(|_| bail!("This picture can’t be used"))
 }
 
 fn prepare(Job { chat, id, item }: &Job) -> Result<u64> {

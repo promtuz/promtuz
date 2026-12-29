@@ -17,6 +17,7 @@ mod record;
 mod pictures;
 mod saving;
 mod stage;
+mod sticker_pack;
 mod stickers;
 mod swipe;
 mod tiles;
@@ -72,6 +73,7 @@ use gpui::point;
 use gpui::prelude::*;
 use gpui::px;
 use pz::api::media::send_voice;
+use pz::api::stickers::StickerPackRecord;
 use pz::api::stickers::StickerRecord;
 use pz::api::stickers::send_sticker;
 use pz::api::messaging;
@@ -104,6 +106,8 @@ use crate::media::State;
 use crate::message::Ask;
 pub use crate::message::Id;
 pub use crate::saving::choosing;
+pub use crate::sticker_pack::Made;
+pub use crate::sticker_pack::PackMaker;
 pub use crate::saving::is_choosing;
 use crate::message::Kind;
 use crate::message::Loaded;
@@ -143,6 +147,8 @@ pub enum Event {
     Answer(Answer),
     /// These, said in short.
     Forward(Vec<Id>, SharedString),
+    /// To make a pack of stickers, or to add to one.
+    MakePack(Option<StickerPackRecord>),
 }
 
 #[derive(Clone, Copy)]
@@ -251,6 +257,9 @@ pub struct Conversation {
     pub covered: bool,
     unsent:    Unsent,
     unheard:   Unheard,
+    /// The pack of stickers that is being made, also while its dialog is closed.
+    /// A dialog or a menu is over it.
+    pub under: bool,
 }
 
 impl EventEmitter<Event> for Conversation {}
@@ -339,6 +348,7 @@ impl Conversation {
             covered: false,
             unsent: kept.unsent,
             unheard: kept.unheard,
+            under: false,
         };
         this.work(todo, cx);
         this.put_items(kept.items, cx);
@@ -1136,7 +1146,7 @@ impl Render for Conversation {
             .on_key_down(cx.listener(Self::key))
             .on_action(cx.listener(|this, _: &ui::Copy, _, cx| this.copy(cx)))
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
-                this.dropping = this.closed.is_none() && event.bounds.contains(&event.event.position);
+                this.dropping = this.closed.is_none() && !this.under && event.bounds.contains(&event.event.position);
                 cx.notify();
             }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.attach_paths(paths.paths(), window, cx)))

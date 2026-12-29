@@ -34,6 +34,7 @@ use ui::Popup;
 use ui::TextField;
 use ui::Theme;
 use ui::clear;
+use ui::field;
 use ui::frame_time;
 use ui::icon;
 use ui::mix;
@@ -45,7 +46,6 @@ use crate::chat::Id;
 use crate::chat::targets;
 use crate::pick::Pick;
 use crate::pick::Picker;
-use crate::pick::field;
 
 const WIDE: f32 = 380.;
 const TOP: f32 = 68.;

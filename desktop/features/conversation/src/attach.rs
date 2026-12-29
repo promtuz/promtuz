@@ -61,29 +61,36 @@ impl composer::Composer {
     }
 }
 
+impl Media {
+    /// One that was only chosen.
+    pub(crate) fn chosen(item: &Item) -> Self {
+        let (wide, tall) = item.size.unwrap_or_default();
+        Self {
+            item: rand::random::<[u8; 16]>().to_vec(),
+            file: None,
+            sort: match item.size {
+                Some(_) if item.mime.starts_with("video/") => Sort::Video,
+                Some(_) => Sort::Photo,
+                None => Sort::File,
+            },
+            name: file_name(&item.name).into(),
+            mime: item.mime.clone(),
+            bytes: item.bytes,
+            size: (wide as f32, tall as f32),
+            secs: item.ms / 1000,
+            sticker: None,
+            thumb: item.thumb.clone().map(Into::into),
+            state: State::Here,
+            local: Some(item.source.clone()),
+        }
+    }
+}
+
 impl Conversation {
     pub(crate) fn put_items(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
         for item in items {
             self.composer.quality = item.quality;
-            let (wide, tall) = item.size.unwrap_or_default();
-            let media = Media {
-                item: rand::random::<[u8; 16]>().to_vec(),
-                file: None,
-                sort: match item.size {
-                    Some(_) if item.mime.starts_with("video/") => Sort::Video,
-                    Some(_) => Sort::Photo,
-                    None => Sort::File,
-                },
-                name: file_name(&item.name).into(),
-                mime: item.mime.clone(),
-                bytes: item.bytes,
-                size: (wide as f32, tall as f32),
-                secs: item.ms / 1000,
-                sticker: None,
-                thumb: item.thumb.clone().map(Into::into),
-                state: State::Here,
-                local: Some(item.source.clone()),
-            };
+            let media = Media::chosen(&item);
             self.composer.attached.push(Attached { item, media, come: Motion::bouncy(0., 0.3), gone: false });
         }
         cx.notify();

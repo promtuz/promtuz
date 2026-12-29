@@ -9,6 +9,7 @@ mod gather;
 mod group;
 mod list;
 mod nickname;
+mod packs;
 mod pick;
 mod presence;
 mod private;
@@ -26,6 +27,7 @@ use common::proto::client_rel::ACTIVITY_TYPING;
 use conversation::Conversation;
 use conversation::Event;
 use conversation::Kept;
+use conversation::PackMaker;
 use conversation::voice;
 use conversation::voice::Voice;
 use gpui::App;
@@ -44,6 +46,7 @@ use gpui::Render;
 use gpui::Role;
 use gpui::SharedString;
 use gpui::Task;
+use gpui::WeakEntity;
 use gpui::Window;
 use gpui::actions;
 use gpui::canvas;
@@ -165,6 +168,8 @@ pub struct ChatsScreen {
     back:     FocusHandle,
     /// Over everything while it is open.
     settings: Option<Entity<Settings>>,
+    /// What was chosen for a pack of stickers, until it is published.
+    making:   Vec<(Entity<PackMaker>, WeakEntity<Popup>)>,
     /// Our own picture.
     own:      FocusHandle,
     /// The buttons that add someone: in the header and under an empty list.
@@ -298,6 +303,7 @@ impl ChatsScreen {
             apart: Motion::smooth(0., 0.35),
             back: cx.focus_handle().tab_stop(true),
             settings: None,
+            making: vec![],
             own: cx.focus_handle().tab_stop(true),
             add: [0; 2].map(|_| cx.focus_handle().tab_stop(true)),
             arrival: arrival.map(|(account, chats)| Arrival { account, chats, clock: 0. }),
@@ -465,6 +471,7 @@ impl ChatsScreen {
                 Event::Open(popup) => this.open(popup.clone(), cx),
                 Event::Answer(answer) => this.answer(chat.read(cx).chat.clone(), *answer, window, cx),
                 Event::Forward(items, subject) => this.forward(items.clone(), subject.clone(), window, cx),
+                Event::MakePack(into) => this.make_pack(into.clone(), window, cx),
             })
             .detach();
             self.chat = Some(chat);
@@ -1063,8 +1070,9 @@ impl ChatsScreen {
         let top = HEADER + heard * voice::STRIP;
         let strip = voice::strip(theme, cx).filter(|_| heard > 0.);
         let strip = strip.map(|strip| div().absolute().top(px(top - voice::STRIP)).left_0().right(px(taken)).h(px(voice::STRIP)).child(strip));
+        let under = !self.popups.is_empty();
         let mut chat = |chat: &Entity<Conversation>, shown: f32| {
-            chat.update(cx, |chat, _| chat.size = (wide, height - top));
+            chat.update(cx, |chat, _| (chat.size, chat.under) = ((wide, height - top), under));
             div().absolute().top(px(top)).left_0().right(px(taken)).bottom_0().opacity(shown).child(chat.clone())
         };
         let last = self.last.iter().map(|it| (it, gone));

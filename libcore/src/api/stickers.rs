@@ -27,7 +27,7 @@ pub struct StickerRecord {
     pub height: u32,
 }
 
-#[derive(uniffi::Record)]
+#[derive(uniffi::Record, Clone)]
 pub struct StickerPackRecord {
     pub pack: Vec<u8>,
     pub name: String,

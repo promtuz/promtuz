@@ -40,7 +40,11 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use crate::Motion;
 use crate::Paragraph;
 use crate::Theme;
+use crate::clear;
+use crate::focused;
 use crate::frame_time;
+use crate::mix;
+use crate::surface;
 
 actions!(text_field, [
     Backspace, Delete, DeleteWord, Left, Right, WordLeft, WordRight, Home, End, SelectLeft, SelectRight,
@@ -695,4 +699,27 @@ impl Render for TextField {
                 .size_full(),
             )
     }
+}
+
+/// A field as it stands in a popup.
+pub fn field(field: &Entity<TextField>, theme: Theme, window: &Window, cx: &App) -> gpui::Div {
+    let (page, accent) = (if theme.card == theme.page { theme.grouped_page } else { theme.page }, theme.accent);
+    let focus = field.focus_handle(cx);
+    let ring = focused(&focus, window);
+    div()
+        .relative()
+        .h(px(36.))
+        .px(px(11.))
+        .flex()
+        .items_center()
+        .cursor_text()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| focus.focus(window, cx))
+        .child(surface(14., move |_, _| (page, mix(clear(accent), accent, ring))))
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .child(field.clone()),
+        )
 }
