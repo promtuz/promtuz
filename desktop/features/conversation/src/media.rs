@@ -9,7 +9,9 @@ use gpui::SharedString;
 use gpui::point;
 use gpui::px;
 use gpui::size;
+use pz::api::media::FollowingRecord;
 use pz::api::media::MediaRecord;
+use pz::api::media::estimated_video_size;
 use pz::api::stickers::StickerRecord;
 use pz::transfer::store;
 use session::outbox;
@@ -31,6 +33,8 @@ pub enum Sort {
 pub enum State {
     /// Its sender is still getting it ready, and how much of it is, when that is us.
     Preparing(f32),
+    /// Its sender is still getting it ready, and it can be had as that goes on.
+    Growing,
     Away,
     Connecting,
     /// Until its sender is online.
@@ -116,9 +120,20 @@ impl Media {
         })
     }
 
-    /// What only the chat it came to knows: whether it was played.
-    pub fn arrived(&mut self, unplayed: &HashSet<Id>) {
+    /// What only the chat it came to knows: whether it was played, and how far we follow its sender.
+    pub fn arrived(&mut self, unplayed: &HashSet<Id>, following: &[FollowingRecord]) {
         self.fresh = self.sort == Sort::Voice && unplayed.contains(&self.item);
+        if self.mime != "video/mp4" || self.sort != Sort::Video || self.file.is_some() || self.local.is_some() {
+            return;
+        }
+        self.state = match following.iter().find(|it| it.dispatch_id == self.item) {
+            Some(it) => {
+                let (wide, tall) = self.size;
+                self.bytes = estimated_video_size(wide as u32, tall as u32, self.secs * 1000).max(1);
+                if it.active { State::Coming((it.bytes as f32 / self.bytes as f32).min(0.99)) } else { State::Held }
+            },
+            None => State::Growing,
+        };
     }
 
     pub fn is_picture(&self) -> bool {
@@ -145,6 +160,7 @@ impl Media {
         match state {
             State::Failed if self.file.is_none() => "Couldn’t send".into(),
             State::Preparing(0.) => "Getting ready".into(),
+            State::Growing => "Still being prepared".into(),
             State::Connecting => "Connecting".into(),
             State::Held => "Waiting for the sender".into(),
             State::Failed => "Couldn’t download".into(),

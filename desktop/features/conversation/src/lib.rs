@@ -239,6 +239,8 @@ pub struct Conversation {
     /// The photo that is open over the window, whose place here stays empty.
     /// The photo that is open, and in which viewer.
     viewing:   Option<(Id, EntityId)>,
+    /// Asks again about a video that its sender still prepares.
+    follow:    Option<Task<()>>,
     /// Where photos fly from that were just sent.
     flights:   Vec<Flight>,
     /// How often something was sent.
@@ -344,6 +346,7 @@ impl Conversation {
             saved: HashMap::new(),
             saving: HashSet::new(),
             viewing: None,
+            follow: None,
             flights: vec![],
             turn: 0,
             swipe: Swipe::default(),
@@ -553,6 +556,18 @@ impl Conversation {
                 }
             }
         }
+        let wait = |it: &Media| match it.state {
+            State::Coming(_) if it.file.is_none() && it.local.is_none() => Some(500),
+            State::Held if it.file.is_none() => Some(3000),
+            _ => None,
+        };
+        // Nothing says how these go on.
+        self.follow = messages.iter().flat_map(|message| &message.media).filter_map(wait).min().map(|wait| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(wait)).await;
+                this.update(cx, |this, _| this.ask(Ask::Again)).ok();
+            })
+        });
         let height = self.height();
         let moved = ask == Ask::Again && !first;
         self.stage.set(messages, window.fresh.as_deref(), moved, from);

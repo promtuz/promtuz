@@ -349,6 +349,7 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
         held.extend(found.into_iter().map(|it| (it.dispatch_id.clone(), it)));
     }
     let unplayed = pz::data::media::unplayed(chat).unwrap_or_default();
+    let following = media::following_preparing();
     let me = profile::profile_identity();
     let mut names: HashMap<Vec<u8>, SharedString> = HashMap::new();
     let mut name = |key: &[u8]| match names.get(key) {
@@ -411,7 +412,7 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
         let spoken = held.first().map(said).unwrap_or_default();
         let mut media: Vec<Media> = held.into_iter().filter_map(|it| Media::of(it, private)).collect();
         if !row.outgoing && !private {
-            media.iter_mut().for_each(|it| it.arrived(&unplayed));
+            media.iter_mut().for_each(|it| it.arrived(&unplayed, &following));
         }
         if sent == Some(Sent::Failed) {
             media.iter_mut().filter(|it| matches!(it.state, State::Preparing(_))).for_each(|it| it.state = State::Failed);

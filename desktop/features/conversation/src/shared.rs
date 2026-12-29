@@ -129,7 +129,7 @@ impl Shows for Shared {
 fn read(chat: &Id, item: &Id, private: bool) -> Option<Media> {
     let mut media = Media::of(get_message_media(chat.clone(), item.clone()).ok()??, private)?;
     if media.sort == Sort::Voice {
-        media.arrived(&unplayed(chat).unwrap_or_default());
+        media.arrived(&unplayed(chat).unwrap_or_default(), &[]);
     }
     Some(media)
 }

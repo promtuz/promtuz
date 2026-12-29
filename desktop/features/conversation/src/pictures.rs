@@ -100,7 +100,7 @@ impl Pictures {
     pub fn state(&self, media: &Media, cx: &App) -> State {
         let asked = self.all.get(&media.item).and_then(|it| it.asked);
         let waits = asked.is_some_and(|at| cx.background_executor().now() - at < ASKED);
-        if waits && matches!(media.state, State::Away | State::Failed | State::Held) { State::Connecting } else { media.state }
+        if waits && matches!(media.state, State::Away | State::Failed | State::Held | State::Growing) { State::Connecting } else { media.state }
     }
 
     /// What was shown as `from` is now shown as `to`, until that was read itself.
@@ -132,7 +132,7 @@ impl Pictures {
         let away = match state {
             State::Here => false,
             State::Preparing(part) => part > 0. && matches!(media.sort, Sort::File | Sort::Video),
-            _ => media.file.is_some(),
+            _ => media.file.is_some() || state != State::Failed,
         };
         let away = away as u8 as f32;
         let picture = self.all.entry(media.item.clone()).or_insert_with(|| Picture {

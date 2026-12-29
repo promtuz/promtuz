@@ -20,6 +20,7 @@ use gpui::px;
 use gpui::rgb;
 use gpui::svg;
 use pz::api::media::download_attachment;
+use pz::api::media::follow_preparing;
 use ui::amount;
 use ui::Motion;
 use ui::Squircle;
@@ -28,6 +29,7 @@ use ui::clear;
 use ui::icon;
 use ui::surface;
 
+use crate::Ask;
 use crate::Conversation;
 use crate::attach;
 use crate::bubble::SHADE;
@@ -121,7 +123,7 @@ impl Conversation {
                     base.flex().items_center().gap(px(10.)).child(file_box(media, state, picture, tint, self.clock)).child(words)
                 },
             };
-            let wait = matches!(state, State::Held | State::Failed | State::Preparing(_)) && media.is_picture();
+            let wait = matches!(state, State::Held | State::Failed | State::Preparing(_) | State::Growing) && media.is_picture();
             let base = base.when(wait, |base| {
                 let why: SharedString = media.note(state).into();
                 base.tooltip(move |_, cx| cx.new(|_| Tooltip(why.clone())).into())
@@ -152,6 +154,18 @@ impl Conversation {
             (Some(file), State::Away | State::Failed | State::Held) => {
                 self.pictures.ask(&media.item, cx);
                 cx.background_spawn(async move { download_attachment(file.to_vec()) }).detach_and_log_err(cx);
+            },
+            (None, State::Growing | State::Held) => {
+                self.pictures.ask(&media.item, cx);
+                let item = media.item.clone();
+                let asked = cx.background_spawn(async move { follow_preparing(item) });
+                cx.spawn(async move |this, cx| {
+                    asked.await?;
+                    // Core starts on it on its own.
+                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                    this.update(cx, |this, _| this.ask(Ask::Again))
+                })
+                .detach_and_log_err(cx);
             },
             (_, State::Here) if matches!(media.sort, Sort::Photo | Sort::Video) => self.view_photo(&media.item, window, cx),
             (_, State::Here) if media.sort == Sort::Voice => {
@@ -200,7 +214,7 @@ pub fn picture(media: &Media, state: State, radii: [f32; 4], size: Size<Pixels>,
         parts.push(div().absolute().size_full().flex().items_center().justify_center().child(disc).into_any_element());
     }
     let label = match media.sort {
-        Sort::Video if matches!(state, State::Here | State::Preparing(_)) => length(media.secs),
+        Sort::Video if matches!(state, State::Here | State::Preparing(_) | State::Growing) || media.bytes == 0 => length(media.secs),
         Sort::Video => format!("{}, {}", length(media.secs), amount(media.bytes)),
         _ => amount(media.bytes),
     };
