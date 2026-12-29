@@ -172,7 +172,10 @@ impl Group {
     }
 
     pub fn step(&mut self, dt: f32) -> bool {
-        self.shown.step((self.open && self.is_there()) as u8 as f32, dt) | self.turn.step(self.deep as u8 as f32, dt)
+        let moving = self.shown.step((self.open && self.is_there()) as u8 as f32, dt) | self.turn.step(self.deep as u8 as f32, dt);
+        // It would go on reading.
+        self.shared.take_if(|_| !moving && !self.deep);
+        moving
     }
 
     /// What is looked for among the members, if anything is.

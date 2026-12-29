@@ -311,8 +311,13 @@ impl Shared {
         }));
     }
 
-    fn open(&mut self, shown: usize, window: &mut Frame, cx: &mut Context<Self>) {
-        let item = self.item(shown).dispatch_id.clone();
+    /// Where it is among those shown, unless it left them.
+    fn find_item(&self, item: &Id) -> Option<usize> {
+        (0..self.shown.len()).find(|i| self.item(*i).dispatch_id == *item)
+    }
+
+    fn open(&mut self, item: Id, window: &mut Frame, cx: &mut Context<Self>) {
+        let Some(shown) = self.find_item(&item) else { return };
         let Some(Some(media)) = self.held.get(&item).cloned() else { return };
         match media.sort {
             Sort::Photo | Sort::Video if media.state == State::Here => self.view(shown, window, cx),
@@ -377,9 +382,9 @@ impl Shared {
         .detach();
     }
 
-    fn menu(&mut self, shown: usize, at: Point<Pixels>, window: &mut Frame, cx: &mut Context<Self>) {
-        let it = self.item(shown);
-        let (item, who) = (it.dispatch_id.clone(), it.sender_name.clone());
+    fn menu(&mut self, item: Id, at: Point<Pixels>, window: &mut Frame, cx: &mut Context<Self>) {
+        let Some(shown) = self.find_item(&item) else { return };
+        let who = self.item(shown).sender_name.clone();
         let Some(Some(media)) = self.held.get(&item).cloned() else { return };
         let (this, chat) = (cx.weak_entity(), self.chat.downgrade());
         let mut choices = vec![Choice::new("Show in chat", {
@@ -398,7 +403,8 @@ impl Shared {
 
     /// What all of them have: a name, a click, a menu and the keyboard.
     fn base(&self, shown: usize, label: String, bounds: Bounds<Pixels>, theme: Theme, window: &mut Frame, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let id = SharedString::from(format!("shared {:x?}", self.item(shown).dispatch_id));
+        let item = self.item(shown).dispatch_id.clone();
+        let (id, pressed) = (SharedString::from(format!("shared {item:x?}")), item.clone());
         let (ring, accent, over) = (focus(&id, window, cx), theme.accent, theme.card_high);
         let (edge, photo) = (ring.clone(), self.part == Part::Photos);
         let back = surface(if photo { ROUND } else { 14. }, move |hovered, window| {
@@ -417,10 +423,10 @@ impl Shared {
             .cursor_pointer()
             .hover(|style| style)
             .child(back)
-            .on_click(cx.listener(move |this, _, window, cx| this.open(shown, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open(item.clone(), window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                this.menu(shown, event.position, window, cx);
+                this.menu(pressed.clone(), event.position, window, cx);
             }))
     }
 
