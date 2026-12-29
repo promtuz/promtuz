@@ -1288,13 +1288,15 @@ fn no_keys_error(who: &[u8; 32], e: anyhow::Error) -> anyhow::Error {
     let name = crate::data::contact::Contact::get(who)
         .map(|c| c.inner.name.clone())
         .unwrap_or_else(|| hex::encode(&who[..4]));
-    if e.chain().any(|c| matches!(c.downcast_ref::<DhtClientError>(), Some(DhtClientError::NoStash)))
+    let shown = if e.chain().any(|c| matches!(c.downcast_ref::<DhtClientError>(), Some(DhtClientError::NoStash)))
     {
         refused(format!("{name} has to open Promtuz once before they can be in a group."))
     } else {
         warn!("GROUP: no keys for {}: {e:#}", hex::encode(&who[..4]));
         refused(format!("Couldn't reach {name}. Try again in a moment."))
-    }
+    };
+    // What is logged doesn't name them.
+    shown.context(format!("no keys for {}", hex::encode(&who[..4])))
 }
 
 fn refused(why: impl Into<String>) -> anyhow::Error {

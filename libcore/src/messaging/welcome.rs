@@ -243,6 +243,10 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
     // The signature already binds `recipient_ipk`, but a delivery bug could still hand us another
     // device's envelope: drop and ack it rather than retry forever.
     let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    let dropped = |why: &str| {
+        info!("MLS: dropped a Welcome from {} into {}: {why}", hex::encode(&sender_ipk[..4]), hex::encode(&env.group_id.0[..4]));
+        Ok(false)
+    };
     if env.recipient_ipk.0 != our_ipk {
         warn!(
             "MLS: dropped Welcome addressed to {} (we are {})",
@@ -253,17 +257,17 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
     }
     // Every device gets each dispatched Welcome; only the one whose KeyPackage it names can join.
     if !ctx.stash.holds(&env.kp_ref_used.0) {
-        return Ok(false);
+        return dropped("this device doesn't hold its key package");
     }
 
     // A stranger's Welcome needs an invite we minted, or opens a message request when allowed. The
     // name is saved only after a successful accept, so a failed one leaves no contact behind.
     if crate::requests::is_blocked(&sender_ipk) {
-        return Ok(false);
+        return dropped("they are blocked");
     }
     let left = crate::groups::member_requests::way_out(&env.group_id.0);
     if left.is_some() && history.is_none() {
-        return Ok(false);
+        return dropped("we left");
     }
     let bound = Conversation::for_group(&env.group_id.0);
     // A pair's chat is only ever handed back to the same person, or a stranger knowing a pair's id
@@ -324,7 +328,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
     // could not build the group.
     let existed = MlsGroupHandle::load(ctx.provider, &env.group_id.0)?.is_some();
     if history.is_none() && existed {
-        return Ok(false);
+        return dropped("we are in it already");
     }
     let accepted = if let Some(history) = history {
         let kp_ref = env.kp_ref_used.0;
