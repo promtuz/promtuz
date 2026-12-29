@@ -499,6 +499,12 @@ impl Conversation {
                         (Ask::Again, sent.ok().and(from))
                     },
                 };
+                // From before it was opened, and it would come back after a crash. Who left stored what is there now.
+                if sent.is_some() && this.read_with(cx, |this, _| !this.left).unwrap_or(false)
+                    && let Ok(id) = <[u8; 16]>::try_from(&*chat)
+                {
+                    cx.background_spawn(async move { pz::data::draft::set(&id, None).ok() }).await;
+                }
                 let state = this.read_with(cx, |this, _| {
                     let mut window = this.window.clone();
                     window.back = this.place.is_some() || !this.stage.at_end();

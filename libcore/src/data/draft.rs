@@ -42,11 +42,16 @@ fn key(conversation: &[u8]) -> String {
 pub fn set(conversation: &[u8; 16], draft: Option<&Draft>) -> Result<()> {
     let conn = core().db.messages().lock();
     match draft {
-        Some(draft) if !crate::privacy::is_private_tx(&conn, conversation)? => {
+        Some(draft) if exists(&conn, conversation)? && !crate::privacy::is_private_tx(&conn, conversation)? => {
             app_prefs::set_tx(&conn, &key(conversation), &hex::encode(postcard::to_allocvec(draft)?))
         },
         _ => remove_tx(&conn, conversation),
     }
+}
+
+/// One that is written as its chat is deleted would stay for good.
+fn exists(conn: &Connection, conversation: &[u8; 16]) -> Result<bool> {
+    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1)", [conversation], |r| r.get(0))?)
 }
 
 pub fn remove_tx(conn: &Connection, conversation: &[u8; 16]) -> Result<()> {
@@ -78,6 +83,7 @@ mod tests {
         crate::privacy::lock(&locked, "a code").unwrap();
         set(&locked, Some(&draft)).unwrap();
         crate::data::conversation::Conversation::delete(&gone).unwrap();
+        set(&gone, Some(&draft)).unwrap();
         assert!(all().is_empty());
     }
 }
