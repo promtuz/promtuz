@@ -20,6 +20,37 @@ pub use windows::*;
 
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::SystemTime;
+
+use gpui::App;
+use gpui::AsyncWindowContext;
+use gpui::FutureExt;
+use gpui::Task;
+
+/// Discard a late answer even if the system dialog outlives the request or
+/// the machine slept while the prompt was open.
+pub fn confirm_owner(reason: &str, cx: &App) -> Task<Owner> {
+    const TIMEOUT: Duration = Duration::from_secs(90);
+    let started = SystemTime::now();
+    let answer = ask_user(reason, cx).with_timeout(TIMEOUT, cx.background_executor());
+    cx.background_executor().spawn(async move {
+        match answer.await {
+            Ok(owner) if started.elapsed().is_ok_and(|age| age < TIMEOUT) => owner,
+            _ => Owner::Unavailable,
+        }
+    })
+}
+
+/// The system's question may still be handing the focus back to our window.
+pub async fn returned(cx: &mut AsyncWindowContext) {
+    for _ in 0..40 {
+        if cx.update(|window, _| window.is_window_active()).unwrap_or(false) {
+            return;
+        }
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+    }
+}
 
 pub enum DateStyle {
     /// 14:02
@@ -40,8 +71,6 @@ pub enum Owner {
     Cancelled,
     NoPassword,
     Unavailable,
-    /// This system has no way to ask.
-    Unasked,
 }
 
 /// `video` and `audio` are the codecs' four letters, 0 for none.

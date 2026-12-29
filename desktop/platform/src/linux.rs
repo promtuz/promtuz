@@ -113,19 +113,26 @@ pub fn first_weekday() -> i8 {
     HABITS.week_start
 }
 
-/// Asks through polkit, which knows the question once the package's policy file is installed. Whoever
-/// controls this session could stop it: it keeps out a passer-by, not an attacker.
+/// polkit identifies a process by PID, start time and real UID. The name in field 2
+/// can contain spaces and parentheses. Start time is field 22, counting from 1.
+fn polkit_subject() -> Option<String> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let (_, fields) = stat.rsplit_once(')')?;
+    let start = fields.split_ascii_whitespace().nth(19)?.parse::<u64>().ok()?;
+    let uid = unsafe { libc::getuid() };
+    Some(format!("{},{start},{uid}", std::process::id()))
+}
+
+/// The installed policy requires authentication as the current user on each request.
 // ponytail: the question stays when the task is dropped, and its answer goes nowhere.
-pub fn confirm_owner(_: &str, cx: &App) -> Task<Owner> {
+pub(crate) fn ask_user(_: &str, cx: &App) -> Task<Owner> {
     cx.background_executor().spawn(async {
-        let me = std::process::id().to_string();
+        let Some(me) = polkit_subject() else { return Owner::Unavailable };
         let ask = ["--action-id", "com.promtuz.Desktop.confirm", "--allow-user-interaction", "--process", &me];
-        match Command::new("pkcheck").args(ask).output().map(|it| it.status.code()) {
-            Ok(Some(0)) => Owner::Confirmed,
-            Ok(Some(3)) => Owner::Cancelled,
-            // Nobody there who can ask, or no such question.
-            Ok(Some(2 | 127)) | Err(_) => Owner::Unasked,
-            Ok(_) => Owner::Unavailable,
+        match Command::new("pkcheck").args(ask).output().ok().and_then(|it| it.status.code()) {
+            Some(0) => Owner::Confirmed,
+            Some(3) => Owner::Cancelled,
+            _ => Owner::Unavailable,
         }
     })
 }

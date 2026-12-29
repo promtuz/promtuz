@@ -209,7 +209,7 @@ fn call(f: Enclave, input: &[u8]) -> Result<Option<Vec<u8>>> {
 
 /// Asks for Touch ID or the password of this Mac. The system's window says "Promtuz is trying to `reason`".
 /// Dropping the task takes the question back.
-pub fn confirm_owner(reason: &str, cx: &App) -> Task<Owner> {
+pub(crate) fn ask_user(reason: &str, cx: &App) -> Task<Owner> {
     extern "C" fn done(context: *mut c_void, answer: i32) {
         // SAFETY: the box made below, and this runs once.
         let tx = unsafe { Box::from_raw(context.cast::<Sender<i32>>()) };

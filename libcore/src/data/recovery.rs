@@ -21,9 +21,15 @@ pub fn escrow_isk() -> Result<Vec<u8>> {
     Ok(secret.to_vec())
 }
 
+/// A second presentation of an already authorized phrase. Use the restore
+/// decoder so the two representations always refer to the same identity.
+pub fn private_key_hex(words: &[String]) -> Result<Zeroizing<String>> {
+    Ok(Zeroizing::new(hex::encode(isk_from_phrase(words)?.as_slice())))
+}
+
 fn isk_from_phrase(words: &[String]) -> Result<Zeroizing<[u8; 32]>> {
-    let normalized: Vec<String> = words.iter().map(|w| w.trim().to_lowercase()).collect();
-    let joined = normalized.join(" ");
+    let normalized = Zeroizing::new(words.iter().map(|w| w.trim().to_lowercase()).collect::<Vec<_>>());
+    let joined = Zeroizing::new(normalized.join(" "));
     let m = Mnemonic::parse_normalized(&joined).map_err(|e| match e {
         bip39::Error::UnknownWord(i) => anyhow!(
             "word {} (\"{}\") is not a recovery word",
@@ -73,22 +79,18 @@ mod tests {
         affair hole retreat fancy close tip deer village tuition orbit cannon owner maid spare";
     const ISK: &str = "0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186";
 
-    fn restore(words: &[String]) -> Result<String> {
-        Ok(hex::encode(*isk_from_phrase(words)?))
-    }
-
     #[test]
     fn a_written_down_phrase_keeps_restoring_the_same_key() {
         let words: Vec<String> = PHRASE.split_whitespace().map(String::from).collect();
-        assert_eq!(restore(&words).unwrap(), ISK);
+        assert_eq!(private_key_hex(&words).unwrap().as_str(), ISK);
         let sloppy: Vec<String> = words.iter().map(|w| format!(" {} ", w.to_uppercase())).collect();
-        assert_eq!(restore(&sloppy).unwrap(), ISK, "case and stray spaces do not matter");
+        assert_eq!(private_key_hex(&sloppy).unwrap().as_str(), ISK, "case and stray spaces do not matter");
 
         let mut swapped = words.clone();
         swapped.swap(3, 4);
-        assert!(restore(&swapped).unwrap_err().to_string().contains("checksum"));
+        assert!(private_key_hex(&swapped).unwrap_err().to_string().contains("checksum"));
         let twelve = Mnemonic::from_entropy(&[1; 16]).unwrap();
         let twelve: Vec<String> = twelve.words().map(String::from).collect();
-        assert!(restore(&twelve).unwrap_err().to_string().contains("24 words"));
+        assert!(private_key_hex(&twelve).unwrap_err().to_string().contains("24 words"));
     }
 }

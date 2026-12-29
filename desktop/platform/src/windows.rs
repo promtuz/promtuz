@@ -179,11 +179,17 @@ pub fn first_weekday() -> i8 {
     first.parse::<i8>().map_or(1, |first| (first + 1) % 7)
 }
 
-/// Asks through Windows Hello.
+mod password;
+
+/// Ask for the account password only when Hello isn't set up. Never retry
+/// after cancellation, a policy restriction or exhausted attempts.
 // ponytail: the question stays when the task is dropped, and its answer goes nowhere.
-pub fn confirm_owner(reason: &str, cx: &App) -> Task<Owner> {
+pub(crate) fn ask_user(reason: &str, cx: &App) -> Task<Owner> {
     // SAFETY: only reads which window of this thread is in front.
     let window = unsafe { GetActiveWindow() }.0 as isize;
+    if window == 0 {
+        return Task::ready(Owner::Unavailable);
+    }
     let reason = HSTRING::from(format!("Promtuz wants to {reason}."));
     cx.background_executor().spawn(async move {
         let ask = || -> windows::core::Result<UserConsentVerificationResult> {
@@ -195,7 +201,9 @@ pub fn confirm_owner(reason: &str, cx: &App) -> Task<Owner> {
         match ask() {
             Ok(UserConsentVerificationResult::Verified) => Owner::Confirmed,
             Ok(UserConsentVerificationResult::Canceled | UserConsentVerificationResult::RetriesExhausted) => Owner::Cancelled,
-            Ok(UserConsentVerificationResult::NotConfiguredForUser | UserConsentVerificationResult::DeviceNotPresent) => Owner::NoPassword,
+            Ok(UserConsentVerificationResult::NotConfiguredForUser | UserConsentVerificationResult::DeviceNotPresent) => {
+                password::confirm(HWND(window as _), &reason)
+            },
             _ => Owner::Unavailable,
         }
     })

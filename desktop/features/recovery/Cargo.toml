@@ -13,3 +13,4 @@ pz = { package = "core", path = "../../../libcore" }
 ui = { path = "../../ui" }
 
 gpui.workspace = true
+zeroize.workspace = true
