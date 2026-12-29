@@ -10,6 +10,7 @@ use gpui::Pixels;
 use gpui::Rgba;
 use gpui::Role;
 use gpui::SharedString;
+use gpui::Size;
 use gpui::Window as Frame;
 use gpui::canvas;
 use gpui::div;
@@ -20,6 +21,7 @@ use gpui::rgb;
 use gpui::svg;
 use pz::api::media::download_attachment;
 use ui::amount;
+use ui::Motion;
 use ui::Squircle;
 use ui::Tooltip;
 use ui::clear;
@@ -33,8 +35,7 @@ use crate::message::Id;
 use crate::media::Media;
 use crate::media::Sort;
 use crate::media::State;
-use crate::media::Tile;
-use crate::media::clock;
+use crate::media::clock as length;
 use crate::pictures::Picture;
 use crate::pictures::Pictures;
 use crate::pictures::Shows;
@@ -111,13 +112,13 @@ impl Conversation {
                 .h(bounds.size.height)
                 .opacity(if self.viewing.as_ref().is_some_and(|(item, _)| *item == media.item) { 0. } else { there });
             let base = match media.is_picture() {
-                false if media.sort == Sort::Voice => base.child(self.voice(media, ink, tint, laid.theme.accent_fill, cx)),
-                true => base.children(self.picture(media, state, tile, picture, tint)),
+                false if media.sort == Sort::Voice => base.child(voice::message(media, self.voices.get(&media.item).map_or(0., Motion::get), ink, tint, laid.theme.accent_fill, cx)),
+                true => base.children(crate::tiles::picture(media, state, tile.radii, tile.bounds.size, picture, tint, self.clock)),
                 false => {
                     let name = div().text_ellipsis_middle().overflow_hidden().whitespace_nowrap().font_weight(FontWeight::MEDIUM).text_color(ink);
                     let note = div().text_size(px(12.)).line_height(px(16.)).whitespace_nowrap().text_color(Rgba { a: 0.6, ..ink }).child(note);
                     let words = div().flex_1().min_w_0().child(name.child(self.marked(message, &media.name, laid.theme))).child(note);
-                    base.flex().items_center().gap(px(10.)).child(self.file_box(media, state, picture, tint)).child(words)
+                    base.flex().items_center().gap(px(10.)).child(file_box(media, state, picture, tint, self.clock)).child(words)
                 },
             };
             let wait = matches!(state, State::Held | State::Failed | State::Preparing(_)) && media.is_picture();
@@ -146,7 +147,7 @@ impl Conversation {
         })
     }
 
-    fn open_media(&mut self, media: &Media, window: &mut Frame, cx: &mut Context<Self>) {
+    pub(crate) fn open_media(&mut self, media: &Media, window: &mut Frame, cx: &mut Context<Self>) {
         match (media.file, media.state) {
             (Some(file), State::Away | State::Failed | State::Held) => {
                 self.pictures.ask(&media.item, cx);
@@ -166,89 +167,89 @@ impl Conversation {
         }
         cx.notify();
     }
+}
 
-    fn picture(&self, media: &Media, state: State, tile: &Tile, picture: &Picture, tint: Rgba) -> Vec<AnyElement> {
-        let radii = tile.radii;
-        let shown = picture.shown.get().clamp(0., 1.);
-        let mut parts = vec![];
-        if shown < 1. && picture.old.is_none() {
-            let back = canvas(|_, _, _| (), move |bounds, _, window, _| Squircle::uneven(bounds, radii).fill(Rgba { a: 0.12, ..tint }, window));
-            parts.push(back.absolute().size_full().into_any_element());
-        }
-        for (image, shown) in [(&picture.old, 1.), (&picture.image, shown)] {
-            let Some(image) = image.clone() else { continue };
-            let image = canvas(|_, _, _| (), move |bounds: Bounds<_>, _, window, _| {
-                // On its way out of the composer it has another shape than the place it goes to.
-                let size = image.size(0).map(|side| i32::from(side) as f32);
-                let all = cover((size.width, size.height), bounds);
-                let apart = (all.size.width - bounds.size.width).max(all.size.height - bounds.size.height);
-                let (all, radius) = if apart > px(2.) { (all, 13.) } else { (bounds, 0.) };
-                window.paint_image(bounds, all, Corners::all(px(radius)), image.clone(), 0, false).ok();
-            });
-            parts.push(div().absolute().size_full().opacity(shown).child(image.size_full()).into_any_element());
-        }
-        let away = picture.away.get().clamp(0., 1.2);
-        if away > 0.01 {
-            let button = self.badge(state, picture, rgb(0xFFFFFF), SHADE);
-            parts.push(div().absolute().size_full().flex().items_center().justify_center().opacity(away.min(1.)).child(button).into_any_element());
-        }
-        if media.sort == Sort::Video && state == State::Here && away <= 0.01 {
-            let disc = div().relative().size(px(BUTTON)).flex().items_center().justify_center().child(surface(BUTTON / 2.875, |_, _| (SHADE, clear(SHADE))));
-            let disc = disc.child(div().relative().child(svg().path(icon::media::filled::PLAY).size(px(22.)).text_color(rgb(0xFFFFFF))));
-            parts.push(div().absolute().size_full().flex().items_center().justify_center().child(disc).into_any_element());
-        }
-        let label = match media.sort {
-            Sort::Video if matches!(state, State::Here | State::Preparing(_)) => clock(media.secs),
-            Sort::Video => format!("{}, {}", clock(media.secs), amount(media.bytes)),
-            _ => amount(media.bytes),
-        };
-        let there = if media.sort == Sort::Video { 1. } else { away.min(1.) };
-        // On the small ones of an album there is no room.
-        if there > 0. && tile.bounds.size.width > px(110.) && tile.bounds.size.height > px(80.) {
-            let pill = div().absolute().left(px(7.)).top(px(7.)).px(px(7.)).py(px(2.)).opacity(there).text_size(px(11.)).line_height(px(15.)).text_color(rgb(0xFFFFFF));
-            let mark = (media.sort == Sort::Video).then(|| svg().path(icon::media::filled::VIDEO).size(px(12.)).text_color(rgb(0xFFFFFF)));
-            let label = div().relative().flex().items_center().gap(px(4.)).children(mark).child(label);
-            parts.push(pill.child(surface(8., |_, _| (SHADE, clear(SHADE)))).child(label).into_any_element());
-        }
-        parts
+/// `radii` are clockwise from the top right.
+pub fn picture(media: &Media, state: State, radii: [f32; 4], size: Size<Pixels>, picture: &Picture, tint: Rgba, clock: f32) -> Vec<AnyElement> {
+    let shown = picture.shown.get().clamp(0., 1.);
+    let mut parts = vec![];
+    if shown < 1. && picture.old.is_none() {
+        let back = canvas(|_, _, _| (), move |bounds, _, window, _| Squircle::uneven(bounds, radii).fill(Rgba { a: 0.12, ..tint }, window));
+        parts.push(back.absolute().size_full().into_any_element());
     }
-
-    /// What it is, or what has to happen first.
-    pub(crate) fn file_box(&self, media: &Media, state: State, picture: &Picture, tint: Rgba) -> Div {
-        let away = picture.away.get().clamp(0., 1.);
-        let kind = media.name.rsplit_once('.').map(|(_, end)| end.to_uppercase()).filter(|it| (1..=4).contains(&it.chars().count()));
-        let what = match kind {
-            Some(kind) => div().relative().text_size(px(if kind.len() > 3 { 11. } else { 12.5 })).font_weight(FontWeight::BOLD).text_color(tint).child(kind),
-            None => div().relative().child(svg().path(icon::media::outlined::FILE).size(px(20.)).text_color(tint)),
-        };
-        let what = div().absolute().size_full().flex().items_center().justify_center().opacity(1. - away).child(what);
-        self.badge(state, picture, Rgba { a: tint.a * away, ..tint }, Rgba { a: 0.13, ..tint }).child(what)
-    }
-
-    /// How much is here goes around it. The arrow falls while there is no answer yet.
-    fn badge(&self, state: State, picture: &Picture, ink: Rgba, back: Rgba) -> Div {
-        let far = picture.far.get().clamp(0., 1.);
-        let path = match state {
-            State::Held => icon::chat::outlined::CLOCK,
-            State::Preparing(_) => icon::actions::outlined::EXPORT,
-            _ => icon::actions::outlined::DOWNLOAD,
-        };
-        let fall = if state == State::Connecting { (self.clock * 1.1).fract() } else { 0.5 };
-        let ease = ((fall - 0.5) * 2.).powi(3);
-        let arrow = svg().path(path).size(px(21.)).text_color(Rgba { a: ink.a * (1. - ease.abs()), ..ink });
-        let ring = canvas(|_, _, _| (), move |bounds, _, window, _| {
-            Squircle::new(bounds.inset(px(2.)), px(BUTTON / 2.875 - 2.)).trace(px(2.5), far, ink, window);
+    for (image, shown) in [(&picture.old, 1.), (&picture.image, shown)] {
+        let Some(image) = image.clone() else { continue };
+        let image = canvas(|_, _, _| (), move |bounds: Bounds<_>, _, window, _| {
+            // On its way out of the composer it has another shape than the place it goes to.
+            let own = image.size(0).map(|side| i32::from(side) as f32);
+            let all = cover((own.width, own.height), bounds);
+            let apart = (all.size.width - bounds.size.width).max(all.size.height - bounds.size.height);
+            let (all, radius) = if apart > px(2.) { (all, 13.) } else { (bounds, 0.) };
+            window.paint_image(bounds, all, Corners::all(px(radius)), image.clone(), 0, false).ok();
         });
-        div()
-            .relative()
-            .flex_none()
-            .size(px(BUTTON))
-            .flex()
-            .items_center()
-            .justify_center()
-            .overflow_hidden()
-            .child(surface(BUTTON / 2.875, move |_, _| (back, clear(back))))
-            .child(div().relative().top(px(ease * 16.)).child(arrow))
-            .child(ring.absolute().top_0().left_0().size_full())
+        parts.push(div().absolute().size_full().opacity(shown).child(image.size_full()).into_any_element());
     }
+    let away = picture.away.get().clamp(0., 1.2);
+    if away > 0.01 {
+        let button = badge(state, picture, rgb(0xFFFFFF), SHADE, clock);
+        parts.push(div().absolute().size_full().flex().items_center().justify_center().opacity(away.min(1.)).child(button).into_any_element());
+    }
+    if media.sort == Sort::Video && state == State::Here && away <= 0.01 {
+        let disc = div().relative().size(px(BUTTON)).flex().items_center().justify_center().child(surface(BUTTON / 2.875, |_, _| (SHADE, clear(SHADE))));
+        let disc = disc.child(div().relative().child(svg().path(icon::media::filled::PLAY).size(px(22.)).text_color(rgb(0xFFFFFF))));
+        parts.push(div().absolute().size_full().flex().items_center().justify_center().child(disc).into_any_element());
+    }
+    let label = match media.sort {
+        Sort::Video if matches!(state, State::Here | State::Preparing(_)) => length(media.secs),
+        Sort::Video => format!("{}, {}", length(media.secs), amount(media.bytes)),
+        _ => amount(media.bytes),
+    };
+    let there = if media.sort == Sort::Video { 1. } else { away.min(1.) };
+    // On the small ones of an album there is no room.
+    if there > 0. && size.width > px(110.) && size.height > px(80.) {
+        let pill = div().absolute().left(px(7.)).top(px(7.)).px(px(7.)).py(px(2.)).opacity(there).text_size(px(11.)).line_height(px(15.)).text_color(rgb(0xFFFFFF));
+        let mark = (media.sort == Sort::Video).then(|| svg().path(icon::media::filled::VIDEO).size(px(12.)).text_color(rgb(0xFFFFFF)));
+        let label = div().relative().flex().items_center().gap(px(4.)).children(mark).child(label);
+        parts.push(pill.child(surface(8., |_, _| (SHADE, clear(SHADE)))).child(label).into_any_element());
+    }
+    parts
+}
+
+/// What it is, or what has to happen first.
+pub fn file_box(media: &Media, state: State, picture: &Picture, tint: Rgba, clock: f32) -> Div {
+    let away = picture.away.get().clamp(0., 1.);
+    let kind = media.name.rsplit_once('.').map(|(_, end)| end.to_uppercase()).filter(|it| (1..=4).contains(&it.chars().count()));
+    let what = match kind {
+        Some(kind) => div().relative().text_size(px(if kind.len() > 3 { 11. } else { 12.5 })).font_weight(FontWeight::BOLD).text_color(tint).child(kind),
+        None => div().relative().child(svg().path(icon::media::outlined::FILE).size(px(20.)).text_color(tint)),
+    };
+    let what = div().absolute().size_full().flex().items_center().justify_center().opacity(1. - away).child(what);
+    badge(state, picture, Rgba { a: tint.a * away, ..tint }, Rgba { a: 0.13, ..tint }, clock).child(what)
+}
+
+/// How much is here goes around it. The arrow falls while there is no answer yet.
+fn badge(state: State, picture: &Picture, ink: Rgba, back: Rgba, clock: f32) -> Div {
+    let far = picture.far.get().clamp(0., 1.);
+    let path = match state {
+        State::Held => icon::chat::outlined::CLOCK,
+        State::Preparing(_) => icon::actions::outlined::EXPORT,
+        _ => icon::actions::outlined::DOWNLOAD,
+    };
+    let fall = if state == State::Connecting { (clock * 1.1).fract() } else { 0.5 };
+    let ease = ((fall - 0.5) * 2.).powi(3);
+    let arrow = svg().path(path).size(px(21.)).text_color(Rgba { a: ink.a * (1. - ease.abs()), ..ink });
+    let ring = canvas(|_, _, _| (), move |bounds, _, window, _| {
+        Squircle::new(bounds.inset(px(2.)), px(BUTTON / 2.875 - 2.)).trace(px(2.5), far, ink, window);
+    });
+    div()
+        .relative()
+        .flex_none()
+        .size(px(BUTTON))
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .child(surface(BUTTON / 2.875, move |_, _| (back, clear(back))))
+        .child(div().relative().top(px(ease * 16.)).child(arrow))
+        .child(ring.absolute().top_0().left_0().size_full())
 }

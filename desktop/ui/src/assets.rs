@@ -110,6 +110,7 @@ icons! {
         outlined {
             CAMERA = "oi_camera",
             FILE = "oi_file_attachment",
+            GALLERY = "oi_gallery",
             MIC = "oi_mic",
             PAPERCLIP = "oi_paperclip",
             VOLUME = "oi_volume",

@@ -4,6 +4,9 @@ mod leave;
 
 use common::proto::mls_wire::GroupChange;
 use common::proto::mls_wire::GroupRules;
+use conversation::Leaves;
+use conversation::Shared;
+use conversation::has_shared;
 use gpui::AnyElement;
 use gpui::ClickEvent;
 use gpui::MouseDownEvent;
@@ -36,6 +39,7 @@ pub(crate) const PHOTO: f32 = 88.;
 const MEMBER: f32 = 50.;
 const TOP: f32 = 264.;
 const AROUND: usize = 4;
+const SHARED: &str = "Photos and files";
 /// Of the members, before the rest is asked for.
 const FEW: usize = 8;
 
@@ -45,6 +49,8 @@ pub struct Info {
     members: Vec<MemberRecord>,
     waiting: Vec<GroupChange>,
     photo:   bool,
+    /// Whether photos or files were sent in it.
+    shared:  bool,
 }
 
 pub struct Group {
@@ -58,11 +64,12 @@ pub struct Group {
     pub open: bool,
     /// 1 when the panel is in.
     pub shown: Motion,
-    /// The person, or else the permissions, is over the group.
+    /// What was sent, the person, or else the permissions, is over the group or the person.
     deep:     bool,
     /// 1 when that is in.
     turn:     Motion,
     person:   Option<Entity<Person>>,
+    shared:   Option<Entity<Shared>>,
     /// The person without the group below.
     lone:     bool,
     all:      bool,
@@ -83,7 +90,7 @@ fn read(id: Id) -> Option<Info> {
     members.retain(|member| member.active);
     members.sort_by_cached_key(|member| (std::cmp::Reverse(member.role), member.name.to_lowercase()));
     let photo = profile::group_picture(id.clone()).ok()?.is_some();
-    Some(Info { chat, members, waiting: messaging::waiting_group_changes(id).ok()?, photo })
+    Some(Info { chat, members, waiting: messaging::waiting_group_changes(id.clone()).ok()?, photo, shared: has_shared(&id) })
 }
 
 async fn carry(chat: Id, change: GroupChange) -> Result<(), CoreError> {
@@ -143,6 +150,7 @@ impl Group {
             deep: false,
             turn: Motion::smooth(0., 0.35),
             person: None,
+            shared: None,
             lone: false,
             all: false,
             find: None,
@@ -181,7 +189,7 @@ impl Group {
     fn show_group(&mut self, deep: bool) {
         (self.deep, self.lone) = (deep, false);
         if deep {
-            self.person = None;
+            (self.person, self.shared) = (None, None);
         }
     }
 }
@@ -209,11 +217,13 @@ impl ChatsScreen {
             return;
         }
         self.group.open &= !self.covers(window);
+        self.group.shared = None;
+        self.group.deep = false;
+        self.group.turn.jump(0.);
         if id.is_some() {
             self.group.info = None;
             (self.group.all, self.group.finding) = (false, false);
             self.group.show_group(false);
-            self.group.turn.jump(0.);
             self.group.scroll.set_offset(Point::default());
         }
         self.group.id = id;
@@ -231,7 +241,7 @@ impl ChatsScreen {
         self.group.reading = cx.spawn(async move |this, cx| {
             let info = info.await;
             this.update(cx, |this, cx| {
-                this.group.deep &= this.group.person.is_some() || info.as_ref().is_some_and(|info| info.chat.can_manage && info.chat.rules.is_some());
+                this.group.deep &= this.group.shared.is_some() || this.group.person.is_some() || info.as_ref().is_some_and(|info| info.chat.can_manage && info.chat.rules.is_some());
                 this.group.info = info;
                 cx.notify();
             })
@@ -256,7 +266,8 @@ impl ChatsScreen {
     }
 
     fn person(&self, who: Id, name: SharedString, cx: &mut Context<Self>) -> Entity<Person> {
-        let (screen, beside) = (cx.weak_entity(), self.group.with.as_ref() == Some(&who));
+        let beside = self.list.selected.clone().filter(|_| self.group.with.as_ref() == Some(&who));
+        let screen = cx.weak_entity();
         cx.new(|cx| Person::new(who, name, (beside, false), screen, cx))
     }
 
@@ -266,6 +277,7 @@ impl ChatsScreen {
             return;
         }
         self.group.lone |= !self.group.open;
+        self.group.shared = None;
         self.group.person = Some(self.person(who, name, cx));
         (self.group.open, self.group.deep) = (true, true);
         self.settle(window, cx);
@@ -276,7 +288,7 @@ impl ChatsScreen {
     pub(crate) fn leave_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let on = self.group.open && self.group.is_there();
         if on {
-            self.group.open = !self.group.lone && std::mem::take(&mut self.group.deep);
+            self.group.open = std::mem::take(&mut self.group.deep) && (!self.group.lone || self.group.shared.is_some());
             // What had the keyboard may be gone.
             match self.group.find.as_ref().filter(|_| self.group.open && self.group.finding) {
                 Some(field) => field.focus_handle(cx).focus(window, cx),
@@ -285,6 +297,27 @@ impl ChatsScreen {
             cx.notify();
         }
         on
+    }
+
+    /// What was sent here, over who it is.
+    pub(crate) fn see_shared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat.clone() else { return };
+        let shared = cx.new(|cx| Shared::new(chat, window, cx));
+        cx.subscribe_in(&shared, window, |this, _, leaves, window, cx| match leaves {
+            Leaves::Page => drop(this.leave_panel(window, cx)),
+            Leaves::Panel => {
+                this.uncover(window);
+                this.settle(window, cx);
+                cx.notify();
+            },
+        })
+        .detach();
+        if !self.group.lone {
+            self.group.person = None;
+        }
+        (self.group.shared, self.group.deep) = (Some(shared), true);
+        self.settle(window, cx);
+        cx.notify();
     }
 
     fn find_member(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -462,15 +495,28 @@ impl ChatsScreen {
         let page = |left: f32, shown: f32| div().absolute().top_0().left(px(left * wide)).w(px(wide)).h_full().opacity(shown);
         let lone = self.group.lone;
         let about = info.filter(|_| (turn < 1. || !self.group.deep) && !lone).map(|info| page(turn * -0.3, 1. - turn).child(self.about(info, theme, window, cx)));
-        let person = self.group.person.as_ref().filter(|_| turn > 0. || lone).map(|person| {
+        let person = self.group.person.as_ref().filter(|_| turn > 0. || lone).filter(|_| self.group.shared.is_none() || turn < 1.).map(|person| {
             let (label, path) = if lone { ("Close", icon::morph::outlined::CLOSE) } else { ("Back to the group", icon::morph::outlined::CHEVRON_LEFT) };
             let shut = kit::tool(label, path, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
                 this.leave_panel(window, cx);
             }));
-            let page = if lone { page(0., 1.) } else { page(1. - turn, turn) };
+            let page = match lone {
+                true if self.group.shared.is_some() => page(turn * -0.3, 1. - turn),
+                true => page(0., 1.),
+                false => page(1. - turn, turn),
+            };
             page.child(div().h(px(BAR)).px(px(10.)).flex().items_center().child(shut)).child(div().absolute().top(px(BAR)).bottom_0().w_full().child(person.clone()))
         });
-        let rules = info.filter(|_| turn > 0. && person.is_none()).map(|info| page(1. - turn, turn).child(self.permissions(info, theme, window, cx)));
+        let rules = info.filter(|_| turn > 0. && person.is_none() && self.group.shared.is_none()).map(|info| page(1. - turn, turn).child(self.permissions(info, theme, window, cx)));
+        let shared = self.group.shared.as_ref().filter(|_| turn > 0.).map(|shared| {
+            shared.update(cx, |shared, _| shared.size = (wide, f32::from(window.viewport_size().height) - BAR));
+            let back = kit::tool("Back", icon::morph::outlined::CHEVRON_LEFT, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+                this.leave_panel(window, cx);
+            }));
+            let title = div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child(SHARED);
+            let bar = div().h(px(BAR)).px(px(10.)).flex().items_center().gap(px(6.)).child(back).child(title);
+            page(1. - turn, turn).child(bar).child(div().absolute().top(px(BAR)).bottom_0().w_full().child(shared.clone()))
+        });
         Some(
             div()
                 .absolute()
@@ -486,7 +532,8 @@ impl ChatsScreen {
                 .occlude()
                 .children(about)
                 .children(rules)
-                .children(person),
+                .children(person)
+                .children(shared),
         )
     }
 
@@ -570,6 +617,10 @@ impl ChatsScreen {
             let find = (everyone > FEW || self.group.finding).then(|| self.find_bar(theme, window, cx));
             div().mt(px(14.)).children(find).child(card(theme, rows))
         });
+        let shared = info.shared.then(|| {
+            let row = shared_line(theme, window, cx).on_click(cx.listener(|this, _, window, cx| this.see_shared(window, cx)));
+            div().mt(px(14.)).child(card(theme, vec![row.into_any_element()]))
+        });
         let rules = (chat.can_manage && chat.rules.is_some()).then(|| {
             line("Permissions", theme.text, theme, window, cx)
                 .child(div().relative().flex_1().child("Permissions"))
@@ -593,7 +644,7 @@ impl ChatsScreen {
         });
         let rest: Vec<_> = rules.into_iter().chain(leave).collect();
         let rest = (!rest.is_empty()).then(|| div().mt(px(14.)).child(card(theme, rest)));
-        let content = div().px(px(14.)).pb(px(16.)).child(head).child(actions).children(members).children(rest);
+        let content = div().px(px(14.)).pb(px(16.)).child(head).child(actions).children(shared).children(members).children(rest);
         div()
             .size_full()
             .child(bar.child(shut).children(edit))
@@ -759,6 +810,15 @@ fn person(name: &str, letters: &str, key: &[u8], under: SharedString, color: gpu
         .child(avatar(letters, key, px(34.)))
         .child(words)
         .child(div().flex_none().text_size(px(12.)).text_color(theme.muted).child(tag))
+}
+
+/// Opens what was sent in the chat.
+pub(crate) fn shared_line(theme: Theme, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    line(SHARED, theme.text, theme, window, cx)
+        .gap(px(10.))
+        .child(kit::symbol(icon::media::outlined::GALLERY, 18., theme.text).relative())
+        .child(div().relative().flex_1().child(SHARED))
+        .child(kit::symbol(icon::morph::outlined::CHEVRON_RIGHT, 16., theme.muted))
 }
 
 /// A row that does something.

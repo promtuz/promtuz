@@ -161,7 +161,7 @@ impl Directory {
     fn show(&mut self, who: Id, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.picker.read(cx).list.chats.iter().find(|it| it.key == who).map(|it| it.name.clone()).unwrap_or_default();
         let screen = self.screen.clone();
-        self.person = Some(cx.new(|cx| Person::new(who, name, (false, true), screen, cx)));
+        self.person = Some(cx.new(|cx| Person::new(who, name, (None, true), screen, cx)));
         self.deep = true;
         self.focus.focus(window, cx);
         cx.notify();

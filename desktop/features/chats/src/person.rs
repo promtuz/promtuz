@@ -1,6 +1,7 @@
 //! The page about one person: beside a chat, or in the list of contacts.
 
 use conversation::Answer;
+use conversation::has_shared;
 use gpui::App;
 use gpui::Context;
 use gpui::Div;
@@ -36,6 +37,7 @@ use crate::chat::Id;
 use crate::group::PHOTO;
 use crate::group::card;
 use crate::group::line;
+use crate::group::shared_line;
 use crate::group::tile;
 use crate::people::sunk;
 
@@ -46,6 +48,8 @@ struct About {
     bio:      String,
     contact:  bool,
     blocked:  bool,
+    /// Whether photos or files were sent in the chat it is beside.
+    shared:   bool,
 }
 
 type Act = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
@@ -56,8 +60,8 @@ pub struct Person {
     name:    SharedString,
     about:   Option<About>,
     screen:  WeakEntity<ChatsScreen>,
-    /// Beside the chat with them.
-    beside:  bool,
+    /// The chat with them, if this is beside it.
+    beside:  Option<Id>,
     /// On a dialog, not beside a chat.
     sunk:    bool,
     scroll:  ScrollHandle,
@@ -66,15 +70,15 @@ pub struct Person {
 }
 
 /// Blocks.
-fn read(who: Id) -> Option<About> {
+fn read(who: Id, beside: Option<Id>) -> Option<About> {
     let it = profile::person_profile(who.clone()).ok()?;
     let contact = messaging::get_contacts().iter().any(|contact| contact.ipk == who);
     let blocked = blocked_people().iter().any(|person| person.ipk == who);
-    Some(About { own: it.name, nickname: it.nickname, bio: it.bio, contact, blocked })
+    Some(About { own: it.name, nickname: it.nickname, bio: it.bio, contact, blocked, shared: beside.is_some_and(|chat| has_shared(&chat)) })
 }
 
 impl Person {
-    pub fn new(who: Id, name: SharedString, (beside, sunk): (bool, bool), screen: WeakEntity<ChatsScreen>, cx: &mut Context<Self>) -> Self {
+    pub fn new(who: Id, name: SharedString, (beside, sunk): (Option<Id>, bool), screen: WeakEntity<ChatsScreen>, cx: &mut Context<Self>) -> Self {
         cx.subscribe(&Session::get(cx).clone(), |this, _, change, cx| match change {
             Change::Data(tables) if tables.iter().any(|table| table != "partials") => this.read(cx),
             Change::Presence { person, .. } if *person == this.who => cx.notify(),
@@ -87,8 +91,8 @@ impl Person {
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
-        let who = self.who.clone();
-        let about = cx.background_spawn(async move { read(who) });
+        let (who, beside) = (self.who.clone(), self.beside.clone());
+        let about = cx.background_spawn(async move { read(who, beside) });
         self.reading = cx.spawn(async move |this, cx| {
             let about = about.await;
             this.update(cx, |this, cx| {
@@ -126,7 +130,7 @@ impl Person {
         let chat = screen.read(cx).chat_with(&self.who);
         let shut = chat.as_ref().is_some_and(|(chat, shut)| *shut || chat.request);
         let mut tiles = vec![];
-        if !self.beside && self.about.as_ref().is_some_and(|about| !about.blocked) {
+        if self.beside.is_none() && self.about.as_ref().is_some_and(|about| !about.blocked) {
             let write = self.act(|screen, who, window, cx| screen.write_to(who, window, cx));
             tiles.push(tile("write to them", "Message", icon::chat::outlined::MESSAGE_TEXT, theme, window, cx).on_click(write));
         }
@@ -138,7 +142,7 @@ impl Person {
             });
             tiles.push(tile("mute them", label, path, theme, window, cx).on_click(mute));
         }
-        if self.beside && !shut {
+        if self.beside.is_some() && !shut {
             let find = self.act(|screen, _, window, cx| screen.find_here(&Find, window, cx));
             tiles.push(tile("search with them", "Search", icon::actions::outlined::SEARCH, theme, window, cx).on_click(find));
         }
@@ -199,7 +203,10 @@ impl Person {
                 row("Delete contact", theme.danger, Box::new(delete), window, cx);
             }
         }
-        [said, acts].into_iter().filter(|rows| !rows.is_empty()).map(|rows| div().mt(px(14.)).child(card(theme, rows))).collect()
+        let shared = about.shared.then(|| {
+            shared_line(theme, window, cx).on_click(self.act(|screen, _, window, cx| screen.see_shared(window, cx))).into_any_element()
+        });
+        [shared.into_iter().collect(), said, acts].into_iter().filter(|rows| !rows.is_empty()).map(|rows| div().mt(px(14.)).child(card(theme, rows))).collect()
     }
 }
 

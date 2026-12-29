@@ -101,6 +101,10 @@ impl Voice {
         self.of(item).is_some()
     }
 
+    pub fn plays(&self, item: &Id) -> bool {
+        self.of(item).is_some_and(|(on, ..)| on)
+    }
+
     /// Whether it plays, and how far it is, from 0 to 1.
     fn of(&self, item: &Id) -> Option<(bool, f32, f32)> {
         let now = self.now.as_ref().filter(|now| now.item == *item)?;
@@ -379,28 +383,28 @@ impl crate::Conversation {
         });
         moving
     }
+}
 
-    pub(crate) fn voice(&self, media: &crate::media::Media, ink: Rgba, tint: Rgba, back: Rgba, cx: &mut Context<Self>) -> Div {
-        let voice = Voice::get(cx);
-        let it = voice.read(cx);
-        let now = it.of(&media.item);
-        let far = now.map_or(0., |(_, far, _)| far);
-        let note: SharedString = match now {
-            _ if it.bad.as_ref() == Some(&media.item) => "Can’t be played here".into(),
-            Some((_, _, at)) => clock(at as u32).into(),
-            None => clock(media.secs).into(),
-        };
-        let loud = media.thumb.clone().unwrap_or_default();
-        let rest = Rgba { a: 0.3, ..ink };
-        let wave = canvas(|_, _, _| (), move |bounds, _, window, _| wave(&loud, far, tint, rest, bounds, window));
-        let note = div().text_size(px(12.)).line_height(px(16.)).whitespace_nowrap().text_color(Rgba { a: 0.6, ..ink }).child(note);
-        let turn = self.voices.get(&media.item).map_or(0., Motion::get);
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(button(turn, back))
-            .child(div().flex_1().min_w_0().child(wave.w_full().h(px(24.))).child(note))
-    }
+/// Its button, `turn` of the way to a pause, and its waveform.
+pub fn message(media: &crate::media::Media, turn: f32, ink: Rgba, tint: Rgba, back: Rgba, cx: &mut App) -> Div {
+    let voice = Voice::get(cx);
+    let it = voice.read(cx);
+    let now = it.of(&media.item);
+    let far = now.map_or(0., |(_, far, _)| far);
+    let note: SharedString = match now {
+        _ if it.bad.as_ref() == Some(&media.item) => "Can’t be played here".into(),
+        Some((_, _, at)) => clock(at as u32).into(),
+        None => clock(media.secs).into(),
+    };
+    let loud = media.thumb.clone().unwrap_or_default();
+    let rest = Rgba { a: 0.3, ..ink };
+    let wave = canvas(|_, _, _| (), move |bounds, _, window, _| wave(&loud, far, tint, rest, bounds, window));
+    let note = div().text_size(px(12.)).line_height(px(16.)).whitespace_nowrap().text_color(Rgba { a: 0.6, ..ink }).child(note);
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(button(turn, back))
+        .child(div().flex_1().min_w_0().child(wave.w_full().h(px(24.))).child(note))
 }

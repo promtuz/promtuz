@@ -5,11 +5,13 @@ use std::time::Duration;
 use std::time::Instant;
 
 use gpui::AnyElement;
+use gpui::App;
 use gpui::Bounds;
 use gpui::Context;
 use gpui::Corners;
 use gpui::DismissEvent;
 use gpui::Entity;
+use gpui::EntityId;
 use gpui::EventEmitter;
 use gpui::FocusHandle;
 use gpui::Focusable;
@@ -59,6 +61,7 @@ use crate::message::Id;
 use crate::message::day;
 use crate::pictures::Pictures;
 use crate::pictures::Shows;
+use crate::shared::Shared;
 
 /// Above and below a picture.
 const TOP: f32 = 60.;
@@ -68,9 +71,9 @@ const CLOSEST: f32 = 8.;
 
 pub struct Shot {
     pub media: Media,
-    who:   SharedString,
-    when:  SharedString,
-    words: SharedString,
+    pub who:   SharedString,
+    pub when:  SharedString,
+    pub words: SharedString,
 }
 
 /// Moves to where it should be, and can be put there at once.
@@ -96,6 +99,8 @@ impl Place {
 
 pub struct Viewer {
     chat:     Entity<Conversation>,
+    /// Where the pictures are, if not in their bubbles.
+    shared:   Option<Entity<Shared>>,
     pub(crate) id: Id,
     pub shots: Vec<Shot>,
     pub at:   usize,
@@ -127,7 +132,7 @@ pub struct Viewer {
 impl EventEmitter<DismissEvent> for Viewer {}
 
 impl Focusable for Viewer {
-    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
@@ -140,7 +145,6 @@ impl Shows for Viewer {
 
 impl Conversation {
     pub(crate) fn view_photo(&mut self, item: &Id, window: &mut Frame, cx: &mut Context<Self>) {
-        self.rest_take();
         let rows = self.stage.rows.iter().filter(|row| !row.leaving);
         // ponytail: only what is loaded around here; page on through core when someone runs out of it.
         let shots: Vec<_> = rows
@@ -157,21 +161,25 @@ impl Conversation {
             })
             .collect();
         let Some(at) = shots.iter().position(|shot| shot.media.item == *item) else { return };
-        let (chat, id) = (cx.entity(), self.chat.clone());
-        let small = self.pictures.get(item).and_then(|it| it.image.clone()).map(|image| (item.clone(), image));
+        let small = self.pictures.get(item).and_then(|it| it.image.clone());
+        self.view(shots, at, small, None, window, cx);
+    }
+
+    pub(crate) fn view(&mut self, shots: Vec<Shot>, at: usize, small: Option<Arc<RenderImage>>, shared: Option<Entity<Shared>>, window: &mut Frame, cx: &mut Context<Self>) {
+        self.rest_take();
+        let (chat, id, item) = (cx.entity(), self.chat.clone(), shots[at].media.item.clone());
+        let (small, home) = (small.map(|image| (item.clone(), image)), shared.clone());
         let viewer = cx.new(|cx| {
             let me = cx.entity_id();
             cx.on_release(move |this: &mut Viewer, cx| {
                 this.pictures.clear(cx);
-                this.chat.update(cx, |chat, cx| {
-                    // Another one may be open already.
-                    chat.viewing.take_if(|(_, of)| *of == me);
-                    cx.notify();
-                });
+                // Another one may be open already.
+                this.set_home(cx, |viewing| drop(viewing.take_if(|(_, of)| *of == me)));
             })
             .detach();
             Viewer {
                 chat,
+                shared,
                 id,
                 along: Motion::smooth(at as f32, 0.4),
                 shots,
@@ -192,7 +200,11 @@ impl Conversation {
                 drawn: None,
             }
         });
-        self.viewing = Some((item.clone(), viewer.entity_id()));
+        let me = viewer.entity_id();
+        match home {
+            Some(home) => home.update(cx, |home, _| home.viewing = Some((item, me))),
+            None => self.viewing = Some((item, me)),
+        }
         let popup = cx.new(|cx| Popup::full(viewer, Viewer::close, window, cx));
         cx.emit(Event::Open(popup));
     }
@@ -223,6 +235,20 @@ impl Viewer {
         }
     }
 
+    /// Tells where the picture came from that it isn't there now.
+    fn set_home(&self, cx: &mut App, set: impl FnOnce(&mut Option<(Id, EntityId)>)) {
+        match &self.shared {
+            Some(shared) => shared.update(cx, |shared, cx| {
+                set(&mut shared.viewing);
+                cx.notify();
+            }),
+            None => self.chat.update(cx, |chat, cx| {
+                set(&mut chat.viewing);
+                cx.notify();
+            }),
+        }
+    }
+
     fn go(&mut self, by: isize, cx: &mut Context<Self>) {
         let Some(at) = self.at.checked_add_signed(by).filter(|at| *at < self.shots.len()) else {
             // There is nothing more on this side.
@@ -236,10 +262,7 @@ impl Viewer {
         self.aside.iter_mut().for_each(|it| it.put(0.));
         self.pressed = false;
         let viewing = Some((self.shots[at].media.item.clone(), cx.entity_id()));
-        self.chat.update(cx, |chat, cx| {
-            chat.viewing = viewing;
-            cx.notify();
-        });
+        self.set_home(cx, |home| *home = viewing);
         cx.notify();
     }
 
@@ -461,7 +484,11 @@ impl Viewer {
         }
         let mut full = if here { self.now(view) } else { self.fit(i, view) };
         full.origin.x += px(away);
-        let home = self.chat.read(cx).place_of(&shot.item, window).filter(|_| here);
+        let home = match &self.shared {
+            Some(shared) => shared.read(cx).place_of(&shot.item),
+            None => self.chat.read(cx).place_of(&shot.item, window),
+        };
+        let home = home.filter(|_| here);
         let (shown, seen) = match home {
             Some(home) => (between(home, full, open), 1.),
             None if here => (between(Bounds::centered_at(full.center(), full.size.map(|side| side * 0.9)), full, open), open.clamp(0., 1.)),
