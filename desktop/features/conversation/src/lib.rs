@@ -877,9 +877,11 @@ impl Conversation {
         let mut bounds = row.bounds(y);
         let room = if message.ours || message.kind == Kind::Event { 0. } else { self.picks.shown() * picks::ROOM };
         bounds.origin.x += px(room + self.swiped(&message.id));
-        // The light goes out at the end.
         let lit = self.lit.as_ref().filter(|(id, _)| *id == message.id).zip(self.drawn);
-        let lit = lit.map_or(0., |((_, at), now)| 1. - ((now - *at).as_secs_f32() / LIT.as_secs_f32() * 2. - 1.).clamp(0., 1.));
+        let lit = lit.map_or(0., |((_, at), now)| {
+            let (age, whole) = ((now - *at).as_secs_f32(), LIT.as_secs_f32());
+            (age / 0.15).min((whole - age) * 2. / whole).clamp(0., 1.)
+        });
         let held = self.menu.as_ref().filter(|(id, _)| *id == message.id).map_or(0., |_| self.held.get());
         let gone = if row.leaving && matches!(message.kind, Kind::Text | Kind::Media | Kind::File | Kind::Call) { 1. - come } else { 0. };
         if gone > 0. {

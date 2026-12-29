@@ -174,7 +174,11 @@ fn open_window(cx: &mut App) {
         |window, cx| {
             cx.new(|cx| {
                 // The person may have been in System Settings.
-                cx.observe_window_activation(window, |_, _, cx| set_menus(cx)).detach();
+                cx.observe_window_activation(window, |_, _, cx| {
+                    cx.set_reduce_motion(platform::reduce_motion());
+                    set_menus(cx);
+                })
+                .detach();
                 Root::new(window, cx)
             })
         },
