@@ -113,6 +113,7 @@ icons! {
             GALLERY = "oi_gallery",
             MIC = "oi_mic",
             PAPERCLIP = "oi_paperclip",
+            SCISSORS = "oi_scissors",
             VOLUME = "oi_volume",
             VOLUME_OFF = "oi_volume_off",
         }

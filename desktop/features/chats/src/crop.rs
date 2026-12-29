@@ -27,9 +27,9 @@ use settings::kit;
 use ui::Choice;
 use ui::Squircle;
 use ui::avatar_radius;
+use ui::next_within;
 
 use super::*;
-use crate::people::next_within;
 
 const WIDE: f32 = 360.;
 /// Between the picture and the edge of the stage.

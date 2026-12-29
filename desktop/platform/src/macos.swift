@@ -629,25 +629,30 @@ private func frame(_ path: UnsafePointer<UInt8>, _ len: Int, _ at: Double, _ wid
 @_cdecl("video_convert")
 public func videoConvert(
     _ path: UnsafePointer<UInt8>, _ len: Int, _ to: UnsafePointer<UInt8>, _ toLen: Int, _ wide: Int, _ tall: Int, _ rate: Double,
-    _ bitrate: Double, _ audioBitrate: Int, _ context: UnsafeRawPointer, _ goes: @convention(c) (UnsafeRawPointer, Float) -> Bool
+    _ bitrate: Double, _ audioBitrate: Int, _ start: Double, _ until: Double, _ context: UnsafeRawPointer, _ goes: @convention(c) (UnsafeRawPointer, Float) -> Bool
 ) -> Bool {
     let to = URL(fileURLWithPath: String(decoding: UnsafeBufferPointer(start: to, count: toLen), as: UTF8.self))
     // Threads from outside never let go of anything by themselves, not even of the writer's own files.
     return autoreleasepool {
         guard let from = video(path, len) else { return false }
-        return convert(from, to, wide, tall, rate, bitrate, audioBitrate) { goes(context, $0) }
+        return convert(from, to, wide, tall, rate, bitrate, audioBitrate, start, until) { goes(context, $0) }
     }
 }
 
 private func convert(
     _ from: (AVURLAsset, AVAssetTrack), _ to: URL, _ wide: Int, _ tall: Int, _ rate: Double, _ bitrate: Double, _ audioBitrate: Int,
-    _ goes: (Float) -> Bool
+    _ start: Double, _ until: Double, _ goes: (Float) -> Bool
 ) -> Bool {
     let (asset, track) = from
     guard let reader = try? AVAssetReader(asset: asset),
         let writer = try? AVAssetWriter(outputURL: to, fileType: .mp4)
     else { return false }
     let whole = CMTimeRange(start: .zero, duration: asset.duration)
+    let start = CMTime(seconds: start, preferredTimescale: 600)
+    let end = until.isFinite ? min(CMTime(seconds: until, preferredTimescale: 600), asset.duration) : asset.duration
+    guard start < end else { return false }
+    let part = CMTimeRange(start: start, end: end)
+    reader.timeRange = part
     writer.shouldOptimizeForNetworkUse = true
 
     let box = upright(track)
@@ -703,9 +708,9 @@ private func convert(
         writer.add(input)
     }
     guard reader.startReading(), writer.startWriting() else { return false }
-    writer.startSession(atSourceTime: .zero)
-    let length = max(whole.duration.seconds, 0.001)
-    var (at, told) = (0.0, Date.distantPast)
+    writer.startSession(atSourceTime: start)
+    let length = max(part.duration.seconds, 0.001)
+    var (at, told) = (start.seconds, Date.distantPast)
     while !pairs.isEmpty && writer.status == .writing {
         var idle = true
         for (i, (from, input)) in pairs.enumerated().reversed() where input.isReadyForMoreMediaData {
@@ -723,7 +728,7 @@ private func convert(
         if idle { usleep(2000) }
         guard told.timeIntervalSinceNow < -0.1 else { continue }
         told = Date()
-        if !goes(Float(at / length)) {
+        if !goes(Float((at - start.seconds) / length)) {
             reader.cancelReading()
             writer.cancelWriting()
             return false
@@ -733,7 +738,7 @@ private func convert(
         writer.cancelWriting()
         return false
     }
-    writer.endSession(atSourceTime: whole.duration)
+    writer.endSession(atSourceTime: end)
     let written = DispatchSemaphore(value: 0)
     writer.finishWriting { written.signal() }
     written.wait()

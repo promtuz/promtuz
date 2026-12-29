@@ -32,6 +32,7 @@ use pz::api::media::ImageProbeRecord;
 use pz::api::media::MediaImport;
 use pz::api::media::MediaSourceAdapter;
 use pz::api::media::StickerArtifact;
+use pz::api::media::TimeRangeRecord;
 use pz::api::media::VideoAudioProbeRecord;
 use pz::api::media::VideoFrameRequestRecord;
 use pz::api::media::VideoProbeRecord;
@@ -116,6 +117,8 @@ pub struct Item {
     pub ms:      u32,
     pub thumb:   Option<Vec<u8>>,
     pub quality: Quality,
+    /// Only this part of a video goes, in milliseconds.
+    pub cut:     Option<(u32, u32)>,
 }
 
 /// One that is being prepared.
@@ -212,7 +215,7 @@ impl Item {
         let mime = mime_guess::from_path(&name).first_or_octet_stream().essence_str().to_string();
         let photo = mime.starts_with("image/") && bytes <= LARGEST;
         let size = if photo { size(&source.read()?) } else { None };
-        let mut this = Self { source, name, mime, bytes, size, ms: 0, thumb: None, quality: Quality::preferred() };
+        let mut this = Self { source, name, mime, bytes, size, ms: 0, thumb: None, quality: Quality::preferred(), cut: None };
         if let (true, Source::Path(path)) = (this.mime.starts_with("video/"), &this.source)
             && let Some(look) = platform::look_at_video(path)
             && let Some((rgba, wide, tall)) = platform::video_pixels(path, 0., 320)
@@ -222,6 +225,21 @@ impl Item {
             this.thumb = encode_poster(rgba, wide, tall).ok();
         }
         Ok(this)
+    }
+
+    /// How long what goes is.
+    pub fn long(&self) -> u32 {
+        self.cut.map_or(self.ms, |(from, to)| to - from)
+    }
+
+    /// Keeps that part of it, and shows how it starts. Blocks.
+    pub fn cut(&mut self, cut: Option<(u32, u32)>) {
+        self.cut = cut;
+        if let Source::Path(path) = &self.source
+            && let Some((rgba, wide, tall)) = platform::video_pixels(path, cut.map_or(0., |cut| cut.0 as f64 / 1000.), 320)
+        {
+            self.thumb = encode_poster(rgba, wide, tall).ok().or(self.thumb.take());
+        }
     }
 }
 
@@ -236,11 +254,12 @@ pub fn send(chat: &Id, mut items: Vec<Item>, words: &str, reply: Option<Id>) -> 
         let records = some.iter().map(|it| {
             let (width, height) = it.size.unwrap_or_default();
             let source = match &it.source {
-                Source::Path(path) if !hidden => path.to_str().map(Into::into),
+                // The whole one would go after a restart.
+                Source::Path(path) if !hidden && it.cut.is_none() => path.to_str().map(Into::into),
                 _ => None,
             };
             let (mime, name) = (it.mime.clone(), it.name.clone());
-            PreparingRecord { mime, name, size: it.bytes, width, height, duration_ms: it.ms, source, quality: it.quality as u8, thumb: it.thumb.clone() }
+            PreparingRecord { mime, name, size: it.bytes, width, height, duration_ms: it.long(), source, quality: it.quality as u8, thumb: it.thumb.clone() }
         });
         let Ok(ids) = begin_preparing(chat.clone(), records.collect(), std::mem::take(&mut words), reply.take()) else { return Err(items) };
         for (id, item) in ids.into_iter().zip(items.drain(..items.len().min(ALBUM))) {
@@ -260,7 +279,7 @@ pub(crate) fn resume() {
     making().map(std::fs::remove_dir_all).ok();
     for it in resumable_preparing() {
         let quality = [Quality::Standard, Quality::High, Quality::File][it.quality.min(2) as usize];
-        let item = Item { source: Source::Path(it.source.into()), name: it.name, mime: it.mime, bytes: 0, size: None, ms: 0, thumb: None, quality };
+        let item = Item { source: Source::Path(it.source.into()), name: it.name, mime: it.mime, bytes: 0, size: None, ms: 0, thumb: None, quality, cut: None };
         queue(Job { chat: it.conversation_id, id: it.dispatch_id, item });
     }
 }
@@ -335,13 +354,15 @@ pub fn sticker(item: &Item) -> Result<Arc<StickerArtifact>> {
 
 fn prepare(Job { chat, id, item }: &Job) -> Result<u64> {
     let photo = if item.quality != Quality::File && item.mime.starts_with("image/") { photo(&item.source)? } else { None };
-    let film = item.quality != Quality::File && item.mime.starts_with("video/") && matches!(&item.source, Source::Path(path) if platform::look_at_video(path).is_some());
+    let film = (item.quality != Quality::File || item.cut.is_some()) && item.mime.starts_with("video/") && matches!(&item.source, Source::Path(path) if platform::look_at_video(path).is_some());
+    ensure!(film || item.cut.is_none(), "Couldn’t trim this video");
     let source = Arc::new(Reader { job: Some(id.clone()), ..Reader::open(photo.as_ref().unwrap_or(&item.source))? });
     let hidden = private_conversation_ids()?.contains(chat);
     let import = |source| if hidden { MediaImport::from_private_source(source, chat.clone()) } else { MediaImport::from_source(source) };
     if film {
+        let trim = item.cut.map(|(from, to)| TimeRangeRecord { start_ms: from.into(), end_ms: to.into() });
         // Never as it is when this fails, because it may say where it was taken.
-        return Ok(import(source)?.begin_chat_video(None, item.quality == Quality::High)?.stage()?.id);
+        return Ok(import(source)?.begin_chat_video(trim, item.quality != Quality::Standard)?.stage()?.id);
     }
     let import = import(source)?;
     if photo.is_some() && import.media_kind() == 1 {
@@ -440,8 +461,7 @@ impl MediaSourceAdapter for Reader {
         frame(self.path()?, request.timestamp_us as f64 / 1e6, request.max_edge)
     }
 
-    /// `trim` is never asked for here.
-    fn render_video(&self, VideoRenderRequestRecord { output_path, plan, .. }: VideoRenderRequestRecord) -> Result<VideoRenderReportRecord, CoreError> {
+    fn render_video(&self, VideoRenderRequestRecord { output_path, plan, trim }: VideoRenderRequestRecord) -> Result<VideoRenderReportRecord, CoreError> {
         // ponytail: the bright ones go dimmed until HEVC in 10 bits is written here. Core asks again without.
         if plan.keep_hdr || !self.tell(0.) {
             return refuse("Not like this");
@@ -455,6 +475,7 @@ impl MediaSourceAdapter for Reader {
             rate: plan.max_frame_rate.into(),
             bitrate: plan.video_bitrate.into(),
             audio_bitrate: plan.audio_bitrate,
+            cut: trim.map(|it| (it.start_ms as f64 / 1000., it.end_ms as f64 / 1000.)),
         };
         if !platform::convert_video(self.path()?, &made.0, &as_asked, |part| self.tell(part)) {
             return refuse("Couldn’t convert this video");

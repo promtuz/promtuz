@@ -32,6 +32,7 @@ use ui::Popup;
 use ui::Theme;
 use ui::frame_time;
 use ui::icon;
+use ui::next_within;
 
 use crate::ChatsScreen;
 use crate::GroupInfo;
@@ -83,16 +84,6 @@ impl ChatsScreen {
 pub fn sunk(mut theme: Theme) -> Theme {
     theme.card = if theme.card == theme.page { theme.grouped_page } else { theme.page };
     theme
-}
-
-/// Moves the keyboard on without leaving `around`.
-pub fn next_within(around: &FocusHandle, back: bool, window: &mut Window, cx: &mut App) {
-    for _ in 0..200 {
-        if back { window.focus_prev(cx) } else { window.focus_next(cx) }
-        if around.contains_focused(window, cx) {
-            return;
-        }
-    }
 }
 
 impl Directory {

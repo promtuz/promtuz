@@ -23,6 +23,7 @@ mod sticker_pack;
 mod stickers;
 mod swipe;
 mod tiles;
+mod trim;
 mod viewer;
 pub mod voice;
 

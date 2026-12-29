@@ -37,6 +37,7 @@ pub use button::button;
 pub use control::focus;
 pub use control::follow;
 pub use control::glide;
+pub use control::next_within;
 pub use control::segments;
 pub use control::toggle;
 pub use cut::cut;

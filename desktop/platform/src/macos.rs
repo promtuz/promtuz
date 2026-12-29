@@ -64,7 +64,7 @@ unsafe extern "C" {
     fn video_look(path: *const u8, len: usize, out: *mut VideoLook) -> bool;
     fn video_frame(path: *const u8, len: usize, at: f64, wide: usize, tall: usize, out: *mut u8) -> bool;
     fn video_convert(
-        path: *const u8, len: usize, to: *const u8, to_len: usize, wide: usize, tall: usize, rate: f64, bitrate: f64, audio_bitrate: isize,
+        path: *const u8, len: usize, to: *const u8, to_len: usize, wide: usize, tall: usize, rate: f64, bitrate: f64, audio_bitrate: isize, from: f64, until: f64,
         context: *const c_void, goes: extern "C" fn(*const c_void, f32) -> bool,
     ) -> bool;
     fn mic_close(mic: *mut c_void);
@@ -463,11 +463,12 @@ pub fn convert_video(path: &Path, to: &Path, plan: &VideoPlan, mut goes: impl Fn
     }
     let (path, to) = (path.as_os_str().as_bytes(), to.as_os_str().as_bytes());
     let mut goes: &mut dyn FnMut(f32) -> bool = &mut goes;
+    let (from, until) = plan.cut.unwrap_or((0., f64::INFINITY));
     // SAFETY: only uses these while it runs.
     unsafe {
         video_convert(
             path.as_ptr(), path.len(), to.as_ptr(), to.len(), plan.width as usize, plan.height as usize, plan.rate, plan.bitrate,
-            plan.audio_bitrate as isize, (&raw mut goes).cast(), ask,
+            plan.audio_bitrate as isize, from, until, (&raw mut goes).cast(), ask,
         )
     }
 }

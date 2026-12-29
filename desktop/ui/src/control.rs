@@ -25,6 +25,16 @@ pub fn focus(id: &str, window: &mut Window, cx: &mut App) -> FocusHandle {
     window.use_keyed_state(id, cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone()
 }
 
+/// Moves the keyboard on without leaving `around`.
+pub fn next_within(around: &FocusHandle, back: bool, window: &mut Window, cx: &mut App) {
+    for _ in 0..200 {
+        if back { window.focus_prev(cx) } else { window.focus_next(cx) }
+        if around.contains_focused(window, cx) {
+            return;
+        }
+    }
+}
+
 struct Glide {
     motion: Motion,
     drawn:  Option<std::time::Instant>,

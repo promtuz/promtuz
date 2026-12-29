@@ -55,6 +55,17 @@ impl composer::Composer {
         self.attached.iter().any(|it| !it.gone && it.media.is_picture())
     }
 
+    pub fn chosen(&self, id: &Id) -> Option<&Item> {
+        self.attached.iter().find(|it| !it.gone && it.media.item == *id).map(|it| &it.item)
+    }
+
+    pub fn replace(&mut self, id: &Id, item: Item) {
+        if let Some(it) = self.attached.iter_mut().find(|it| it.media.item == *id) {
+            it.media = Media { item: id.clone(), ..Media::chosen(&item) };
+            it.item = item;
+        }
+    }
+
     /// What is attached, to be sent as it was chosen.
     pub fn items(&self) -> Vec<Item> {
         let here = self.attached.iter().filter(|it| !it.gone);
@@ -78,7 +89,7 @@ impl Media {
             mime: item.mime.clone(),
             bytes: item.bytes,
             size: (wide as f32, tall as f32),
-            secs: item.ms / 1000,
+            secs: item.long() / 1000,
             sticker: None,
             thumb: item.thumb.clone().map(Into::into),
             state: State::Here,
@@ -285,6 +296,7 @@ impl Conversation {
         let (media, id) = (&it.media, it.media.item.clone());
         let picture = self.pictures.get(&media.item);
         let wide = if media.is_picture() { TILE } else { FILE };
+        let trims = trim::can_trim(&it.item);
         let inside = match (media.is_picture(), picture) {
             (true, picture) => {
                 let image = picture.and_then(|it| Some((it.image.clone()?, it.shown.get().clamp(0., 1.))));
@@ -295,8 +307,9 @@ impl Conversation {
                     div().absolute().size_full().opacity(shown).child(image.size_full())
                 }))
                 .children((media.sort == Sort::Video).then(|| {
+                    let mark = trims.then(|| svg().path(icon::media::outlined::SCISSORS).size(px(12.)).text_color(gpui::rgb(0xFFFFFF)));
                     let long = div().absolute().left(px(4.)).bottom(px(4.)).px(px(5.)).text_size(px(10.5)).line_height(px(15.)).text_color(gpui::rgb(0xFFFFFF));
-                    long.child(surface(6., |_, _| (bubble::SHADE, clear(bubble::SHADE)))).child(div().relative().child(clock(media.secs)))
+                    long.child(surface(6., |_, _| (bubble::SHADE, clear(bubble::SHADE)))).child(div().relative().flex().items_center().gap(px(3.)).children(mark).child(clock(media.secs)))
                 }))
             },
             (false, None) => div(),
@@ -332,7 +345,19 @@ impl Conversation {
             }));
         let back = theme.card_high;
         let tile = inside.absolute().top(px((1. - come) * 24.)).left_0().w(px(wide)).h(px(TILE));
-        let tile = tile.child(remove);
+        let trim = trims.then(|| {
+            let id = media.item.clone();
+            div()
+                .id("trim this")
+                .role(Role::Button)
+                .aria_label(format!("Trim {}", media.name))
+                .absolute()
+                .size_full()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, stay)
+                .on_click(cx.listener(move |this, _, window, cx| this.trim(&id, window, cx)))
+        });
+        let tile = tile.children(trim).child(remove);
         // It makes room before it is there.
         div()
             .id(SharedString::from(hex::encode(&media.item)))

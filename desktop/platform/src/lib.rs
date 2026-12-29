@@ -95,6 +95,8 @@ pub struct VideoPlan {
     pub rate:          f64,
     pub bitrate:       f64,
     pub audio_bitrate: u32,
+    /// Only from the one to the other, in seconds.
+    pub cut:           Option<(f64, f64)>,
 }
 
 /// Why nothing can be recorded: we may not, or there is no microphone.
