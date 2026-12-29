@@ -192,15 +192,7 @@ impl PromtuzStorageProvider {
         self.write(|conn| {
             let value = super::privacy::seal_storage(conn, group_id, &value)
                 .map_err(PromtuzMlsStorageError::encode)?;
-            let prev_len: i64 = conn
-                .query_row(
-                    "SELECT length(value) FROM mls_storage \
-                     WHERE group_id = ?1 AND key_tag = ?2 AND sub_key = ?3",
-                    params![group_id, key_tag, sub_key],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or(0);
+            let prev_len = Self::stored_len(conn, group_id, key_tag, sub_key)?;
             if !group_id.is_empty() {
                 Self::check_budget(conn, group_id, value.len() as i64 - prev_len)?;
             }
@@ -216,6 +208,12 @@ impl PromtuzStorageProvider {
             }
             Ok(())
         })
+    }
+
+    fn stored_len(conn: &Connection, group_id: &[u8], key_tag: i64, sub_key: &[u8]) -> rusqlite::Result<i64> {
+        let sql = "SELECT length(value) FROM mls_storage \
+                   WHERE group_id = ?1 AND key_tag = ?2 AND sub_key = ?3";
+        Ok(conn.query_row(sql, params![group_id, key_tag, sub_key], |r| r.get(0)).optional()?.unwrap_or(0))
     }
 
     fn check_budget(
@@ -291,15 +289,7 @@ impl PromtuzStorageProvider {
 
     fn delete_one(&self, group_id: &[u8], key_tag: i64, sub_key: &[u8]) -> Result<()> {
         self.write(|conn| {
-            let prev_len: i64 = conn
-                .query_row(
-                    "SELECT length(value) FROM mls_storage \
-                     WHERE group_id = ?1 AND key_tag = ?2 AND sub_key = ?3",
-                    params![group_id, key_tag, sub_key],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or(0);
+            let prev_len = Self::stored_len(conn, group_id, key_tag, sub_key)?;
             conn.execute(
                 "DELETE FROM mls_storage \
                  WHERE group_id = ?1 AND key_tag = ?2 AND sub_key = ?3",

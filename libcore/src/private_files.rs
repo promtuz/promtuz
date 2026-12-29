@@ -382,11 +382,9 @@ pub(crate) fn cleanup_plaintext_tx(conn:&Connection)->Result<()> {
             // Stop old writers before retiring their ordinary path. Rechecking the bitmap after
             // reopening keeps every verified range, including interrupted downloads.
             crate::transfer::store::cancel_file(core(),&file);
-            if let Some(partial)=crate::transfer::store::partial_get_tx(&transfers,&file) {
-                if partial.path != path {
-                    transfers.execute("UPDATE partials SET path=?2 WHERE file_id=?1",(file.as_slice(),&path))?;
-                    if !conn.query_row("SELECT EXISTS(SELECT 1 FROM private_files WHERE path=?1)",[&partial.path],|r|r.get::<_,bool>(0))? {let _=std::fs::remove_file(partial.path);}
-                }
+            if let Some(partial)=crate::transfer::store::partial_get_tx(&transfers,&file) && partial.path != path {
+                transfers.execute("UPDATE partials SET path=?2 WHERE file_id=?1",(file.as_slice(),&path))?;
+                if !conn.query_row("SELECT EXISTS(SELECT 1 FROM private_files WHERE path=?1)",[&partial.path],|r|r.get::<_,bool>(0))? {let _=std::fs::remove_file(partial.path);}
             }
             if let Some(ret)=crate::transfer::store::retention_get_tx(&transfers,&file) {
                 transfers.execute("DELETE FROM retention WHERE file_id=?1",[file])?;
@@ -487,9 +485,7 @@ pub(crate) fn available_retention(file:&[u8;32])->Result<Option<crate::transfer:
     let conn=core().db.messages().lock();
     for (conv,_,_) in crate::data::media::private_file_rows_tx(&conn,file)? {
         protect_tx(&conn,&conv,file)?;
-        if complete_tx(&conn,&conv,file)? {
-            if let Some(ret)=retention_tx(&conn,&conv,file)? {return Ok(Some(ret))}
-        }
+        if complete_tx(&conn,&conv,file)? && let Some(ret)=retention_tx(&conn,&conv,file)? {return Ok(Some(ret))}
     }
     Ok(None)
 }

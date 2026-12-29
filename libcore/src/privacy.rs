@@ -150,17 +150,17 @@ fn lock_with(conv: &[u8; 16], code: &str, open: bool) -> Result<()> {
     Ok(())
 }
 
-struct LockSpec<'a> {
-    wrap_aad: &'a [u8],
-    salt: &'a [u8],
-    public: &'a [u8],
-    wrapped: &'a [u8],
-    pin: bool,
-    locked_at: u64,
-    hidden: bool,
-    tag: Option<&'a str>,
-    marker: Option<&'a [u8]>,
-    sync_key: Option<&'a [u8; 32]>,
+pub(crate) struct LockSpec<'a> {
+    pub(crate) wrap_aad: &'a [u8],
+    pub(crate) salt: &'a [u8],
+    pub(crate) public: &'a [u8],
+    pub(crate) wrapped: &'a [u8],
+    pub(crate) pin: bool,
+    pub(crate) locked_at: u64,
+    pub(crate) hidden: bool,
+    pub(crate) tag: Option<&'a str>,
+    pub(crate) marker: Option<&'a [u8]>,
+    pub(crate) sync_key: Option<&'a [u8; 32]>,
 }
 
 /// Inserts the lock row and seals everything the chat already holds under `spec.public`.
@@ -249,28 +249,23 @@ fn store_lock(conv: &[u8; 16], spec: &LockSpec<'_>) -> Result<()> {
 
 /// Applies a lock made on another of our devices: our copy of the chat is sealed under the same
 /// public key, so the code opens it here too.
-pub(crate) fn lock_from_record(
-    conv: &[u8; 16], public: &[u8], salt: &[u8], wrapped: &[u8], wrap_aad: &[u8], pin: bool, locked_at: u64,
-    hidden: bool, tag: Option<&str>, marker: Option<&[u8]>, sync_key: &[u8; 32],
-) -> Result<()> {
+pub(crate) fn lock_from_record(conv: &[u8; 16], spec: &LockSpec<'_>) -> Result<()> {
     let _configuration = core().private_configuration.lock();
     let group = crate::data::conversation::Conversation::group_of(conv);
     let _operation = group.as_ref().map(|gid| crate::mls::recovery::operation_lock(gid).lock());
-    store_lock(conv, &LockSpec { wrap_aad, salt, public, wrapped, pin, locked_at, hidden, tag, marker, sync_key: Some(sync_key) })?;
-    if hidden {
+    store_lock(conv, spec)?;
+    if spec.hidden {
         crate::hidden::seal_held(conv)?;
     }
     if let Some(gid) = group {
-        crate::mls::privacy::install(&gid, conv, public, salt, wrapped)?;
+        crate::mls::privacy::install(&gid, conv, spec.public, spec.salt, spec.wrapped)?;
     }
     Ok(())
 }
 
 /// Rewraps or relabels a lock whose public key is already ours (the code moved on another device).
-pub(crate) fn update_lock_meta(
-    conv: &[u8; 16], public: &[u8], salt: &[u8], wrapped: &[u8], wrap_aad: &[u8], pin: bool, locked_at: u64,
-    sync_key: &[u8; 32],
-) -> Result<()> {
+pub(crate) fn update_lock_meta(conv: &[u8; 16], spec: &LockSpec<'_>) -> Result<()> {
+    let &LockSpec { wrap_aad, salt, public, wrapped, pin, locked_at, sync_key, .. } = spec;
     let _configuration = core().private_configuration.lock();
     let group = crate::data::conversation::Conversation::group_of(conv);
     let _operation = group.as_ref().map(|g| crate::mls::recovery::operation_lock(g).lock());
@@ -293,7 +288,7 @@ pub(crate) fn update_lock_meta(
     } else {
         "UPDATE private_conversations SET salt=?2,wrapped_key=?3,pin=?4,locked_at=?5,sync_key=?6,wrap_aad=?7,unlock_key=NULL WHERE conversation_id=?1"
     };
-    let changed = conn.execute(sql, rusqlite::params![conv, salt, wrapped, pin, locked_at, sync_key.as_slice(), wrap_aad])?;
+    let changed = conn.execute(sql, rusqlite::params![conv, salt, wrapped, pin, locked_at, sync_key.map(|k| k.as_slice()), wrap_aad])?;
     ensure!(changed == 1, "Chat is not locked");
     drop(conn);
     core().db.mls().lock().execute(
@@ -434,8 +429,8 @@ pub(crate) fn code_opens(conv: &[u8; 16], code: &str) -> Result<bool> {
     if !valid(code) {
         return Ok(false);
     }
-    let row: Option<(Vec<u8>, Vec<u8>, Option<Vec<u8>>)> = core().db.messages().lock()
-        .query_row("SELECT salt,wrapped_key,wrap_aad FROM private_conversations WHERE conversation_id=?1", [conv], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+    let row = core().db.messages().lock()
+        .query_row("SELECT salt,wrapped_key,wrap_aad FROM private_conversations WHERE conversation_id=?1", [conv], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Option<Vec<u8>>>(2)?)))
         .optional()?;
     let Some((salt, wrapped, aad)) = row else { return Ok(false) };
     ensure!(wrapped.len() >= 40, "invalid private key record");
@@ -558,13 +553,15 @@ fn aes_for(row_aad: Option<&[u8]>, conv: &[u8; 16]) -> Vec<Vec<u8>> {
     }
 }
 
-fn search(code: &str, keys: &mut Derived) -> Result<Option<([u8; 16], Zeroizing<Vec<u8>>, Vec<u8>)>> {
+type WrappedRow = ([u8; 16], Vec<u8>, Vec<u8>, Option<Vec<u8>>);
+type Opened = ([u8; 16], Zeroizing<Vec<u8>>, Vec<u8>);
+fn search(code: &str, keys: &mut Derived) -> Result<Option<Opened>> {
     search_target(code, None, keys)
 }
 fn search_target(
     code: &str, target: Option<[u8; 16]>, keys: &mut Derived,
-) -> Result<Option<([u8; 16], Zeroizing<Vec<u8>>, Vec<u8>)>> {
-    let rows: Vec<([u8; 16], Vec<u8>, Vec<u8>, Option<Vec<u8>>)> = match target {
+) -> Result<Option<Opened>> {
+    let rows: Vec<WrappedRow> = match target {
         Some(conv) => crate::db::all(
             &core().db.messages().lock(),
             "SELECT conversation_id,salt,wrapped_key,wrap_aad FROM private_conversations WHERE conversation_id=?1",
@@ -624,6 +621,28 @@ fn rewrap(conv: &[u8; 16], private: &[u8], salt: &[u8], code: &str, keys: &mut D
         )?;
     }
     Ok(changed == 1)
+}
+
+type TransportRow = ([u8; 16], Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
+
+/// Finishes an interrupted conversion before networking or an unlock can expose a private chat.
+/// Public-key sealing needs no code. The wrapped private key is durable in messages.db first.
+pub(crate) fn repair_transport() -> Result<()> {
+    // Reset deletes the mirrored transport and the code record under this mutex. Taking the
+    // same configuration→operation order keeps a stale repair from reinstalling that mirror.
+    let _configuration = core().private_configuration.lock();
+    let rows: Vec<TransportRow> = crate::db::all(
+        &core().db.messages().lock(),
+        "SELECT p.conversation_id,c.mls_group_id,p.public_key,p.salt,p.wrapped_key FROM private_conversations p JOIN conversations c ON c.id=p.conversation_id WHERE c.mls_group_id IS NOT NULL",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
+    for (conv, gid, public, salt, wrapped) in rows {
+        let gid: [u8; 32] = gid.try_into().map_err(|_| anyhow!("invalid private group id"))?;
+        let _operation = crate::mls::recovery::operation_lock(&gid).lock();
+        crate::mls::privacy::install(&gid, &conv, &public, &salt, &wrapped)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -939,24 +958,4 @@ mod tests {
         assert!(!is_private(&conv));
         assert_eq!(Message::get_messages(&conv, 100, "")[0].content, "keep readable");
     }
-}
-
-/// Finishes an interrupted conversion before networking or an unlock can expose a private chat.
-/// Public-key sealing needs no code. The wrapped private key is durable in messages.db first.
-pub(crate) fn repair_transport() -> Result<()> {
-    // Reset deletes the mirrored transport and the code record under this mutex. Taking the
-    // same configuration→operation order keeps a stale repair from reinstalling that mirror.
-    let _configuration = core().private_configuration.lock();
-    let rows: Vec<([u8; 16], Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)> = crate::db::all(
-        &core().db.messages().lock(),
-        "SELECT p.conversation_id,c.mls_group_id,p.public_key,p.salt,p.wrapped_key FROM private_conversations p JOIN conversations c ON c.id=p.conversation_id WHERE c.mls_group_id IS NOT NULL",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-    )?;
-    for (conv, gid, public, salt, wrapped) in rows {
-        let gid: [u8; 32] = gid.try_into().map_err(|_| anyhow!("invalid private group id"))?;
-        let _operation = crate::mls::recovery::operation_lock(&gid).lock();
-        crate::mls::privacy::install(&gid, &conv, &public, &salt, &wrapped)?;
-    }
-    Ok(())
 }

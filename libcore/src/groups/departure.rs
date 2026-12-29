@@ -32,7 +32,7 @@ impl Departure {
         let group = require_group(&conversation)?;
         ensure!(Conversation::has_signed_rules(&conversation),
             refused("This group needs to be updated before you can leave."));
-        let me = local_ipk()?;
+        let me = Identity::require_ipk()?;
         let state = require_state(&conversation)?;
         let roster = Conversation::active_members(&conversation);
         ensure!(roster.contains(&me) && !is_leaving(&conversation),

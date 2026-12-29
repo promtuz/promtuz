@@ -291,7 +291,7 @@ fn access_for_peer(
         Conversation::find_direct(&conn, peer).ok().flatten()
     };
     let conv = found.or_else(|| crate::hidden::chat_with(peer));
-    let Some(conv) = conv.filter(|conv| crate::privacy::is_private(conv)) else { return Ok(None) };
+    let Some(conv) = conv.filter(crate::privacy::is_private) else { return Ok(None) };
     Ok(Some(crate::privacy::require_access(&conv)?))
 }
 

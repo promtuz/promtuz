@@ -11,10 +11,15 @@ pub mod ports;
 pub(crate) mod video;
 pub mod voice;
 
-pub use avif::{AvifInfo, inspect_avif};
+pub use avif::AvifContentLightLevelRecord;
+pub use avif::AvifInfoRecord;
+pub use avif::AvifMasteringDisplayRecord;
+pub use avif::inspect_avif;
 pub(crate) use job::MediaCancellation;
 pub(crate) use job::{MediaJob, PreparedMedia};
-pub use policy::{MediaRequest, NormalizedCrop, TimeRange};
+pub use policy::ImageCropRecord;
+pub use policy::MediaRequest;
+pub use policy::TimeRangeRecord;
 
 use crate::state::core;
 use anyhow::Result;

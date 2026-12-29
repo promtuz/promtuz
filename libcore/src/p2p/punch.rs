@@ -94,7 +94,7 @@ pub(super) fn is_punchable(addr: &SocketAddr) -> bool {
 }
 
 /// The punch rules for one peer, without I/O: methods return the pokes to send.
-struct PunchState {
+pub struct PunchState {
     key: DiscoKey,
     /// Offered candidates plus any source an inbound Ping came from.
     candidates: Vec<SocketAddr>,
@@ -107,7 +107,7 @@ struct PunchState {
 }
 
 impl PunchState {
-    fn new(key: DiscoKey, candidates: Vec<SocketAddr>) -> Self {
+    pub fn new(key: DiscoKey, candidates: Vec<SocketAddr>) -> Self {
         let mut unique = Vec::with_capacity(MAX_CANDIDATES);
         for addr in candidates {
             if !unique.iter().any(|&known| same_endpoint(known, addr)) {
@@ -183,11 +183,9 @@ impl PunchState {
 /// With `linger`, `found` gets the address at once and the Pings are answered until `timeout`:
 /// the side that validates first must not leave the other side's Pings unanswered.
 pub async fn punch(
-    pokes: &PokeSender, inbox: &mut Receiver<Poke>, key: DiscoKey,
-    candidates: Vec<SocketAddr>, timeout: Duration, mut heard: impl FnMut(SocketAddr),
+    pokes: &PokeSender, inbox: &mut Receiver<Poke>, mut state: PunchState, timeout: Duration, mut heard: impl FnMut(SocketAddr),
     linger: bool, mut found: impl FnMut(SocketAddr),
 ) -> Option<SocketAddr> {
-    let mut state = PunchState::new(key, candidates);
     let mut schedule = ProbeSchedule::new(Instant::now());
     let mut told = false;
     let deadline = sleep(timeout);

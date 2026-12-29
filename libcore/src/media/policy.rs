@@ -26,14 +26,14 @@ pub struct VideoProfile {
     pub emergency_video_bitrate: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NormalizedCrop {
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct ImageCropRecord {
     pub center_x: f32,
     pub center_y: f32,
     pub zoom: f32,
 }
 
-impl NormalizedCrop {
+impl ImageCropRecord {
     pub fn validate(self) -> Result<Self, &'static str> {
         if !self.center_x.is_finite()
             || !self.center_y.is_finite()
@@ -48,13 +48,13 @@ impl NormalizedCrop {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TimeRange {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct TimeRangeRecord {
     pub start_ms: u64,
     pub end_ms: u64,
 }
 
-impl TimeRange {
+impl TimeRangeRecord {
     pub fn validate(self) -> Result<Self, &'static str> {
         if self.start_ms >= self.end_ms {
             return Err("invalid time range");
@@ -66,9 +66,9 @@ impl TimeRange {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MediaRequest {
     ChatImage { hd_enabled: bool },
-    ChatVideo { trim: Option<TimeRange>, hd: bool },
-    Avatar { crop: NormalizedCrop },
-    Sticker { trim: Option<TimeRange> },
+    ChatVideo { trim: Option<TimeRangeRecord>, hd: bool },
+    Avatar { crop: ImageCropRecord },
+    Sticker { trim: Option<TimeRangeRecord> },
 }
 
 impl MediaRequest {
@@ -226,18 +226,18 @@ mod tests {
     fn request_rejects_impossible_editor_values() {
         assert!(
             MediaRequest::Avatar {
-                crop: NormalizedCrop { center_x: 1.1, center_y: 0.5, zoom: 1.0 }
+                crop: ImageCropRecord { center_x: 1.1, center_y: 0.5, zoom: 1.0 }
             }
             .validate()
             .is_err()
         );
         assert!(
-            MediaRequest::ChatVideo { trim: Some(TimeRange { start_ms: 4_000, end_ms: 4_000 }), hd: false }
+            MediaRequest::ChatVideo { trim: Some(TimeRangeRecord { start_ms: 4_000, end_ms: 4_000 }), hd: false }
                 .validate()
                 .is_err()
         );
         assert!(
-            MediaRequest::Sticker { trim: Some(TimeRange { start_ms: 0, end_ms: 1 }) }
+            MediaRequest::Sticker { trim: Some(TimeRangeRecord { start_ms: 0, end_ms: 1 }) }
                 .validate()
                 .is_ok()
         );

@@ -84,19 +84,22 @@ pub struct Params {
     pub video_ssrc:  u32,
 }
 
+/// The peer's offer, answer, or restart; `video_ssrc` is zero for an audio call.
+#[derive(Clone)]
+pub struct Remote {
+    pub ufrag:       String,
+    pub pwd:         String,
+    pub fingerprint: [u8; 32],
+    pub ssrc:        u32,
+    pub video_ssrc:  u32,
+    pub candidates:  Vec<CallCandidate>,
+}
+
 pub enum Cmd {
     Audio(Vec<u8>),
     /// An Annex-B H.264 access unit. str0m reads the NAL types, so it needs no keyframe flag.
     Video(Vec<u8>),
-    /// The peer's offer, answer, or restart; `video_ssrc` is zero for an audio call.
-    Remote {
-        ufrag:       String,
-        pwd:         String,
-        fingerprint: [u8; 32],
-        ssrc:        u32,
-        video_ssrc:  u32,
-        candidates:  Vec<CallCandidate>,
-    },
+    Remote(Remote),
     Candidate(CallCandidate),
     /// Rebinds the sockets after a network change, keeping the ICE and DTLS state.
     Restart,
@@ -516,7 +519,7 @@ impl Session {
                     let _ = writer.write(pt, now, time, frame);
                 }
             },
-            Cmd::Remote { ufrag, pwd, fingerprint, ssrc, video_ssrc, candidates } => {
+            Cmd::Remote(Remote { ufrag, pwd, fingerprint, ssrc, video_ssrc, candidates }) => {
                 self.set_remote(ufrag, pwd, fingerprint, ssrc, video_ssrc);
                 for c in candidates {
                     self.add_remote(c);
@@ -721,6 +724,6 @@ mod tests {
 
     fn remote(p: Params, candidates: Vec<CallCandidate>) -> Cmd {
         let Params { ufrag, pwd, fingerprint, ssrc, video_ssrc } = p;
-        Cmd::Remote { ufrag, pwd, fingerprint, ssrc, video_ssrc, candidates }
+        Cmd::Remote(Remote { ufrag, pwd, fingerprint, ssrc, video_ssrc, candidates })
     }
 }

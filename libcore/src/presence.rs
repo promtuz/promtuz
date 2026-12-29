@@ -39,7 +39,7 @@ pub async fn set_activity(
     if crate::requests::is_request_chat(&conversation) || !crate::disclosure::typing_visible() {
         return Ok(());
     }
-    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    let our_ipk = Identity::require_ipk()?;
     // Before pairing establishes a group there is no shared chat to address.
     let Some(group_id) = Conversation::group_of(&conversation) else { return Ok(()) };
     let ts = now_ms();
@@ -123,7 +123,7 @@ async fn send_presence_subscription(
         Some(id) => common::quic::id::NodeId::from_bytes(id),
         None => session.relay.id.parse().map_err(|_| anyhow!("invalid relay storage identity"))?,
     };
-    let me = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    let me = Identity::require_ipk()?;
     let signer = crate::data::device::ThisDevice::for_ipk(&me)?;
     let desired: std::collections::BTreeSet<_> = if crate::disclosure::presence_visible() {
         contacts

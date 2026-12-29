@@ -3,6 +3,7 @@ use std::time::Duration;
 use common::utils::now_secs;
 
 use super::pull::DownloadTrigger;
+use super::pull::Offer;
 use super::pull::PullGuard;
 use super::pull::RETRY_DELAYS;
 use super::pull::download_with_policy;
@@ -515,9 +516,7 @@ async fn malformed_range_responses_are_terminal_without_claiming_bad_progress() 
         let mut attempts = 0;
         let error = drive_download_inner(
             r.core,
-            file.file_id(),
-            sender.ipk,
-            file.total_size,
+            Offer { file_id: file.file_id(), peer: sender.ipk, size: file.total_size },
             &receiver,
             &lease,
             &[Duration::ZERO, Duration::ZERO],
@@ -572,9 +571,7 @@ async fn bad_auth_or_capabilities_fail_once_before_any_metadata() {
         let mut attempts = 0;
         let error = drive_download_inner(
             r.core,
-            file.file_id(),
-            sender.ipk,
-            file.total_size,
+            Offer { file_id: file.file_id(), peer: sender.ipk, size: file.total_size },
             &receiver,
             &lease,
             &[Duration::ZERO, Duration::ZERO],
@@ -615,9 +612,7 @@ async fn only_transport_failures_retry_and_automatic_resumes_respect_the_outcome
         let mut attempts = 0;
         let result = drive_download_inner(
             r.core,
-            fid,
-            peer,
-            100,
+            Offer { file_id: fid, peer, size: 100 },
             &local,
             &lease,
             &RETRY_DELAYS,
@@ -667,7 +662,7 @@ async fn only_transport_failures_retry_and_automatic_resumes_respect_the_outcome
 async fn a_sealed_copy_is_written_once_and_only_leaves_whole() {
     let scope = crate::test_support::ScopedCore::new();
     scope.core.db.set_key(zeroize::Zeroizing::new([7; 32]));
-    let bytes: Vec<u8> = (0..wire::CHUNK_SIZE * 2 + 77).map(|i| (i * 31 >> 3) as u8).collect();
+    let bytes: Vec<u8> = (0..wire::CHUNK_SIZE * 2 + 77).map(|i| ((i * 31) >> 3) as u8).collect();
     let (path, manifest) = crate::private_files::stage_ordinary(&mut bytes.as_slice(), bytes.len() as u64).unwrap();
     let file = manifest.file_id();
     let packed = postcard::to_allocvec(&manifest).unwrap();

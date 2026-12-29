@@ -382,18 +382,18 @@ fn prepare_source(id:u64,source:&mut crate::media::ports::SourceLease,size:u64,m
 }
 
 fn attachment_poster(source:&mut crate::media::ports::SourceLease,mime:&str)->Option<(Vec<u8>,u32,u32,u32)> {
-    use crate::media::{frames::PixelFormat,policy::POSTER,ports::{ImageFrameRequest,VideoFrameRequest}};
+    use crate::media::{policy::POSTER,ports::{ImageFrameRequestRecord,VideoFrameRequestRecord}};
     let edge=POSTER.max_edge*2;
     let (frame,width,height,duration_ms)=if mime.starts_with("video/") {
         let probe=source.inspect_video().ok()?;
-        let frame=source.open_video_frame(VideoFrameRequest{timestamp_us:0,max_edge:edge}).ok()?;
+        let frame=source.open_video_frame(VideoFrameRequestRecord{timestamp_us:0,max_edge:edge}).ok()?;
         (frame,probe.display_width.round() as u32,probe.display_height.round() as u32,(probe.duration_us/1000).min(u32::MAX as u64) as u32)
     } else if mime.starts_with("image/") {
-        let frame=source.decode_image(ImageFrameRequest{max_edge:edge}).ok()?;
+        let frame=source.decode_image(ImageFrameRequestRecord{max_edge:edge}).ok()?;
         let (w,h)=source.inspect_image().map(|p|(p.width,p.height)).unwrap_or((frame.width,frame.height));
         (frame,w,h,0)
     } else {return None};
-    if frame.format!=PixelFormat::Rgba8 {return None}
+    if frame.rgba16 {return None}
     let still=crate::media::image::encode_sdr_still(crate::media::image::DecodedStill{rgba:frame.pixels,width:frame.width,height:frame.height},POSTER).ok()?;
     Some((still.bytes,width,height,duration_ms))
 }

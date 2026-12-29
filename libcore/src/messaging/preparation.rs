@@ -190,17 +190,7 @@ fn prepare(
                 && pending.group_id == previous.group_id,
             "media preparation changed its message"
         );
-        tx.execute(
-            "UPDATE messages SET content = ?3 WHERE conversation_id = ?1 AND dispatch_id = ?2",
-            (conversation.as_slice(), pending.target.as_slice(), crate::privacy::seal_tx(&tx, conversation, &pending.caption)?),
-        )?;
-        Message {
-            inner: tx.query_row(
-                "SELECT * FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2",
-                (conversation.as_slice(), pending.target.as_slice()),
-                MessageRow::from_row,
-            )?,
-        }
+        recaption_tx(&tx, conversation, &pending.target, &pending.caption)?
     } else {
         let Some(message) = Message::save_incoming_tx(
             &tx,
@@ -245,6 +235,19 @@ fn prepare(
     Ok(Some(Stored { message, first }))
 }
 
+fn recaption_tx(tx: &rusqlite::Connection, conversation: &[u8; 16], target: &[u8; 16], caption: &str) -> Result<Message> {
+    tx.execute(
+        "UPDATE messages SET content = ?3 WHERE conversation_id = ?1 AND dispatch_id = ?2",
+        (conversation.as_slice(), target.as_slice(), crate::privacy::seal_tx(tx, conversation, caption)?),
+    )?;
+    let inner = tx.query_row(
+        "SELECT * FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2",
+        (conversation.as_slice(), target.as_slice()),
+        MessageRow::from_row,
+    )?;
+    Ok(Message { inner })
+}
+
 fn complete(
     conversation: &[u8; 16], author: &[u8; 32], timestamp: u64, completed: CompletedMedia,
 ) -> Result<Option<Stored>> {
@@ -275,17 +278,7 @@ fn complete(
                 && media.group_id == previous.group_id.map(|id| id.to_vec()),
             "media completion changed its message"
         );
-        tx.execute(
-            "UPDATE messages SET content = ?3 WHERE conversation_id = ?1 AND dispatch_id = ?2",
-            (conversation.as_slice(), target.as_slice(), crate::privacy::seal_tx(&tx, conversation, &caption)?),
-        )?;
-        Message {
-            inner: tx.query_row(
-                "SELECT * FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2",
-                (conversation.as_slice(), target.as_slice()),
-                MessageRow::from_row,
-            )?,
-        }
+        recaption_tx(&tx, conversation, &target, &caption)?
     } else {
         let Some(message) = Message::save_incoming_tx(
             &tx,

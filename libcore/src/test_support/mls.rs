@@ -184,7 +184,8 @@ pub fn commit_of(content: ProcessedMessageContent) -> StagedCommit {
 
 /// Every openmls storage row and group size, to compare a database before and after.
 #[derive(Debug, PartialEq)]
-pub struct Dump(Vec<(Vec<u8>, i64, Vec<u8>, Vec<u8>)>, Vec<(Vec<u8>, i64)>);
+pub struct Dump(Vec<StorageRow>, Vec<(Vec<u8>, i64)>);
+type StorageRow = (Vec<u8>, i64, Vec<u8>, Vec<u8>);
 
 pub fn dump(conn: &Mutex<Connection>) -> Dump {
     let conn = conn.lock();

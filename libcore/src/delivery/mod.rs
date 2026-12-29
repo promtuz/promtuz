@@ -366,32 +366,18 @@ async fn reconcile_in(outbox: &Mutex<Connection>, session: &Session) {
 /// Signs and sends one dispatch of opaque bytes. With `outbox`, the framed bytes are persisted and
 /// re-sent until a durable ack; `None` sends once.
 pub(crate) async fn dispatch_envelope(
-    session: Option<&Session>, to: [u8; 32], our_ipk: [u8; 32], ipk_signer: &crate::data::device::ThisDevice,
-    env_bytes: Vec<u8>, wake: Wake, outbox: Option<OpType>, ttl_ms: u64, id: Option<[u8; 16]>,
+    to: [u8; 32], ipk_signer: &crate::data::device::ThisDevice, env_bytes: Vec<u8>, wake: Wake,
+    outbox: Option<OpType>, ttl_ms: u64, id: Option<[u8; 16]>,
 ) -> Result<()> {
+    let session = core().session();
     let id = id.unwrap_or_else(crate::data::message::next_dispatch_id);
-    let sig_message = dispatch_sig_message(common::PROTOCOL_VERSION, &to, &our_ipk, &id, &env_bytes);
-    let sig = {
-        use ed25519_dalek::Signer;
-        ipk_signer.sign(&sig_message).to_bytes()
-    };
-    let fwd = DispatchP {
-        to:             Bytes(to),
-        from:           Bytes(our_ipk),
-        from_device:    ipk_signer.auth,
-        id:             Bytes(id),
-        payload:        ByteVec(env_bytes),
-        sig:            Bytes(sig),
-        accepted_at_ms: 0,
-        wake,
-        ttl_ms,
-    };
-    let bytes = CRelayPacket::Dispatch(fwd).pack().map_err(|e| anyhow!("pack dispatch: {e}"))?;
+    let bytes = signed_dispatch(&to, &ipk_signer.ipk(), ipk_signer, &id, env_bytes, wake, ttl_ms)
+        .map_err(|e| anyhow!("pack dispatch: {e}"))?;
     if let Some(op) = outbox {
         enqueue(&id, op, Some(to), &bytes);
     }
 
-    let Some(session) = session else {
+    let Some(session) = session.as_deref() else {
         info!("MESSAGE: offline — dispatch to {} not sent", hex::encode(&to[..4]));
         bail!("offline");
     };
@@ -416,7 +402,7 @@ pub(crate) async fn dispatch_envelope(
 /// Signed with our IPK rather than sent through MLS, since accepting the group is what failed. The
 /// inviter marks us rejected and fails the messages it sent while pending.
 pub async fn send_pair_decline(to: [u8; 32], group_id: [u8; 32], reason: u8) -> Result<()> {
-    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    let our_ipk = Identity::require_ipk()?;
     let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
     let ts = now_ms();
     let sig = {
@@ -432,36 +418,22 @@ pub async fn send_pair_decline(to: [u8; 32], group_id: [u8; 32], reason: u8) -> 
         sig: Bytes(sig),
     });
     let env_bytes = envelope.ser().map_err(|e| anyhow!("encode decline: {e}"))?;
-    let session = core().session();
-    dispatch_envelope(
-        session.as_deref(),
-        to,
-        our_ipk,
-        &ipk_signer,
-        env_bytes,
-        Wake::No,
-        Some(OpType::Control),
-        0,
-        None,
-    )
-    .await
-}
-
-/// Our list to `to`, after it changes. Signed by the identity key, so no device signature of its own.
-pub async fn send_device_list(to: [u8; 32]) -> Result<()> {
-    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
-    let device = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
-    let list = crate::data::device::own_list().ok_or_else(|| anyhow!("no device list"))?;
-    let env_bytes = MlsEnvelopeP::DeviceListUpdate(list).ser().map_err(|e| anyhow!("encode list: {e}"))?;
-    let session = core().session();
-    dispatch_envelope(session.as_deref(), to, our_ipk, &device, env_bytes, Wake::No, Some(OpType::Control), 0, None)
-        .await
+    dispatch_envelope(to, &ipk_signer, env_bytes, Wake::No, Some(OpType::Control), 0, None).await
 }
 
 pub(crate) fn prepare_dispatch(
     to: &[u8; 32], our_ipk: &[u8; 32], ipk_signer: &crate::data::device::ThisDevice, id: &[u8; 16], payload: Vec<u8>,
     wake: Wake, ttl_ms: u64,
 ) -> Result<Vec<u8>> {
+    // `.pack()`, not `.ser()`: the relay reads length-prefixed frames. The outbox stores, sends and
+    // replays these exact bytes.
+    signed_dispatch(to, our_ipk, ipk_signer, id, payload, wake, ttl_ms).map_err(|e| anyhow!("frame dispatch: {e}"))
+}
+
+fn signed_dispatch(
+    to: &[u8; 32], our_ipk: &[u8; 32], ipk_signer: &crate::data::device::ThisDevice, id: &[u8; 16], payload: Vec<u8>,
+    wake: Wake, ttl_ms: u64,
+) -> std::result::Result<Vec<u8>, common::proto::pack::PackError> {
     let sig_message = dispatch_sig_message(common::PROTOCOL_VERSION, to, our_ipk, id, &payload);
     let sig = {
         use ed25519_dalek::Signer;
@@ -478,10 +450,7 @@ pub(crate) fn prepare_dispatch(
         wake,
         ttl_ms,
     };
-    // `.pack()`, not `.ser()`: the relay reads length-prefixed frames. The outbox stores, sends and
-    // replays these exact bytes.
     CRelayPacket::Dispatch(fwd).pack()
-        .map_err(|e| anyhow!("frame dispatch: {e}"))
 }
 
 /// Enqueues and sends one member's copy. `Silence` covers every transport failure and leaves the

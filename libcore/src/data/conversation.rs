@@ -199,14 +199,14 @@ impl Conversation {
 
     /// A group backs at most one conversation, so binding evicts any stale pointer to it first.
     pub fn bind_group(id: &[u8; 16], group_id: &[u8; 32]) -> Result<()> {
-        let private: Option<(u8, Vec<u8>, Vec<u8>, Vec<u8>)> = {
+        let private = {
             let conn = core().db.messages().lock();
             Self::bind_group_tx(&conn, id, group_id)?;
             conn.query_row(
                 "SELECT c.kind,p.public_key,p.salt,p.wrapped_key FROM private_conversations p
                  JOIN conversations c ON c.id=p.conversation_id WHERE p.conversation_id=?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get::<_, u8>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, Vec<u8>>(3)?)),
             )
             .optional()?
         };
@@ -356,11 +356,6 @@ impl Conversation {
     }
 
     /// The row survives so their past messages still resolve to a name.
-    pub fn deactivate_member(id: &[u8; 16], member: &[u8; 32]) -> Result<()> {
-        let conn = core().db.messages().lock();
-        Self::deactivate_member_tx(&conn, id, member)
-    }
-
     pub fn deactivate_member_tx(conn: &Connection, id: &[u8; 16], member: &[u8; 32]) -> Result<()> {
         conn.execute(
             "UPDATE conversation_members SET active = 0 \
@@ -516,12 +511,7 @@ impl Conversation {
         let clear = crate::groups::recovery::clear_marker(id)?;
         let mut conn = core().db.messages().lock();
         let tx = conn.transaction()?;
-        if let Some((key, through)) = clear {
-            tx.execute(
-                "INSERT OR REPLACE INTO app_prefs(key,value) VALUES(?1,?2)",
-                (key, through.to_string()),
-            )?;
-        }
+        crate::groups::recovery::mark_clear_tx(&tx, clear)?;
         let orphaned = Self::clear_history_tx(&tx, id)?;
         tx.commit()?;
         crate::data::media::unlink_orphaned(core(), &conn, &orphaned);
@@ -585,12 +575,7 @@ impl Conversation {
         let clear = crate::groups::recovery::clear_marker(id)?;
         let mut conn = core().db.messages().lock();
         let tx = conn.transaction()?;
-        if let Some((key, through)) = clear {
-            tx.execute(
-                "INSERT OR REPLACE INTO app_prefs(key,value) VALUES(?1,?2)",
-                (key, through.to_string()),
-            )?;
-        }
+        crate::groups::recovery::mark_clear_tx(&tx, clear)?;
         let orphaned = Self::clear_history_tx(&tx, id)?;
         tx.execute("DELETE FROM message_deletions WHERE conversation_id = ?1", [id.as_slice()])?;
         tx.execute(

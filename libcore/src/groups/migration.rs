@@ -27,7 +27,7 @@ pub(crate) async fn refound(conversation: [u8; 16]) -> Result<()> {
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ONE.lock().await;
     let Some(old) = stale(&conversation) else { return Ok(()) };
-    let me = local_ipk()?;
+    let me = Identity::require_ipk()?;
     // A new group id has no rival branch to lose to, so only main re-founds.
     if refounder(&conversation) != Some(me) || !crate::data::device::is_main() {
         return Ok(());

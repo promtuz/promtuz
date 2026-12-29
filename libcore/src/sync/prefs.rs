@@ -101,7 +101,7 @@ pub(super) fn apply(conn: &Connection, e: &Entry) -> Result<()> {
 }
 
 /// The synced prefs this device already holds, for the first seeding.
-pub(super) fn held(conn: &Connection) -> Result<Vec<(Collection, Vec<u8>, Vec<u8>)>> {
+pub(super) fn held(conn: &Connection) -> Result<Vec<super::Held>> {
     Ok(app_prefs::dump_all_tx(conn)?
         .into_iter()
         .filter_map(|(k, v)| Some((collection(&k)?, k.into_bytes(), v.into_bytes())))

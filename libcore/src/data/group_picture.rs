@@ -33,6 +33,7 @@ pub(crate) fn receive_authorized(
     outgoing: bool,
 ) -> anyhow::Result<()> {
     use crate::data::message::Message;
+    use crate::data::message::SystemLine;
     use crate::db::messages::SYSTEM_PICTURE;
     use crate::events::messaging::MessageEv;
     use crate::events::Emittable;
@@ -51,9 +52,16 @@ pub(crate) fn receive_authorized(
     let row = if outgoing || revision / 1000 >= created {
         let mut dispatch = *b"picture:00000000";
         dispatch[8..].copy_from_slice(&revision.to_be_bytes());
-        Message::save_system_tx(
-            &tx, conv, author, &dispatch, SYSTEM_PICTURE, detail, timestamp, outgoing, None,
-        )?
+        let line = SystemLine {
+            conversation_id: conv,
+            actor: author,
+            dispatch_id: &dispatch,
+            system: SYSTEM_PICTURE,
+            target: detail,
+            timestamp,
+            outgoing,
+        };
+        Message::save_system_tx(&tx, line, None)?
     } else {
         None
     };

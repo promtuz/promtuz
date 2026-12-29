@@ -8,14 +8,14 @@ use super::{
     frames::{Frame, FrameStore, PixelFormat},
     image::{self, DecodedFrames, DecodedStill, PreparedImage},
     job::MediaCancellation,
-    policy::{POSTER, STICKER, TimeRange, VIDEO, VIDEO_HD, VideoProfile},
-    ports::{SourceLease, VideoFrameRequest, VideoRenderRequest},
+    policy::{POSTER, STICKER, TimeRangeRecord, VIDEO, VIDEO_HD, VideoProfile},
+    ports::{SourceLease, VideoFrameRequestRecord, VideoRenderRequestRecord},
 };
 
 /// Facts read from the media itself, with rotation/crop/pixel aspect already applied to display
 /// dimensions. Missing optional metadata stays unknown rather than becoming a failed encode.
-#[derive(Clone, Debug)]
-pub struct VideoProbe {
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct VideoProbeRecord {
     pub container_mime: Option<String>,
     pub video_mime: String,
     pub video_tracks: u32,
@@ -25,7 +25,7 @@ pub struct VideoProbe {
     pub duration_us: u64,
     pub frame_rate: Option<f64>,
     pub video_bitrate: Option<u32>,
-    pub audio: Option<VideoAudioProbe>,
+    pub audio: Option<VideoAudioProbeRecord>,
     pub hdr: bool,
     pub dynamic_hdr: bool,
     /// ISO/IEC 23091-2 (CICP) values, not platform color-space identifiers.
@@ -37,16 +37,16 @@ pub struct VideoProbe {
     pub hdr_static_metadata: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Debug)]
-pub struct VideoAudioProbe {
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct VideoAudioProbeRecord {
     pub mime: String,
     pub duration_us: Option<u64>,
     pub bitrate: Option<u32>,
     pub channels: Option<u32>,
 }
 
-#[derive(Clone, Debug)]
-pub struct VideoEncodingPlan {
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct VideoEncodingPlanRecord {
     pub width: u32,
     pub height: u32,
     pub max_frame_rate: u32,
@@ -69,7 +69,7 @@ pub struct PreparedVideo {
 /// Decodes a bounded, evenly sampled video timeline for sticker encoding. The
 /// same image normalizer and AVIF sequence writer then own the output.
 pub fn prepare_video_sticker(
-    source: &mut SourceLease, trim: Option<TimeRange>, cancellation: &MediaCancellation,
+    source: &mut SourceLease, trim: Option<TimeRangeRecord>, cancellation: &MediaCancellation,
 ) -> Result<PreparedImage> {
     let mut probe = source.inspect_video()?;
     validate_probe(&probe)?;
@@ -101,9 +101,9 @@ pub fn prepare_video_sticker(
         cancellation.check()?;
         let timestamp_us =
             start_us + probe.duration_us.saturating_mul(u64::from(index)) / u64::from(frame_count);
-        let frame = source.open_video_frame(VideoFrameRequest { timestamp_us, max_edge })?;
+        let frame = source.open_video_frame(VideoFrameRequestRecord { timestamp_us, max_edge })?;
         ensure!(
-            frame.format == PixelFormat::Rgba8,
+            !frame.rgba16,
             "This device cannot convert video frames to SDR pixels."
         );
         crate::media::validate_dimensions(frame.width, frame.height)?;
@@ -145,7 +145,7 @@ const MAX_FRAME_RATE: u32 = VIDEO.max_fps;
 const VIDEO_BITRATE: u32 = VIDEO.video_bitrate;
 const AUDIO_BITRATE: u32 = 96_000;
 
-pub(crate) fn plans(input: &VideoProbe, hd: bool) -> Result<Vec<VideoEncodingPlan>> {
+pub(crate) fn plans(input: &VideoProbeRecord, hd: bool) -> Result<Vec<VideoEncodingPlanRecord>> {
     validate_probe(input)?;
     let mut candidates = Vec::new();
     let top: &[(u32, u32, u32, u32)] = if hd {
@@ -166,7 +166,7 @@ pub(crate) fn plans(input: &VideoProbe, hd: bool) -> Result<Vec<VideoEncodingPla
         ),
     ]) {
         let (width, height) = fit(input.display_width, input.display_height, width, height);
-        let candidate = VideoEncodingPlan {
+        let candidate = VideoEncodingPlanRecord {
             width,
             height,
             max_frame_rate: fps,
@@ -176,7 +176,7 @@ pub(crate) fn plans(input: &VideoProbe, hd: bool) -> Result<Vec<VideoEncodingPla
             audio_mime: "audio/mp4a-latm".into(),
             keep_hdr: false,
         };
-        if candidates.last().is_none_or(|previous: &VideoEncodingPlan| {
+        if candidates.last().is_none_or(|previous: &VideoEncodingPlanRecord| {
             previous.width != candidate.width
                 || previous.height != candidate.height
                 || previous.max_frame_rate != candidate.max_frame_rate
@@ -188,7 +188,7 @@ pub(crate) fn plans(input: &VideoProbe, hd: bool) -> Result<Vec<VideoEncodingPla
     // HEVC carries HDR in 10 bits at the HD bitrate. A device that can't encode it falls through to SDR.
     if hd && input.hdr {
         let (width, height) = fit(input.display_width, input.display_height, VIDEO_HD.max_width, VIDEO_HD.max_height);
-        candidates.insert(0, VideoEncodingPlan {
+        candidates.insert(0, VideoEncodingPlanRecord {
             width, height, max_frame_rate: VIDEO_HD.max_fps, video_bitrate: VIDEO_HD.video_bitrate,
             audio_bitrate: AUDIO_BITRATE, video_mime: "video/hevc".into(), audio_mime: "audio/mp4a-latm".into(), keep_hdr: true,
         });
@@ -197,7 +197,7 @@ pub(crate) fn plans(input: &VideoProbe, hd: bool) -> Result<Vec<VideoEncodingPla
 }
 
 pub(crate) fn prepare_video(
-    source: &mut SourceLease, import_directory: &std::path::Path, trim: Option<TimeRange>,
+    source: &mut SourceLease, import_directory: &std::path::Path, trim: Option<TimeRangeRecord>,
     hd: bool, cancellation: &MediaCancellation,
 ) -> Result<PreparedVideo> {
     let profile: VideoProfile = if hd { VIDEO_HD } else { VIDEO };
@@ -215,9 +215,9 @@ pub(crate) fn prepare_video(
             crate::transfer::stream::publish(conversation, target, output.to_string_lossy().into_owned())
         });
         let result = (|| {
-            let report = source.render_video(VideoRenderRequest {
+            let report = source.render_video(VideoRenderRequestRecord {
                 plan: plan.clone(),
-                output: output.clone(),
+                output_path: output.to_string_lossy().into_owned(),
                 trim,
             })?;
             cancellation.check()?;
@@ -272,7 +272,7 @@ pub(crate) fn prepare_video(
 }
 
 /// What is known of a video becomes what is known of the part that is kept.
-fn keep_only(input: &mut VideoProbe, trim: Option<TimeRange>) -> Result<()> {
+fn keep_only(input: &mut VideoProbeRecord, trim: Option<TimeRangeRecord>) -> Result<()> {
     let (start_us, end_us) = trim_range(input.duration_us, trim)?;
     input.duration_us = end_us - start_us;
     if trim.is_none() { return Ok(()) }
@@ -286,7 +286,7 @@ fn keep_only(input: &mut VideoProbe, trim: Option<TimeRange>) -> Result<()> {
     Ok(())
 }
 
-fn trim_range(duration_us: u64, trim: Option<TimeRange>) -> Result<(u64, u64)> {
+fn trim_range(duration_us: u64, trim: Option<TimeRangeRecord>) -> Result<(u64, u64)> {
     let Some(trim) = trim else { return Ok((0, duration_us)) };
     let start_us = trim
         .start_ms
@@ -326,7 +326,7 @@ fn fit(width: f64, height: f64, max_long_edge: u32, max_short_edge: u32) -> (u32
 }
 
 fn validate_output_with_audio_fallback(
-    input: &VideoProbe, output: &VideoProbe, plan: &VideoEncodingPlan, audio_removed: bool,
+    input: &VideoProbeRecord, output: &VideoProbeRecord, plan: &VideoEncodingPlanRecord, audio_removed: bool,
 ) -> Result<()> {
     validate_probe(output)?;
     ensure!(
@@ -404,11 +404,11 @@ fn validate_output_with_audio_fallback(
     Ok(())
 }
 
-fn is_mp4(probe: &VideoProbe) -> bool {
+fn is_mp4(probe: &VideoProbeRecord) -> bool {
     matches!(probe.container_mime.as_deref(), Some("video/mp4" | "application/mp4"))
 }
 
-fn validate_probe(probe: &VideoProbe) -> Result<()> {
+fn validate_probe(probe: &VideoProbeRecord) -> Result<()> {
     ensure!(
         probe.video_tracks == 1 && probe.audio_tracks <= 1,
         "This video's tracks are not supported for compression."
@@ -441,14 +441,13 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use crate::media::{
-        frames::PixelFormat,
-        ports::{DecodedImageFrame, MediaSource, SourceLease, VideoRenderReport},
+        ports::{DecodedImageFrameRecord, MediaSource, SourceLease, VideoRenderReportRecord},
     };
 
     use super::*;
 
-    fn source() -> VideoProbe {
-        VideoProbe {
+    fn source() -> VideoProbeRecord {
+        VideoProbeRecord {
             container_mime: Some("video/mp4".into()),
             video_mime: "video/avc".into(),
             video_tracks: 1,
@@ -471,9 +470,9 @@ mod tests {
 
     #[test]
     fn trim_is_bounded_by_the_source_presentation_timeline() {
-        assert_eq!(trim_range(10_000_000, Some(TimeRange { start_ms: 2_000, end_ms: 7_500 })).unwrap(), (2_000_000, 7_500_000));
-        assert!(trim_range(10_000_000, Some(TimeRange { start_ms: 7_500, end_ms: 10_001 })).is_err());
-        assert!(trim_range(10_000_000, Some(TimeRange { start_ms: 1_000, end_ms: 1_000 })).is_err());
+        assert_eq!(trim_range(10_000_000, Some(TimeRangeRecord { start_ms: 2_000, end_ms: 7_500 })).unwrap(), (2_000_000, 7_500_000));
+        assert!(trim_range(10_000_000, Some(TimeRangeRecord { start_ms: 7_500, end_ms: 10_001 })).is_err());
+        assert!(trim_range(10_000_000, Some(TimeRangeRecord { start_ms: 1_000, end_ms: 1_000 })).is_err());
     }
 
     #[test]
@@ -515,9 +514,9 @@ mod tests {
         let kept = |sound_us, start_ms, end_ms| {
             let mut input = source();
             input.duration_us = 6_000_000;
-            input.audio = Some(VideoAudioProbe { mime: "audio/mp4a-latm".into(), duration_us: sound_us, bitrate: None, channels: Some(2) });
+            input.audio = Some(VideoAudioProbeRecord { mime: "audio/mp4a-latm".into(), duration_us: sound_us, bitrate: None, channels: Some(2) });
             input.audio_tracks = 1;
-            keep_only(&mut input, Some(TimeRange { start_ms, end_ms })).unwrap();
+            keep_only(&mut input, Some(TimeRangeRecord { start_ms, end_ms })).unwrap();
             (input.duration_us, input.audio.map(|it| it.duration_us), input.audio_tracks)
         };
         assert_eq!(kept(Some(6_000_000), 1_200, 5_000), (3_800_000, Some(Some(3_800_000)), 1));
@@ -529,7 +528,7 @@ mod tests {
     #[test]
     fn unknown_optional_audio_metadata_is_not_a_failed_encode_but_missing_audio_is() {
         let mut source = source();
-        source.audio = Some(VideoAudioProbe {
+        source.audio = Some(VideoAudioProbeRecord {
             mime: "audio/mp4a-latm".into(),
             duration_us: None,
             bitrate: Some(192_000),
@@ -623,12 +622,12 @@ mod tests {
 
         fn release(&mut self) {}
 
-        fn inspect_video(&mut self) -> Result<VideoProbe> {
+        fn inspect_video(&mut self) -> Result<VideoProbeRecord> {
             Ok(source())
         }
 
-        fn render_video(&mut self, request: VideoRenderRequest) -> Result<VideoRenderReport> {
-            std::fs::write(&request.output, [7_u8; 64])?;
+        fn render_video(&mut self, request: VideoRenderRequestRecord) -> Result<VideoRenderReportRecord> {
+            std::fs::write(&request.output_path, [7_u8; 64])?;
             let mut output = source();
             output.container_mime = Some("video/mp4".into());
             output.display_width = request.plan.width.into();
@@ -642,13 +641,13 @@ mod tests {
             if attempt == 1 {
                 output.duration_us /= 2;
             }
-            Ok(VideoRenderReport {
+            Ok(VideoRenderReportRecord {
                 output,
-                poster: DecodedImageFrame {
+                poster: DecodedImageFrameRecord {
                     pixels: vec![3, 4, 5, 255],
                     width: 1,
                     height: 1,
-                    format: PixelFormat::Rgba8,
+                    rgba16: false,
                     source_is_hdr: false,
                 },
                 audio_removed: false,
@@ -690,20 +689,20 @@ mod tests {
 
         fn release(&mut self) {}
 
-        fn inspect_video(&mut self) -> Result<VideoProbe> {
+        fn inspect_video(&mut self) -> Result<VideoProbeRecord> {
             let mut probe = source();
             probe.duration_us = 100_000;
             Ok(probe)
         }
 
-        fn open_video_frame(&mut self, request: VideoFrameRequest) -> Result<DecodedImageFrame> {
+        fn open_video_frame(&mut self, request: VideoFrameRequestRecord) -> Result<DecodedImageFrameRecord> {
             assert_eq!(request.max_edge, STICKER.image.max_edge);
             *self.opened.lock().unwrap() += 1;
-            Ok(DecodedImageFrame {
-                pixels: vec![request.timestamp_us as u8, 0, 0, 255].repeat(32 * 32),
+            Ok(DecodedImageFrameRecord {
+                pixels: [request.timestamp_us as u8, 0, 0, 255].repeat(32 * 32),
                 width: 32,
                 height: 32,
-                format: PixelFormat::Rgba8,
+                rgba16: false,
                 source_is_hdr: false,
             })
         }

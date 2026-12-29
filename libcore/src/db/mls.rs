@@ -223,9 +223,7 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .unwrap();
-        let legacy: (Vec<u8>, Vec<u8>, u64, Option<Vec<u8>>, Option<Vec<u8>>) =
-            (vec![2; 16], vec![3; 128], 123, None, None);
-        assert_eq!(row, legacy);
+        assert_eq!(row, (vec![2u8; 16], vec![3u8; 128], 123u64, None::<Vec<u8>>, None::<Vec<u8>>));
     }
 
     /// A group stored before sizes were tracked, whose total holds only the writes made since,

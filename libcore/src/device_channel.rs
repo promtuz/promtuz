@@ -260,7 +260,9 @@ impl Channel {
                 chain.skipped.insert(n, skipped);
             }
             while chain.skipped.len() > MAX_SKIPPED as usize {
-                chain.skipped.pop_first().map(|(_, mut k)| k.zeroize());
+                if let Some((_, mut k)) = chain.skipped.pop_first() {
+                    k.zeroize();
+                }
             }
             chain.step()
         });
@@ -387,11 +389,9 @@ async fn send_own(envelope: MlsEnvelopeP) -> Result<()> {
 /// once and expires.
 async fn dispatch(envelope: MlsEnvelopeP, wake: Wake, ttl_ms: u64, op: OpType, id: Option<[u8; 16]>) -> Result<()> {
     let device = ThisDevice::get()?;
-    let ipk = device.ipk();
     let bytes = envelope.ser().map_err(|e| anyhow!("encode device channel message: {e}"))?;
-    let session = crate::state::core().session();
     let outbox = (ttl_ms == 0).then_some(op);
-    crate::delivery::dispatch_envelope(session.as_deref(), ipk, ipk, &device, bytes, wake, outbox, ttl_ms, id).await
+    crate::delivery::dispatch_envelope(device.ipk(), &device, bytes, wake, outbox, ttl_ms, id).await
 }
 
 const MAX_HELD: usize = 512;
@@ -408,11 +408,11 @@ pub(crate) async fn send(payload: Vec<u8>, wake: Wake, ttl_ms: u64) -> Result<()
 /// A Saved Messages post under its own dispatch id, so a retry is the same message to the others.
 /// Once sealed it belongs to the outbox, which marks it sent.
 pub(crate) async fn send_message(payload: Vec<u8>, id: [u8; 16]) -> Result<()> {
-    if let Some(env) = seal(&payload)? {
-        if dispatch(MlsEnvelopeP::Device(env), Wake::Message, 0, OpType::Message, Some(id)).await.is_ok() {
-            let me = crate::data::identity::Identity::local_ipk();
-            crate::data::receipts::send_result(&id, me, crate::data::message::STATUS_SENT, Some(common::utils::now_secs()))?;
-        }
+    if let Some(env) = seal(&payload)?
+        && dispatch(MlsEnvelopeP::Device(env), Wake::Message, 0, OpType::Message, Some(id)).await.is_ok()
+    {
+        let me = crate::data::identity::Identity::local_ipk();
+        crate::data::receipts::send_result(&id, me, crate::data::message::STATUS_SENT, Some(common::utils::now_secs()))?;
     }
     Ok(())
 }
@@ -758,7 +758,7 @@ mod tests {
         assert!(open_grant(&grants, &list, laptop.auth.device_id, &tablet.sk).is_err(), "another device's key");
         let newer = super::tests::list(&identity, 5, &[&main, &laptop, &tablet]);
         assert!(open_grant(&grants, &newer, laptop.auth.device_id, &laptop.sk).is_err(), "another list");
-        let forged = grant(&laptop.key, laptop.auth, &EpochKey::fresh(2, 4), &list, &[tablet.kem.clone()]).unwrap();
+        let forged = grant(&laptop.key, laptop.auth, &EpochKey::fresh(2, 4), &list, std::slice::from_ref(&tablet.kem)).unwrap();
         assert!(open_grant(&forged, &list, tablet.auth.device_id, &tablet.sk).is_err(), "not from main");
         let mut moved = grants.clone();
         moved.grants.retain(|g| g.to == laptop.auth.device_id);
@@ -768,7 +768,7 @@ mod tests {
         let without = super::tests::list(&identity, 4, &[&main, &tablet]);
         assert!(open_grant(&grants, &without, laptop.auth.device_id, &laptop.sk).is_err(), "unlisted device");
         let key = EpochKey::fresh(3, 4);
-        assert!(grant(&main.key, main.auth, &key, &without, &[laptop.kem.clone()]).unwrap().grants.is_empty(), "unlisted KEM");
+        assert!(grant(&main.key, main.auth, &key, &without, std::slice::from_ref(&laptop.kem)).unwrap().grants.is_empty(), "unlisted KEM");
         let mut stranger = device(&SigningKey::from_bytes(&[9; 32]), 4);
         stranger.kem.auth.ipk = main.auth.ipk;
         assert!(grant(&main.key, main.auth, &key, &list, &[stranger.kem]).unwrap().grants.is_empty(), "unsigned KEM key");
@@ -817,8 +817,8 @@ mod tests {
     fn a_late_device_joins_the_current_epoch() {
         let (_identity, main, laptop, tablet, list, _) = setup();
         let key = EpochKey::fresh(1, list.version);
-        let first = grant(&main.key, main.auth, &key, &list, &[laptop.kem.clone()]).unwrap();
-        let both = extend(&main.key, main.auth, &key, &list, first.grants, &[tablet.kem.clone()]).unwrap();
+        let first = grant(&main.key, main.auth, &key, &list, std::slice::from_ref(&laptop.kem)).unwrap();
+        let both = extend(&main.key, main.auth, &key, &list, first.grants, std::slice::from_ref(&tablet.kem)).unwrap();
         let (a, b) = (channel(&laptop, &list, &both), channel(&tablet, &list, &both));
         assert_eq!(a.current().unwrap().key, b.current().unwrap().key);
         assert_eq!(both.grants.len(), 2);

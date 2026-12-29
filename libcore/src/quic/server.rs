@@ -711,18 +711,25 @@ async fn handle_ack_auth_request(
     Ok(())
 }
 
+/// Binds `$ctx` to an MLS context over this relay client.
+macro_rules! with_relay_mls {
+    ($client:ident, $ctx:ident, $body:block) => {{
+        let provider = crate::mls::PromtuzMlsProvider::shared();
+        let stash_db = core().db.mls();
+        let stash = crate::mls::KeyPackageStash::new(stash_db.clone());
+        let buffer = crate::mls::EpochCatchupBuffer::new(stash_db);
+        let $ctx = crate::messaging::session::MlsContext {
+            provider: &provider,
+            stash:    &stash,
+            buffer:   &buffer,
+            dht:      $client.as_ref(),
+        };
+        $body
+    }};
+}
+
 async fn poll_welcomes_once(client: Arc<RelayDhtClient>) -> Result<()> {
-    let provider = crate::mls::PromtuzMlsProvider::shared();
-    let stash_db = core().db.mls();
-    let stash = crate::mls::KeyPackageStash::new(stash_db.clone());
-    let buffer = crate::mls::EpochCatchupBuffer::new(stash_db);
-    let ctx = crate::messaging::session::MlsContext {
-        provider: &provider,
-        stash:    &stash,
-        buffer:   &buffer,
-        dht:      client.as_ref(),
-    };
-    let count = crate::messaging::welcome::poll_welcomes(&ctx).await?;
+    let count = with_relay_mls!(client, ctx, { crate::messaging::welcome::poll_welcomes(&ctx).await? });
     if count > 0 {
         info!("MLS: poll_welcomes processed {count} welcome(s)");
     }
@@ -731,32 +738,12 @@ async fn poll_welcomes_once(client: Arc<RelayDhtClient>) -> Result<()> {
 
 /// Re-drives pending first-sends deferred because the peer had no published KeyPackage.
 pub(crate) async fn retry_pending_sends_once(client: Arc<RelayDhtClient>) {
-    let provider = crate::mls::PromtuzMlsProvider::shared();
-    let stash_db = core().db.mls();
-    let stash = crate::mls::KeyPackageStash::new(stash_db.clone());
-    let buffer = crate::mls::EpochCatchupBuffer::new(stash_db);
-    let ctx = crate::messaging::session::MlsContext {
-        provider: &provider,
-        stash:    &stash,
-        buffer:   &buffer,
-        dht:      client.as_ref(),
-    };
-    crate::messaging::send::retry_pending_sends(&ctx).await;
+    with_relay_mls!(client, ctx, { crate::messaging::send::retry_pending_sends(&ctx).await });
 }
 
 /// Finishes replays of early messages that a restart cut short.
 pub(crate) async fn recover_early_once(client: Arc<RelayDhtClient>) {
-    let provider = crate::mls::PromtuzMlsProvider::shared();
-    let stash_db = core().db.mls();
-    let stash = crate::mls::KeyPackageStash::new(stash_db.clone());
-    let buffer = crate::mls::EpochCatchupBuffer::new(stash_db);
-    let ctx = crate::messaging::session::MlsContext {
-        provider: &provider,
-        stash:    &stash,
-        buffer:   &buffer,
-        dht:      client.as_ref(),
-    };
-    crate::messaging::early::recover(&ctx).await;
+    with_relay_mls!(client, ctx, { crate::messaging::early::recover(&ctx).await });
 }
 
 #[cfg(test)]

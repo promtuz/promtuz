@@ -198,8 +198,8 @@ pub(crate) async fn reconcile() {
 const ASKS_PER_CHAT: u32 = 3;
 
 /// Per chat with no local state: when first seen so, when last asked, and how often.
-static UNSEATED: parking_lot::Mutex<(BTreeMap<[u8; 32], u64>, BTreeMap<[u8; 32], (u64, u32)>)> =
-    parking_lot::Mutex::new((BTreeMap::new(), BTreeMap::new()));
+static UNSEATED: parking_lot::Mutex<Unseated> = parking_lot::Mutex::new((BTreeMap::new(), BTreeMap::new()));
+type Unseated = (BTreeMap<[u8; 32], u64>, BTreeMap<[u8; 32], (u64, u32)>);
 
 /// Runs after the drain. A chat still unseated after ten minutes most likely lost its Welcome,
 /// so another device is asked, hourly and a few times at most: a chat we left is never seated.
@@ -307,7 +307,7 @@ async fn apply(conversation: [u8; 16], gid: [u8; 32], change: GroupChange) -> Re
         return commit_change(conversation, signed).await;
     }
     let committer = meta.effective().committer;
-    if committer == local_ipk()? {
+    if committer == Identity::require_ipk()? {
         return commit_pair(conversation, gid, signed).await;
     }
     let request = AppPayload::GroupRequest(GroupRequest::Change(signed));

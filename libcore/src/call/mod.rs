@@ -40,6 +40,7 @@ use crate::platform::CallEndReason;
 use crate::platform::CallEvent;
 use crate::state::core;
 use audio::AudioPath;
+use rtc::Remote;
 
 /// How long the relay holds a call signal before dropping it unread.
 pub(crate) const SIGNAL_TTL_MS: u64 = 40_000;
@@ -63,16 +64,6 @@ pub enum Phase {
     Connecting,
     Connected,
     Reconnecting,
-}
-
-#[derive(Clone)]
-struct Remote {
-    ufrag:       String,
-    pwd:         String,
-    fingerprint: [u8; 32],
-    ssrc:        u32,
-    video_ssrc:  u32,
-    candidates:  Vec<CallCandidate>,
 }
 
 struct Call {
@@ -602,6 +593,22 @@ fn on_offer(state: &mut Option<Call>, offer: Offer, fx: &mut Vec<Effect>) {
         }));
         return;
     }
+    let incoming = |phase, audio, cert| Call {
+        id: call,
+        peer: from,
+        conversation,
+        outgoing: false,
+        video,
+        phase,
+        connected_at: None,
+        peer_muted: false,
+        audio,
+        cert,
+        session: None,
+        remote: Some(remote),
+        early: Vec::new(),
+        restart_gen: 0,
+    };
     match state.as_mut() {
         None => {},
         Some(c) if c.id == call => return,
@@ -613,22 +620,7 @@ fn on_offer(state: &mut Option<Call>, offer: Offer, fx: &mut Vec<Effect>) {
                 if let Some(s) = c.session.take() {
                     let _ = s.send(rtc::Cmd::Stop);
                 }
-                *c = Call {
-                    id: call,
-                    peer: from,
-                    conversation,
-                    outgoing: false,
-                    video,
-                    phase: Phase::Connecting,
-                    connected_at: None,
-                    peer_muted: false,
-                    audio,
-                    cert,
-                    session: None,
-                    remote: Some(remote),
-                    early: Vec::new(),
-                    restart_gen: 0,
-                };
+                *c = incoming(Phase::Connecting, audio, cert);
                 fx.push(Effect::Emit(CallEvent::Switched {
                     from: ours.to_vec(),
                     to: call.to_vec(),
@@ -647,22 +639,7 @@ fn on_offer(state: &mut Option<Call>, offer: Offer, fx: &mut Vec<Effect>) {
         },
     }
     let Some((cert, audio)) = media() else { return };
-    *state = Some(Call {
-        id: call,
-        peer: from,
-        conversation,
-        outgoing: false,
-        video,
-        phase: Phase::Ringing,
-        connected_at: None,
-        peer_muted: false,
-        audio,
-        cert,
-        session: None,
-        remote: Some(remote),
-        early: Vec::new(),
-        restart_gen: 0,
-    });
+    *state = Some(incoming(Phase::Ringing, audio, cert));
     info!("CALL[{}]: ringing, from {}", short(&call), short(&from));
     fx.push(Effect::Signal(conversation, CallMsg::Ringing { call }));
     fx.push(Effect::Emit(CallEvent::Incoming {
@@ -687,14 +664,7 @@ fn new_cert() -> Result<DtlsCert> {
 fn offer_remote(call: &mut Call, remote: Remote) {
     match &call.session {
         Some(s) => {
-            let _ = s.send(rtc::Cmd::Remote {
-                ufrag:       remote.ufrag.clone(),
-                pwd:         remote.pwd.clone(),
-                fingerprint: remote.fingerprint,
-                ssrc:        remote.ssrc,
-                video_ssrc:  remote.video_ssrc,
-                candidates:  remote.candidates.clone(),
-            });
+            let _ = s.send(rtc::Cmd::Remote(remote.clone()));
             for c in call.early.drain(..) {
                 let _ = s.send(rtc::Cmd::Candidate(c));
             }
@@ -1013,7 +983,7 @@ mod tests {
             out.push(match cmd {
                 rtc::Cmd::Restart => "restart".into(),
                 rtc::Cmd::Stop => "stop".into(),
-                rtc::Cmd::Remote { ufrag, fingerprint, ssrc, .. } => {
+                rtc::Cmd::Remote(Remote { ufrag, fingerprint, ssrc, .. }) => {
                     assert_eq!((fingerprint, ssrc), ([4; 32], 11), "kept from the first answer");
                     format!("remote {ufrag}")
                 },

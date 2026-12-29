@@ -37,6 +37,13 @@ use crate::state::core;
 
 pub type Copy = ([u8; 32], [u8; 16], OpType, Vec<u8>);
 
+pub fn mark_clear_tx(conn: &rusqlite::Connection, clear: Option<(String, u64)>) -> rusqlite::Result<()> {
+    if let Some((key, through)) = clear {
+        conn.execute("INSERT OR REPLACE INTO app_prefs(key,value) VALUES(?1,?2)", (key, through.to_string()))?;
+    }
+    Ok(())
+}
+
 /// Keep the deletion intent in the messages transaction. If the process dies
 /// between databases, reconnect finishes erasing the duplicate replay content.
 pub fn clear_marker(conversation: &[u8; 16]) -> Result<Option<(String, u64)>> {
@@ -168,13 +175,24 @@ pub fn addressed(
 #[error("{0}")]
 pub struct Refused(&'static str);
 
+pub struct Outbound<'a> {
+    pub id:         [u8; 16],
+    pub payload:    Vec<u8>,
+    pub recipients: &'a [[u8; 32]],
+    pub signer:     &'a crate::data::device::ThisDevice,
+    pub kind:       OpType,
+    pub wake:       Wake,
+    pub ttl_ms:     u64,
+    pub durable:    bool,
+}
+
 /// Seal a logical payload once, retaining its original recipient set for
 /// recovery. Replays never disclose pre-join content to newly added members.
 pub fn queue_locked(
     outbox: &parking_lot::Mutex<rusqlite::Connection>, provider: &PromtuzMlsProvider,
-    gid: [u8; 32], id: [u8; 16], payload: Vec<u8>, recipients: &[[u8; 32]], signer: &crate::data::device::ThisDevice,
-    kind: OpType, wake: Wake, ttl_ms: u64, durable: bool,
+    gid: [u8; 32], outbound: Outbound<'_>,
 ) -> Result<Vec<Copy>> {
+    let Outbound { id, payload, recipients, signer, kind, wake, ttl_ms, durable } = outbound;
     let mut operation =
         Transaction::open(provider, gid, None)?.ok_or_else(|| anyhow!("no group state"))?;
     if kind == OpType::Message {
@@ -285,12 +303,17 @@ pub async fn dispatch(copies: Vec<Copy>) -> usize {
     delivered
 }
 
+pub struct Frame {
+    pub branch:  [u8; 32],
+    pub message: MlsApplicationEnvelopeP,
+    pub proof:   Option<Vec<u8>>,
+}
+
 pub fn receive(
     provider: &PromtuzMlsProvider, ours: &[u8; 32], device: &DeviceAuth,
-    branch: [u8; 32],
-    envelope: MlsApplicationEnvelopeP, sealed_proof: Option<Vec<u8>>, dispatch: [u8; 16],
-    accepted_at_ms: u64,
+    frame: Frame, dispatch: [u8; 16], accepted_at_ms: u64,
 ) -> Result<InboundDecoded> {
+    let Frame { branch, message: envelope, proof: sealed_proof } = frame;
     let _backup = crate::sync::private_chat::gate_read();
     let gid = envelope.group_id.0;
     let sender = device.ipk.0;
@@ -606,14 +629,16 @@ pub async fn reconcile(conversation: [u8; 16]) -> Result<()> {
                     core().db.outbox(),
                     &provider,
                     gid,
-                    replay.id,
-                    replay.payload,
-                    &replay.recipients,
-                    &signer,
-                    kind,
-                    wake,
-                    0,
-                    true,
+                    Outbound {
+                        id: replay.id,
+                        payload: replay.payload,
+                        recipients: &replay.recipients,
+                        signer: &signer,
+                        kind,
+                        wake,
+                        ttl_ms: 0,
+                        durable: true,
+                    },
                 ) {
                     Ok(copies) => Some(copies),
                     Err(e) => {
@@ -716,16 +741,8 @@ fn drain(provider: &PromtuzMlsProvider, me: &[u8; 32], gid: [u8; 32]) -> Result<
             if let Some(device) = device
                 && let MlsEnvelopeP::GroupApplication { branch, message, proof } =
                     MlsEnvelopeP::deser(frame)?
-                && let Err(e) = receive(
-                    provider,
-                    me,
-                    &device,
-                    branch.0,
-                    message,
-                    proof.map(|p| p.0),
-                    id,
-                    accepted_at_ms,
-                )
+                && let frame = (Frame { branch: branch.0, message, proof: proof.map(|p| p.0) })
+                && let Err(e) = receive(provider, me, &device, frame, id, accepted_at_ms)
             {
                 log::warn!("GROUP: buffered frame could not be applied: {e}");
                 continue;

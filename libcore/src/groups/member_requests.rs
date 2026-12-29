@@ -17,6 +17,7 @@ use serde::Serialize;
 
 use crate::data::app_prefs;
 use crate::data::conversation::Conversation;
+use crate::data::identity::Identity;
 use crate::db::outbox::OpType;
 use crate::mls::MlsGroupHandle;
 use crate::mls::PromtuzMlsProvider;
@@ -245,7 +246,7 @@ pub fn received(gid: [u8; 32], request: GroupMemberRequest) -> Result<()> {
     }
     let conversation =
         Conversation::for_group(&gid).ok_or_else(|| anyhow!("group has no conversation"))?;
-    let me = super::local_ipk()?;
+    let me = Identity::require_ipk()?;
     if request.who.0 == me {
         return Ok(());
     }

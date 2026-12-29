@@ -105,7 +105,7 @@ pub async fn create_group(title: String, members: Vec<[u8; 32]>) -> Result<[u8; 
     if members.len() + 1 > crate::mls::MAX_GROUP_MEMBERS {
         return Err(too_many());
     }
-    let our_ipk = local_ipk()?;
+    let our_ipk = Identity::require_ipk()?;
     if members.contains(&our_ipk) {
         bail!("you are already in the group you are creating");
     }
@@ -261,7 +261,7 @@ pub async fn leave(conversation: [u8; 16]) -> Result<()> {
 
 fn leave_now(conversation: [u8; 16]) -> Result<()> {
     require_signed_rules(&conversation)?;
-    let me = local_ipk()?;
+    let me = Identity::require_ipk()?;
     let members = Conversation::active_members(&conversation);
     ensure!(members.contains(&me), refused("You're no longer in this group."));
     if members == [me] {
@@ -285,7 +285,7 @@ async fn ask_reviewed(
     let (committer, signed) = {
         let _access = crate::privacy::require_access(&conversation)?;
         let _operation = review.as_ref().map(Departure::check).transpose()?;
-        let me = local_ipk()?;
+        let me = Identity::require_ipk()?;
         let state = require_state(&conversation)?;
         let members = Conversation::active_members(&conversation);
         permitted(&state, &members, &me, &change).map_err(|e| anyhow!("{e}"))?;
@@ -367,7 +367,7 @@ async fn carry_request(conversation: [u8; 16], from: [u8; 32], signed: SignedCha
     if Conversation::get(&conversation).is_some_and(|c| c.kind == KIND_DIRECT) {
         return devices::carry_in_pair(conversation, signed).await;
     }
-    let me = local_ipk()?;
+    let me = Identity::require_ipk()?;
     let state = require_state(&conversation)?;
     if state.committer != me {
         // They ask again once they see who commits now.
@@ -873,12 +873,7 @@ pub(crate) fn delete_after_leave(conversation: &[u8; 16]) -> Result<()> {
     let clear = recovery::clear_marker(conversation)?;
     let mut conn = core().db.messages().lock();
     let tx = conn.transaction()?;
-    if let Some((key, through)) = clear {
-        tx.execute(
-            "INSERT OR REPLACE INTO app_prefs(key,value) VALUES(?1,?2)",
-            (key, through.to_string()),
-        )?;
-    }
+    recovery::mark_clear_tx(&tx, clear)?;
     tx.execute(
         "INSERT OR REPLACE INTO app_prefs(key,value) VALUES(?1,'1')",
         [format!("group_delete:{}", hex::encode(conversation))],
@@ -931,7 +926,7 @@ pub(crate) fn on_reconnect() {
     DRAIN.notify_waiters();
     member_requests::resume();
     core().spawn(async move {
-        let Ok(me) = local_ipk() else { return };
+        let Ok(me) = Identity::require_ipk() else { return };
         migration::retire_own_group();
         core().spawn(devices::reconcile());
         core().spawn(devices::ask_reseat());
@@ -1033,7 +1028,7 @@ async fn follow_up(conversation: [u8; 16]) -> Result<()> {
         if list.is_empty() {
             return Ok(());
         }
-        let me = local_ipk()?;
+        let me = Identity::require_ipk()?;
         let state = require_state(&conversation)?;
         let members = Conversation::active_members(&conversation);
         let leaving = list.iter().any(|p| matches!(p.change, GroupChange::Leave { .. }));
@@ -1349,12 +1344,8 @@ fn require_group(conversation: &[u8; 16]) -> Result<[u8; 32]> {
     Conversation::group_of(conversation).ok_or_else(|| anyhow!("this group has no MLS state"))
 }
 
-fn local_ipk() -> Result<[u8; 32]> {
-    Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))
-}
-
 fn local_signer() -> Result<([u8; 32], crate::data::device::ThisDevice)> {
-    let ipk = local_ipk()?;
+    let ipk = Identity::require_ipk()?;
     let signer = crate::data::device::ThisDevice::for_ipk(&ipk)?;
     Ok((ipk, signer))
 }

@@ -346,9 +346,8 @@ async fn live_ingress_rejects_substituted_proof_without_consuming_the_valid_comm
     };
     let receive = |sealed| {
         let envelope = envelope.clone();
-        crate::groups::recovery::receive(
-            &c.provider, &c.ipk, &a.device.auth, change.parent, envelope, Some(sealed), [1; 16], 1000,
-        )
+        let frame = crate::groups::recovery::Frame { branch: change.parent, message: envelope, proof: Some(sealed) };
+        crate::groups::recovery::receive(&c.provider, &c.ipk, &a.device.auth, frame, [1; 16], 1000)
     };
     let mut forged = change.proof.clone();
     forged.author = b.ipk.into();

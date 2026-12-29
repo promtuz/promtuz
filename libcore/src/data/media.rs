@@ -232,8 +232,10 @@ pub(crate) fn row_file_ids(row:&MediaRow)->Vec<[u8;32]> {
     row.file_id.as_deref().and_then(|id|id.try_into().ok()).into_iter().chain(row.hd.as_ref().map(|hd|hd.file_id)).collect()
 }
 
+type PrivateFileRow=([u8;16],[u8;16],MediaRow);
+
 /// Private file references are read only from chat ciphertext and only for a live session.
-pub(crate) fn private_file_rows_tx(conn:&rusqlite::Connection,file:&[u8;32])->Result<Vec<([u8;16],[u8;16],MediaRow)>> {
+pub(crate) fn private_file_rows_tx(conn:&rusqlite::Connection,file:&[u8;32])->Result<Vec<PrivateFileRow>> {
     let sessions=core().private_sessions.read().keys().copied().collect::<Vec<_>>();
     let mut found=Vec::new();
     for conv in sessions {
@@ -374,47 +376,6 @@ pub fn apply_revise(
     tx.commit()?;
     unlink_orphaned(core(), &db, old);
     Ok(Some(row))
-}
-
-pub fn set_blob(
-    conv: &[u8; 16], dispatch_id: &[u8; 16], blob: &[u8], width: u32, height: u32,
-) -> Result<()> {
-    let mut db = core().db.messages().lock();
-    let tx = db.transaction()?;
-    let mut row = one(&tx, "SELECT * FROM message_media WHERE conversation_id=?1 AND dispatch_id=?2",
-        (conv.as_slice(), dispatch_id.as_slice()), MediaRow::from_row)?;
-    if let Some(row) = &mut row {
-        row.blob = Some(blob.to_vec()); row.size = blob.len() as u64;
-        row.width = width; row.height = height;
-        save_tx(&tx, conv, dispatch_id, row)?;
-    }
-    tx.commit()?;
-    Ok(())
-}
-
-pub fn set_file_id(conv: &[u8; 16], dispatch_id: &[u8; 16], file_id: &[u8; 32]) -> Result<()> {
-    let mut db=core().db.messages().lock();
-    let tx=db.transaction()?;
-    if let Some(mut row)=one(&tx,"SELECT * FROM message_media WHERE conversation_id=?1 AND dispatch_id=?2",(conv.as_slice(),dispatch_id.as_slice()),MediaRow::from_row)? {
-        row.file_id=Some(file_id.to_vec()); save_tx(&tx,conv,dispatch_id,&row)?;
-    }
-    tx.commit()?;
-    Ok(())
-}
-
-pub fn discard_outgoing(conv: &[u8; 16], dispatch_id: &[u8; 16]) -> Result<()> {
-    let mut db = core().db.messages().lock();
-    let tx = db.transaction()?;
-    tx.execute(
-        "DELETE FROM message_media WHERE conversation_id=?1 AND dispatch_id=?2",
-        rusqlite::params![conv.as_slice(), dispatch_id.as_slice()],
-    )?;
-    tx.execute(
-        "DELETE FROM messages WHERE conversation_id=?1 AND dispatch_id=?2",
-        rusqlite::params![conv.as_slice(), dispatch_id.as_slice()],
-    )?;
-    tx.commit()?;
-    Ok(())
 }
 
 pub fn kind(conv: &[u8; 16], dispatch_id: &[u8; 16]) -> Option<u8> {

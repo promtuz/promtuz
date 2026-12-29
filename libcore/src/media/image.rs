@@ -9,8 +9,8 @@ use anyhow::{Result, bail, ensure};
 
 use super::{
     frames::{Frame, FrameStore, PixelFormat},
-    policy::{ImageProfile, MediaRequest, NormalizedCrop},
-    ports::{ImageFrameRequest, SourceLease},
+    policy::{ImageProfile, MediaRequest, ImageCropRecord},
+    ports::{ImageFrameRequestRecord, SourceLease},
 };
 
 pub struct DecodedAvif {
@@ -69,6 +69,10 @@ pub fn inspect(bytes: &[u8]) -> Result<ImageKind> {
     if crate::media::inspect_avif(bytes)?.is_some() {
         return Ok(ImageKind::Avif);
     }
+    guess_kind(bytes)
+}
+
+fn guess_kind(bytes: &[u8]) -> Result<ImageKind> {
     match ::image::guess_format(bytes) {
         Ok(ImageFormat::Jpeg) => Ok(ImageKind::Jpeg),
         Ok(ImageFormat::Png) => Ok(ImageKind::Png),
@@ -94,14 +98,7 @@ pub fn inspect_path(path: &Path) -> Result<ImageKind> {
     if is_jxl(header) || is_isobmff(header) {
         return Ok(if has_avif_brand(header) { ImageKind::Avif } else { ImageKind::Platform });
     }
-    match ::image::guess_format(header) {
-        Ok(ImageFormat::Jpeg) => Ok(ImageKind::Jpeg),
-        Ok(ImageFormat::Png) => Ok(ImageKind::Png),
-        Ok(ImageFormat::Gif) => Ok(ImageKind::Gif),
-        Ok(ImageFormat::WebP) => Ok(ImageKind::WebP),
-        Ok(_) => Ok(ImageKind::Platform),
-        Err(_) => bail!("This image format is not supported."),
-    }
+    guess_kind(header)
 }
 
 fn is_isobmff(header: &[u8]) -> bool {
@@ -115,13 +112,13 @@ fn is_jxl(header: &[u8]) -> bool {
 
 fn is_heif(header: &[u8]) -> bool {
     is_isobmff(header)
-        && header[8..].chunks_exact(4).any(|brand| {
+        && header[8..].as_chunks::<4>().0.iter().any(|brand| {
             matches!(brand, b"heic" | b"heix" | b"hevc" | b"heim" | b"heis" | b"mif1" | b"msf1")
         })
 }
 
 fn has_avif_brand(header: &[u8]) -> bool {
-    header[8..].chunks_exact(4).any(|brand| matches!(brand, b"avif" | b"avis"))
+    header[8..].as_chunks::<4>().0.iter().any(|brand| matches!(brand, b"avif" | b"avis"))
 }
 
 /// Decodes a core-owned SDR still with orientation baked into pixels. Animated
@@ -184,7 +181,7 @@ pub fn prepare_sdr_image(bytes: &[u8], profile: ImageProfile) -> Result<Prepared
 }
 
 pub fn prepare_sdr_image_with_crop(
-    bytes: &[u8], profile: ImageProfile, crop: Option<NormalizedCrop>,
+    bytes: &[u8], profile: ImageProfile, crop: Option<ImageCropRecord>,
 ) -> Result<PreparedImage> {
     let kind = inspect(bytes)?;
     let (still, animation_fallback) = match kind {
@@ -192,20 +189,13 @@ pub fn prepare_sdr_image_with_crop(
         ImageKind::Png => {
             let png = ::image::codecs::png::PngDecoder::new(Cursor::new(bytes))?;
             if png.is_apng()? {
-                let mut frames = decode_animation(bytes)?.frames;
-                let frame = frames.frame(0)?;
-                (
-                    DecodedStill { rgba: frame.pixels, width: frame.width, height: frame.height },
-                    true,
-                )
+                (first_frame(decode_animation(bytes)?)?, true)
             } else {
                 (decode_sdr_still(bytes)?, false)
             }
         },
         ImageKind::Gif | ImageKind::WebP => {
-            let mut frames = decode_animation(bytes)?.frames;
-            let frame = frames.frame(0)?;
-            (DecodedStill { rgba: frame.pixels, width: frame.width, height: frame.height }, true)
+            (first_frame(decode_animation(bytes)?)?, true)
         },
         ImageKind::Avif => {
             let decoded = decode_avif(bytes)?;
@@ -214,18 +204,7 @@ pub fn prepare_sdr_image_with_crop(
         },
         ImageKind::Platform => bail!("This image format needs a platform decoder."),
     };
-    let still = match crop {
-        Some(crop) => crop_still(still, crop)?,
-        None => still,
-    };
-    let still = encode_sdr_still(still, profile)?;
-    Ok(PreparedImage {
-        bytes: still.bytes,
-        width: still.width,
-        height: still.height,
-        animated: false,
-        animation_fallback,
-    })
+    finish_still(still, crop, profile, animation_fallback)
 }
 
 /// Prepare a selected image for one of the product uses. Still and animated
@@ -266,7 +245,7 @@ pub fn validate_avatar_avif(bytes: &[u8]) -> Result<PreparedImage> {
     );
     prepare_image(
         bytes,
-        MediaRequest::Avatar { crop: NormalizedCrop { center_x: 0.5, center_y: 0.5, zoom: 1.0 } },
+        MediaRequest::Avatar { crop: ImageCropRecord { center_x: 0.5, center_y: 0.5, zoom: 1.0 } },
     )
 }
 
@@ -319,12 +298,12 @@ pub fn prepare_platform_image(
         MediaRequest::Avatar { crop } => Some(crop),
         _ => None,
     };
-    let decoded = source.decode_image(ImageFrameRequest {
+    let decoded = source.decode_image(ImageFrameRequestRecord {
         max_edge: platform_decode_edge(profile, crop, probe.width, probe.height),
     })?;
     validate_dimensions(decoded.width, decoded.height)?;
     ensure!(
-        decoded.format == PixelFormat::Rgba8,
+        !decoded.rgba16,
         "This device cannot convert the image to SDR pixels."
     );
     if probe.source_is_hdr || decoded.source_is_hdr {
@@ -334,22 +313,11 @@ pub fn prepare_platform_image(
         super::alert(crate::platform::MediaAlert::AnimationSimplified);
     }
     let still = DecodedStill { rgba: decoded.pixels, width: decoded.width, height: decoded.height };
-    let still = match crop {
-        Some(crop) => crop_still(still, crop)?,
-        None => still,
-    };
-    let still = encode_sdr_still(still, profile)?;
-    Ok(PreparedImage {
-        bytes: still.bytes,
-        width: still.width,
-        height: still.height,
-        animated: false,
-        animation_fallback: probe.animated,
-    })
+    finish_still(still, crop, profile, probe.animated)
 }
 
 fn platform_decode_edge(
-    profile: ImageProfile, crop: Option<NormalizedCrop>, source_width: u32, source_height: u32,
+    profile: ImageProfile, crop: Option<ImageCropRecord>, source_width: u32, source_height: u32,
 ) -> u32 {
     let edge = crop
         .map(|crop| (profile.max_edge as f32 * crop.zoom).ceil() as u32)
@@ -370,29 +338,21 @@ fn prepare_animation(
 pub(crate) fn prepare_animation_frames(
     mut frames: DecodedFrames, profile: super::policy::AnimationProfile,
 ) -> Result<PreparedImage> {
-    let fallback = frames.frames.frame(0)?;
-    let fallback =
-        DecodedStill { rgba: fallback.pixels, width: fallback.width, height: fallback.height };
+    let frame = frames.frames.frame(0)?;
+    let fallback = DecodedStill { rgba: frame.pixels, width: frame.width, height: frame.height };
     match encode_sdr_animation(&mut frames.frames, profile) {
         Ok((bytes, width, height)) => {
             Ok(PreparedImage { bytes, width, height, animated: true, animation_fallback: false })
         },
         Err(_) => {
             super::alert(crate::platform::MediaAlert::AnimationSimplified);
-            let still = encode_sdr_still(fallback, profile.image)?;
-            Ok(PreparedImage {
-                bytes: still.bytes,
-                width: still.width,
-                height: still.height,
-                animated: false,
-                animation_fallback: true,
-            })
+            finish_still(fallback, None, profile.image, true)
         },
     }
 }
 
 fn prepare_sdr_image_path(
-    path: &Path, kind: ImageKind, profile: ImageProfile, crop: Option<NormalizedCrop>,
+    path: &Path, kind: ImageKind, profile: ImageProfile, crop: Option<ImageCropRecord>,
 ) -> Result<PreparedImage> {
     let (still, animation_fallback) = match kind {
         ImageKind::Jpeg => (decode_sdr_still_path(path)?, false),
@@ -401,18 +361,11 @@ fn prepare_sdr_image_path(
             if !decoder.is_apng()? {
                 (decode_sdr_still_path(path)?, false)
             } else {
-                let mut frames = decode_animation_path(path)?.frames;
-                let frame = frames.frame(0)?;
-                (
-                    DecodedStill { rgba: frame.pixels, width: frame.width, height: frame.height },
-                    true,
-                )
+                (first_frame(decode_animation_path(path)?)?, true)
             }
         },
         ImageKind::Gif | ImageKind::WebP => {
-            let mut frames = decode_animation_path(path)?.frames;
-            let frame = frames.frame(0)?;
-            (DecodedStill { rgba: frame.pixels, width: frame.width, height: frame.height }, true)
+            (first_frame(decode_animation_path(path)?)?, true)
         },
         ImageKind::Avif => {
             let decoded = decode_avif_path(path)?;
@@ -421,6 +374,17 @@ fn prepare_sdr_image_path(
         },
         ImageKind::Platform => bail!("This image format needs a platform decoder."),
     };
+    finish_still(still, crop, profile, animation_fallback)
+}
+
+fn first_frame(mut decoded: DecodedFrames) -> Result<DecodedStill> {
+    let frame = decoded.frames.frame(0)?;
+    Ok(DecodedStill { rgba: frame.pixels, width: frame.width, height: frame.height })
+}
+
+fn finish_still(
+    still: DecodedStill, crop: Option<ImageCropRecord>, profile: ImageProfile, animation_fallback: bool,
+) -> Result<PreparedImage> {
     let still = match crop {
         Some(crop) => crop_still(still, crop)?,
         None => still,
@@ -446,7 +410,9 @@ fn avif_still_to_sdr(decoded: DecodedAvif) -> DecodedStill {
 
 pub(crate) fn rgba16_to_sdr(pixels: &[u8], transfer: u16) -> Vec<u8> {
     pixels
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .flat_map(|pixel| {
             let channel =
                 |index| u16::from_ne_bytes([pixel[index], pixel[index + 1]]) as f32 / 65_535.0;
@@ -490,7 +456,7 @@ fn hdr_to_sdr(r: f32, g: f32, b: f32, transfer: u16) -> (f32, f32, f32) {
 fn pq_to_nits(encoded: f32) -> f32 {
     let encoded = encoded.clamp(0.0, 1.0);
     let p = encoded.powf(1.0 / 78.84375);
-    let linear = ((p - 0.8359375).max(0.0) / (18.8515625 - 18.6875 * p)).powf(1.0 / 0.15930176);
+    let linear = ((p - 0.8359375).max(0.0) / (18.851_563 - 18.6875 * p)).powf(1.0 / 0.15930176);
     linear * 10_000.0
 }
 
@@ -499,7 +465,7 @@ fn hlg_to_nits(encoded: f32) -> f32 {
     let linear = if encoded <= 0.5 {
         encoded * encoded / 3.0
     } else {
-        (((encoded - 0.55991073) / 0.17883277).exp() + 0.28466892) / 12.0
+        (((encoded - 0.559_910_7) / 0.17883277).exp() + 0.28466892) / 12.0
     };
     linear * 1_000.0
 }
@@ -534,7 +500,7 @@ fn normalize_avif_frames(first: DecodedAvif, mut source: FrameStore) -> Result<D
     Ok(DecodedFrames { width: first.frame.width, height: first.frame.height, frames })
 }
 
-pub fn crop_still(decoded: DecodedStill, crop: NormalizedCrop) -> Result<DecodedStill> {
+pub fn crop_still(decoded: DecodedStill, crop: ImageCropRecord) -> Result<DecodedStill> {
     crop.validate().map_err(|error| anyhow::anyhow!(error))?;
     let image = ::image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba)
         .ok_or_else(|| anyhow::anyhow!("invalid decoded image"))?;
@@ -1147,7 +1113,7 @@ mod tests {
             frames
                 .push(
                     Frame::new(
-                        vec![value, 0, 0, 255].repeat(16 * 16),
+                        [value, 0, 0, 255].repeat(16 * 16),
                         16,
                         16,
                         PixelFormat::Rgba8,
@@ -1190,7 +1156,7 @@ mod tests {
     fn crop_is_square_and_clamped_to_the_source() {
         let cropped = crop_still(
             DecodedStill { rgba: vec![0; 4 * 4 * 2], width: 4, height: 2 },
-            NormalizedCrop { center_x: 1.0, center_y: 0.0, zoom: 1.0 },
+            ImageCropRecord { center_x: 1.0, center_y: 0.0, zoom: 1.0 },
         )
         .unwrap();
         assert_eq!((cropped.width, cropped.height, cropped.rgba.len()), (2, 2, 16));

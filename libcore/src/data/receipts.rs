@@ -516,7 +516,7 @@ fn outbound_entries(rows: &[Pending], show_reads: bool) -> Vec<ReceiptEntry> {
     rows.iter()
         .filter_map(|r| {
             let read_at = show_reads.then_some(r.entry.read_at).flatten();
-            (r.entry.delivered_at.is_some() || read_at.is_some()).then(|| ReceiptEntry {
+            (r.entry.delivered_at.is_some() || read_at.is_some()).then_some(ReceiptEntry {
                 message_id: r.entry.message_id,
                 delivered_at: r.entry.delivered_at,
                 read_at,

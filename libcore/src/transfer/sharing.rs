@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tokio_util::sync::CancellationToken;
 
 use crate::data::conversation::KIND_GROUP;
+use crate::mls::group::MlsGroupHandle;
 use crate::state::Core;
 use crate::state::core;
 
@@ -177,32 +178,32 @@ fn media_matches(conn:&Connection,conversation:&[u8;16],message:&[u8;16],file:&[
 /// Freezes the audience before any dispatch and reuses the control id and offer across retries.
 /// A missing grant is fine: the original sender still serves the file.
 pub(crate) fn for_outgoing(
-    conversation: &[u8; 16], group: &[u8; 32], author: &[u8; 32], message_id: [u8; 16],
-    file_id: [u8; 32], size: u64, recipients: &[[u8; 32]], roster: &[[u8; 32]],
+    conversation: &[u8; 16], group: &MlsGroupHandle, author: &[u8; 32], message_id: [u8; 16],
+    file_id: [u8; 32], size: u64, recipients: &[[u8; 32]],
 ) -> Result<Option<([u8; 16], AttachmentSharing)>> {
     let now = now_secs();
     let ordinary = super::store::retention_get(&file_id);
     let retained_until = ordinary.or_else(|| crate::private_files::retention_tx(&core().db.messages().lock(),conversation,&file_id).ok().flatten()).map_or(0, |r| r.expires_at);
-    outgoing_tx(
-        &mut core().db.messages().lock(),
-        conversation,
-        group,
-        author,
-        message_id,
-        file_id,
-        size,
-        recipients,
-        roster,
-        retained_until,
-        now,
-    )
+    let (group, roster) = (&group.group_id(), &group.roster());
+    let post = Post { conversation, group, author, message_id, file_id, size, recipients, roster };
+    outgoing_tx(&mut core().db.messages().lock(), &post, retained_until, now)
+}
+
+struct Post<'a> {
+    conversation: &'a [u8; 16],
+    group: &'a [u8; 32],
+    author: &'a [u8; 32],
+    message_id: [u8; 16],
+    file_id: [u8; 32],
+    size: u64,
+    recipients: &'a [[u8; 32]],
+    roster: &'a [[u8; 32]],
 }
 
 fn outgoing_tx(
-    conn: &mut Connection, conversation: &[u8; 16], group: &[u8; 32], author: &[u8; 32],
-    message_id: [u8; 16], file_id: [u8; 32], size: u64, recipients: &[[u8; 32]],
-    roster: &[[u8; 32]], retained_until: u64, now: u64,
+    conn: &mut Connection, post: &Post, retained_until: u64, now: u64,
 ) -> Result<Option<([u8; 16], AttachmentSharing)>> {
+    let &Post { conversation, group, author, message_id, file_id, size, recipients, roster } = post;
     let tx = conn.transaction()?;
     let existing = tx.query_row(
         "SELECT * FROM attachment_sharing WHERE conversation_id=?1 AND author=?2 AND message_id=?3",
@@ -558,20 +559,11 @@ mod tests {
         group: [u8; 32], retained_until: u64, now: u64,
     ) -> Option<([u8; 16], AttachmentSharing)> {
         let (file, size) = (g.offer.file_id, g.offer.size);
-        outgoing_tx(
-            db,
-            &g.conversation,
-            &group,
-            &g.author,
-            g.offer.message_id,
-            file,
-            size,
-            recipients,
-            roster,
-            retained_until,
-            now,
-        )
-        .unwrap()
+        let post = Post {
+            conversation: &g.conversation, group: &group, author: &g.author,
+            message_id: g.offer.message_id, file_id: file, size, recipients, roster,
+        };
+        outgoing_tx(db, &post, retained_until, now).unwrap()
     }
 
     #[test]

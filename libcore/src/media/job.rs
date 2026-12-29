@@ -27,9 +27,8 @@ impl MediaCancellation {
     }
 
     pub(crate) fn cancel(&self) {
-        if !self.cancelled.swap(true, Ordering::AcqRel) {
-            if let Some(on_cancel) = &self.on_cancel { on_cancel() }
-        }
+        if !self.cancelled.swap(true, Ordering::AcqRel)
+            && let Some(on_cancel) = &self.on_cancel { on_cancel() }
     }
 
     pub(crate) fn with_private(mut self,conv:[u8;16],generation:u64)->Self {self.privacy=Some((conv,generation));self}
@@ -180,9 +179,8 @@ mod tests {
 
     use super::*;
     use crate::media::{
-        frames::PixelFormat,
-        ports::{DecodedImageFrame, ImageFrameRequest, ImageProbe, MediaSource, VideoFrameRequest},
-        video::VideoProbe,
+        ports::{DecodedImageFrameRecord, ImageFrameRequestRecord, ImageProbeRecord, MediaSource, VideoFrameRequestRecord},
+        video::VideoProbeRecord,
     };
 
     struct Source {
@@ -221,17 +219,17 @@ mod tests {
             *self.released.lock().unwrap() += 1;
         }
 
-        fn inspect_image(&mut self) -> Result<ImageProbe> {
-            Ok(ImageProbe { width: 1, height: 1, animated: false, source_is_hdr: false })
+        fn inspect_image(&mut self) -> Result<ImageProbeRecord> {
+            Ok(ImageProbeRecord { width: 1, height: 1, animated: false, source_is_hdr: false })
         }
 
-        fn decode_image(&mut self, request: ImageFrameRequest) -> Result<DecodedImageFrame> {
+        fn decode_image(&mut self, request: ImageFrameRequestRecord) -> Result<DecodedImageFrameRecord> {
             assert_eq!(request.max_edge, 1);
-            Ok(DecodedImageFrame {
+            Ok(DecodedImageFrameRecord {
                 pixels: vec![1, 2, 3, 4],
                 width: 1,
                 height: 1,
-                format: PixelFormat::Rgba8,
+                rgba16: false,
                 source_is_hdr: false,
             })
         }
@@ -343,8 +341,8 @@ mod tests {
 
         fn release(&mut self) {}
 
-        fn inspect_video(&mut self) -> Result<VideoProbe> {
-            Ok(VideoProbe {
+        fn inspect_video(&mut self) -> Result<VideoProbeRecord> {
+            Ok(VideoProbeRecord {
                 container_mime: Some("video/mp4".into()), video_mime: "video/avc".into(),
                 video_tracks: 1, audio_tracks: 0, display_width: 32.0, display_height: 32.0,
                 duration_us: 100_000, frame_rate: Some(30.0), video_bitrate: Some(1_000),
@@ -353,10 +351,10 @@ mod tests {
             })
         }
 
-        fn open_video_frame(&mut self, request: VideoFrameRequest) -> Result<DecodedImageFrame> {
-            Ok(DecodedImageFrame {
-                pixels: vec![request.timestamp_us as u8, 0, 0, 255].repeat(32 * 32),
-                width: 32, height: 32, format: PixelFormat::Rgba8, source_is_hdr: false,
+        fn open_video_frame(&mut self, request: VideoFrameRequestRecord) -> Result<DecodedImageFrameRecord> {
+            Ok(DecodedImageFrameRecord {
+                pixels: [request.timestamp_us as u8, 0, 0, 255].repeat(32 * 32),
+                width: 32, height: 32, rgba16: false, source_is_hdr: false,
             })
         }
     }

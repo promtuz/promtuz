@@ -105,9 +105,8 @@ fn snapshot(c: &Core, key: &[u8; 32]) -> Option<(String, wire::Manifest)> {
 }
 
 fn rehash(c: &Core, key: &[u8; 32], index: usize, hash: [u8; 32]) {
-    if let Some(s) = c.transfers.streams.sources.lock().get_mut(key) {
-        if let Some(slot) = s.chunks.get_mut(index) { *slot = hash; }
-    }
+    if let Some(s) = c.transfers.streams.sources.lock().get_mut(key)
+        && let Some(slot) = s.chunks.get_mut(index) { *slot = hash; }
 }
 
 /// Only to a member the message went to, and only while it is still preparing.
@@ -173,7 +172,6 @@ async fn serve_snapshot(
             return super::serve::v2_error(s, v2::ErrorCode::Busy).await;
         }
         bounded(CHUNK_DEADLINE, v2::write_frame(s, &v2::Frame::Chunk { index, bytes })).await?;
-        crate::p2p::diagnostics::sent_content(CHUNK);
     }
     bounded(CONTROL_TIMEOUT, v2::write_frame(s, &v2::Frame::Complete { chunks_sent: count })).await?;
     s.finish().map_err(|e| Failure::wire(e.into()))
@@ -378,13 +376,13 @@ async fn pull_more(
     s.finish().map_err(|e| Failure::wire(e.into()))?;
     let mut file = crate::private_files::StorageFile::open(&row.path, true)
         .map_err(Failure::storage)?;
-    for index in start..end {
+    for (index, want) in (start..).zip(&manifest.chunks[start..end]) {
         let (got, bytes) = match bounded(CHUNK_DEADLINE, v2::read_frame_for(&mut r, v2::ReadPhase::Chunk)).await? {
             v2::Frame::Chunk { index, bytes } => (index, bytes),
             v2::Frame::Error(code) => return Err(remote_failure(code)),
             _ => return Err(invalid("expected a stream chunk")),
         };
-        if got as usize != index || bytes.len() as u64 != CHUNK || *blake3::hash(&bytes).as_bytes() != manifest.chunks[index] {
+        if got as usize != index || bytes.len() as u64 != CHUNK || *blake3::hash(&bytes).as_bytes() != *want {
             return Err(invalid("stream chunk does not match its description"));
         }
         let live = alive.lock();
@@ -395,7 +393,6 @@ async fn pull_more(
             params![key.as_slice(), index as u32 + 1, now_secs() as i64],
         ).map_err(Failure::storage)?;
         drop(live);
-        crate::p2p::diagnostics::received_verified(CHUNK);
     }
     match bounded(CONTROL_TIMEOUT, v2::read_frame_for(&mut r, v2::ReadPhase::Complete)).await? {
         v2::Frame::Complete { .. } => {},
@@ -438,22 +435,23 @@ pub(crate) fn seed(author: &[u8; 32], target: &[u8; 16], file_id: [u8; 32], size
     });
 }
 
-pub struct Following {
-    pub conversation: [u8; 16],
-    pub target: [u8; 16],
+#[derive(uniffi::Record)]
+pub struct FollowingRecord {
+    pub conversation_id: Vec<u8>,
+    pub dispatch_id: Vec<u8>,
     pub bytes: u64,
     pub active: bool,
 }
 
-pub fn following() -> Vec<Following> {
+pub fn following() -> Vec<FollowingRecord> {
     let c = core();
     let active: Vec<[u8; 32]> = c.transfers.streams.follows.lock().keys().copied().collect();
     let db = c.db.transfers().lock();
     let Ok(mut stmt) = db.prepare("SELECT key, conversation_id, dispatch_id, have FROM stream_follows") else { return Vec::new() };
     stmt.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, u32>(3)?)))
-        .map(|rows| rows.filter_map(|r| r.ok()).filter_map(|(key, conversation, target, have)| Some(Following {
+        .map(|rows| rows.filter_map(|r| r.ok()).filter_map(|(key, conversation, target, have)| Some(FollowingRecord {
             active: active.iter().any(|k| k.as_slice() == key.as_slice()),
-            conversation: conversation.try_into().ok()?, target: target.try_into().ok()?,
+            conversation_id: <[u8; 16]>::try_from(conversation).ok()?.into(), dispatch_id: <[u8; 16]>::try_from(target).ok()?.into(),
             bytes: have as u64 * CHUNK,
         })).collect())
         .unwrap_or_default()

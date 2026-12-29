@@ -94,6 +94,10 @@ impl Identity {
         Self::local_ipk_tx(&core().db.identity().lock())
     }
 
+    pub fn require_ipk() -> Result<[u8; 32]> {
+        Self::local_ipk().ok_or_else(|| anyhow!("identity not found"))
+    }
+
     pub(crate) fn local_ipk_tx(conn: &rusqlite::Connection) -> Option<[u8; 32]> {
         conn.query_row("SELECT ipk FROM identity WHERE id = 0", [], |r| r.get(0)).ok()
     }
@@ -120,13 +124,15 @@ impl Identity {
     }
 
     pub fn create(name: &str) -> Result<()> {
+        Self::enroll(get_signing_key().as_bytes(), name)
+    }
+
+    fn enroll(isk: &[u8; 32], name: &str) -> Result<()> {
         let name = validate_nickname(name).map_err(|e| anyhow!(e))?;
         let store = core().secure_store.get().ok_or(anyhow!("API is not initialized"))?;
 
-        let isk = get_signing_key();
-        let ipk = isk.verifying_key();
-        let enc_isk =
-            store.seal(isk.as_bytes().to_vec()).map_err(|e| anyhow!("seal failed: {e}"))?;
+        let ipk = SigningKey::from_bytes(isk).verifying_key();
+        let enc_isk = store.seal(isk.to_vec()).map_err(|e| anyhow!("seal failed: {e}"))?;
 
         Identity::save(IdentityRow {
             id: 0,
@@ -171,21 +177,7 @@ impl Identity {
         if Identity::get().is_some() {
             return Err(anyhow!("an identity already exists; restore requires a fresh install"));
         }
-        let name = validate_nickname(name).map_err(|e| anyhow!(e))?;
-        let store = core().secure_store.get().ok_or(anyhow!("API is not initialized"))?;
-
-        let ipk = SigningKey::from_bytes(isk).verifying_key();
-        let enc_isk = store.seal(isk.to_vec()).map_err(|e| anyhow!("seal failed: {e}"))?;
-
-        Identity::save(IdentityRow {
-            id: 0,
-            ipk: ipk.to_bytes(),
-            enc_isk,
-            created_at: now_ms(),
-            name,
-            avatar: None,
-            bio: String::new(),
-        })?;
+        Self::enroll(isk, name)?;
         core().db.identity().lock().execute("UPDATE identity SET restored = 1 WHERE id = 0", [])?;
         Ok(())
     }

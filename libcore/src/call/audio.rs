@@ -55,7 +55,7 @@ impl AudioPath {
             return None;
         }
         let samples: Vec<i16> =
-            pcm.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+            pcm.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
         let mut out = vec![0u8; MAX_PACKET];
         let n = self.encoder.lock().encode(&samples, &mut out).ok()?;
         out.truncate(n);

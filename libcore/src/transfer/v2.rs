@@ -321,7 +321,7 @@ fn decode_body(kind: u16, body: &[u8]) -> Result<Frame> {
             {
                 return Err(invalid("inconsistent attachment manifest"));
             }
-            let chunks = body[16..].chunks_exact(32).map(|hash| hash.try_into().unwrap()).collect();
+            let chunks = body[16..].as_chunks::<32>().0.to_vec();
             Frame::Manifest(Manifest { total_size, chunk_size, chunks })
         },
         4 | 9 => {
@@ -332,7 +332,7 @@ fn decode_body(kind: u16, body: &[u8]) -> Result<Frame> {
                 return Err(invalid("attachment range count disagrees with length"));
             }
             let ranges: Vec<_> = body[base+2..]
-                .chunks_exact(8)
+                .as_chunks::<8>().0.iter()
                 .map(|range| ChunkRange {
                     start: u32::from_le_bytes(range[..4].try_into().unwrap()),
                     end: u32::from_le_bytes(range[4..].try_into().unwrap()),

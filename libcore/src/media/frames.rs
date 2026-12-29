@@ -104,7 +104,7 @@ impl FrameStore {
         Ok(())
     }
 
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match &self.storage {
             Storage::Memory(frames) => frames.len(),
             Storage::Spool { frames, .. } => frames.len(),

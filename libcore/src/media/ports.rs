@@ -1,26 +1,25 @@
 use std::io::Write;
-use std::{fs::File, path::PathBuf};
+use std::fs::File;
 
 use anyhow::{Result, bail, ensure};
 
 use super::{
-    frames::PixelFormat,
-    policy::{MAX_SOURCE_BYTES, TimeRange},
+    policy::{MAX_SOURCE_BYTES, TimeRangeRecord},
     job::MediaCancellation,
-    video::{VideoEncodingPlan, VideoProbe},
+    video::{VideoEncodingPlanRecord, VideoProbeRecord},
 };
 
 pub const READ_CHUNK_BYTES: u32 = 1024 * 1024;
 
 /// The platform receives a core-selected decode target, never a quality or
 /// output-format decision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ImageFrameRequest {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ImageFrameRequestRecord {
     pub max_edge: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ImageProbe {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ImageProbeRecord {
     pub width: u32,
     pub height: u32,
     pub animated: bool,
@@ -29,36 +28,38 @@ pub struct ImageProbe {
 
 /// A single oriented platform-decoded frame. Animated platform formats fall
 /// back to their first displayed frame until their frame source is available.
-pub struct DecodedImageFrame {
+#[derive(uniffi::Record)]
+pub struct DecodedImageFrameRecord {
     pub pixels: Vec<u8>,
     pub width: u32,
     pub height: u32,
-    pub format: PixelFormat,
+    pub rgba16: bool,
     pub source_is_hdr: bool,
 }
 
 /// Core owns the requested rendition and output lease. The adapter receives no
 /// source path: it renders from the source lease it already owns.
-#[derive(Clone, Debug)]
-pub struct VideoRenderRequest {
-    pub plan: VideoEncodingPlan,
-    pub output: PathBuf,
-    pub trim: Option<TimeRange>,
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct VideoRenderRequestRecord {
+    pub output_path: String,
+    pub plan: VideoEncodingPlanRecord,
+    pub trim: Option<TimeRangeRecord>,
 }
 
 /// One bounded, displayed video frame. Core chooses the sampling timeline and
 /// output edge; the platform only decodes pixels from its opaque source lease.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct VideoFrameRequest {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct VideoFrameRequestRecord {
     pub timestamp_us: u64,
     pub max_edge: u32,
 }
 
 /// The adapter must inspect the MP4 it just wrote and decode its displayed
 /// poster frame. Core validates both before either artifact can be staged.
-pub struct VideoRenderReport {
-    pub output: VideoProbe,
-    pub poster: DecodedImageFrame,
+#[derive(uniffi::Record)]
+pub struct VideoRenderReportRecord {
+    pub output: VideoProbeRecord,
+    pub poster: DecodedImageFrameRecord,
     pub audio_removed: bool,
 }
 
@@ -77,23 +78,23 @@ pub trait MediaSource: Send {
         None
     }
 
-    fn inspect_image(&mut self) -> Result<ImageProbe> {
+    fn inspect_image(&mut self) -> Result<ImageProbeRecord> {
         bail!("This image format needs a platform decoder.")
     }
 
-    fn decode_image(&mut self, _request: ImageFrameRequest) -> Result<DecodedImageFrame> {
+    fn decode_image(&mut self, _request: ImageFrameRequestRecord) -> Result<DecodedImageFrameRecord> {
         bail!("This image format needs a platform decoder.")
     }
 
-    fn inspect_video(&mut self) -> Result<VideoProbe> {
+    fn inspect_video(&mut self) -> Result<VideoProbeRecord> {
         bail!("This video format needs a platform decoder.")
     }
 
-    fn open_video_frame(&mut self, _request: VideoFrameRequest) -> Result<DecodedImageFrame> {
+    fn open_video_frame(&mut self, _request: VideoFrameRequestRecord) -> Result<DecodedImageFrameRecord> {
         bail!("This device cannot decode video frames.")
     }
 
-    fn render_video(&mut self, _request: VideoRenderRequest) -> Result<VideoRenderReport> {
+    fn render_video(&mut self, _request: VideoRenderRequestRecord) -> Result<VideoRenderReportRecord> {
         bail!("This device cannot prepare video.")
     }
 }
@@ -228,27 +229,27 @@ impl SourceLease {
         ensure!(size>0,"The selected file is empty");self.length=Some(size);Ok(size)
     }
 
-    pub fn decode_image(&mut self, request: ImageFrameRequest) -> Result<DecodedImageFrame> {
+    pub fn decode_image(&mut self, request: ImageFrameRequestRecord) -> Result<DecodedImageFrameRecord> {
         self.check_cancelled()?;
         self.source.as_deref_mut().expect("released source").decode_image(request)
     }
 
-    pub fn inspect_image(&mut self) -> Result<ImageProbe> {
+    pub fn inspect_image(&mut self) -> Result<ImageProbeRecord> {
         self.check_cancelled()?;
         self.source.as_deref_mut().expect("released source").inspect_image()
     }
 
-    pub fn inspect_video(&mut self) -> Result<VideoProbe> {
+    pub fn inspect_video(&mut self) -> Result<VideoProbeRecord> {
         self.check_cancelled()?;
         self.source.as_deref_mut().expect("released source").inspect_video()
     }
 
-    pub fn open_video_frame(&mut self, request: VideoFrameRequest) -> Result<DecodedImageFrame> {
+    pub fn open_video_frame(&mut self, request: VideoFrameRequestRecord) -> Result<DecodedImageFrameRecord> {
         self.check_cancelled()?;
         self.source.as_deref_mut().expect("released source").open_video_frame(request)
     }
 
-    pub fn render_video(&mut self, request: VideoRenderRequest) -> Result<VideoRenderReport> {
+    pub fn render_video(&mut self, request: VideoRenderRequestRecord) -> Result<VideoRenderReportRecord> {
         self.check_cancelled()?;
         self.source.as_deref_mut().expect("released source").render_video(request)
     }

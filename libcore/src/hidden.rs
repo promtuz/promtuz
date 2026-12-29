@@ -166,12 +166,13 @@ fn dump_extras(peer: &[u8; 32], peer_hex: &str, base: bool, profile_rows: bool) 
     Ok(extras)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tag {
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct HiddenTag {
     pub code: String,
+    /// An index into the client's tag palette.
     pub color: u8,
 }
-impl Tag {
+impl HiddenTag {
     pub(crate) fn encode(&self) -> String {
         format!("{}:{}", self.code, self.color)
     }
@@ -219,7 +220,7 @@ pub(crate) fn markers_of(peer: &[u8; 32]) -> Result<Vec<[u8; 32]>> {
     if crate::data::device::is_main()
         && let Ok(shared) = crate::data::identity::shared_with(peer)
     {
-        let legacy = derive("promtuz 2026-11 hidden chat marker", &*shared, &[]);
+        let legacy = derive("promtuz 2026-11 hidden chat marker", &shared, &[]);
         if legacy != marker {
             markers.push(legacy);
         }
@@ -227,11 +228,11 @@ pub(crate) fn markers_of(peer: &[u8; 32]) -> Result<Vec<[u8; 32]>> {
     Ok(markers)
 }
 /// Two characters and a color, as the design shows. A counter breaks collisions among our own.
-fn tag_of(peer: &[u8; 32], conv: &[u8; 16], counter: u8) -> Result<Tag> {
+fn tag_of(peer: &[u8; 32], conv: &[u8; 16], counter: u8) -> Result<HiddenTag> {
     let h = derive("promtuz 2026-12 hidden chat tag", &*crate::data::identity::hidden_key()?, &[peer, conv, &[counter]]);
     let bits = u16::from_be_bytes([h[0], h[1]]);
     let code = [5, 0].iter().map(|s| ALPHABET[((bits >> s) & 31) as usize] as char).collect();
-    Ok(Tag { code, color: h[2] % COLORS })
+    Ok(HiddenTag { code, color: h[2] % COLORS })
 }
 
 pub(crate) fn is_hidden_tx(conn: &Connection, conv: &[u8; 16]) -> Result<bool> {
@@ -270,7 +271,7 @@ pub(crate) fn is_concealed(conv: &[u8; 16]) -> bool {
     let Some((true, vault)) = row else { return false };
     vault || sealed_for_backup(conv) || !core().private_sessions.read().contains_key(conv)
 }
-pub(crate) fn tag(conv: &[u8; 16]) -> Option<Tag> {
+pub(crate) fn tag(conv: &[u8; 16]) -> Option<HiddenTag> {
     let conn = core().db.messages().lock();
     let tag: Option<String> = conn
         .query_row("SELECT tag FROM private_conversations WHERE conversation_id=?1 AND hidden=1", [conv], |r| r.get(0))
@@ -278,7 +279,7 @@ pub(crate) fn tag(conv: &[u8; 16]) -> Option<Tag> {
         .ok()
         .flatten()
         .flatten();
-    tag.as_deref().and_then(Tag::decode)
+    tag.as_deref().and_then(HiddenTag::decode)
 }
 
 /// The marker standing in for `sender` while their hidden chat is sealed, as the chat is filed.
@@ -370,7 +371,7 @@ pub(crate) fn chat_with(peer: &[u8; 32]) -> Option<[u8; 16]> {
         .ok()?
 }
 
-pub(crate) fn fresh_tag(peer: &[u8; 32], conv: &[u8; 16]) -> Result<Tag> {
+pub(crate) fn fresh_tag(peer: &[u8; 32], conv: &[u8; 16]) -> Result<HiddenTag> {
     let taken: Vec<String> = crate::db::all(
         &core().db.messages().lock(),
         "SELECT tag FROM private_conversations WHERE hidden=1 AND tag IS NOT NULL AND conversation_id<>?1",
@@ -379,12 +380,12 @@ pub(crate) fn fresh_tag(peer: &[u8; 32], conv: &[u8; 16]) -> Result<Tag> {
     )?;
     (0..=u8::MAX)
         .map(|n| tag_of(peer, conv, n))
-        .find(|t| t.as_ref().map_or(true, |t| !taken.iter().any(|s| Tag::decode(s).is_some_and(|o| o.code == t.code))))
+        .find(|t| t.as_ref().map_or(true, |t| !taken.iter().any(|s| HiddenTag::decode(s).is_some_and(|o| o.code == t.code))))
         .ok_or_else(|| anyhow!("no free tag"))?
 }
 
 /// The chat must already be locked. An open session stays open; the person is sealed on lock.
-pub(crate) fn hide(conv: &[u8; 16]) -> Result<Tag> {
+pub(crate) fn hide(conv: &[u8; 16]) -> Result<HiddenTag> {
     let _configuration = core().private_configuration.lock();
     let peer = {
         let me = crate::data::identity::Identity::local_ipk();
@@ -522,11 +523,11 @@ fn seal_impl(conv: &[u8; 16], force: bool) -> Result<()> {
     let me = crate::data::identity::Identity::local_ipk();
     let (peer, vault, public, stored_marker, extras_value) = {
         let conn = core().db.messages().lock();
-        let row: Option<(bool, Option<Vec<u8>>, Vec<u8>, Option<Vec<u8>>)> = conn
+        let row = conn
             .query_row(
                 "SELECT hidden,vault,public_key,marker FROM private_conversations WHERE conversation_id=?1",
                 [conv],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, Option<Vec<u8>>>(3)?)),
             )
             .optional()?;
         let Some((true, vault, public, marker)) = row else { return Ok(()) };
@@ -1298,7 +1299,11 @@ mod tests {
         let (peer, conv) = chat(&scope);
         hide_conversation(conv.to_vec(), Some("backup-code".into())).unwrap();
         assert!(Contact::exists(&peer));
-        super::sealed_during(|| Ok(lock_private_conversations())).unwrap();
+        super::sealed_during(|| {
+            lock_private_conversations();
+            Ok(())
+        })
+        .unwrap();
         assert!(!scope.core.private_sessions.read().contains_key(&conv));
         assert_eq!(everywhere(&scope, &peer), Vec::<String>::new());
 

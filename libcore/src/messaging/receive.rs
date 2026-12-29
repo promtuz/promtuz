@@ -290,17 +290,9 @@ pub async fn process_inbound_envelope<C: DhtClient>(
             }
         },
         MlsEnvelopeP::GroupApplication { branch, message, proof } => {
-            let ours = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
-            Ok(crate::groups::recovery::receive(
-                ctx.provider,
-                &ours,
-                sender,
-                branch.0,
-                message,
-                proof.map(|p| p.0),
-                dispatch_id,
-                accepted_at_ms,
-            )?)
+            let ours = Identity::require_ipk()?;
+            let frame = crate::groups::recovery::Frame { branch: branch.0, message, proof: proof.map(|p| p.0) };
+            Ok(crate::groups::recovery::receive(ctx.provider, &ours, sender, frame, dispatch_id, accepted_at_ms)?)
         },
         MlsEnvelopeP::Welcome(env) => {
             let _gate = crate::sync::private_chat::gate_read();
@@ -398,7 +390,7 @@ fn process_pair_decline_inbound(sender: &DeviceAuth, d: PairDeclineP) -> Result<
     if d.sender_ipk.0 != sender_ipk {
         bail!("pair-decline sender_ipk mismatch");
     }
-    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    let our_ipk = Identity::require_ipk()?;
     if d.recipient_ipk.0 != our_ipk {
         bail!("pair-decline not addressed to us");
     }
@@ -465,7 +457,7 @@ fn process_application_inbound<C: DhtClient>(
     ctx: &MlsContext<'_, C>, sender: &DeviceAuth, env: MlsApplicationEnvelopeP,
     accepted_at_ms: u64, dispatch_id: [u8; 16],
 ) -> Result<InboundDecoded> {
-    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    let our_ipk = Identity::require_ipk()?;
     process_application_inbound_for(ctx, sender, &our_ipk, env, accepted_at_ms, dispatch_id)
 }
 
@@ -1034,7 +1026,7 @@ fn receive_own_post(
     conv: [u8; 16], did: [u8; 16], accepted_at_ms: u64, reply_to: Option<[u8; 16]>, body: Body,
     forwarded: Option<String>,
 ) -> Result<()> {
-    let me = crate::data::identity::Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    let me = crate::data::identity::Identity::require_ipk()?;
     let timestamp = accepted_at_secs(accepted_at_ms);
     let file = match &body {
         Body::Attachment { file_id, size, .. } => Some((*file_id, *size)),

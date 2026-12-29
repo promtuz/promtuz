@@ -9,16 +9,10 @@ pub(super) const MAX_FRAMES: u32 = 600;
 pub(super) const MAX_DURATION_CS: u64 = 30_000;
 const MAX_BOXES: usize = 4096;
 
-#[derive(Clone, Debug, Default)]
-pub struct AvifInfo {
+#[derive(Clone, Debug, Default, uniffi::Record)]
+pub struct AvifInfoRecord {
     pub width: u32,
     pub height: u32,
-    /// Conservative pixels needed for one decoded image, including auxiliary
-    /// images and grid assembly, before cropping. Does not multiply by frames
-    /// or the AV1 decoder's reference buffers; callers budget those separately.
-    pub decoded_pixel_count: u64,
-    /// Largest declared coded or grid-canvas edge, including auxiliary images.
-    pub max_coded_edge: u32,
     pub animated: bool,
     pub frame_count: u32,
     /// One sequence pass, rounded to milliseconds; still images have no timing.
@@ -36,22 +30,28 @@ pub struct AvifInfo {
     pub has_icc: bool,
     pub rotation_quarter_turns: u8,
     pub mirror_axis: Option<u8>,
-    pub content_light_level: Option<ContentLightLevel>,
-    pub mastering_display: Option<MasteringDisplay>,
+    /// Conservative pixels needed for one decoded image, including auxiliary
+    /// images and grid assembly, before cropping. Does not multiply by frames
+    /// or the AV1 decoder's reference buffers; callers budget those separately.
+    pub decoded_pixel_count: u64,
+    /// Largest declared coded or grid-canvas edge, including auxiliary images.
+    pub max_coded_edge: u32,
+    pub content_light_level: Option<AvifContentLightLevelRecord>,
+    pub mastering_display: Option<AvifMasteringDisplayRecord>,
 }
 
 /// Source `clli` values in cd/m². Zero means the source declares no upper bound;
-/// an absent box is represented separately by `None` on AvifInfo.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ContentLightLevel {
+/// an absent box is represented separately by `None` on AvifInfoRecord.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AvifContentLightLevelRecord {
     pub max_content_light_level: u16,
     pub max_frame_average_light_level: u16,
 }
 
 /// Source `mdcv` values, not display capability or measured content brightness.
 /// Chromaticities are CIE 1931 xy × 50000; luminances are cd/m² × 10000.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MasteringDisplay {
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AvifMasteringDisplayRecord {
     pub red_x: u16,
     pub red_y: u16,
     pub green_x: u16,
@@ -124,7 +124,7 @@ fn children(b: BoxRef<'_>, skip: usize) -> Result<Vec<BoxRef<'_>>> {
 
 /// Recognizes AVIF brands, bounds image/sequence resources, and reads metadata
 /// associated with the primary image or colour track. No bytes are rewritten.
-pub fn inspect_avif(bytes: &[u8]) -> Result<Option<AvifInfo>> {
+pub fn inspect_avif(bytes: &[u8]) -> Result<Option<AvifInfoRecord>> {
     if bytes.get(4..8) != Some(b"ftyp".as_slice()) {
         return Ok(None);
     }
@@ -134,7 +134,7 @@ pub fn inspect_avif(bytes: &[u8]) -> Result<Option<AvifInfo>> {
     let ftyp = &bytes[8..size];
     let is_avif = ftyp[..4] == *b"avif"
         || ftyp[..4] == *b"avis"
-        || ftyp[8..].chunks_exact(4).any(|b| b == b"avif" || b == b"avis");
+        || ftyp[8..].as_chunks::<4>().0.iter().any(|b| b == b"avif" || b == b"avis");
     if !is_avif {
         return Ok(None);
     }
@@ -196,7 +196,7 @@ pub fn inspect_avif(bytes: &[u8]) -> Result<Option<AvifInfo>> {
     Ok(Some(info))
 }
 
-fn inspect_meta(meta: BoxRef<'_>, file_len: usize) -> Result<AvifInfo> {
+fn inspect_meta(meta: BoxRef<'_>, file_len: usize) -> Result<AvifInfoRecord> {
     let list = children(meta, 4)?;
     let pitm = child(&list, b"pitm")?;
     let primary = match pitm.data.first() {
@@ -279,7 +279,7 @@ fn inspect_meta(meta: BoxRef<'_>, file_len: usize) -> Result<AvifInfo> {
             .ok_or_else(|| anyhow!("AVIF decoded pixel count overflow"))?;
     }
     ensure!(pos == ipma.data.len(), "Trailing AVIF associations");
-    let mut info = properties(&selected, AvifInfo::default())?;
+    let mut info = properties(&selected, AvifInfoRecord::default())?;
     let refs = item_references(&list)?;
     info.has_alpha =
         item_has_alpha(primary, &auxiliary_types, &refs, &mut Vec::new(), &mut BTreeMap::new())?;
@@ -406,7 +406,7 @@ fn item_has_alpha(
     Ok(value)
 }
 
-fn properties(props: &[BoxRef<'_>], mut info: AvifInfo) -> Result<AvifInfo> {
+fn properties(props: &[BoxRef<'_>], mut info: AvifInfoRecord) -> Result<AvifInfoRecord> {
     for prop in props {
         if prop.kind == b"ispe" {
             info.width = be32(prop.data, 4)?;
@@ -452,7 +452,7 @@ fn properties(props: &[BoxRef<'_>], mut info: AvifInfo) -> Result<AvifInfo> {
                     info.content_light_level.is_none(),
                     "Duplicate AVIF content light metadata"
                 );
-                info.content_light_level = Some(ContentLightLevel {
+                info.content_light_level = Some(AvifContentLightLevelRecord {
                     max_content_light_level: be16(prop.data, 0)?,
                     max_frame_average_light_level: be16(prop.data, 2)?,
                 });
@@ -465,7 +465,7 @@ fn properties(props: &[BoxRef<'_>], mut info: AvifInfo) -> Result<AvifInfo> {
                     info.mastering_display.is_none(),
                     "Duplicate AVIF mastering display metadata"
                 );
-                info.mastering_display = Some(MasteringDisplay {
+                info.mastering_display = Some(AvifMasteringDisplayRecord {
                     green_x: be16(prop.data, 0)?,
                     green_y: be16(prop.data, 2)?,
                     blue_x: be16(prop.data, 4)?,
@@ -590,7 +590,7 @@ fn validate_locations(iloc: BoxRef<'_>, siblings: &[BoxRef<'_>], file_len: usize
 }
 
 struct TrackInspection {
-    info: AvifInfo,
+    info: AvifInfoRecord,
     id: u32,
     is_colour: bool,
     aux_for: Vec<u32>,
@@ -634,7 +634,7 @@ fn inspect_track(trak: BoxRef<'_>, file_len: usize) -> Result<TrackInspection> {
     ensure!(be32(stsd.data, 4)? == 1, "Unsupported AVIF sample descriptions");
     let descriptions = children(stsd, 8)?;
     let sample = child(&descriptions, b"av01")?;
-    let info = AvifInfo {
+    let info = AvifInfoRecord {
         width: u32::from(be16(sample.data, 24)?),
         height: u32::from(be16(sample.data, 26)?),
         ..Default::default()
@@ -642,7 +642,7 @@ fn inspect_track(trak: BoxRef<'_>, file_len: usize) -> Result<TrackInspection> {
     validate_dimensions(info.width, info.height)?;
     // Preserve sample-entry allocation dimensions even if a later property
     // gives a smaller display canvas or clean aperture.
-    let info = AvifInfo {
+    let info = AvifInfoRecord {
         decoded_pixel_count: u64::from(info.width) * u64::from(info.height),
         max_coded_edge: info.width.max(info.height),
         ..info
@@ -724,7 +724,7 @@ mod tests {
 
     #[test]
     fn reject_truncated_or_ambiguous_hdr_metadata_without_inventing_values() {
-        let base = || AvifInfo { width: 16, height: 16, ..Default::default() };
+        let base = || AvifInfoRecord { width: 16, height: 16, ..Default::default() };
         for (kind, size) in [(b"clli".as_slice(), 4), (b"mdcv".as_slice(), 24)] {
             for length in (0..size).chain(std::iter::once(size + 1)) {
                 let data = vec![0u8; length];
@@ -747,7 +747,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             declared.content_light_level,
-            Some(ContentLightLevel {
+            Some(AvifContentLightLevelRecord {
                 max_content_light_level: 0,
                 max_frame_average_light_level: 0,
             })

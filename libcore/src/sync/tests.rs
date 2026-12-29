@@ -219,7 +219,7 @@ fn a_replacement_keeps_its_chunks_and_drops_abandoned_taken_keys() {
             last,
         }
     };
-    let ab = vec![e(c, "a", b"new", false, 2, FROM), e(c, "b", b"new", false, 2, FROM)];
+    let ab = [e(c, "a", b"new", false, 2, FROM), e(c, "b", b"new", false, 2, FROM)];
     assert!(exchange(&stale, ME, chunk(10, [1; 8], 0, 2, vec![ab[0].clone()], false), now).is_empty());
     assert!(!exchange(&stale, ME, SyncMsg::Digests { from: FROM, tops: vec![(c, [9; 32])] }, now).is_empty());
     assert!(exchange(&stale, ME, chunk(10, [1; 8], 1, 2, vec![ab[1].clone()], true), now).is_empty());

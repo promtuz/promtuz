@@ -40,12 +40,15 @@ pub mod send;
 pub mod session;
 pub mod welcome;
 
+type ScopeLock = Arc<tokio::sync::Mutex<()>>;
+type DispatchKey = ([u8; 32], [u8; 16]);
+
 #[derive(Default)]
 pub(crate) struct Messaging {
     /// One `lazy_create_group` at a time per scope: concurrent first sends would each burn a
     /// KeyPackage and create a duplicate group. Entries are never removed.
-    group_create:      parking_lot::Mutex<HashMap<Vec<u8>, Arc<tokio::sync::Mutex<()>>>>,
-    failed_dispatches: parking_lot::Mutex<HashMap<([u8; 32], [u8; 16]), u8>>,
+    group_create:      parking_lot::Mutex<HashMap<Vec<u8>, ScopeLock>>,
+    failed_dispatches: parking_lot::Mutex<HashMap<DispatchKey, u8>>,
     /// Per-`welcome_id` failure counts, in memory only: a restart resets them, and the home's TTL
     /// still bounds the queue.
     welcome_retries:   parking_lot::Mutex<HashMap<[u8; 8], u8>>,
@@ -121,10 +124,9 @@ pub async fn delete(conversation: [u8; 16], target: [u8; 16], for_everyone: bool
             let row = Message::hard_delete(&conversation, &target);
             if let Some(row) = &row
                 && let Some(sender) = row.sender_ipk.as_deref().and_then(|s| <[u8; 32]>::try_from(s).ok()).or(Identity::local_ipk())
+                && let Err(e) = crate::sync::deleted::changed(&conversation, &target, sender)
             {
-                if let Err(e) = crate::sync::deleted::changed(&conversation, &target, sender) {
-                    log::warn!("SYNC: delete-for-me not recorded: {e}");
-                }
+                log::warn!("SYNC: delete-for-me not recorded: {e}");
             }
             row
         };
@@ -150,7 +152,7 @@ pub async fn react(
     let queued = {
         let _access = crate::privacy::require_access(&conversation)?;
         ensure!(!crate::requests::is_request_chat(&conversation), "Accept the request first");
-        let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+        let our_ipk = Identity::require_ipk()?;
         let ts = now_secs();
         if Reaction::apply(&conversation, &target, &our_ipk, &emoji, add, ts) {
             ReactionEv {
@@ -265,7 +267,7 @@ pub(crate) fn queue_control(
     let durable = ttl_ms == 0
         && !matches!(&payload, AppPayload::Receipt { .. } | AppPayload::ReceiptDetails(_));
     ensure!(!crate::requests::is_request_chat(&conversation), "request not accepted");
-    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    let our_ipk = Identity::require_ipk()?;
     let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
 
     if Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF) {
@@ -309,14 +311,16 @@ pub(crate) fn queue_control(
         core().db.outbox(),
         &PromtuzMlsProvider::shared(),
         gid,
-        id,
-        payload.ser()?,
-        &recipients,
-        &ipk_signer,
-        OpType::Control,
-        wake,
-        ttl_ms,
-        durable,
+        crate::groups::recovery::Outbound {
+            id,
+            payload: payload.ser()?,
+            recipients: &recipients,
+            signer: &ipk_signer,
+            kind: OpType::Control,
+            wake,
+            ttl_ms,
+            durable,
+        },
     )?;
     // A signed group's copies carry a branch-derived wire id.
     let guard = ControlDispatchGuard { id: copies.first().map_or(id, |c| c.1), ephemeral: !durable };

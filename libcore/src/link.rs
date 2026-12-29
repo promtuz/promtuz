@@ -92,8 +92,8 @@ enum LinkMsg {
     Intro { ipk: Bytes<32>, name: String, avatar: Option<Vec<u8>> },
     Request { device_pk: Bytes<32>, tls_pk: Bytes<32>, kind: DeviceKind, name: String },
     Grant {
-        auth:    DeviceAuth,
-        list:    DeviceList,
+        auth:    Box<DeviceAuth>,
+        list:    Box<DeviceList>,
         name:    String,
         bio:     String,
         avatar:  Option<Vec<u8>>,
@@ -293,9 +293,9 @@ struct Waiting {
 }
 
 enum NewSide {
-    Waiting(Waiting),
+    Waiting(Box<Waiting>),
     /// Main scanned and introduced itself; our request is sent.
-    Introduced { channel: Channel, device: SigningKey, ipk: Bytes<32> },
+    Introduced { channel: Box<Channel>, device: Box<SigningKey>, ipk: Bytes<32> },
 }
 
 /// Never held across a wait; `offer` and `cancel` trip the token to stop one.
@@ -375,7 +375,7 @@ pub async fn offer(name: String, kind: u8) -> Result<String> {
     let mut state = NEW_SIDE.lock();
     ensure!(!cancel.is_cancelled(), "linking was cancelled");
     ensure!(Identity::local_ipk().is_none(), "this device already has an account");
-    state.side = Some(NewSide::Waiting(waiting));
+    state.side = Some(NewSide::Waiting(Box::new(waiting)));
     Ok(text)
 }
 
@@ -390,6 +390,7 @@ pub fn cancel() {
 pub async fn await_main() -> Result<LinkIntro> {
     let (side, cancel) = take_new_side();
     let Some(NewSide::Waiting(w)) = side else { bail!("show a link code first") };
+    let w = *w;
     let (channel, ipk, intro) = unless_cancelled(&cancel, async {
         let (conn, mut tx, mut rx) = w.pipe;
         match SHandshakePacket::unpack(&mut rx).await? {
@@ -419,7 +420,7 @@ pub async fn await_main() -> Result<LinkIntro> {
     .await?;
     let mut state = NEW_SIDE.lock();
     ensure!(!cancel.is_cancelled(), "linking was cancelled");
-    state.side = Some(NewSide::Introduced { channel, device: w.device, ipk });
+    state.side = Some(NewSide::Introduced { channel: Box::new(channel), device: Box::new(w.device), ipk });
     Ok(intro)
 }
 
@@ -616,8 +617,8 @@ pub async fn decide_request(pending: Pending, approve: bool) -> Result<()> {
         ensure!(crate::data::device::publish_own_list(&session).await?, "the relays didn't take the new list");
         let identity = Identity::get().ok_or(anyhow!("no identity"))?;
         let grant = LinkMsg::Grant {
-            auth,
-            list: list.clone(),
+            auth: Box::new(auth),
+            list: Box::new(list.clone()),
             name: identity.name(),
             bio: identity.details().bio,
             avatar: identity.avatar(),
@@ -875,10 +876,10 @@ fn replace_list(own: &DeviceList, devices: Vec<DeviceEntry>, removed: bool) -> R
         crate::data::app_prefs::set(crate::data::backup::ROTATION_DUE, "1")?;
     }
     core().spawn(async move {
-        if let Some(session) = core().session() {
-            if !matches!(crate::data::device::publish_own_list(&session).await, Ok(true)) {
-                log::warn!("DEVICES: the new list goes out on the next connect");
-            }
+        if let Some(session) = core().session()
+            && !matches!(crate::data::device::publish_own_list(&session).await, Ok(true))
+        {
+            log::warn!("DEVICES: the new list goes out on the next connect");
         }
         if removed {
             crate::groups::devices::reconcile().await;
@@ -908,10 +909,10 @@ async fn unlist(added: &DeviceList, before: &DeviceList) {
     if let Err(e) = crate::data::app_prefs::set(crate::data::backup::ROTATION_DUE, "1") {
         log::error!("DEVICES: couldn't mark backup rotation due: {e}");
     }
-    if let Some(session) = core().session() {
-        if !matches!(crate::data::device::publish_own_list(&session).await, Ok(true)) {
-            log::warn!("DEVICES: the shorter list goes out on the next connect");
-        }
+    if let Some(session) = core().session()
+        && !matches!(crate::data::device::publish_own_list(&session).await, Ok(true))
+    {
+        log::warn!("DEVICES: the shorter list goes out on the next connect");
     }
     core().spawn(async move {
         crate::groups::devices::reconcile().await;
@@ -961,15 +962,15 @@ mod tests {
     fn a_grant_from_before_hidden_chats_still_links() {
         let device = crate::test_support::device(7, 2);
         let grant = LinkMsg::Grant {
-            auth: device.auth.clone(),
-            list: DeviceList {
+            auth: Box::new(device.auth),
+            list: Box::new(DeviceList {
                 ipk: device.auth.ipk,
                 version: 1,
                 devices: vec![],
                 max_id: 1,
                 issued_at: 1,
                 sig: Bytes([0; 64]),
-            },
+            }),
             name: "Dana".into(),
             bio: String::new(),
             avatar: None,

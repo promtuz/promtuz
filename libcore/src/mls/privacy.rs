@@ -53,6 +53,52 @@ pub(crate) fn installed(gid: &[u8; 32], conv: &[u8; 16], public: &[u8]) -> bool 
     == Some(2)
 }
 
+fn recode_group(tx: &Connection, gid: &[u8; 32], key: &[u8], seal: bool) -> Result<()> {
+    let rows = crate::db::all(
+        tx,
+        "SELECT key_tag,sub_key,value FROM mls_storage WHERE group_id=?1",
+        [key],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Vec<u8>>(2)?)),
+    )?;
+    for (tag, sub, value) in rows {
+        if sealed(&value) != seal {
+            let value = if seal { seal_storage(tx, key, &value)? } else { open_storage(tx, key, &value)? };
+            tx.execute(
+                "UPDATE mls_storage SET value=?4 WHERE group_id=?1 AND key_tag=?2 AND sub_key=?3",
+                params![key, tag, sub, value],
+            )?;
+        }
+    }
+    if seal {
+        super::recovery::privatize_snapshots(tx, gid, key)?;
+    } else {
+        super::recovery::publicize_snapshots(tx, gid, key)?;
+    }
+    // Signed proofs carry historical names, roles and changes. They have no transport
+    // secrets, but must share the history code boundary rather than becoming a readable log.
+    for (table, column) in [("mls_replay", "payload"), ("mls_group_received", "payload"),
+        ("mls_branches", "change_blob"), ("mls_branches", "proof"), ("mls_join_history", "history")] {
+        let rows = crate::db::all(
+            tx,
+            &format!("SELECT rowid,{column} FROM {table} WHERE group_id=?1 AND length({column})>0"),
+            [gid],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)),
+        )?;
+        for (row, value) in rows {
+            if sealed(&value) != seal {
+                let value = if seal { seal_payload(tx, gid, &value)? } else { open_payload(tx, gid, &value)? };
+                tx.execute(&format!("UPDATE {table} SET {column}=?2 WHERE rowid=?1"), params![row, value])?;
+            }
+        }
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO mls_group_size(group_id,total_bytes)
+        SELECT ?1,coalesce(sum(length(value)),0) FROM mls_storage WHERE group_id=?1",
+        [key],
+    )?;
+    Ok(())
+}
+
 /// Caller holds the group's operation lock. The messages DB already owns the code-wrapped key.
 /// Publish the mirror before conversion: a failed conversion then blocks use instead of allowing
 /// a late transport operation to write plaintext. Startup retries before opening network sessions.
@@ -76,45 +122,7 @@ pub(crate) fn install(
         return Ok(());
     }
     let tx = conn.transaction()?;
-    let rows = crate::db::all(
-        &tx,
-        "SELECT key_tag,sub_key,value FROM mls_storage WHERE group_id=?1",
-        [&key],
-        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Vec<u8>>(2)?)),
-    )?;
-    for (tag, sub, value) in rows {
-        if !sealed(&value) {
-            tx.execute(
-                "UPDATE mls_storage SET value=?4 WHERE group_id=?1 AND key_tag=?2 AND sub_key=?3",
-                params![key, tag, sub, seal_storage(&tx, &key, &value)?],
-            )?;
-        }
-    }
-    super::recovery::privatize_snapshots(&tx, gid, &key)?;
-    // Signed proofs carry historical names, roles and changes. They have no transport
-    // secrets, but must share the history code boundary rather than becoming a readable log.
-    for (table, column) in [("mls_replay", "payload"), ("mls_group_received", "payload"),
-        ("mls_branches", "change_blob"), ("mls_branches", "proof"), ("mls_join_history", "history")] {
-        let rows = crate::db::all(
-            &tx,
-            &format!("SELECT rowid,{column} FROM {table} WHERE group_id=?1 AND length({column})>0"),
-            [gid],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)),
-        )?;
-        for (row, value) in rows {
-            if !sealed(&value) {
-                tx.execute(
-                    &format!("UPDATE {table} SET {column}=?2 WHERE rowid=?1"),
-                    params![row, seal_payload(&tx, gid, &value)?],
-                )?;
-            }
-        }
-    }
-    tx.execute(
-        "INSERT OR REPLACE INTO mls_group_size(group_id,total_bytes)
-        SELECT ?1,coalesce(sum(length(value)),0) FROM mls_storage WHERE group_id=?1",
-        [&key],
-    )?;
+    recode_group(&tx, gid, &key, true)?;
     tx.commit()?;
     conn.execute_batch(
         "PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
@@ -138,43 +146,7 @@ pub(crate) fn uninstall(gid: &[u8; 32]) -> Result<()> {
     let mut key = Vec::new();
     ciborium::ser::into_writer(&openmls::prelude::GroupId::from_slice(gid), &mut key)?;
     let tx = conn.transaction()?;
-    let rows = crate::db::all(
-        &tx,
-        "SELECT key_tag,sub_key,value FROM mls_storage WHERE group_id=?1",
-        [&key],
-        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Vec<u8>>(2)?)),
-    )?;
-    for (tag, sub, value) in rows {
-        if sealed(&value) {
-            tx.execute(
-                "UPDATE mls_storage SET value=?4 WHERE group_id=?1 AND key_tag=?2 AND sub_key=?3",
-                params![key, tag, sub, open_storage(&tx, &key, &value)?],
-            )?;
-        }
-    }
-    super::recovery::publicize_snapshots(&tx, gid, &key)?;
-    for (table, column) in [("mls_replay", "payload"), ("mls_group_received", "payload"),
-        ("mls_branches", "change_blob"), ("mls_branches", "proof"), ("mls_join_history", "history")] {
-        let rows = crate::db::all(
-            &tx,
-            &format!("SELECT rowid,{column} FROM {table} WHERE group_id=?1 AND length({column})>0"),
-            [gid],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)),
-        )?;
-        for (row, value) in rows {
-            if sealed(&value) {
-                tx.execute(
-                    &format!("UPDATE {table} SET {column}=?2 WHERE rowid=?1"),
-                    params![row, open_payload(&tx, gid, &value)?],
-                )?;
-            }
-        }
-    }
-    tx.execute(
-        "INSERT OR REPLACE INTO mls_group_size(group_id,total_bytes)
-        SELECT ?1,coalesce(sum(length(value)),0) FROM mls_storage WHERE group_id=?1",
-        [&key],
-    )?;
+    recode_group(&tx, gid, &key, false)?;
     tx.execute("DELETE FROM mls_private_conversations WHERE group_id=?1", [gid])?;
     tx.commit()?;
     Ok(())
@@ -216,6 +188,13 @@ pub(crate) fn clear_private_group_tx(conn: &Connection, gid: &[u8; 32]) -> Resul
     Ok(())
 }
 
+type Parked = (i64, [u8; 32], [u8; 16], u64, Vec<u8>, bool);
+type LockRow = ([u8; 16], Vec<u8>, Vec<u8>, Vec<u8>);
+
+fn lock_row(r: &rusqlite::Row) -> rusqlite::Result<LockRow> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+}
+
 fn envelope_group(envelope: &common::proto::mls_wire::MlsEnvelopeP) -> Option<[u8; 32]> {
     use common::proto::mls_wire::MlsEnvelopeP::*;
     match envelope {
@@ -246,14 +225,14 @@ pub(crate) fn prepare_direct_envelope(
         _ => return Ok(false),
     };
     let _configuration = core().private_configuration.lock();
-    let private: Option<([u8; 16], Vec<u8>, Vec<u8>, Vec<u8>)> = {
+    let private = {
         let conn = core().db.messages().lock();
         conn.query_row("SELECT p.conversation_id,p.public_key,p.salt,p.wrapped_key
             FROM private_conversations p JOIN conversations c ON c.id=p.conversation_id
             JOIN conversation_members m ON m.conversation_id=c.id
             WHERE c.kind=0 AND m.member_ipk=?1
               AND NOT EXISTS(SELECT 1 FROM conversations other WHERE other.mls_group_id=?2 AND other.id<>c.id)",
-            params![sender,gid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?
+            params![sender,gid],lock_row).optional()?
     };
     // A sealed hidden chat has no roster row; its marker recognizes the person instead.
     let private = match private {
@@ -263,7 +242,7 @@ pub(crate) fn prepare_direct_envelope(
                 "SELECT p.conversation_id,p.public_key,p.salt,p.wrapped_key FROM private_conversations p
                 WHERE p.conversation_id=?1
                   AND NOT EXISTS(SELECT 1 FROM conversations other WHERE other.mls_group_id=?2 AND other.id<>?1)",
-                params![conv, gid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?,
+                params![conv, gid], lock_row).optional()?,
             None => None,
         },
     };
@@ -281,8 +260,7 @@ pub(crate) fn prepare_direct_envelope(
                 &e.welcome_blob.0,
             ),
             MlsEnvelopeP::Application(e) => {
-                let ours = crate::data::identity::Identity::local_ipk()
-                    .ok_or_else(|| anyhow::anyhow!("identity not found"))?;
+                let ours = crate::data::identity::Identity::require_ipk()?;
                 common::proto::mls_wire::envelope_signing_input(
                     common::PROTOCOL_VERSION,
                     &ours,
@@ -292,8 +270,7 @@ pub(crate) fn prepare_direct_envelope(
                 )
             },
             MlsEnvelopeP::GroupApplication { branch, message: e, .. } => {
-                let ours = crate::data::identity::Identity::local_ipk()
-                    .ok_or_else(|| anyhow::anyhow!("identity not found"))?;
+                let ours = crate::data::identity::Identity::require_ipk()?;
                 common::proto::mls_wire::group_envelope_signing_input(
                     common::PROTOCOL_VERSION,
                     &ours,
@@ -327,7 +304,7 @@ pub(crate) fn prepare_outgoing_direct(
         return Ok(());
     }
     let _configuration = core().private_configuration.lock();
-    let private: Option<([u8; 16], Vec<u8>, Vec<u8>, Vec<u8>)> = {
+    let private = {
         let conn = core().db.messages().lock();
         conn.query_row(
             "SELECT p.conversation_id,p.public_key,p.salt,p.wrapped_key
@@ -335,7 +312,7 @@ pub(crate) fn prepare_outgoing_direct(
             JOIN conversation_members m ON m.conversation_id=c.id
             WHERE c.kind=0 AND m.member_ipk=?1",
             [peer],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            lock_row,
         )
         .optional()?
     };
@@ -458,7 +435,7 @@ async fn drain_generation<C: crate::quic::dht_client::DhtClient>(
             && !crate::hidden::sealed_for_backup(&conv)
             && !crate::hidden::vault_present(&conv)
     };
-    let rows=provider.storage().with_conn(|conn| -> Result<Vec<(i64,[u8;32],[u8;16],u64,Vec<u8>,bool)>> {
+    let rows=provider.storage().with_conn(|conn| -> Result<Vec<Parked>> {
         Ok(crate::db::all(conn,"SELECT i.rowid,i.sender,i.dispatch_id,i.accepted_at_ms,i.envelope,i.hidden FROM mls_private_inbox i JOIN mls_private_conversations p ON p.group_id=i.group_id WHERE p.conversation_id=?1 ORDER BY i.rowid",[conv],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?)
     })?;
     for (row, sender, id, accepted, payload, hidden) in rows {

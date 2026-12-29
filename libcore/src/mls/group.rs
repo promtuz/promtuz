@@ -150,7 +150,7 @@ pub enum CommitOutcome {
     /// Refused on every honest device alike: nothing merged.
     Refused,
     /// Merged. For a group with signed rules, the change it made.
-    Merged(Option<Changed>),
+    Merged(Option<Box<Changed>>),
 }
 
 /// `sender` is bound to the authenticated MLS leaf, the only authority on authorship in a group.
@@ -565,7 +565,7 @@ impl MlsGroupHandle {
                 let before = self.meta().map(|m| m.effective());
                 self.merge_staged_commit(provider, staged)?;
                 Ok(CommitOutcome::Merged(
-                    change.zip(before).map(|(signed, before)| Changed { signed, before }),
+                    change.zip(before).map(|(signed, before)| Box::new(Changed { signed, before })),
                 ))
             },
             Err(why) => {

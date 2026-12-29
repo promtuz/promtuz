@@ -14,7 +14,6 @@ use super::sharing;
 use super::store;
 use super::v2;
 use super::wire;
-use crate::p2p::diagnostics;
 use crate::state::Core;
 
 /// Retention is keyed by content hash alone, so the outgoing message row scopes a pull to whom
@@ -104,6 +103,12 @@ pub(super) async fn v2_error(s: &mut TransferSend, code: v2::ErrorCode) -> Resul
     Ok(())
 }
 
+struct Asked {
+    file_id: [u8; 32],
+    requested: Option<Vec<ranges::ChunkRange>>,
+    grant: Option<[u8; 32]>,
+}
+
 /// Each stream carries one Describe or Pull, with its own cancellation scope.
 async fn serve_v2(
     c: &Core, link: &crate::p2p::PeerLink, local: &wire::Auth, s: &mut TransferSend,
@@ -112,24 +117,24 @@ async fn serve_v2(
     let limits = bounded(CONTROL_TIMEOUT, v2::exchange_hello(s, r)).await?;
     let request = bounded(CONTROL_TIMEOUT, v2::read_frame_for(r, v2::ReadPhase::Request)).await?;
     expect_fin(r).await?;
-    let (file_id, requested, grant) = match request {
-        v2::Frame::Describe { file_id } => (file_id, None, None),
-        v2::Frame::Pull { file_id, ranges } => (file_id, Some(ranges), None),
-        v2::Frame::DescribeShared { file_id, grant } if limits.sharing => (file_id, None, Some(grant)),
-        v2::Frame::PullShared { file_id, grant, ranges } if limits.sharing => (file_id, Some(ranges), Some(grant)),
+    let asked = match request {
+        v2::Frame::Describe { file_id } => Asked { file_id, requested: None, grant: None },
+        v2::Frame::Pull { file_id, ranges } => Asked { file_id, requested: Some(ranges), grant: None },
+        v2::Frame::DescribeShared { file_id, grant } if limits.sharing => Asked { file_id, requested: None, grant: Some(grant) },
+        v2::Frame::PullShared { file_id, grant, ranges } if limits.sharing => Asked { file_id, requested: Some(ranges), grant: Some(grant) },
         v2::Frame::DescribeShared { .. } | v2::Frame::PullShared { .. } => return v2_error(s, v2::ErrorCode::Unsupported).await,
         _ => return v2_error(s, v2::ErrorCode::InvalidRequest).await,
     };
-    if grant.is_some() {
+    if asked.grant.is_some() {
         let Some(scope) = sharing::serving_scope(c) else { return v2_error(s, v2::ErrorCode::Unavailable).await };
         let Ok(_slot) = c.transfers.helping.try_acquire() else { return v2_error(s, v2::ErrorCode::Busy).await };
         tokio::select! {
             biased;
             _ = scope.cancelled() => Err(Failure::new(FailureKind::Unavailable, anyhow::anyhow!("recipient uploads suspended"))),
-            result = serve_v2_file(c, link, local, s, limits, file_id, requested, grant, Some(&scope)) => result,
+            result = serve_v2_file(c, link, local, s, limits, asked, Some(&scope)) => result,
         }
     } else {
-        serve_v2_file(c, link, local, s, limits, file_id, requested, None, None).await
+        serve_v2_file(c, link, local, s, limits, asked, None).await
     }
 }
 
@@ -140,27 +145,29 @@ fn can_serve(
         Some(id) => sharing::permitted(c, id, file_id, me, peer).is_some(),
         None => {
             if !offered_to(c,file_id,peer,me) { return false; }
-            let ordinary = store::retention_get_tx(&c.db.transfers().lock(), file_id);
-            ordinary.or_else(||crate::state::owns_stores(&c.db).then(||crate::private_files::available_retention(file_id).ok().flatten()).flatten())
-                .is_some_and(|ret| ret.expires_at > now_secs())
+            sent_or_private(c, file_id).is_some_and(|ret| ret.expires_at > now_secs())
         },
     }
 }
 
-/// Any complete copy here: ours as sender whatever its expiry, an unlocked private one, or one we pulled.
-fn held(c: &Core, file_id: &[u8; 32]) -> Option<store::Retention> {
-    // Apart, or the lock is still held for the other two, which take it too.
+fn sent_or_private(c: &Core, file_id: &[u8; 32]) -> Option<store::Retention> {
+    // Apart, or the lock is still held for the second, which takes it too.
     let ordinary = store::retention_get_tx(&c.db.transfers().lock(), file_id);
     ordinary
         .or_else(|| crate::state::owns_stores(&c.db).then(|| crate::private_files::available_retention(file_id).ok().flatten()).flatten())
+}
+
+/// Any complete copy here: ours as sender whatever its expiry, an unlocked private one, or one we pulled.
+fn held(c: &Core, file_id: &[u8; 32]) -> Option<store::Retention> {
+    sent_or_private(c, file_id)
         .or_else(|| sharing::completed_copy(c, file_id))
 }
 
 async fn serve_v2_file(
     c: &Core, link: &crate::p2p::PeerLink, local: &wire::Auth, s: &mut TransferSend,
-    limits: v2::Limits, file_id: [u8; 32], requested: Option<Vec<ranges::ChunkRange>>, grant: Option<[u8; 32]>,
-    helper_cancel: Option<&tokio_util::sync::CancellationToken>,
+    limits: v2::Limits, asked: Asked, helper_cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<(), Failure> {
+    let Asked { file_id, requested, grant } = asked;
     if grant.is_none()
         && let Some(served) = super::stream::serve(c, &link.ipk, &local.ipk, s, limits, file_id, requested.clone()).await
     {
@@ -177,8 +184,7 @@ async fn serve_v2_file(
     } else if grant.is_some() {
         sharing::completed_copy(c, &file_id)
     } else {
-        let ordinary=store::retention_get_tx(&c.db.transfers().lock(), &file_id);
-        ordinary.or_else(||crate::state::owns_stores(&c.db).then(||crate::private_files::available_retention(&file_id).ok().flatten()).flatten())
+        sent_or_private(c, &file_id)
     };
     let Some(retained) = retained else { return v2_error(s, v2::ErrorCode::Unavailable).await };
     let manifest: wire::Manifest = match postcard::from_bytes(&retained.manifest) {
@@ -231,7 +237,6 @@ async fn serve_v2_file(
             }
             bounded(CHUNK_DEADLINE, v2::write_frame(s, &v2::Frame::Chunk { index, bytes })).await?;
             activity.record(index, len).map_err(Failure::storage)?;
-            diagnostics::sent_content(len as u64);
         }
     }
     bounded(CONTROL_TIMEOUT, v2::write_frame(s, &v2::Frame::Complete { chunks_sent: count }))

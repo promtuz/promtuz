@@ -47,7 +47,7 @@ pub enum Drained {
     Message(ProcessedApplicationMessage),
     /// A buffered commit merged and made this change.
     Change {
-        changed:        Changed,
+        changed:        Box<Changed>,
         accepted_at_ms: u64,
     },
 }

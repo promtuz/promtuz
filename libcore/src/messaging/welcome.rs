@@ -78,7 +78,7 @@ pub async fn pair(
 pub(crate) async fn pair_with_consent(
     to: [u8; 32], peer_name: String, pairing: Option<PairingP>, held: Option<tokio::sync::OwnedMutexGuard<()>>,
 ) -> Result<()> {
-    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    let our_ipk = Identity::require_ipk()?;
     let ipk_signer = crate::data::device::ThisDevice::for_ipk(&our_ipk)?;
 
     let client = core()
@@ -139,7 +139,7 @@ pub(crate) fn home_for_group(group: &MlsGroupHandle, from: &[u8; 32]) -> Result<
     }
     let Some(meta) = group.group_meta() else {
         ensure!(!group.is_group_chat(), "cannot open unsupported group rules as a direct chat");
-        let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+        let our_ipk = Identity::require_ipk()?;
         let peer = pair_peer(group, &our_ipk).unwrap_or(*from);
         let id = Conversation::for_peer(&peer)?;
         Conversation::bind_group(&id, &gid)?;
@@ -242,7 +242,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
 
     // The signature already binds `recipient_ipk`, but a delivery bug could still hand us another
     // device's envelope: drop and ack it rather than retry forever.
-    let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+    let our_ipk = Identity::require_ipk()?;
     let dropped = |why: &str| {
         info!("MLS: dropped a Welcome from {} into {}: {why}", hex::encode(&sender_ipk[..4]), hex::encode(&env.group_id.0[..4]));
         Ok(false)
@@ -351,8 +351,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
     };
     let mut group = match accepted {
         Ok(g) => g,
-        Err(e) => {
-            let error = anyhow::Error::from(e);
+        Err(error) => {
             if crate::utils::is_storage_error(&error) { return Err(error); }
             warn!("MLS: welcome accept failed from {}: {error}", hex::encode(&sender_ipk[..4]));
             // A redelivered or outdated invitation to a chat we already hold declines nothing.

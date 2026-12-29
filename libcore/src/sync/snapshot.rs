@@ -44,7 +44,8 @@ static UNSEATED: Mutex<Vec<DeviceId>> = Mutex::new(Vec::new());
 static FLUSHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// By the id each blob was sent under: whose it is, and main's place and count once merged. A resend
 /// is packed again, so it may end elsewhere.
-static SENT: Mutex<Option<HashMap<u64, (DeviceId, Option<(Place, u32)>)>>> = Mutex::new(None);
+static SENT: Mutex<Option<Sent>> = Mutex::new(None);
+type Sent = HashMap<u64, (DeviceId, Option<(Place, u32)>)>;
 
 /// Main's progress sending one device its history.
 #[derive(Clone)]

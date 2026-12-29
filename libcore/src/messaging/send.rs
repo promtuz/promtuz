@@ -28,6 +28,7 @@ use crate::data::message::Message;
 use crate::db::outbox::OpType;
 use crate::delivery;
 use crate::delivery::dispatch_queued;
+use crate::groups::recovery::Outbound;
 use crate::events::Emittable;
 use crate::events::messaging::MessageEv;
 use crate::mls::MlsGroupHandle;
@@ -76,8 +77,7 @@ pub fn seal_application_message(
 /// an addressed direct dispatch. Concurrent sends cannot share a ratchet step.
 pub(crate) fn queue_application(
     outbox: &PlMutex<rusqlite::Connection>, provider: &PromtuzMlsProvider, gid: [u8; 32],
-    id: [u8; 16], payload: Vec<u8>, recipients: &[[u8; 32]], signer: &crate::data::device::ThisDevice, op: OpType,
-    wake: Wake, ttl_ms: u64, durable: bool,
+    outbound: Outbound<'_>,
 ) -> Result<Vec<crate::groups::recovery::Copy>> {
     use crate::groups::recovery;
     let _operation = crate::mls::recovery::operation_lock(&gid).lock();
@@ -88,10 +88,9 @@ pub(crate) fn queue_application(
     if group.group_meta().is_some_and(|m| m.state.is_some())
         || crate::mls::recovery::registered(provider, &gid)?
     {
-        return recovery::queue_locked(
-            outbox, provider, gid, id, payload, recipients, signer, op, wake, ttl_ms, durable,
-        );
+        return recovery::queue_locked(outbox, provider, gid, outbound);
     }
+    let Outbound { id, payload, recipients, signer, kind: op, wake, ttl_ms, .. } = outbound;
     let leaf = leaf_signer_for_group(provider, &group, &signer.ipk())?;
     let sealed = seal_application_message(provider, &mut group, &leaf, &payload)?;
     let mut copies =
@@ -180,7 +179,7 @@ pub(crate) fn kept_here(conversation: &[u8; 16], msg: &Message) -> Result<bool> 
     let local = Conversation::get(conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF)
         && crate::data::device::own_list().is_none_or(|l| l.devices.len() < 2);
     if local {
-        let me = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+        let me = Identity::require_ipk()?;
         crate::data::receipts::send_result(&msg.inner.dispatch_id, Some(me), crate::data::message::STATUS_SENT, Some(now_secs()))?;
     }
     Ok(local)
@@ -194,7 +193,7 @@ pub(super) async fn send_payload<C: DhtClient>(
     let (msg_id, our_ipk, saved, current_recipients, recipients, id) = {
         let _access = crate::privacy::require_access(&conversation)?;
         let msg_id = msg.inner.id;
-        let our_ipk = Identity::local_ipk().ok_or_else(|| anyhow!("identity not found"))?;
+        let our_ipk = Identity::require_ipk()?;
         // Saved Messages: our own identity is its one recipient, reached through our other devices.
         let saved = Conversation::get(&conversation).is_some_and(|c| c.kind == crate::data::conversation::KIND_SELF);
         let current_recipients = if saved { vec![our_ipk] } else { Conversation::recipients(&conversation) };
@@ -282,13 +281,12 @@ pub(super) async fn send_payload<C: DhtClient>(
                 | AppPayload::Forward { body: Body::Attachment { file_id, size, .. }, .. }) => {
                 crate::transfer::sharing::for_outgoing(
                     &conversation,
-                    &group.group_id(),
+                    &group,
                     &our_ipk,
                     id,
                     file_id,
                     size,
                     &recipients,
-                    &group.roster(),
                 )?
             },
             _ => None,
@@ -325,14 +323,16 @@ pub(super) async fn send_payload<C: DhtClient>(
                     core().db.outbox(),
                     ctx.provider,
                     gid,
-                    *control_id,
-                    AppPayload::AttachmentSharing(offer.clone()).ser()?,
-                    &grantees,
-                    &ipk_signer,
-                    OpType::Control,
-                    Wake::No,
-                    ttl,
-                    true,
+                    Outbound {
+                        id: *control_id,
+                        payload: AppPayload::AttachmentSharing(offer.clone()).ser()?,
+                        recipients: &grantees,
+                        signer: &ipk_signer,
+                        kind: OpType::Control,
+                        wake: Wake::No,
+                        ttl_ms: ttl,
+                        durable: true,
+                    },
                 )?);
             }
         }
@@ -348,14 +348,16 @@ pub(super) async fn send_payload<C: DhtClient>(
             core().db.outbox(),
             ctx.provider,
             gid,
-            id,
-            payload_bytes,
-            &with_ours,
-            &ipk_signer,
-            OpType::Message,
-            Wake::Message,
-            0,
-            true,
+            Outbound {
+                id,
+                payload: payload_bytes,
+                recipients: &with_ours,
+                signer: &ipk_signer,
+                kind: OpType::Message,
+                wake: Wake::Message,
+                ttl_ms: 0,
+                durable: true,
+            },
         );
         // A message its group refuses to seal or send is failed rather than retried.
         if let Err(e) = &queued
@@ -515,14 +517,16 @@ mod tests {
                             alice.db.outbox(),
                             &alice.provider,
                             gid,
-                            [n; 16],
-                            vec![n],
-                            to,
-                            &alice.device,
-                            OpType::Message,
-                            Wake::Message,
-                            0,
-                            true,
+                            Outbound {
+                                id: [n; 16],
+                                payload: vec![n],
+                                recipients: to,
+                                signer: &alice.device,
+                                kind: OpType::Message,
+                                wake: Wake::Message,
+                                ttl_ms: 0,
+                                durable: true,
+                            },
                         )
                         .unwrap();
                     }

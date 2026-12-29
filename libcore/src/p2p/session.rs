@@ -162,7 +162,7 @@ async fn punch_upgrade(
             log::info!("P2P[{}]: upgraded to direct {}", hex::encode(&peer[..4]), addr_short(addr));
         }
     };
-    match punch::punch(&ep.pokes, &mut poke_rx, key, cands, PUNCH_TIMEOUT, accept_from, true, upgrade).await {
+    match punch::punch(&ep.pokes, &mut poke_rx, punch::PunchState::new(key, cands), PUNCH_TIMEOUT, accept_from, true, upgrade).await {
         Some(_) => {},
         None => {
             diagnostics::record(Event::PunchTimeout);
@@ -386,8 +386,7 @@ impl Session {
                 punch::punch(
                     &ep.pokes,
                     &mut self.poke_rx,
-                    key,
-                    offer.candidates,
+                    punch::PunchState::new(key, offer.candidates),
                     PUNCH_TIMEOUT,
                     |_| {},
                     false,

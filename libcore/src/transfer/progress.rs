@@ -34,8 +34,8 @@ struct Activity {
     active: usize,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ChunkGroup {
+#[derive(Debug, PartialEq, Eq, uniffi::Record)]
+pub struct TransferChunkGroupRecord {
     pub completed: u32,
     pub total: u32,
 }
@@ -49,7 +49,7 @@ pub(crate) struct Snapshot {
     pub bytes: u64,
     pub bytes_per_second: u64,
     pub elapsed_ms: u64,
-    pub groups: Vec<ChunkGroup>,
+    pub groups: Vec<TransferChunkGroupRecord>,
 }
 
 #[derive(Default)]
@@ -321,7 +321,7 @@ pub(crate) fn verified_bytes(bits: &[u8], chunks: usize, chunk_size: u32, total:
         .min(total)
 }
 
-pub(crate) fn groups(bits: &[u8], chunks: usize) -> Vec<ChunkGroup> {
+pub(crate) fn groups(bits: &[u8], chunks: usize) -> Vec<TransferChunkGroupRecord> {
     let count = chunks.min(GROUPS);
     (0..count)
         .map(|group| {
@@ -332,7 +332,7 @@ pub(crate) fn groups(bits: &[u8], chunks: usize) -> Vec<ChunkGroup> {
                     bits.get(index / 8).is_some_and(|byte| byte & (1 << (index % 8)) != 0)
                 })
                 .count();
-            ChunkGroup { completed: have as u32, total: (end - start) as u32 }
+            TransferChunkGroupRecord { completed: have as u32, total: (end - start) as u32 }
         })
         .collect()
 }
@@ -349,8 +349,8 @@ mod tests {
         bits[144] = 1;
         let grouped = groups(&bits, 1153);
         assert_eq!(grouped.len(), GROUPS);
-        assert_eq!(grouped[0], ChunkGroup { completed: 2, total: 12 });
-        assert_eq!(grouped[95], ChunkGroup { completed: 1, total: 13 });
+        assert_eq!(grouped[0], TransferChunkGroupRecord { completed: 2, total: 12 });
+        assert_eq!(grouped[95], TransferChunkGroupRecord { completed: 1, total: 13 });
         assert_eq!(grouped.iter().map(|g| g.total).sum::<u32>(), 1153);
         assert_eq!(grouped.iter().map(|g| g.completed).sum::<u32>(), 3);
         assert!(groups(&[255], 3).iter().all(|g| g.completed == 1 && g.total == 1));

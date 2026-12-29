@@ -95,9 +95,8 @@ fn load(conn: &Connection, c: Collection, key: &[u8]) -> Result<Option<Entry>> {
 }
 
 fn entries(conn: &Connection, c: Collection) -> Result<Vec<Entry>> {
-    let mut stmt =
-        conn.prepare("SELECT key, value, deleted, hlc, origin FROM sync_state WHERE collection = ?1")?;
-    let rows = stmt.query_map([c as u8], |r| {
+    let sql = "SELECT key, value, deleted, hlc, origin FROM sync_state WHERE collection = ?1";
+    Ok(crate::db::all(conn, sql, [c as u8], |r| {
         Ok(Entry {
             collection: c,
             key: r.get(0)?,
@@ -106,8 +105,7 @@ fn entries(conn: &Connection, c: Collection) -> Result<Vec<Entry>> {
             hlc: r.get(3)?,
             origin: r.get(4)?,
         })
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    })?)
 }
 
 fn store(conn: &Connection, e: &Entry) -> Result<()> {
@@ -557,8 +555,11 @@ static TAKEN: Mutex<Vec<Taken>> = Mutex::new(Vec::new());
 /// Newest replacement stamp seen from each peer for a collection.
 static LATEST: Mutex<Vec<(DeviceId, Collection, u64, u64)>> = Mutex::new(Vec::new());
 
+type Reply = (SyncMsg, Option<u64>);
+pub(crate) type Held = (Collection, Vec<u8>, Vec<u8>);
+
 /// Merges or answers one message. Returns the replies and the entries the app tables need.
-fn handle(conn: &Connection, me: DeviceId, msg: SyncMsg, now: u64) -> Result<(Vec<(SyncMsg, Option<u64>)>, Vec<Entry>)> {
+fn handle(conn: &Connection, me: DeviceId, msg: SyncMsg, now: u64) -> Result<(Vec<Reply>, Vec<Entry>)> {
     let mut applied = Vec::new();
     let mut replies = Vec::new();
     match msg {

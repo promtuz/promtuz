@@ -50,7 +50,7 @@ use pz::api::staging::finish_preparing;
 use pz::api::staging::resumable_preparing;
 use pz::api::staging::staged_items;
 use pz::media::MediaRequest;
-use pz::media::NormalizedCrop;
+use pz::media::ImageCropRecord;
 use pz::media::image::DecodedStill;
 use pz::media::image::crop_still;
 use pz::media::image::decode_avif_sdr;
@@ -340,8 +340,8 @@ pub fn open_photo(path: PathBuf) -> Result<RgbaImage> {
 pub fn portrait(photo: &RgbaImage, at: [f32; 2], zoom: f32) -> Result<Vec<u8>> {
     let (width, height) = photo.dimensions();
     let still = DecodedStill { rgba: photo.as_raw().clone(), width, height };
-    let part = crop_still(still, NormalizedCrop { center_x: at[0], center_y: at[1], zoom })?;
-    let whole = NormalizedCrop { center_x: 0.5, center_y: 0.5, zoom: 1. };
+    let part = crop_still(still, ImageCropRecord { center_x: at[0], center_y: at[1], zoom })?;
+    let whole = ImageCropRecord { center_x: 0.5, center_y: 0.5, zoom: 1. };
     Ok(prepare_image(&png(part)?, MediaRequest::Avatar { crop: whole })?.bytes)
 }
 

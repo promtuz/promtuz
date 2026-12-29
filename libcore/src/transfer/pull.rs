@@ -150,9 +150,7 @@ async fn download_episode(
         let conn=c.db.messages().lock();
         let ordinary:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM message_media WHERE file_id=?1) OR EXISTS(SELECT 1 FROM message_media_renditions WHERE file_id=?1)",[file_id],|r|r.get(0))?;
         drop(conn);
-        if !ordinary {
-            if crate::private_files::available_retention(&file_id)?.is_some() { return Ok(()) }
-        }
+        if !ordinary && crate::private_files::available_retention(&file_id)?.is_some() { return Ok(()) }
     }
     if let Some(partial) = current.as_ref()
         && !super::origin_allowed(c, partial.origin, partial.total)
@@ -197,7 +195,7 @@ async fn download_episode(
         if let Some(p) = partial {
             set_state(c, &file_id, p.source_ipk, store::FAILED, &lease)?;
         }
-        crate::data::media::unlink_orphaned(c, &c.db.messages().lock(), &[file_id]);
+        crate::data::media::unlink_orphaned(c, &c.db.messages().lock(), [file_id]);
         anyhow::bail!("no incoming offer for that file_id");
     };
     let origin = match trigger {
@@ -233,7 +231,7 @@ async fn download_episode(
         },
     };
     let helpers = sharing::candidates(c, &file_id, &peer, &local.ipk)?;
-    let original = drive_download_inner(c, file_id, peer, offered_size, &local, &lease,
+    let original = drive_download_inner(c, Offer { file_id, peer, size: offered_size }, &local, &lease,
         &RETRY_DELAYS, !helpers.is_empty(),
         || async { crate::p2p::link(peer).await.map_err(Failure::wire) }).await;
     let original = match original {
@@ -310,7 +308,7 @@ async fn other_devices(
         if (peer, d) == me {
             continue;
         }
-        let r = drive_download_inner(c, file_id, peer, size, local, lease, &[], true,
+        let r = drive_download_inner(c, Offer { file_id, peer, size }, local, lease, &[], true,
             || async move { bounded(Duration::from_secs(30), crate::p2p::link_to((peer, d))).await }).await;
         if matches!(r, Ok(false)) || r.as_ref().is_err_and(|e| !unavailable(e)) {
             return Some(r);
@@ -319,14 +317,21 @@ async fn other_devices(
     None
 }
 
+pub(super) struct Offer {
+    pub file_id: [u8; 32],
+    pub peer: [u8; 32],
+    pub size: u64,
+}
+
 pub(super) async fn drive_download_inner<F, Fut>(
-    c: &'static Core, file_id: [u8; 32], peer: [u8; 32], offered_size: u64, local: &wire::Auth,
+    c: &'static Core, offer: Offer, local: &wire::Auth,
     lease: &store::ReceiverLease, retry_delays: &[Duration], may_help: bool, mut connect: F,
 ) -> anyhow::Result<bool>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<crate::p2p::PeerLink, Failure>>,
 {
+    let Offer { file_id, peer, size: offered_size } = offer;
     for attempt in 0..=retry_delays.len() {
         if lease.cancel.is_cancelled() {
             return Ok(false);
@@ -564,7 +569,6 @@ async fn pull_v2_from(
             Some((index, bytes)) = rx.recv() => {
                 receiver.commit(index, &bytes, lease).map_err(coordinator_failure)?;
                 activity.record(index, bytes.len()).map_err(Failure::storage)?;
-                diagnostics::received_verified(bytes.len() as u64);
             },
             result = workers.join_next(), if !workers.is_empty() => {
                 result.expect("range worker").map_err(Failure::storage)??;

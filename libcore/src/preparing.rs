@@ -237,7 +237,7 @@ fn drop_job(c: &Core, conversation: &[u8; 16], dispatch_id: &[u8; 16]) {
 /// Jobs to resume. A preparing message with no source (a locked chat's, or one whose row was lost)
 /// can't be finished, so it fails here instead of spinning forever.
 pub fn resumable() -> Vec<Job> {
-    let rows: Vec<([u8; 16], [u8; 16], Option<(String, String, String, u8)>)> = {
+    let rows: Vec<([u8; 16], [u8; 16], Option<Job>)> = {
         let db = core().db.messages().lock();
         let mut stmt = match db.prepare(
             "SELECT m.conversation_id, m.dispatch_id, j.source, j.mime, j.name, j.quality FROM messages m
@@ -248,16 +248,20 @@ pub fn resumable() -> Vec<Job> {
             let conv: Vec<u8> = r.get(0)?;
             let did: Vec<u8> = r.get(1)?;
             let source: Option<String> = r.get(2)?;
-            Ok((conv, did, source.map(|s| (s, r.get(3).unwrap_or_default(), r.get(4).unwrap_or_default(), r.get(5).unwrap_or(0)))))
+            Ok((conv, did, source, r.get(3).unwrap_or_default(), r.get(4).unwrap_or_default(), r.get(5).unwrap_or(0)))
         }).map(|it| it.filter_map(|r| r.ok())
-            .filter_map(|(c, d, j)| Some((c.try_into().ok()?, d.try_into().ok()?, j))).collect())
+            .filter_map(|(c, d, source, mime, name, quality)| {
+                let (conversation, dispatch_id) = (c.try_into().ok()?, d.try_into().ok()?);
+                let job = source.filter(|s: &String| !s.is_empty()).map(|source| Job { conversation, dispatch_id, source, mime, name, quality });
+                Some((conversation, dispatch_id, job))
+            }).collect())
           .unwrap_or_default()
     };
     let mut jobs = Vec::new();
     for (conversation, dispatch_id, job) in rows {
         let Ok(_access) = crate::privacy::require_access(&conversation) else { continue };
-        match job.filter(|(source, ..)| !source.is_empty()) {
-            Some((source, mime, name, quality)) => jobs.push(Job { conversation, dispatch_id, source, mime, name, quality }),
+        match job {
+            Some(job) => jobs.push(job),
             None => fail(conversation, dispatch_id, "The app closed before this was ready"),
         }
     }

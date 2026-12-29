@@ -54,6 +54,16 @@ fn row_id(conversation_id: &[u8; 16], dispatch_id: &[u8; 16], accepted: Option<u
     }
 }
 
+pub(super) struct SystemLine<'a> {
+    pub conversation_id: [u8; 16],
+    pub actor:           [u8; 32],
+    pub dispatch_id:     &'a [u8; 16],
+    pub system:          u8,
+    pub target:          &'a str,
+    pub timestamp:       u64,
+    pub outgoing:        bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Message {
     pub inner: MessageRow,
@@ -380,17 +390,16 @@ impl Message {
             let hash =
                 Sha256::digest(postcard::to_allocvec(&(conversation, change, code, target))?);
             let did: [u8; 16] = hash[..16].try_into()?;
-            if let Some(row) = Self::save_system_tx(
-                &tx,
-                conversation,
+            let line = SystemLine {
+                conversation_id: conversation,
                 actor,
-                &did,
-                *code,
+                dispatch_id: &did,
+                system: *code,
                 target,
-                ts,
-                ours,
-                Some(&change),
-            )? {
+                timestamp: ts,
+                outgoing: ours,
+            };
+            if let Some(row) = Self::save_system_tx(&tx, line, Some(&change))? {
                 saved.push(row);
             }
         }
@@ -427,24 +436,14 @@ impl Message {
         target: &str, timestamp: u64, outgoing: bool,
     ) -> Result<Option<Self>> {
         let conn = core().db.messages().lock();
-        Self::save_system_tx(
-            &conn,
-            conversation_id,
-            actor,
-            dispatch_id,
-            system,
-            target,
-            timestamp,
-            outgoing,
-            None,
-        )
+        let line = SystemLine { conversation_id, actor, dispatch_id, system, target, timestamp, outgoing };
+        Self::save_system_tx(&conn, line, None)
     }
 
     pub(super) fn save_system_tx(
-        conn: &rusqlite::Connection, conversation_id: [u8; 16], actor: [u8; 32],
-        dispatch_id: &[u8; 16], system: u8, target: &str, timestamp: u64, outgoing: bool,
-        group_change: Option<&[u8; 32]>,
+        conn: &rusqlite::Connection, line: SystemLine<'_>, group_change: Option<&[u8; 32]>,
     ) -> Result<Option<Self>> {
+        let SystemLine { conversation_id, actor, dispatch_id, system, target, timestamp, outgoing } = line;
         let id = row_id(&conversation_id, dispatch_id, Some(timestamp));
         let changed = conn.execute(
             "INSERT INTO messages (id, conversation_id, sender_ipk, content, outgoing, timestamp, status, dispatch_id, system, group_change) \
@@ -637,7 +636,7 @@ impl Message {
     /// else for seconds. Locked chats hold ciphertext, so they are left out.
     pub fn search_some(
         conversation_id: Option<&[u8; 16]>, query: &str, before: &str,
-    ) -> Result<(Vec<(MessageRow, Option<NamedFile>)>, Option<String>)> {
+    ) -> Result<Found> {
         search_some(&core().db.messages().lock(), conversation_id, query, before, 5000)
     }
 
@@ -715,10 +714,11 @@ fn steps_to(conn: &rusqlite::Connection, conversation_id: &[u8; 16], id: &str, s
 
 /// A file whose name was found, and its size.
 pub type NamedFile = (String, u64);
+pub type Found = (Vec<(MessageRow, Option<NamedFile>)>, Option<String>);
 
 fn search_some(
     conn: &rusqlite::Connection, conversation_id: Option<&[u8; 16]>, query: &str, before: &str, many: usize,
-) -> Result<(Vec<(MessageRow, Option<NamedFile>)>, Option<String>)> {
+) -> Result<Found> {
     let query = query.trim().to_lowercase();
     let locked: Vec<[u8; 16]> =
         all(conn, "SELECT conversation_id FROM private_conversations", [], |r| r.get(0))?;

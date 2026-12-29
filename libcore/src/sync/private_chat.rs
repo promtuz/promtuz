@@ -423,12 +423,21 @@ pub(crate) fn key_of(conv: &[u8; 16]) -> Option<[u8; 32]> {
     let hidden = markers.as_ref().map(|markers| markers.hidden());
     let origin = super::this_device();
     let conn = core().db.messages().lock();
-    let row: Option<(Option<Vec<u8>>, u8, Option<Vec<u8>>, bool, Option<Vec<u8>>, Vec<u8>)> = conn
+    let row = conn
         .query_row(
             "SELECT p.sync_key,c.kind,c.mls_group_id,p.hidden,p.marker,p.public_key FROM private_conversations p
              JOIN conversations c ON c.id=p.conversation_id WHERE p.conversation_id=?1",
             [conv],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| {
+                Ok((
+                    r.get::<_, Option<Vec<u8>>>(0)?,
+                    r.get::<_, u8>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?,
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, Option<Vec<u8>>>(4)?,
+                    r.get::<_, Vec<u8>>(5)?,
+                ))
+            },
         )
         .optional()
         .ok()
@@ -548,12 +557,12 @@ pub(crate) fn rebound(conv: &[u8; 16]) -> Result<()> {
     let hidden = crate::data::identity::hidden_key().ok();
     let origin = super::this_device();
     let conn = core().db.messages().lock();
-    let row: Option<(u8, Option<Vec<u8>>, Option<Vec<u8>>)> = conn
+    let row = conn
         .query_row(
             "SELECT c.kind,c.mls_group_id,p.sync_key FROM private_conversations p
              JOIN conversations c ON c.id=p.conversation_id WHERE p.conversation_id=?1",
             [conv],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get::<_, u8>(0)?, r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, Option<Vec<u8>>>(2)?)),
         )
         .optional()?;
     let Some((kind, group, stored)) = row else { return Ok(()) };
@@ -780,7 +789,7 @@ pub(crate) fn finish_dropped() {
 pub(super) fn held(
     conn: &Connection, me: Option<[u8; 32]>, keys: Option<&crate::hidden::MarkerKeys>,
     origin: Option<common::proto::device::DeviceId>,
-) -> Result<Vec<(Collection, Vec<u8>, Vec<u8>)>> {
+) -> Result<Vec<super::Held>> {
     let hidden = keys.map(|keys| keys.hidden());
     let ids: Vec<[u8; 16]> =
         crate::db::all(conn, "SELECT conversation_id FROM private_conversations", [], |r| r.get(0))?;
@@ -917,9 +926,9 @@ fn unique_tag(conv: &[u8; 16], tag: Option<String>, peer: Option<&[u8; 32]>) -> 
             |r| r.get(0),
         )?
     };
-    let code = crate::hidden::Tag::decode(&tag).map(|t| t.code);
+    let code = crate::hidden::HiddenTag::decode(&tag).map(|t| t.code);
     let collides = code.is_some_and(|code| {
-        taken.iter().any(|s| crate::hidden::Tag::decode(s).is_some_and(|t| t.code == code))
+        taken.iter().any(|s| crate::hidden::HiddenTag::decode(s).is_some_and(|t| t.code == code))
     });
     if !collides {
         return Ok((Some(tag), false));
@@ -1040,26 +1049,27 @@ fn reconcile(key: &[u8; 32], target: Option<Record>) -> Result<()> {
         let conn = core().db.messages().lock();
         set_group(&conn, &conv, group)?;
     }
-    let Some(loc) = local else {
-        crate::privacy::lock_from_record(
-            &conv,
-            &rec.public_key,
-            &rec.salt,
-            &rec.wrapped_key,
-            &rec.wrap_aad,
-            rec.pin,
-            rec.locked_at,
-            rec.hidden,
-            rec_tag.as_deref(),
-            rec.marker.as_deref(),
-            key,
-        )?;
+    let spec = crate::privacy::LockSpec {
+        wrap_aad: &rec.wrap_aad,
+        salt: &rec.salt,
+        public: &rec.public_key,
+        wrapped: &rec.wrapped_key,
+        pin: rec.pin,
+        locked_at: rec.locked_at,
+        hidden: rec.hidden,
+        tag: rec_tag.as_deref(),
+        marker: rec.marker.as_deref(),
+        sync_key: Some(key),
+    };
+    let adopt = || {
+        crate::privacy::lock_from_record(&conv, &spec)?;
         if tag_adjusted && let Err(err) = publish_record(key, &corrected, hidden.as_deref()) {
             warn!("SYNC: resolved hidden tag not shared: {err}");
         }
         notify_changed();
-        return Ok(());
+        Ok(())
     };
+    let Some(loc) = local else { return adopt() };
     if loc.public_key != rec.public_key {
         // Two locks raced with different codes. Adopt the winner's key from our open session, so
         // this device's history stays readable under its code; a locked copy waits for its code.
@@ -1070,24 +1080,7 @@ fn reconcile(key: &[u8; 32], target: Option<Record>) -> Result<()> {
             crate::hidden::open(&conv)?;
         }
         crate::privacy::remove_lock(&conv)?;
-        crate::privacy::lock_from_record(
-            &conv,
-            &rec.public_key,
-            &rec.salt,
-            &rec.wrapped_key,
-            &rec.wrap_aad,
-            rec.pin,
-            rec.locked_at,
-            rec.hidden,
-            rec_tag.as_deref(),
-            rec.marker.as_deref(),
-            key,
-        )?;
-        if tag_adjusted && let Err(err) = publish_record(key, &corrected, hidden.as_deref()) {
-            warn!("SYNC: resolved hidden tag not shared: {err}");
-        }
-        notify_changed();
-        return Ok(());
+        return adopt();
     }
     let mut modified = false;
     if loc.salt != rec.salt
@@ -1097,16 +1090,7 @@ fn reconcile(key: &[u8; 32], target: Option<Record>) -> Result<()> {
         || loc.locked_at != rec.locked_at
         || loc.sync_key.as_deref() != Some(&key[..])
     {
-        crate::privacy::update_lock_meta(
-            &conv,
-            &rec.public_key,
-            &rec.salt,
-            &rec.wrapped_key,
-            &rec.wrap_aad,
-            rec.pin,
-            rec.locked_at,
-            key,
-        )?;
+        crate::privacy::update_lock_meta(&conv, &spec)?;
         modified = true;
     }
     match (loc.hidden, rec.hidden) {

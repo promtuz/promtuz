@@ -340,35 +340,30 @@ impl AsyncUdpSocket for PunchSocket {
             let routes = self.turn.lock();
             (routes.egress(transmit.destination), routes.tcp_channel(transmit.destination))
         };
-        let result = match egress {
+        match egress {
             Some(Egress::Relay { relay, token }) => {
                 let framed = RelayMsg::TurnData { token, payload: transmit.contents }.encode();
                 log::trace!("P2P: TURN send {}B -> {}", transmit.contents.len(), addr_short(relay));
                 let udp = self.send_or_lose(&framed, relay);
-                if udp.is_ok() {
-                    super::diagnostics::sent_datagram(true, transmit.contents.len());
-                }
                 // Keep UDP egress until TCP ingress proves both peers joined: the authenticated
                 // bridge cannot join a legacy UDP one, which an old peer may still be on.
                 let tcp = tcp.map(|channel| channel.try_send(transmit.contents));
-                if tcp.as_ref().is_some_and(|result| result.is_ok()) {
-                    super::diagnostics::sent_datagram(true, transmit.contents.len());
+                if tcp.is_some_and(|result| result.is_ok()) {
                     return Ok(());
                 }
-                return udp;
+                udp
             },
             Some(Egress::Tcp) => match tcp {
                 Some(channel) => match channel.try_send(transmit.contents) {
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                         // quinn polls writability without a destination, so waiting on one TCP
                         // queue would stall other peers. Shed it like UDP loss; QUIC retransmits.
-                        super::diagnostics::dropped_tcp_datagram();
-                        return Ok(());
+                        Ok(())
                     },
                     Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
                         self.turn.lock().remove_tcp(transmit.destination, &channel);
                         // The failure is this route's, not the shared endpoint's; QUIC retries.
-                        return Ok(());
+                        Ok(())
                     },
                     result => result,
                 },
@@ -376,14 +371,7 @@ impl AsyncUdpSocket for PunchSocket {
             },
             Some(Egress::Direct { addr }) => self.send_or_lose(transmit.contents, addr),
             None => self.send_or_lose(transmit.contents, transmit.destination),
-        };
-        if result.is_ok() {
-            super::diagnostics::sent_datagram(
-                matches!(egress, Some(Egress::Relay { .. } | Egress::Tcp)),
-                transmit.contents.len(),
-            );
         }
-        result
     }
 
     fn poll_recv(

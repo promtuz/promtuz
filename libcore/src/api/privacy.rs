@@ -30,17 +30,7 @@ pub fn lock_conversation(conversation_id: Vec<u8>, code: String) -> Result<(), C
     settings_changed();
     Ok(())
 }
-#[derive(Clone, PartialEq, uniffi::Record)]
-pub struct HiddenTag {
-    pub code: String,
-    /// An index into the client's tag palette.
-    pub color: u8,
-}
-impl From<crate::hidden::Tag> for HiddenTag {
-    fn from(t: crate::hidden::Tag) -> Self {
-        Self { code: t.code, color: t.color }
-    }
-}
+pub use crate::hidden::HiddenTag;
 /// Locks the chat first when `code` is given; otherwise it must be locked and open.
 #[uniffi::export]
 pub fn hide_conversation(conversation_id: Vec<u8>, code: Option<String>) -> Result<HiddenTag, CoreError> {
@@ -80,7 +70,7 @@ pub fn hide_conversation(conversation_id: Vec<u8>, code: Option<String>) -> Resu
         log::warn!("SYNC: hidden chat state was not shared: {err}");
     }
     settings_changed();
-    Ok(tag.into())
+    Ok(tag)
 }
 #[uniffi::export]
 pub fn unhide_conversation(conversation_id: Vec<u8>) -> Result<(), CoreError> {
@@ -100,7 +90,7 @@ pub fn hidden_tag(conversation_id: Vec<u8>) -> Option<HiddenTag> {
     if !core().private_sessions.read().contains_key(&conv) {
         return None;
     }
-    crate::hidden::tag(&conv).map(Into::into)
+    crate::hidden::tag(&conv)
 }
 #[uniffi::export]
 pub fn unlock_private_conversation(code: String, generation: u64) -> Result<Option<Vec<u8>>, CoreError> {
@@ -270,7 +260,7 @@ pub fn locked_conversation_reset_options() -> Result<Vec<PrivateResetOption>, Co
         let (locked_at, allowed, needs_screen_lock) = row(&id)?;
         if !allowed { return None }
         if let Some(tag) = crate::hidden::tag(&id) {
-            return Some(PrivateResetOption { conversation_id: id.to_vec(), name: String::new(), is_group: false, tag: Some(tag.into()), locked_at, needs_screen_lock });
+            return Some(PrivateResetOption { conversation_id: id.to_vec(), name: String::new(), is_group: false, tag: Some(tag), locked_at, needs_screen_lock });
         }
         let record = Conversation::get(&id)?;
         let is_group = record.kind == KIND_GROUP;
