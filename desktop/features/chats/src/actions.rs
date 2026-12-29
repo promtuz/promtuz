@@ -161,26 +161,23 @@ impl ChatsScreen {
             let text = "Remove the other members before leaving. You can do that on your phone.".into();
             return self.dialog("You own this group", text, vec![Choice::new("OK", |_, _| ())], window, cx);
         }
-        let text = if chat.commits {
-            "You'll leave the group first, so someone else can manage it. This deletes the group's messages from this \
-             device and can't be undone."
-        } else if chat.can_leave {
-            "This deletes your messages and group access from this device. Other members won't be notified. Choose \
-             Leave and delete to leave the group too. This can't be undone."
+        if chat.commits && chat.can_leave {
+            return self.ask_leave(id, true, window, cx);
+        }
+        let text = if chat.can_leave {
+            "Delete removes this chat and its messages from this device without notifying anyone. \
+             To leave the group too, choose Leave and delete. Deleting can't be undone."
         } else {
             "This deletes the group's messages from this device. This can't be undone."
         };
-        let mut choices = vec![cancel];
-        if !chat.commits {
-            let id = id.clone();
-            choices.push(Self::sure("Delete", async move { messaging::delete_conversation(id, false) }, cx));
-        }
+        let local = id.clone();
+        let delete = Self::sure("Delete", async move { messaging::delete_conversation(local, false) }, cx);
+        let mut choices = vec![cancel, delete];
         if chat.can_leave {
-            let leave = async move {
-                messaging::leave_group(id.clone()).await?;
-                messaging::delete_conversation(id, false)
-            };
-            choices.push(Self::sure("Leave and delete", leave, cx));
+            let screen = cx.weak_entity();
+            choices.push(Choice::new("Leave and delete…", move |window, cx| {
+                screen.update(cx, |this, cx| this.ask_leave(id, true, window, cx)).ok();
+            }));
         }
         self.dialog("Delete this group chat?", text.into(), choices, window, cx);
     }

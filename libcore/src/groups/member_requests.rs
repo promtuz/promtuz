@@ -94,7 +94,7 @@ fn begin(conversation: [u8; 16], action: GroupMemberAction) -> Result<()> {
     if left(&gid) && action == GroupMemberAction::Refresh {
         return Ok(());
     }
-    if load(&gid, &action).is_none() {
+    let new = if load(&gid, &action).is_none() {
         let (me, signer) = super::local_signer()?;
         let nonce = crate::data::message::next_dispatch_id();
         let signature =
@@ -110,14 +110,40 @@ fn begin(conversation: [u8; 16], action: GroupMemberAction) -> Result<()> {
             recipients: Conversation::recipients(&conversation),
             last_sent:  0,
         };
-        app_prefs::set(&key(&gid, &action), &hex::encode(postcard::to_allocvec(&pending)?))?;
+        Some(hex::encode(postcard::to_allocvec(&pending)?))
+    } else {
+        None
+    };
+    // A failed leave must not reach anyone, even after restart. Persist the signed
+    // request and the local "left" state together before waking the sender.
+    {
+        let mut conn = core().db.messages().lock();
+        let tx = conn.transaction()?;
+        if let Some(value) = new {
+            app_prefs::set_tx(&tx, &key(&gid, &action), &value)?;
+        }
+        if action == GroupMemberAction::Leave {
+            super::remember_tx(&tx, &conversation, GroupChange::Leave { successor: None })?;
+        }
+        tx.commit()?;
     }
-    let action = action.clone();
     core().spawn(async move {
         if let Err(e) = send(gid, action).await {
             log::debug!("GROUP: member request remains pending: {e}");
         }
     });
+    Ok(())
+}
+
+/// Nobody can carry a request for the final member. Keep the same durable departure
+/// marker so delayed group traffic cannot resurrect this conversation.
+pub(super) fn leave_alone(conversation: &[u8; 16], me: &[u8; 32]) -> Result<()> {
+    let gid = super::require_group(conversation)?;
+    let mut conn = core().db.messages().lock();
+    let tx = conn.transaction()?;
+    app_prefs::set_tx(&tx, &left_key(&gid), "1")?;
+    Conversation::deactivate_member_tx(&tx, conversation, me)?;
+    tx.commit()?;
     Ok(())
 }
 

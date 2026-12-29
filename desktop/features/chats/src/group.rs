@@ -1,5 +1,7 @@
 //! The panel beside a group's chat: who is in it, what they may do, and what can be changed.
 
+mod leave;
+
 use common::proto::mls_wire::GroupChange;
 use common::proto::mls_wire::GroupRules;
 use gpui::AnyElement;
@@ -357,13 +359,6 @@ impl ChatsScreen {
         .detach();
     }
 
-    fn ask_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.group.info.as_ref().map(|info| info.chat.id.clone()) else { return };
-        let text = "You won't receive new messages. Your chat history stays on this device.";
-        let leave = Self::sure("Leave", messaging::leave_group(id), cx);
-        self.dialog("Leave this group?", text.into(), vec![Choice::new("Cancel", |_, _| ()), leave], window, cx);
-    }
-
     /// `wide` is the panel's width once it is in.
     pub(crate) fn group_panel(&self, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let shown = self.group.shown.get().clamp(0., 1.);
@@ -475,7 +470,11 @@ impl ChatsScreen {
         let leave = chat.can_leave.then(|| {
             line("Leave group", theme.danger, theme, window, cx)
                 .child(div().relative().child("Leave group"))
-                .on_click(cx.listener(|this, _, window, cx| this.ask_leave(window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(id) = this.group.id.clone() {
+                        this.ask_leave(id, false, window, cx);
+                    }
+                }))
                 .into_any_element()
         });
         let rest: Vec<_> = rules.into_iter().chain(leave).collect();

@@ -50,6 +50,9 @@ use crate::mls::policy;
 use crate::quic::dht_client::DhtClientError;
 use crate::state::core;
 
+mod departure;
+pub use departure::Departure;
+pub use departure::LeavingAs;
 pub(crate) mod member_requests;
 pub(crate) mod recovery;
 
@@ -253,24 +256,35 @@ pub async fn set_rules(conversation: [u8; 16], rules: GroupRules) -> Result<bool
 /// deletion, and the chat shows us gone at once while delivery finishes.
 pub async fn leave(conversation: [u8; 16]) -> Result<()> {
     let _access = crate::privacy::require_access(&conversation)?;
+    leave_now(conversation)
+}
+
+fn leave_now(conversation: [u8; 16]) -> Result<()> {
     require_signed_rules(&conversation)?;
     let me = local_ipk()?;
-    member_requests::leave(conversation)?;
-    if Conversation::active_members(&conversation) == [me] {
+    let members = Conversation::active_members(&conversation);
+    ensure!(members.contains(&me), refused("You're no longer in this group."));
+    if members == [me] {
         // Nobody left to tell.
-        Conversation::deactivate_member(&conversation, &me)?;
+        member_requests::leave_alone(&conversation, &me)?;
         forget_group(&conversation);
         return Ok(());
     }
-    remember(&conversation, GroupChange::Leave { successor: None })?;
-    Ok(())
+    member_requests::leave(conversation)
 }
 
 /// Carries `change` when we commit for the group; otherwise asks the committer, again at every
 /// new epoch until it is carried. Returns whether it is done.
 async fn ask(conversation: [u8; 16], change: GroupChange) -> Result<bool> {
+    ask_reviewed(conversation, change, None).await
+}
+
+async fn ask_reviewed(
+    conversation: [u8; 16], change: GroupChange, review: Option<Departure>,
+) -> Result<bool> {
     let (committer, signed) = {
         let _access = crate::privacy::require_access(&conversation)?;
+        let _operation = review.as_ref().map(Departure::check).transpose()?;
         let me = local_ipk()?;
         let state = require_state(&conversation)?;
         let members = Conversation::active_members(&conversation);
@@ -278,8 +292,8 @@ async fn ask(conversation: [u8; 16], change: GroupChange) -> Result<bool> {
         if overfills(&members, &change) {
             return Err(too_many());
         }
-        remember(&conversation, change.clone())?;
         let signed = if state.committer == me { Some(sign(&conversation, change.clone())?) } else { None };
+        remember(&conversation, change.clone())?;
         (state.committer, signed)
     };
     if let Some(signed) = signed {
@@ -758,30 +772,56 @@ fn pending_key(conversation: &[u8; 16]) -> String {
 }
 
 fn pending(conversation: &[u8; 16]) -> Vec<Pending> {
-    crate::data::app_prefs::get(&pending_key(conversation))
-        .and_then(|value| if crate::privacy::is_private(conversation) { crate::privacy::open_content(conversation,&value).ok() } else { Some(value) })
-        .and_then(|h| hex::decode(h).ok())
-        .and_then(|b| postcard::from_bytes(&b).ok())
-        .unwrap_or_default()
+    if !crate::state::has_core() {
+        return Vec::new();
+    }
+    pending_tx(&core().db.messages().lock(), conversation).unwrap_or_default()
+}
+
+fn pending_tx(conn: &rusqlite::Connection, conversation: &[u8; 16]) -> Result<Vec<Pending>> {
+    let Some(value) = crate::data::app_prefs::get_tx(conn, &pending_key(conversation)) else {
+        return Ok(Vec::new());
+    };
+    let text = if crate::privacy::is_private_tx(conn, conversation)? {
+        crate::privacy::open_content(conversation, &value)?
+    } else {
+        value
+    };
+    Ok(postcard::from_bytes(&hex::decode(text)?)?)
 }
 
 fn keep_pending(conversation: &[u8; 16], list: &[Pending]) -> Result<()> {
+    keep_pending_tx(&core().db.messages().lock(), conversation, list)
+}
+
+fn keep_pending_tx(
+    conn: &rusqlite::Connection, conversation: &[u8; 16], list: &[Pending],
+) -> Result<()> {
     if list.is_empty() {
-        return crate::data::app_prefs::remove(&pending_key(conversation));
+        return crate::data::app_prefs::remove_tx(conn, &pending_key(conversation));
     }
-    let conn = core().db.messages().lock();
-    let protected = crate::privacy::seal_tx(&conn,conversation,&hex::encode(postcard::to_allocvec(list)?))?;
-    crate::data::app_prefs::set_tx(&conn, &pending_key(conversation), &protected)
+    let value = hex::encode(postcard::to_allocvec(list)?);
+    let protected = crate::privacy::seal_tx(conn, conversation, &value)?;
+    crate::data::app_prefs::set_tx(conn, &pending_key(conversation), &protected)
 }
 
 fn remember(conversation: &[u8; 16], change: GroupChange) -> Result<()> {
-    let mut list = pending(conversation);
+    remember_tx(&core().db.messages().lock(), conversation, change)
+}
+
+fn remember_tx(
+    conn: &rusqlite::Connection, conversation: &[u8; 16], change: GroupChange,
+) -> Result<()> {
+    let mut list = pending_tx(conn, conversation)?;
+    let before = list.len();
     // Carried again after its successor, an old one would undo it.
     list.retain(|p| p.change == change || !overrules(&change, &p.change));
     if !list.iter().any(|p| p.change == change) {
         list.push(Pending { change, since: now_secs() });
+    } else if list.len() == before {
+        return Ok(());
     }
-    keep_pending(conversation, &list)
+    keep_pending_tx(conn, conversation, &list)
 }
 
 fn overrules(new: &GroupChange, old: &GroupChange) -> bool {
