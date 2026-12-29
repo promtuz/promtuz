@@ -1,3 +1,4 @@
+use serde_json::json;
 use tests::Device;
 use tests::Network;
 use tests::WAIT;
@@ -116,4 +117,80 @@ fn a_declined_request_reopens_when_they_write_back() {
         arrive_once(&mut bob, &a, &["no worries".to_owned()])?;
         Ok(())
     })
+}
+
+/// Whoever was removed or left can be invited back, and both hears and is heard.
+#[test]
+fn a_former_member_is_let_back_in() {
+    Network::start().unwrap().run(|net| {
+        let mut alice = net.device("alice")?;
+        let mut bob = net.device("bob")?;
+        let mut carol = net.device("carol")?;
+        for (device, name) in [(&mut alice, "Alice"), (&mut bob, "Bob"), (&mut carol, "Carol")] {
+            device.enroll(name)?;
+        }
+        let who = bob.ipk()?;
+        for friend in [&mut bob, &mut carol] {
+            alice.pair(&friend.invite()?)?;
+            let chat = alice.chat_with(&friend.ipk()?)?;
+            alice.send(&chat, "hi")?;
+            eventually(WAIT, "paired", || Ok((statuses(&mut alice, &chat, &["hi".into()])?[0] >= 3).then_some(())))?;
+        }
+        let members = [who.clone(), carol.ipk()?];
+        let group = alice.call(json!({ "cmd": "create_group", "title": "Friends", "members": members }))?;
+        let group = group.as_str().unwrap_or_default().to_owned();
+        let gid = alice.group_of(&group)?.expect("a group");
+        let mut both_ways = |alice: &mut Device, bob: &mut Device, text: &str| -> anyhow::Result<String> {
+            alice.send(&group, text)?;
+            let theirs = eventually(WAIT, text, || {
+                let report = bob.report()?;
+                let chat = report["chats"].as_array().into_iter().flatten().find(|c| c["group"] == gid.as_str());
+                let Some(chat) = chat.and_then(|c| c["id"].as_str()) else { return Ok(None) };
+                Ok(bob.texts(chat)?.iter().any(|m| m["content"] == text).then(|| chat.to_owned()))
+            })?;
+            let answer = format!("{text}, answered");
+            bob.send(&theirs, &answer)?;
+            eventually(WAIT, &answer, || {
+                Ok(alice.texts(&group)?.iter().any(|m| m["content"] == answer.as_str()).then_some(()))
+            })?;
+            Ok(theirs)
+        };
+        let gone = |alice: &mut Device| {
+            eventually(WAIT, "bob out", || {
+                let report = alice.report()?;
+                let chat = report["chats"].as_array().into_iter().flatten().find(|c| c["id"] == group.as_str());
+                Ok(chat.is_some_and(|c| !c["members"].to_string().contains(&who)).then_some(()))
+            })
+        };
+        let theirs = both_ways(&mut alice, &mut bob, "first")?;
+        for leaves in [false, true] {
+            if leaves {
+                bob.call(json!({ "cmd": "leave", "conversation": theirs }))?;
+            } else {
+                alice.call(json!({ "cmd": "remove_member", "conversation": group, "member": who }))?;
+            }
+            gone(&mut alice)?;
+            alice.call(json!({ "cmd": "add_members", "conversation": group, "members": [who] }))?;
+            both_ways(&mut alice, &mut bob, if leaves { "back after leaving" } else { "back after removal" })?;
+        }
+        // The same while their app is closed, so the way out and the invitation arrive together.
+        for leaves in [false, true] {
+            let theirs = bob.report()?["chats"].as_array().into_iter().flatten().find(|c| c["group"] == gid.as_str()).and_then(|c| c["id"].as_str().map(str::to_owned));
+            if leaves {
+                alice.suspend()?;
+                bob.call(json!({ "cmd": "leave", "conversation": theirs }))?;
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                bob.stop()?;
+                alice.resume()?;
+            } else {
+                bob.stop()?;
+                alice.call(json!({ "cmd": "remove_member", "conversation": group, "member": who }))?;
+            }
+            gone(&mut alice)?;
+            alice.call(json!({ "cmd": "add_members", "conversation": group, "members": [who] }))?;
+            bob.start()?;
+            both_ways(&mut alice, &mut bob, if leaves { "left while closed" } else { "removed while closed" })?;
+        }
+        Ok(())
+    });
 }

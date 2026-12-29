@@ -1041,14 +1041,21 @@ async fn follow_up(conversation: [u8; 16]) -> Result<()> {
             // Our leave was carried.
             keep_pending(&conversation, &[])?;
             if let Some(gid) = Conversation::group_of(&conversation) {
-                member_requests::leave_carried(&gid)?;
+                let group = MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid)?;
+                // Let back in already, but the app stopped before it was through with that.
+                if let Some(group) = group.as_ref().filter(|g| g.is_active()) {
+                    came_back(&gid)?;
+                    member_requests::refreshed(&gid)?;
+                    let home = crate::messaging::welcome::home_for_group(group, &me)?;
+                    return Conversation::sync_group(&home, &group.roster(), group.group_meta().as_ref());
+                }
+                // Reconciling noted a carried request. Without one we were removed first.
+                if member_requests::leaving(&gid) {
+                    member_requests::leave_carried(&gid, &group.map(|g| g.branch_id()).unwrap_or_default())?;
+                }
             }
             forget_group(&conversation);
-            if delete_pending(&conversation) {
-                Conversation::delete(&conversation)?;
-                crate::data::app_prefs::remove(&format!("group_delete:{}", hex::encode(conversation)))?;
-            }
-            return Ok(());
+            return delete_if_asked(&conversation);
         }
         let now = now_secs();
         drop_joined(&mut list, &members);
@@ -1247,6 +1254,25 @@ fn welcome_copy(
     let wake = common::proto::client_rel::Wake::Message;
     let frame = crate::delivery::prepare_dispatch(&who, me, signer, &id, envelope.ser()?, wake, 0)?;
     Ok((who, id, OpType::Welcome, frame))
+}
+
+/// Someone let us back into a group we left, maybe before this device was through leaving it.
+pub(crate) fn came_back(gid: &[u8; 32]) -> Result<()> {
+    member_requests::drop_leave(gid)?;
+    let Some(conversation) = Conversation::for_group(gid) else { return Ok(()) };
+    keep_pending(&conversation, &[])?;
+    if delete_pending(&conversation) {
+        Conversation::unbind_group(&conversation)?;
+    }
+    delete_if_asked(&conversation)
+}
+
+fn delete_if_asked(conversation: &[u8; 16]) -> Result<()> {
+    if delete_pending(conversation) {
+        Conversation::delete(conversation)?;
+        crate::data::app_prefs::remove(&format!("group_delete:{}", hex::encode(conversation)))?;
+    }
+    Ok(())
 }
 
 /// Drop our copy of a group we're out of. The conversation keeps its history.

@@ -261,7 +261,8 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
     if crate::requests::is_blocked(&sender_ipk) {
         return Ok(false);
     }
-    if crate::groups::member_requests::left(&env.group_id.0) {
+    let left = crate::groups::member_requests::way_out(&env.group_id.0);
+    if left.is_some() && history.is_none() {
         return Ok(false);
     }
     let bound = Conversation::for_group(&env.group_id.0);
@@ -274,7 +275,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
         warn!("MLS: dropped a Welcome into someone else's chat");
         return Ok(false);
     }
-    let recovering_group = history.is_some() && bound.is_some_and(|c| Conversation::direct_peer(&c).is_none());
+    let recovering_group = left.is_none() && history.is_some() && bound.is_some_and(|c| Conversation::direct_peer(&c).is_none());
     let status = Contact::status(&sender_ipk);
     let invite = env.pairing.as_ref().filter(|p| Identity::verify_invite(&p.invite));
     // Our own listed device seats this one in a chat the account is in.
@@ -333,6 +334,7 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
             history,
             crate::groups::member_requests::refresh_request(&env.group_id.0).as_ref(),
             crate::groups::member_requests::known_anchor(&env.group_id.0),
+            left.as_deref(),
         );
         if accepted.is_ok()
             && let Err(e) = ctx.stash.on_consumed(&kp_ref)
@@ -388,6 +390,9 @@ pub(super) fn process_welcome_inbound<C: DhtClient>(
         let path =
             crate::mls::recovery::history(ctx.provider, &group.group_id(), group.branch_id())?;
         crate::groups::member_requests::anchor(&group.group_id(), path[0].branch.0)?;
+        if left.is_some() {
+            crate::groups::came_back(&group.group_id())?;
+        }
         crate::groups::member_requests::refreshed(&group.group_id())?;
     }
     // Accepted: save the contact, which defaults to paired.

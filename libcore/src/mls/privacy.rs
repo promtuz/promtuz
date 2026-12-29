@@ -869,7 +869,7 @@ mod group_transport_tests {
         let kp=remote.kp();
         let (welcome,history)=commit(&local,gid,None,vec![kp.clone()]);
         let envelope=local.envelope(&remote,gid,welcome,&kp);
-        journal::accept_welcome(&remote.provider,&envelope,&history,None,None).unwrap();
+        journal::accept_welcome(&remote.provider,&envelope,&history,None,None,None).unwrap();
         let group=local.group(&gid);
         let anchor=journal::history(&local.provider,&gid,group.branch_id()).unwrap()[0].branch.0;
         let conv=Conversation::create_group("Private signed group",&[remote.ipk]).unwrap();

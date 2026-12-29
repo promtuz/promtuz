@@ -174,7 +174,7 @@ pub fn welcome_bytes(dht: &FakeDhtClient, welcome: &WelcomeEntry, sender: &crate
 /// Joins from a Welcome the way receiving it does, rooted in the history it carried.
 pub fn join(device: &Device, dht: &FakeDhtClient, welcome: &WelcomeEntry) -> MlsGroupHandle {
     match dht.histories.lock().get(&welcome.welcome_id.0) {
-        Some(history) => crate::mls::recovery::accept_welcome(&device.provider, &welcome.envelope, history, None, None).unwrap(),
+        Some(history) => crate::mls::recovery::accept_welcome(&device.provider, &welcome.envelope, history, None, None, None).unwrap(),
         None => crate::mls::process_welcome(&device.provider, &welcome.envelope).unwrap(),
     }
 }

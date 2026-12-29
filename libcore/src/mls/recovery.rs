@@ -524,7 +524,7 @@ fn preferred_history(old: &[GroupBranch], new: &[GroupBranch], allow_extension: 
 
 pub fn accept_welcome(
     provider: &PromtuzMlsProvider, envelope: &WelcomeEnvelopeP, sealed_history: &[u8],
-    refresh: Option<&common::proto::mls_wire::GroupMemberRequest>, anchor: Option<Branch>,
+    refresh: Option<&common::proto::mls_wire::GroupMemberRequest>, anchor: Option<Branch>, left: Option<&[u8]>,
 ) -> Result<MlsGroupHandle> {
     let gid = envelope.group_id.0;
     let _operation = operation_lock(&gid).lock();
@@ -539,7 +539,7 @@ pub fn accept_welcome(
             .ok_or_else(|| anyhow!("old group missing"))?;
         let history = history_in(operation.conn(), &gid, old_group.branch_id())?;
         Snapshot(Vec::new()).write(operation.conn(), &key)?;
-        Some(history)
+        Some((history, !old_group.is_active()))
     };
     let group = super::process_welcome(provider, envelope)?;
     let plaintext = super::branch_proof::open(
@@ -550,6 +550,15 @@ pub fn accept_welcome(
     )?;
     let history: Vec<GroupBranch> = postcard::from_bytes(&plaintext)?;
     super::branch_proof::verify_history(&gid, &history, &group)?;
+    ensure!(
+        match left {
+            // Someone can remove us before our own leave is carried.
+            Some(way_out) => super::branch_proof::follows(&history, &envelope.recipient_ipk.0, way_out)?
+                || previous.as_ref().is_some_and(|(old, removed)| *removed && history.starts_with(old)),
+            None => true,
+        },
+        "invitation doesn't follow our leave"
+    );
     if let Some(anchor) = anchor {
         ensure!(history[0].branch.0 == anchor, "invitation changes group identity");
     }
@@ -559,8 +568,10 @@ pub fn accept_welcome(
         })
     });
 
-    if let Some(previous) = previous {
-        if restores_keys {
+    if let Some((previous, removed)) = previous {
+        // Whoever was removed is let back in by any later invitation on the history they left. An
+        // active member isn't: only the removal itself can show that it wasn't forked.
+        if restores_keys || removed || left.is_some() {
             ensure!(
                 preferred_history(&previous, &history, true),
                 "resync invitation moves onto a losing branch"

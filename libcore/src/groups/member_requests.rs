@@ -48,12 +48,24 @@ fn left_key(gid: &[u8; 32]) -> String {
 }
 
 pub fn left(gid: &[u8; 32]) -> bool {
-    app_prefs::get(&left_key(gid)).is_some() || load(gid, &GroupMemberAction::Leave).is_some()
+    way_out(gid).is_some()
 }
 
-/// Our leave reached the tree: keep that fact, drop the request behind it.
-pub fn leave_carried(gid: &[u8; 32]) -> Result<()> {
-    app_prefs::set(&left_key(gid), "1")?;
+/// What an invitation's history has to contain to follow our leave: the nonce we signed, or the
+/// branch we were already out at. Empty when nothing can follow it.
+pub fn way_out(gid: &[u8; 32]) -> Option<Vec<u8>> {
+    app_prefs::get(&left_key(gid)).map(|out| hex::decode(out).unwrap_or_default())
+        .or_else(|| load(gid, &GroupMemberAction::Leave).map(|p| p.request.nonce.0.to_vec()))
+}
+
+/// This device hasn't seen our request carried yet.
+pub fn leaving(gid: &[u8; 32]) -> bool {
+    app_prefs::get(&left_key(gid)).is_none() && left(gid)
+}
+
+/// We are out: keep that fact, drop the request behind it.
+pub fn leave_carried(gid: &[u8; 32], way_out: &[u8]) -> Result<()> {
+    app_prefs::set(&left_key(gid), &hex::encode(way_out))?;
     app_prefs::remove(&key(gid, &GroupMemberAction::Leave))
 }
 
@@ -66,7 +78,13 @@ fn minted_ms(nonce: &[u8; 16]) -> u64 {
     u64::from_be_bytes([0, 0, nonce[0], nonce[1], nonce[2], nonce[3], nonce[4], nonce[5]])
 }
 
+pub fn drop_leave(gid: &[u8; 32]) -> Result<()> {
+    app_prefs::remove(&key(gid, &GroupMemberAction::Leave))
+}
+
+/// An invitation was accepted.
 pub fn refreshed(gid: &[u8; 32]) -> Result<()> {
+    app_prefs::remove(&left_key(gid))?;
     app_prefs::remove(&key(gid, &GroupMemberAction::Refresh))
 }
 

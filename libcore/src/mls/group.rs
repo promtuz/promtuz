@@ -717,6 +717,11 @@ impl MlsGroupHandle {
             .collect()
     }
 
+    /// False once a Commit removed this device.
+    pub fn is_active(&self) -> bool {
+        self.inner.is_active()
+    }
+
     /// The leaf this device holds.
     pub fn own_index(&self) -> LeafNodeIndex {
         self.inner.own_leaf_index()

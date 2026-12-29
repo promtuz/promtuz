@@ -679,6 +679,14 @@ fn reconcile_events(
             super::changed(conversation, &change, timestamp)?;
         }
     }
+    // Also when another device of ours left.
+    if !group.is_active()
+        && let Some(request) = crate::mls::branch_proof::member_requests(&history[history.len() - 1..])?.pop()
+        && request.action == common::proto::mls_wire::GroupMemberAction::Leave
+        && crate::data::identity::Identity::local_ipk() == Some(request.who.0)
+    {
+        super::member_requests::leave_carried(&gid, &request.nonce.0)?;
+    }
     crate::data::message::Message::reconcile_group_events(&conversation, &accepted)
 }
 

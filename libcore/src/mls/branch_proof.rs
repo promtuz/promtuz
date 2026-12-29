@@ -255,6 +255,14 @@ pub fn verify_history(
     matches_group(history.last().expect("nonempty"), group)
 }
 
+/// Whether `history` contains the way out of `who`: a leave with this nonce, or this branch.
+pub fn follows(history: &[GroupBranch], who: &[u8; 32], way_out: &[u8]) -> Result<bool> {
+    Ok(history.iter().any(|b| b.branch.0 == way_out)
+        || member_requests(history)?.iter().any(|r| {
+            r.action == common::proto::mls_wire::GroupMemberAction::Leave && r.who.0 == *who && r.nonce.0 == way_out
+        }))
+}
+
 pub fn matches_group(proof: &GroupBranch, group: &MlsGroupHandle) -> Result<()> {
     ensure!(proof.branch.0 == group.branch_id(), "proof identifies another MLS state");
     ensure!(

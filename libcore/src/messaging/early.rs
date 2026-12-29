@@ -33,7 +33,6 @@ pub(crate) fn hold(
     // A hidden peer's key must not sit in plaintext while their chat is locked.
     if payload.len() > MAX_ROW_BYTES
         || crate::hidden::concealed_sender(&sender).is_some()
-        || crate::groups::member_requests::left(gid)
     {
         return Ok(false);
     }

@@ -143,7 +143,7 @@ fn founded() -> ([u8; 32], Party, Party, Party) {
     let initial = commit(&a, gid, None, vec![kb.clone(), kc.clone()]).unwrap();
     for (to, kp) in [(&b, kb), (&c, kc)] {
         let env = invitation(&a, to, gid, &kp, &initial);
-        journal::accept_welcome(&to.provider, &env, &initial.encrypted_history, None, None)
+        journal::accept_welcome(&to.provider, &env, &initial.encrypted_history, None, None, None)
             .unwrap();
     }
     for to in [&b, &c] {
@@ -174,7 +174,7 @@ fn signed_takeovers_and_losing_joiner_converge_without_exposing_prejoin_keys() {
     let lost_add = commit(loser, gid, Some(add_joiner()), vec![old_kp.clone()]).unwrap();
     let old_invite = invitation(loser, &joiner, gid, &old_kp, &lost_add);
     let accept = |env: &WelcomeEnvelopeP, history: &[u8]| {
-        journal::accept_welcome(&joiner.provider, env, history, None, None)
+        journal::accept_welcome(&joiner.provider, env, history, None, None, None)
     };
     accept(&old_invite, &lost_add.encrypted_history).unwrap();
     receive(&a, gid, losing).unwrap();
@@ -234,6 +234,7 @@ fn refresh_after_secret_retirement_preserves_identity_and_rejects_repeated_nonce
             &refreshed.encrypted_history,
             Some(&request),
             anchor,
+            None,
         )
     };
     assert!(accept(Some([9; 32])).is_err(), "another anchor is another group");
@@ -288,6 +289,7 @@ fn another_admin_can_restore_the_committer_after_it_loses_all_epoch_keys() {
         &recovered.encrypted_history,
         Some(&request),
         Some(anchor),
+        None,
     )
     .unwrap();
     assert_eq!(group.branch_id(), b.group(&gid).branch_id());
@@ -422,7 +424,7 @@ fn a_second_device_is_another_leaf_of_the_same_person() {
     receive(&b, gid, &added).unwrap();
     receive(&c, gid, &added).unwrap();
     let env = invitation(&a, &a2, gid, &kp, &added);
-    journal::accept_welcome(&a2.provider, &env, &added.encrypted_history, None, None).unwrap();
+    journal::accept_welcome(&a2.provider, &env, &added.encrypted_history, None, None, None).unwrap();
 
     let group = b.group(&gid);
     assert_eq!(group.member_count(), 4);
@@ -467,7 +469,7 @@ fn a_newer_list_evicts_a_stolen_device_even_when_it_races_as_owner() {
     receive(&b, gid, &added).unwrap();
     receive(&c, gid, &added).unwrap();
     let env = invitation(&a, &a2, gid, &kp, &added);
-    journal::accept_welcome(&a2.provider, &env, &added.encrypted_history, None, None).unwrap();
+    journal::accept_welcome(&a2.provider, &env, &added.encrypted_history, None, None, None).unwrap();
 
     let evict = GroupChange::Devices {
         list:   device_list(&a, 2, &[&a]),
@@ -527,7 +529,7 @@ fn a_pair_on_group_machinery_settles_two_people_linking_at_once() {
     let kb = b.kp();
     let initial = commit(&a, gid, None, vec![kb.clone()]).unwrap();
     let env = invitation(&a, &b, gid, &kb, &initial);
-    journal::accept_welcome(&b.provider, &env, &initial.encrypted_history, None, None).unwrap();
+    journal::accept_welcome(&b.provider, &env, &initial.encrypted_history, None, None, None).unwrap();
     let admin = commit(&a, gid, Some(GroupChange::Role { who: b.ipk.into(), role: policy::ROLE_ADMIN }), vec![]).unwrap();
     receive(&b, gid, &admin).unwrap();
 
@@ -567,7 +569,7 @@ fn two_devices_of_one_person_committing_in_a_pair_converge() {
     let kb = b.kp();
     let initial = commit(&a, gid, None, vec![kb.clone()]).unwrap();
     let env = invitation(&a, &b, gid, &kb, &initial);
-    journal::accept_welcome(&b.provider, &env, &initial.encrypted_history, None, None).unwrap();
+    journal::accept_welcome(&b.provider, &env, &initial.encrypted_history, None, None, None).unwrap();
     assert!(b.group(&gid).group_meta().is_none(), "still a pair");
 
     let a2 = sibling(&a, 2);
@@ -580,7 +582,7 @@ fn two_devices_of_one_person_committing_in_a_pair_converge() {
     let added = commit(&a, gid, Some(linked), vec![kp.clone()]).unwrap();
     receive(&b, gid, &added).unwrap();
     let env = invitation(&a, &a2, gid, &kp, &added);
-    journal::accept_welcome(&a2.provider, &env, &added.encrypted_history, None, None).unwrap();
+    journal::accept_welcome(&a2.provider, &env, &added.encrypted_history, None, None, None).unwrap();
 
     let b2 = sibling(&b, 2);
     let seat = || GroupChange::Devices {
@@ -631,7 +633,43 @@ fn two_devices_of_one_person_committing_in_a_pair_converge() {
 
     // Bob's laptop joins from the winning Welcome.
     let env = invitation(winner, &b2, gid, &kp, won);
-    let joined = journal::accept_welcome(&b2.provider, &env, &won.encrypted_history, None, None).unwrap();
+    let joined = journal::accept_welcome(&b2.provider, &env, &won.encrypted_history, None, None, None).unwrap();
     assert_eq!(joined.branch_id(), head);
     assert_eq!((joined.member_count(), joined.roster().len()), (4, 2));
+}
+
+/// Only an invitation that follows our way out brings us back, whoever commits it.
+#[test]
+fn an_invitation_back_follows_the_way_out() {
+    let (gid, a, b, c) = founded();
+    let add = |by: &Party| {
+        let kp = b.kp();
+        let added = commit(by, gid, Some(GroupChange::Add { who: vec![b.ipk.into()] }), vec![kp.clone()]).unwrap();
+        (invitation(by, &b, gid, &kp, &added), added)
+    };
+    let accept = |(env, added): &(WelcomeEnvelopeP, Commit), left: Option<&[u8]>| {
+        journal::accept_welcome(&b.provider, env, &added.encrypted_history, None, None, left)
+    };
+    let remove = || Some(GroupChange::Remove { who: b.ipk.into() });
+
+    commit(&c, gid, Some(GroupChange::Takeover), vec![]).unwrap();
+    commit(&c, gid, remove(), vec![]).unwrap();
+    let forked = add(&c);
+    assert!(accept(&forked, None).is_err(), "a member doesn't move onto a fork");
+
+    // Removed while our own leave still waits.
+    let leave = request(&b, &gid, GroupMemberAction::Leave);
+    let way_out = leave.nonce.0;
+    let removed = commit(&a, gid, remove(), vec![]).unwrap();
+    receive(&b, gid, &removed).unwrap();
+    accept(&add(&a), Some(&way_out)).unwrap();
+    assert_eq!(b.group(&gid).branch_id(), a.group(&gid).branch_id());
+
+    commit(&a, gid, Some(GroupChange::MemberRequest(leave)), vec![]).unwrap();
+    let wanted = add(&a);
+    b.provider.storage().forget_group(&gid).unwrap();
+    assert!(accept(&forked, Some(&way_out)).is_err(), "a fork from before the leave");
+    assert!(accept(&wanted, Some(&[])).is_err(), "nothing brings back who was alone");
+    accept(&wanted, Some(&way_out)).unwrap();
+    assert_eq!(b.group(&gid).branch_id(), a.group(&gid).branch_id());
 }
