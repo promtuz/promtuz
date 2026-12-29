@@ -37,7 +37,9 @@ use crate::FocusPrevious;
 use crate::Motion;
 use crate::Theme;
 use crate::clear;
+use crate::caps;
 use crate::focused;
+use crate::keys_of;
 use crate::frame_time;
 use crate::mix;
 use crate::surface;
@@ -51,6 +53,7 @@ pub struct Choice {
     danger: bool,
     /// An emoji, in the row above a menu's items. `Some(true)` for one that is already given.
     emoji:  Option<bool>,
+    keys:   Option<SharedString>,
     /// How big an emoji is under the pointer.
     grown:  Motion,
     run:    Option<Run>,
@@ -63,6 +66,7 @@ impl Choice {
             label:  label.into(),
             danger: false,
             emoji:  None,
+            keys:   None,
             grown:  Motion::bouncy(0., 0.25),
             run:    Some(Box::new(run)),
         }
@@ -70,6 +74,12 @@ impl Choice {
 
     pub fn icon(self, path: &'static str) -> Self {
         Self { icon: Some(path), ..self }
+    }
+
+    /// The shortcut of the action with this name does the same.
+    pub fn keys(self, action: &str, cx: &App) -> Self {
+        let keys = keys_of(action, cx).map(|it| caps(&it, false).join(if cfg!(target_os = "macos") { "" } else { "+" }).into());
+        Self { keys, ..self }
     }
 
     /// Before all that aren't.
@@ -255,7 +265,8 @@ impl Popup {
                     .text_color(color)
                     .child(surface(10., move |_, _| (if picked { over } else { clear(over) }, clear(over))))
                     .children(choice.icon.map(|path| svg().path(path).size(px(18.)).flex_none().text_color(color)))
-                    .child(div().relative().child(choice.label.clone())),
+                    .child(div().relative().flex_1().child(choice.label.clone()))
+                    .children(choice.keys.clone().map(|keys| div().relative().pl(px(24.)).text_size(px(13.)).text_color(theme.muted).child(keys))),
             };
             item
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| {

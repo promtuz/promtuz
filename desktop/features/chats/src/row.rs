@@ -207,7 +207,7 @@ impl ChatsScreen {
                 window.prevent_default();
                 if this.list.place(&menu).is_some() {
                     cx.stop_propagation();
-                    this.open_menu(menu.clone(), event.position, window, cx);
+                    this.open_menu(menu.clone(), event.position, false, window, cx);
                 }
             }))
             .when(frame.shut > 0.5, |row| {

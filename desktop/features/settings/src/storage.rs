@@ -197,7 +197,7 @@ impl Settings {
             let picture = if chat.saved { saved_avatar(px(32.)) } else { avatar(&chat.name, &chat.key, px(32.)) };
             let shown = self.open_files.as_ref().filter(|(open, _)| *open == chat.chat).map(|(_, shown)| *shown);
             let (id, name) = (chat.chat.clone(), chat.name.clone());
-            let more = tool(format!("More for {} {}", chat.name, hex(&chat.chat)), icon::actions::filled::MORE, theme, window, cx)
+            let more = tool(format!("More for {} {}", chat.name, hex(&chat.chat)), icon::actions::outlined::MORE, theme, window, cx)
                 .aria_label(format!("More for {}", chat.name))
                 .on_click(cx.listener(move |this, event, window, cx| {
                     cx.stop_propagation();

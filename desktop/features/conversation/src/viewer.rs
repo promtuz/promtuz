@@ -389,7 +389,6 @@ impl Viewer {
             "=" | "+" => zoom(self, 1.5),
             "-" => zoom(self, 1. / 1.5),
             "0" => zoom(self, 0.),
-            "s" if event.keystroke.modifiers.secondary(cx) => self.save(window, cx),
             _ => {},
         }
         cx.stop_propagation();
@@ -578,6 +577,7 @@ impl Render for Viewer {
             .text_color(rgb(0xFFFFFF))
             .bg(black().opacity(0.97 * open * let_go))
             .on_key_down(cx.listener(Self::key))
+            .on_action(cx.listener(|this, _: &crate::Save, window, cx| this.save(window, cx)))
             .on_action(cx.listener(|this, _: &ui::Copy, window, cx| this.copy(window, cx)))
             .when(!self.closing, |page| {
                 page.occlude()

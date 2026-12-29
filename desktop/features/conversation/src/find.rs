@@ -14,6 +14,8 @@ const PAUSE: Duration = Duration::from_millis(120);
 const MOST: usize = 5000;
 const SIDE: f32 = 34.;
 const EDGE: f32 = 10.;
+/// Of the button beside the magnifier.
+const MORE: f32 = 34.;
 /// From one button to the next.
 const STEP: f32 = 32.;
 
@@ -203,8 +205,8 @@ impl Conversation {
             .aria_label("Search this chat")
             .absolute()
             .top(px((52. - SIDE) / 2.))
-            .left(within(width - EDGE - SIDE, 12.))
-            .right(within(EDGE, EDGE + 3. * STEP + 4.))
+            .left(within(width - EDGE - SIDE - MORE, 12.))
+            .right(within(EDGE + MORE, EDGE + 3. * STEP + 4.))
             .h(px(SIDE))
             .overflow_hidden()
             .hover(|style| style)

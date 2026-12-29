@@ -42,20 +42,20 @@ macro_rules! icons {
 
 icons! {
     actions {
-        filled {
-            MORE = "i_more_vert",
-        }
         outlined {
             BROOM = "oi_broom",
             CHECK = "oi_check",
             CHECK_CIRCLE = "oi_check_circle",
+            COMPOSE = "oi_compose",
             COPY = "oi_copy",
             DOWNLOAD = "oi_download",
             EDIT = "oi_edit",
             EXPAND = "oi_expand",
             EXPORT = "oi_export",
             EXTERNAL_LINK = "oi_external_link",
+            KEYBOARD = "oi_keyboard",
             LINK = "oi_link",
+            MORE = "oi_more_vert",
             REFRESH = "oi_refresh",
             SEARCH = "oi_search",
             TRASH = "oi_trash",

@@ -684,7 +684,7 @@ impl Settings {
             let speed = relay.last_latency.map(|ms| div().flex_none().min_w(px(52.)).text_right().text_color(theme.muted).child(format!("{ms} ms")));
             let failing = !matches!(relay.circuit_state, RelayCircuit::Closed | RelayCircuit::HalfOpen) || relay.consecutive_failures > 0;
             let (id, host, connected) = (relay.id.clone(), shown.clone(), relay.is_connected);
-            let more = tool(format!("More for {shown}"), icon::actions::filled::MORE, theme, window, cx).on_click(cx.listener(move |this, event, window, cx| {
+            let more = tool(format!("More for {shown}"), icon::actions::outlined::MORE, theme, window, cx).on_click(cx.listener(move |this, event, window, cx| {
                 this.relay_menu(event, id.clone(), host.clone(), [connected, failing && !connected, preferred], window, cx);
             }));
             match wide < 520. {

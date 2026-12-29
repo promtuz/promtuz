@@ -25,6 +25,12 @@ impl ChatsScreen {
         }
     }
 
+    pub(crate) fn see_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_search(window, cx);
+        self.show_requests(true, cx);
+        self.settle(window, cx);
+    }
+
     /// Who they are from. Keeps the last ones while the card leaves.
     pub(crate) fn count_requests(&mut self, chats: &[Chat]) {
         let first = |name: &SharedString| name.split_whitespace().next().unwrap_or_default().to_string();
@@ -40,11 +46,7 @@ impl ChatsScreen {
     pub(crate) fn requests_card(&self, frame: &Frame, cx: &mut Context<Self>) -> Option<Div> {
         let badge = row::badge(self.asks.0.max(1), false, 1., frame.theme);
         let above = REMINDER * self.remind.get();
-        let click = cx.listener(|this, _, window, cx| {
-            this.end_search(window, cx);
-            this.show_requests(true, cx);
-            this.settle(window, cx);
-        });
+        let click = cx.listener(|this, _, window, cx| this.see_requests(window, cx));
         self.card((REQUESTS, self.asks.1.clone()), badge, &self.request, (self.asked.get(), above), frame, click)
     }
 

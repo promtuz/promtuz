@@ -210,7 +210,7 @@ impl Conversation {
         }
     }
 
-    fn choose_files(&mut self, window: &mut Frame, cx: &mut Context<Self>) {
+    pub fn choose_files(&mut self, window: &mut Frame, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
         let chosen = crate::saving::choosing(chosen, cx);
         cx.spawn_in(window, async move |this, cx| {

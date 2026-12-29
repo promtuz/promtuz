@@ -267,7 +267,7 @@ impl List {
     pub fn go(&self, by: isize) -> Option<Id> {
         let place = match self.selected.as_ref().and_then(|id| self.place(id)) {
             Some(place) => place.checked_add_signed(by)?,
-            None => 0,
+            None => by.unsigned_abs().saturating_sub(1),
         };
         let id = self.chats[*self.rows.get(place)?].id.clone();
         let y = place as f32 * ROW;

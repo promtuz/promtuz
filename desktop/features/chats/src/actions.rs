@@ -1,28 +1,73 @@
 //! What the right-click menu offers, and the questions some of it asks first.
 
+use gpui::Action as _;
 use gpui::App;
 use gpui::AppContext as _;
+use gpui::ClickEvent;
 use gpui::Context;
 use gpui::DismissEvent;
+use gpui::Div;
 use gpui::Entity;
 use gpui::Pixels;
 use gpui::Point;
+use gpui::Role;
+use gpui::Stateful;
 use gpui::Window;
+use gpui::div;
+use gpui::point;
+use gpui::prelude::*;
+use gpui::px;
+use gpui::svg;
 use pz::api::messaging;
 use pz::api::messaging::ConversationRecord;
 use pz::data::conversation::KIND_GROUP;
 use pz::platform::CoreError;
 use ui::Choice;
 use ui::Popup;
+use ui::Theme;
+use ui::clear;
 use ui::icon;
+use ui::mix;
+use ui::surface;
 
 use crate::ChatsScreen;
+use crate::GroupInfo;
+use crate::HEADER;
 use crate::chat::Id;
 
 pub(crate) type Done = Result<(), CoreError>;
 
 impl ChatsScreen {
-    pub(crate) fn open_menu(&mut self, id: Id, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Of the open chat, in its header.
+    pub(crate) fn more_button(&self, id: Id, shown: f32, theme: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (over, edge, ring) = (theme.card_high, theme.accent, self.more.clone());
+        div()
+            .id("more")
+            .role(Role::Button)
+            .aria_label("More")
+            .track_focus(&self.more)
+            .absolute()
+            .top(px((HEADER - 34.) / 2.))
+            .right(px(8.))
+            .size(px(34.))
+            .opacity(shown)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|style| style)
+            .child(surface(13., move |hovered, window| {
+                (if hovered { over } else { clear(over) }, mix(clear(edge), edge, ui::focused(&ring, window)))
+            }))
+            .child(svg().path(icon::actions::outlined::MORE).relative().size(px(18.)).text_color(theme.text))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let at = point(event.position().x, px(HEADER - 5.));
+                this.open_menu(id.clone(), at, true, window, cx);
+            }))
+    }
+
+    /// `whole` when it stands for the open chat, not a row.
+    pub(crate) fn open_menu(&mut self, id: Id, at: Point<Pixels>, whole: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.list.chats.iter().find(|chat| chat.id == id) else { return };
         let act = |act: fn(Id) -> Done| {
             let (screen, id) = (cx.weak_entity(), id.clone());
@@ -69,8 +114,13 @@ impl ChatsScreen {
                 choices.push(Choice::new("Delete chat", ask(Self::ask_delete)).icon(icon::actions::outlined::TRASH).danger());
             }
         }
+        if whole && self.group.id.as_ref() == Some(&id) {
+            let screen = cx.weak_entity();
+            let info = Choice::new("Group info", move |window, cx| drop(screen.update(cx, |this, cx| this.toggle_group(window, cx))));
+            choices.insert(0, info.icon(icon::people::outlined::USERS).keys(GroupInfo.name(), cx));
+        }
         self.close_popup(window, cx);
-        self.menu_of = Some(id);
+        self.menu_of = (!whole).then_some(id);
         let menu = cx.new(|cx| Popup::menu(at, choices, window, cx));
         self.open(menu, cx);
     }

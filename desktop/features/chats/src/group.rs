@@ -61,7 +61,7 @@ pub struct Group {
     all:      bool,
     scroll:   ScrollHandle,
     /// Whether the chat is under it.
-    covers:   bool,
+    pub covers: bool,
     /// The last one only: an older one would bring back what is gone.
     reading:  Task<()>,
 }
@@ -196,9 +196,12 @@ impl ChatsScreen {
         });
     }
 
-    pub(crate) fn toggle_group(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.group.open = !self.group.open;
         self.group.rules = false;
+        if !self.group.open {
+            self.settle(window, cx);
+        }
         cx.notify();
     }
 
@@ -515,7 +518,7 @@ impl ChatsScreen {
             .cursor_pointer()
             .hover(|style| style)
             .child(surface(16., move |hovered, window| (if hovered { over } else { clear(over) }, mix(clear(accent), accent, focused(&edge, window)))))
-            .child(row.child(kit::symbol(icon::actions::filled::MORE, 16., theme.muted)))
+            .child(row.child(kit::symbol(icon::actions::outlined::MORE, 16., theme.muted)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| this.member_menu(who.clone(), event.position(), window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();

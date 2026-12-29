@@ -2,14 +2,13 @@
 
 use std::path::PathBuf;
 
-use gpui::Action;
 use gpui::App;
 use gpui::AppContext as _;
 use gpui::Bounds;
 use gpui::Global;
-use gpui::KeyBinding;
 use gpui::Menu;
 use gpui::MenuItem;
+use gpui::OsAction;
 use gpui::TitlebarOptions;
 use gpui::Window;
 use gpui::WindowBounds;
@@ -27,13 +26,14 @@ use settings::OpenAtLogin;
 use ui::Assets;
 use ui::FocusNext;
 use ui::FocusPrevious;
+use ui::shortcut;
 
 use crate::faces;
 use crate::root::Root;
 
 const NAME: &str = "Promtuz";
 
-actions!(promtuz, [Quit, Hide, CloseWindow, Minimize]);
+actions!(promtuz, [Quit, Hide, HideOthers, ShowAll, CloseWindow, Minimize, Zoom, FullScreen]);
 
 pub fn run(dir: PathBuf) {
     let app = gpui_platform::application().with_assets(Assets);
@@ -59,14 +59,19 @@ pub fn run(dir: PathBuf) {
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.on_action(|_: &CloseWindow, cx| with_active_window(cx, |window, _| window.remove_window()));
         cx.on_action(|_: &Minimize, cx| with_active_window(cx, |window, _| window.minimize_window()));
+        cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+        cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+        cx.on_action(|_: &Zoom, cx| with_active_window(cx, |window, _| window.zoom_window()));
+        cx.on_action(|_: &FullScreen, cx| with_active_window(cx, |window, _| window.toggle_fullscreen()));
         cx.on_action(|_: &FocusNext, cx| with_active_window(cx, Window::focus_next));
         cx.on_action(|_: &FocusPrevious, cx| with_active_window(cx, Window::focus_prev));
         cx.bind_keys([shortcut("tab", FocusNext, cx), shortcut("shift-tab", FocusPrevious, cx)]);
         cx.bind_keys([shortcut("secondary-q", Quit, cx), shortcut("secondary-w", CloseWindow, cx)]);
-        cx.bind_keys([shortcut("secondary-f", chats::Find, cx), shortcut("secondary-,", chats::OpenSettings, cx)]);
+        chats::bind_keys(cx);
         if cfg!(target_os = "macos") {
-            cx.bind_keys([shortcut("cmd-h", Hide, cx), shortcut("cmd-m", Minimize, cx)]);
+            cx.bind_keys([shortcut("cmd-h", Hide, cx), shortcut("alt-cmd-h", HideOthers, cx), shortcut("cmd-m", Minimize, cx)]);
         }
+        cx.bind_keys([shortcut(if cfg!(target_os = "macos") { "ctrl-cmd-f" } else { "f11" }, FullScreen, cx)]);
         cx.on_action(|_: &OpenAtLogin, cx| {
             let on = AtLogin::get(cx) == Some(false);
             AtLogin::ask(Some(on), cx);
@@ -89,21 +94,47 @@ fn set_menus(cx: &mut App) {
         MenuItem::action("Settings…", chats::OpenSettings),
         MenuItem::separator(),
         MenuItem::action("Hide Promtuz", Hide),
+        MenuItem::action("Hide Others", HideOthers),
+        MenuItem::action("Show All", ShowAll),
         MenuItem::separator(),
         MenuItem::action("Quit Promtuz", Quit),
     ];
     cx.set_menus([
         Menu::new(NAME).items(login.into_iter().flatten().chain(end)),
+        Menu::new("File").items([
+            MenuItem::action("Add Someone…", chats::NewChat),
+            MenuItem::action("New Group…", chats::NewGroup),
+            MenuItem::separator(),
+            MenuItem::action("Attach Files…", chats::Attach),
+            MenuItem::action("Save Photo or Video…", chats::Save),
+            MenuItem::separator(),
+            MenuItem::action("Close Window", CloseWindow),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", ui::Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", ui::Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", ui::Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", ui::Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", ui::Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", ui::SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("Find…", chats::Find),
+            MenuItem::action("Search All Chats…", chats::FindAll),
+        ]),
+        Menu::new("Chat").items([
+            MenuItem::action("Next Chat", chats::NextChat),
+            MenuItem::action("Previous Chat", chats::PreviousChat),
+            MenuItem::separator(),
+            MenuItem::action("Group Info", chats::GroupInfo),
+        ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
-            MenuItem::action("Close", CloseWindow),
+            MenuItem::action("Zoom", Zoom),
+            MenuItem::action("Full Screen", FullScreen),
         ]),
+        Menu::new("Help").items([MenuItem::action("Keyboard Shortcuts", chats::Shortcuts)]),
     ]);
-}
-
-/// `KeyBinding::new` panics on `secondary` (Cmd on macOS, Ctrl elsewhere); only `load` resolves it.
-fn shortcut(keys: &str, action: impl Action, cx: &App) -> KeyBinding {
-    KeyBinding::load(keys, Box::new(action), None, false, None, cx).expect("valid shortcut")
 }
 
 /// Deferred because the window is borrowed while it dispatches the action.

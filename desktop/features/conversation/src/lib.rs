@@ -138,6 +138,8 @@ const TYPING: Duration = Duration::from_secs(6);
 /// How long a message stays lit.
 const LIT: Duration = Duration::from_millis(1600);
 
+gpui::actions!(conversation, [Save]);
+
 pub enum Event {
     /// Escape, with nothing left to cancel.
     Leave,

@@ -1,11 +1,15 @@
 //! The ways to the recovery phrase and the backup, and the card above the chats while either needs care.
 
 use backup::Backup;
+use gpui::Action as _;
 use gpui::ClickEvent;
+use gpui::Pixels;
+use gpui::Point;
 use gpui::Stateful;
 use pz::api::messaging;
 use recovery::Phrase;
 use session::backup::Backups;
+use ui::Choice;
 
 use super::*;
 
@@ -83,8 +87,9 @@ impl ChatsScreen {
         }
     }
 
-    pub(crate) fn own_picture(&self, account: &Account, theme: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (ring, accent) = (self.own.clone(), theme.accent);
+    pub(crate) fn own_picture(&self, account: &Account, frame: &Frame, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (ring, accent) = (self.own.clone(), frame.theme.accent);
+        let at = point(px(frame.side - 12. - OWN_PICTURE), px(HEADER - 5.));
         let edge = canvas(|_, _, _| (), move |bounds, _, window, _| {
             let shape = ui::Squircle::new(bounds.extend(gpui::Edges::all(px(3.))), ui::avatar_radius(bounds.size.width) + px(3.));
             shape.stroke(px(2.), mix(clear(accent), accent, ui::focused(&ring, window)), window);
@@ -95,12 +100,31 @@ impl ChatsScreen {
             .relative()
             .child(avatar(&account.name, &account.key, px(OWN_PICTURE)))
             .role(Role::Button)
-            .aria_label("Your account and settings")
+            .aria_label("Your account")
             .track_focus(&self.own)
             .when(self.settings.is_some(), |it| it.opacity(0.))
             .cursor_pointer()
             .child(edge.absolute().top_0().left_0().size_full())
-            .on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.account_menu(at, window, cx)))
+    }
+
+    fn account_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let does = |act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let screen = cx.weak_entity();
+            move |window: &mut Window, cx: &mut App| drop(screen.update(cx, |this, cx| act(this, window, cx)))
+        };
+        let mut choices = vec![
+            Choice::new("Settings", does(|this, window, cx| this.open_settings(&OpenSettings, window, cx)))
+                .icon(icon::settings::outlined::GEAR).keys(OpenSettings.name(), cx),
+            Choice::new("Keyboard shortcuts", does(|this, window, cx| this.toggle_guide(&Shortcuts, window, cx)))
+                .icon(icon::actions::outlined::KEYBOARD).keys(Shortcuts.name(), cx),
+        ];
+        if self.asks.0 > 0 {
+            choices.insert(1, Choice::new(REQUESTS, does(Self::see_requests)).icon(icon::people::outlined::USER_ADD));
+        }
+        self.close_popup(window, cx);
+        let menu = cx.new(|cx| Popup::menu(at, choices, window, cx));
+        self.open(menu, cx);
     }
 
     pub(crate) fn reminder(&self, frame: &Frame, cx: &mut Context<Self>) -> Option<Div> {

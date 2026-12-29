@@ -1,16 +1,22 @@
 //! The way to add someone, and into the chat with them.
 
-use gpui::ClickEvent;
+use gpui::Action as _;
 use gpui::Pixels;
 use gpui::Point;
 use gpui::Stateful;
+use gpui::rgb;
 use invite::AddSomeone;
 use pz::api::messaging;
 use ui::Choice;
+use ui::Tooltip;
 
 use super::*;
 
-pub(super) const SIDE: f32 = 34.;
+/// What the list leaves below its last chat.
+pub(super) const ROOM: f32 = 72.;
+const SIDE: f32 = 48.;
+/// Of the menu above the button.
+const MENU: (f32, f32) = (222., 80.);
 
 impl ChatsScreen {
     pub(crate) fn add_someone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -35,33 +41,52 @@ impl ChatsScreen {
         let screen = cx.weak_entity();
         let someone = screen.clone();
         let choices = vec![
-            Choice::new("Add someone", move |window, cx| drop(someone.update(cx, |this, cx| this.add_someone(window, cx)))).icon(icon::people::outlined::USER_ADD),
-            Choice::new("New group", move |window, cx| drop(screen.update(cx, |this, cx| this.gather(None, window, cx)))).icon(icon::people::outlined::USERS),
+            Choice::new("Add someone", move |window, cx| drop(someone.update(cx, |this, cx| this.add_someone(window, cx))))
+                .icon(icon::people::outlined::USER_ADD).keys(NewChat.name(), cx),
+            Choice::new("New group", move |window, cx| drop(screen.update(cx, |this, cx| this.gather(None, window, cx))))
+                .icon(icon::people::outlined::USERS).keys(NewGroup.name(), cx),
         ];
         self.close_popup(window, cx);
         let menu = cx.new(|cx| Popup::menu(at, choices, window, cx));
+        self.new = menu.downgrade();
         self.open(menu, cx);
     }
 
-    pub(crate) fn add_button(&self, theme: Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (over, edge, ring) = (theme.card_high, theme.accent, self.add[0].clone());
-        div()
-            .id("add")
-            .role(Role::Button)
-            .aria_label("Add")
-            .track_focus(&self.add[0])
-            .relative()
-            .flex_none()
-            .size(px(SIDE))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(|style| style)
-            .child(surface(13., move |hovered, window| {
-                (if hovered { over } else { clear(over) }, mix(clear(edge), edge, ui::focused(&ring, window)))
-            }))
-            .child(svg().path(icon::people::outlined::USER_ADD).relative().size(px(20.)).text_color(theme.text))
-            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.add_menu(event.position(), window, cx)))
+    /// Over the end of the list, which leaves `ROOM` for it.
+    pub(crate) fn compose(&self, frame: &Frame, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let shown = self.compose.get().max(0.) * frame.part(0.45, 0.25);
+        let (theme, ring) = (frame.theme, self.add[0].clone());
+        let (fill, over) = (theme.accent_fill, mix(theme.accent_fill, rgb(0xFFFFFF), 0.12));
+        let side = SIDE * shown;
+        let right = 16. + ((frame.side - 1. - SIDE) / 2. - 16.) * frame.shut;
+        let open = self.new.upgrade().is_some_and(|menu| !menu.read(cx).closing);
+        (shown > 0.01).then(|| {
+            div()
+                .id("compose")
+                .role(Role::Button)
+                .aria_label("New chat or group")
+                .track_focus(&self.add[0])
+                .when(!open, |it| it.tooltip(|_, cx| cx.new(|_| Tooltip("New chat or group".into())).into()))
+                .absolute()
+                .right(px(right + (SIDE - side) / 2.))
+                .bottom(px(16. + (SIDE - side) / 2.))
+                .size(px(side))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|style| style)
+                .occlude()
+                .child(surface(side / 2.7, move |hovered, window| {
+                    (if hovered || open { over } else { fill }, mix(theme.card, theme.text, ui::focused(&ring, window)))
+                }))
+                .child(svg().path(icon::actions::outlined::COMPOSE).relative().size(px(side * 0.46)).text_color(rgb(0xFFFFFF)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let view = window.viewport_size();
+                    let at = f32::from(view.height) - 16. - SIDE - 8. - MENU.1;
+                    let left = this.side.as_ref().map_or(0., Motion::get) - right - MENU.0;
+                    this.add_menu(point(px(left.max(8.)), px(at)), window, cx);
+                }))
+        })
     }
 }

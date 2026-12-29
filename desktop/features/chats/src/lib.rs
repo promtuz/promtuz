@@ -3,6 +3,7 @@
 mod actions;
 mod add;
 mod chat;
+mod commands;
 mod forward;
 mod found;
 mod gather;
@@ -48,7 +49,6 @@ use gpui::SharedString;
 use gpui::Task;
 use gpui::WeakEntity;
 use gpui::Window;
-use gpui::actions;
 use gpui::canvas;
 use gpui::div;
 use gpui::point;
@@ -89,6 +89,19 @@ use crate::presence::People;
 use crate::remind::Need;
 use crate::remind::REMINDER;
 
+pub use commands::Attach;
+pub use commands::Find;
+pub use commands::FindAll;
+pub use commands::GroupInfo;
+pub use commands::NewChat;
+pub use commands::NewGroup;
+pub use commands::NextChat;
+pub use commands::OpenSettings;
+pub use commands::PreviousChat;
+pub use commands::Shortcuts;
+pub use commands::bind_keys;
+pub use conversation::Save;
+
 const HEADER: f32 = 52.;
 const LIST_TOP: f32 = 98.;
 const PICTURE: f32 = 44.;
@@ -113,8 +126,6 @@ const MINUTE: Duration = Duration::from_secs(60);
 const CONNECTED: &str = "Chats";
 const REQUESTS: &str = "Message requests";
 const UPDATING: &str = "Updating";
-
-actions!(chats, [Find, OpenSettings]);
 
 pub struct ChatsScreen {
     account:  Option<Account>,
@@ -172,8 +183,14 @@ pub struct ChatsScreen {
     making:   Vec<(Entity<PackMaker>, WeakEntity<Popup>)>,
     /// Our own picture.
     own:      FocusHandle,
-    /// The buttons that add someone: in the header and under an empty list.
+    /// The button that starts something new, and the one under an empty list.
     add:      [FocusHandle; 2],
+    /// 1 while the first of them shows.
+    compose:  Motion,
+    /// Its menu, and the page of shortcuts.
+    new:      WeakEntity<Popup>,
+    guide:    WeakEntity<Popup>,
+    more:     FocusHandle,
     arrival:  Option<Arrival>,
     drawn:    Option<Instant>,
 }
@@ -306,6 +323,10 @@ impl ChatsScreen {
             making: vec![],
             own: cx.focus_handle().tab_stop(true),
             add: [0; 2].map(|_| cx.focus_handle().tab_stop(true)),
+            compose: Motion::bouncy(0., 0.35),
+            new: WeakEntity::new_invalid(),
+            guide: WeakEntity::new_invalid(),
+            more: cx.focus_handle().tab_stop(true),
             arrival: arrival.map(|(account, chats)| Arrival { account, chats, clock: 0. }),
             drawn: None,
         };
@@ -687,7 +708,10 @@ impl ChatsScreen {
         let shut = 1. - ease((side - 100.) / 120.);
         let top = LIST_TOP + REMINDER * (self.remind.get() + self.asked.get()) * (1. - shut);
         self.list.height = (f32::from(window.viewport_size().height) - top).max(ROW);
-        self.list.below = self.found.height();
+        // Nothing new is asked for while something is looked for.
+        let compose = self.account.is_some() && !self.list.is_empty() && !self.list.requests && self.query.is_empty();
+        moving |= self.compose.step(compose as u8 as f32, dt);
+        self.list.below = self.found.height() + if compose { add::ROOM } else { 0. };
         moving |= self.list.step(dt) | self.found.step(self.list.rows.len(), dt);
         moving |= self.turn.step(1., dt);
         moving |= self.step_status(self.opened.get() <= 0., dt);
@@ -730,7 +754,8 @@ impl ChatsScreen {
         }
         // The strip hides these, and the first chat takes the last.
         let gone = !self.list.requests && self.back.is_focused(window) || !asks && self.request.is_focused(window);
-        let gone = gone || shut >= 1. && [&self.own, &self.reminder, &self.request, &self.back, &self.add[0]].iter().any(|it| it.is_focused(window));
+        let gone = gone || !compose && self.add[0].is_focused(window) || self.chat.is_none() && self.more.is_focused(window);
+        let gone = gone || shut >= 1. && [&self.own, &self.reminder, &self.request, &self.back].iter().any(|it| it.is_focused(window));
         if gone || (shut >= 1. || !self.list.is_empty()) && self.add[1].is_focused(window) {
             cx.defer_in(window, |this, window, cx| this.settle(window, cx));
         }
@@ -761,7 +786,7 @@ impl Render for ChatsScreen {
         }
         // Nothing of it can be seen, nor counts as read.
         if settings.as_ref().is_some_and(|settings| settings.read(cx).covers()) {
-            return page.on_action(cx.listener(Self::find_here)).on_action(cx.listener(Self::open_settings)).children(settings).children(self.popups.clone());
+            return self.commands(page, cx).children(settings).children(self.popups.clone());
         }
         let slid = frame.side * (frame.part(0., 0.6) - 1.);
         let sidebar = div()
@@ -779,6 +804,7 @@ impl Render for ChatsScreen {
             .children(self.reminder(&frame, cx))
             .children(self.requests_card(&frame, cx))
             .child(self.rows(&frame, cx))
+            .children(self.compose(&frame, cx))
             .child(div().absolute().top(px(frame.top)).left_0().right(px(4.)).bottom_0().child(scrollbar("chats bar", &self.list.scroll, window, cx)));
         let edge = div()
             .id("edge")
@@ -801,11 +827,9 @@ impl Render for ChatsScreen {
             }
         });
         let resizable = width >= NARROW || self.list.selected.is_some();
-        page.when(self.dragging, |page| page.cursor_col_resize())
+        self.commands(page, cx).when(self.dragging, |page| page.cursor_col_resize())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .on_action(cx.listener(Self::find_here))
-            .on_action(cx.listener(Self::open_settings))
             .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_edge(cx)))
             .child(self.pane(&frame, (width, height), window, cx))
@@ -889,7 +913,6 @@ impl ChatsScreen {
         let shown = 1. - (frame.shut * 1.6).min(1.);
         let apart = self.apart.get().clamp(0., 1.);
         let own = self.account.as_ref().filter(|_| shown > 0. && apart < 1. && frame.part(0., 0.6) >= 1.);
-        let buttons_wide = (add::SIDE + 8. + OWN_PICTURE) * (1. - apart);
         div()
             .absolute()
             .top_0()
@@ -906,10 +929,8 @@ impl ChatsScreen {
             // Left out once invisible: a screen reader would still read it.
             .when(shown > 0., |header| header.child(div().flex_1().min_w_0().opacity(frame.part(0.45, 0.25)).child(self.title(frame.theme))))
             .children(own.map(|account| {
-                let both = div().flex().flex_none().items_center().gap(px(8.)).opacity(1. - apart);
-                both.when(apart > 0., |both| both.w(px(buttons_wide)).overflow_hidden())
-                    .child(self.add_button(frame.theme, cx))
-                    .child(self.own_picture(account, frame.theme, cx))
+                let place = div().flex_none().opacity(1. - apart).when(apart > 0., |it| it.w(px(OWN_PICTURE * (1. - apart))).overflow_hidden());
+                place.child(self.own_picture(account, frame, cx))
             }))
     }
 
@@ -1004,19 +1025,6 @@ impl ChatsScreen {
         let name = self.list.marked().filter(|_| open > 0.).map(|chat| {
             let picture = if chat.saved { saved_avatar(px(32.)) } else { avatar(&chat.name, &chat.key, px(32.)) };
             let name = div().relative().flex().items_center().gap(px(10.)).child(picture).child(div().flex_1().min_w_0().child(self.name(chat, theme)));
-            let lock = self.private.allows(&chat.id).then(|| {
-                let id = chat.id.clone();
-                let ring = ui::focus("lock settings", window, cx);
-                let edge = ring.clone();
-                div().id("lock settings").role(Role::Button).aria_label("Lock settings")
-                    .relative().track_focus(&ring).cursor_pointer().size(px(32.)).flex_none().flex().items_center().justify_center()
-                    .child(surface(12., move |over, window| (
-                        if over { theme.card_high } else { clear(theme.card) },
-                        mix(clear(theme.accent), theme.accent, ui::focused(&edge, window)),
-                    )))
-                    .child(svg().path(icon::privacy::outlined::LOCK).size(px(18.)).text_color(theme.text))
-                    .on_click(cx.listener(move |this, _, window, cx| this.lock_settings(id.clone(), window, cx)))
-            });
             let name = if self.group.id.as_ref() == Some(&chat.id) {
                 let ring = ui::focus("about the group", window, cx);
                 let (accent, edge) = (theme.accent, ring.clone());
@@ -1027,13 +1035,12 @@ impl ChatsScreen {
                     .track_focus(&ring)
                     .cursor_pointer()
                     .child(around)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_group(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_group(window, cx)))
                     .into_any_element()
             } else {
                 name.into_any_element()
             };
-            div().relative().top(px((1. - shown) * 6.)).opacity(shown).flex().items_center().gap(px(6.))
-                .child(div().flex_1().min_w_0().child(name)).children(lock)
+            div().relative().top(px((1. - shown) * 6.)).opacity(shown).child(name)
         });
         let finding = self.chat.as_ref().map_or(0., |chat| chat.read(cx).covered());
         let gone = if self.chat.is_some() { 1. - shown } else { open };
@@ -1047,6 +1054,8 @@ impl ChatsScreen {
             })?;
             Some(div().id(("find", it.entity_id())).absolute().top_0().left_0().size_full().opacity(shown).child(bar))
         }).collect();
+        // Gone before the search or a selection has the whole bar.
+        let more = self.list.current().filter(|_| finding < 0.5 && open > 0.).map(|chat| self.more_button(chat.id.clone(), open * (1. - finding * 2.), theme, cx));
         let header = div()
             .absolute()
             .top_0()
@@ -1054,13 +1063,14 @@ impl ChatsScreen {
             .right(px(taken))
             .h(px(HEADER))
             .pl(px(16.))
-            .pr(px(52.))
+            .pr(px(86.))
             .flex()
             .items_center()
             .gap(px(10.))
             .child(bar.left_0().top_0())
             .child(div().flex_1().min_w_0().opacity((1. - finding * 2.).max(0.)).children(name.filter(|_| finding < 0.5)))
             .children(state.map(|state| state.opacity(frame.shut * (1. - finding))))
+            .children(more)
             .children(bars);
         let hint = !self.list.is_empty() && open < 1.;
         let hint = hint.then(|| div().opacity(1. - open).child("Choose a chat"));
