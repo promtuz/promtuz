@@ -75,23 +75,18 @@ impl Conversation {
             return;
         }
         let rows = &self.stage.rows;
-        let height = px(self.height());
-        let place = |at: usize| {
-            let (_, y) = self.stage.placed.iter().find(|(i, _)| *i == at)?;
-            Some(rows[at].bounds(*y)).filter(|it| it.bottom() > px(24.) && it.bottom() <= height + px(1.))
-        };
         let has = |at: &usize| !rows[*at].leaving && !matches!(rows[*at].message.kind, Kind::Event | Kind::Typing);
         let from = open.as_ref().and_then(|(id, _)| rows.iter().position(|row| row.message.id == *id));
         let next = match from {
             Some(from) if up => (0..from).rev().find(has),
             Some(from) => (from + 1..rows.len()).find(has),
-            None => (0..rows.len()).rev().find(|at| has(at) && place(*at).is_some()),
+            None => (0..rows.len()).rev().find(|at| has(at) && self.seen(*at).is_some()),
         };
         let Some(next) = next else {
             self.menu = open;
             return;
         };
-        let (message, seen) = (rows[next].message.clone(), place(next));
+        let (message, seen) = (rows[next].message.clone(), self.seen(next));
         let at = seen.map_or(point(px(self.column / 3.), px(SHOWN)), |it| it.bottom_left() + point(px(16.), px(-6.)));
         if seen.is_none() {
             self.stage.show(&message.id, SHOWN, Some(self.height()));
@@ -101,6 +96,37 @@ impl Conversation {
         }
         let at = at - self.local(Point::default(), window);
         self.menu_of(message, at, window, cx);
+    }
+
+    /// Where this row is, if its end can be seen.
+    fn seen(&self, at: usize) -> Option<Bounds<Pixels>> {
+        let (_, y) = self.stage.placed.iter().find(|(i, _)| *i == at)?;
+        Some(self.stage.rows[at].bounds(*y)).filter(|it| it.bottom() > px(24.) && it.bottom() <= px(self.height() + 1.))
+    }
+
+    /// Answers the newest message, then the one before it each time. Down past the newest answers none.
+    pub(crate) fn step_reply(&mut self, up: bool, window: &mut Frame, cx: &mut Context<Self>) {
+        let about = self.composer.about.as_ref();
+        if self.closed.is_some() || about.is_some_and(|it| it.edit) || !self.composer.field.read(cx).text().is_empty() {
+            return;
+        }
+        let rows = &self.stage.rows;
+        let has = |at: &usize| !rows[*at].leaving && !matches!(rows[*at].message.kind, Kind::Event | Kind::Typing | Kind::Call);
+        let next = match about.and_then(|it| rows.iter().position(|row| row.message.id == it.id)) {
+            Some(from) if up => (0..from).rev().find(has),
+            Some(from) => match (from + 1..rows.len()).find(has) {
+                None => return self.end_about(cx),
+                next => next,
+            },
+            None => (0..rows.len()).rev().find(has).filter(|_| up && self.window.at_end()),
+        };
+        let Some(next) = next else { return };
+        let message = rows[next].message.clone();
+        if self.seen(next).is_none() {
+            self.stage.show(&message.id, SHOWN, Some(self.height()));
+        }
+        self.lit = Some((message.id.clone(), cx.background_executor().now()));
+        self.begin(self.about(false, &message), window, cx);
     }
 
     fn menu_of(&mut self, message: Rc<Message>, at: Point<Pixels>, window: &mut Frame, cx: &mut Context<Self>) {

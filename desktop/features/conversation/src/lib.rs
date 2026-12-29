@@ -665,6 +665,11 @@ impl Conversation {
                     self.edit_last(window, cx);
                 }
             },
+            way @ ("up" | "down")
+                if event.keystroke.modifiers == gpui::Modifiers::shift() && self.composer.field.focus_handle(cx).is_focused(window) =>
+            {
+                self.step_reply(way == "up", window, cx);
+            },
             _ => return,
         }
         (self.scrolled, self.aimed) = (Some(cx.background_executor().now()), false);

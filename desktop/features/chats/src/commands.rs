@@ -82,6 +82,7 @@ const GROUPS: [(&str, &[Line]); 4] = [
         ("Search this chat", "chats::Find"),
         ("About the chat", "chats::GroupInfo"),
         ("Attach files", "chats::Attach"),
+        ("Reply to the last message", "shift-up"),
         ("Edit your last message", "up"),
         ("Actions for a message", "chats::MessageBefore"),
         ("Select a message", "secondary-click"),
