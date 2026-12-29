@@ -68,6 +68,7 @@ pub fn run(dir: PathBuf) {
         cx.bind_keys([shortcut("tab", FocusNext, cx), shortcut("shift-tab", FocusPrevious, cx)]);
         cx.bind_keys([shortcut("secondary-q", Quit, cx), shortcut("secondary-w", CloseWindow, cx)]);
         chats::bind_keys(cx);
+        chats::keep_drafts(cx);
         if cfg!(target_os = "macos") {
             cx.bind_keys([shortcut("cmd-h", Hide, cx), shortcut("alt-cmd-h", HideOthers, cx), shortcut("cmd-m", Minimize, cx)]);
         }

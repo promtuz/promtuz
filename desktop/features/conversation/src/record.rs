@@ -31,12 +31,12 @@ use crate::voice::Voice;
 const BAR: f32 = 4.;
 const EACH: usize = 3;
 /// Shorter ones were a slip.
-const LEAST_MS: u32 = 500;
+pub const LEAST_MS: u32 = 500;
 /// The time turns red before it ends by itself.
 const SOON_MS: u32 = 10_000;
 
 pub struct Take {
-    recorder: Arc<Mutex<Recorder>>,
+    pub recorder: Arc<Mutex<Recorder>>,
     /// `None` while it rests.
     mic:      Option<Mic>,
     /// The system still asks for the microphone, or gets it ready.

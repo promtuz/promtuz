@@ -5,6 +5,7 @@ mod add;
 mod chat;
 mod commands;
 mod crop;
+mod drafts;
 mod forward;
 mod found;
 mod gather;
@@ -62,6 +63,7 @@ use gpui::px;
 use gpui::size;
 use gpui::svg;
 use pz::data::app_prefs;
+use pz::data::draft;
 use pz::events::connection::ConnectionState;
 use session::Change;
 use session::Session;
@@ -110,6 +112,7 @@ pub use commands::PreviousChat;
 pub use commands::Shortcuts;
 pub use commands::bind_keys;
 pub use conversation::Save;
+pub use drafts::start as keep_drafts;
 
 const HEADER: f32 = 52.;
 const LIST_TOP: f32 = 98.;
@@ -165,6 +168,7 @@ pub struct ChatsScreen {
     /// The one before it, fading out below it.
     last:     Option<Entity<Conversation>>,
     kept:     HashMap<Id, Kept>,
+    storing:  Task<()>,
     group:    Group,
     /// Where to go once it is listed.
     wanted:   Option<Id>,
@@ -338,7 +342,8 @@ impl ChatsScreen {
             dragging: false,
             chat: None,
             last: None,
-            kept: HashMap::new(),
+            kept: Self::watch_drafts(cx),
+            storing: Task::ready(()),
             group: Group::new(),
             wanted: None,
             after: None,
@@ -377,12 +382,18 @@ impl ChatsScreen {
     /// Reads the chats after every change. While core keeps changing them this mostly rests.
     fn keep_reading(&self, changes: Receiver<()>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let (side, due) = cx
+            let (side, due, drafts) = cx
                 .background_spawn(async {
-                    (app_prefs::get(SIDE_PREF).and_then(|side| side.parse::<f32>().ok()), recovery::is_due())
+                    (app_prefs::get(SIDE_PREF).and_then(|side| side.parse::<f32>().ok()), recovery::is_due(), draft::all())
                 })
                 .await;
-            this.update(cx, |this, _| this.due = due).ok();
+            this.update(cx, |this, _| {
+                this.due = due;
+                for (id, draft) in drafts {
+                    this.kept.entry(id).or_insert_with(|| Kept::stored(draft));
+                }
+            })
+            .ok();
             if let Some(side) = side.filter(|side| side.is_finite()) {
                 this.update(cx, |this, _| this.want = side).ok();
             }
@@ -423,6 +434,10 @@ impl ChatsScreen {
         }
         if chats == self.list.chats {
             return;
+        }
+        // One may be gone or locked since the window before this one was closed.
+        if self.list.chats.is_empty() {
+            self.kept.retain(|id, _| chats.iter().any(|chat| chat.id == *id && !chat.locked));
         }
         let invalid: Vec<_> = self.list.chats.iter().filter(|old| {
             !old.locked && !old.bare && !chats.iter().any(|it| it.id == old.id && !it.locked)
@@ -521,6 +536,9 @@ impl ChatsScreen {
             self.wanted = None;
             self.list.select(id.clone());
             let kept = self.kept.remove(&id);
+            if kept.as_ref().is_some_and(|kept| kept.line().is_some()) {
+                self.list.renew_line(&id);
+            }
             let chat = cx.new(|cx| Conversation::new(id, kept, window, cx));
             cx.subscribe_in(&chat, window, |this, chat, event, window, cx| match event {
                 Event::Leave if this.leave_panel(window, cx) => {},
@@ -574,7 +592,11 @@ impl ChatsScreen {
                 // It goes if nothing was written.
                 self.wake.try_send(()).ok();
             }
-            self.kept.insert(id, kept);
+            self.kept.insert(id.clone(), kept);
+            self.store_draft(&id, cx);
+            if self.kept[&id].line().is_some() {
+                self.list.renew_line(&id);
+            }
             self.last = Some(chat);
         }
     }

@@ -5,6 +5,7 @@ mod attach;
 mod bubble;
 mod calendar;
 mod composer;
+mod draft;
 mod emoji;
 mod film;
 mod find;

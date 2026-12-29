@@ -599,6 +599,7 @@ impl Conversation {
         )?;
         tx.execute("DELETE FROM conversation_members WHERE conversation_id = ?1", [id.as_slice()])?;
         tx.execute("DELETE FROM conversations WHERE id = ?1", [id.as_slice()])?;
+        crate::data::draft::remove_tx(&tx, id)?;
         tx.commit()?;
         crate::data::media::unlink_orphaned(core(), &conn, &orphaned);
         drop(conn);

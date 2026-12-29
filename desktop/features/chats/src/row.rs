@@ -13,6 +13,7 @@ use gpui::MouseDownEvent;
 use gpui::PathBuilder;
 use gpui::Rgba;
 use gpui::Role;
+use gpui::StyledText;
 use gpui::canvas;
 use gpui::div;
 use gpui::point;
@@ -49,10 +50,13 @@ impl ChatsScreen {
     pub(crate) fn row(&self, row: Row, frame: &Frame, cx: &mut Context<Self>) -> AnyElement {
         let (theme, chat) = (frame.theme, row.chat);
         let typing = self.typing_line(chat);
-        let (line, tone) = match &typing {
-            Some(typing) => (format!("{typing}…").into(), Tone::Accent),
-            None => (chat.line.clone(), chat.tone),
+        let draft = self.draft_line(chat).filter(|_| typing.is_none());
+        let (line, tone) = match (&typing, &draft) {
+            (Some(typing), _) => (format!("{typing}…").into(), Tone::Accent),
+            (_, Some(draft)) => (format!("Draft: {draft}").into(), Tone::Quiet),
+            _ => (chat.line.clone(), chat.tone),
         };
+        let said = StyledText::new(line.clone()).with_highlights(draft.as_ref().map(|_| (0..6, theme.danger.into())));
         let time = if chat.locked { String::new() } else { when(chat.at) };
         let live = |of: fn(&Live) -> f32, rest: f32| row.live.map_or(rest, of);
         let fresh = live(|live| live.line.get(), 1.).clamp(0., 1.);
@@ -105,7 +109,7 @@ impl ChatsScreen {
                     .child(chat.name.clone()),
             )
             .children(chat.muted.then(|| small(icon::media::filled::VOLUME_OFF)))
-            .children(chat.sent.filter(|_| typing.is_none()).map(|sent| ticks(sent, theme)))
+            .children(chat.sent.filter(|_| typing.is_none() && draft.is_none()).map(|sent| ticks(sent, theme)))
             .child(
                 div()
                     .flex_none()
@@ -127,7 +131,7 @@ impl ChatsScreen {
                     .min_w_0()
                     .truncate()
                     .text_color(color(tone))
-                    .child(line.clone()),
+                    .child(said),
             )
             .children(chat.pinned.then(|| small(icon::chat::filled::PIN)))
             .children((badge > 0.).then(|| self::badge(count, chat.muted, badge, theme)));

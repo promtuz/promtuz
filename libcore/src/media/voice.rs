@@ -52,6 +52,11 @@ impl Recorder {
         Ok(this)
     }
 
+    /// One that ended before, with how loud it was.
+    pub fn again(data: Vec<u8>, ms: u32, loud: Vec<f32>) -> Result<Self> {
+        Ok(Self { ogg: data, samples: ms as u64 * RATE as u64 / 1000, loud, ended: true, ..Self::new()? })
+    }
+
     /// Takes sound at `RATE`, as long as there is room.
     pub fn push(&mut self, sound: &[f32]) -> Result<()> {
         if self.is_full() {

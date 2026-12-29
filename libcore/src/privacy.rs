@@ -210,6 +210,7 @@ fn store_lock(conv: &[u8; 16], spec: &LockSpec<'_>) -> Result<()> {
             (&id, seal_tx(&tx, conv, &plain)?, from),
         )?;
     }
+    crate::data::draft::remove_tx(&tx, conv)?;
     crate::data::media::privatize_tx(&tx, conv)?;
     crate::transfer::sharing::privatize_tx(&tx, conv)?;
     crate::data::group_picture::privatize_tx(&tx, conv)?;
