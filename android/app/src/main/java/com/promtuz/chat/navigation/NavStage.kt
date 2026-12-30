@@ -189,6 +189,8 @@ fun NavStage(
                 fromRight = e.swipeEdge == BackEventCompat.EDGE_RIGHT
                 progress.snapTo(lerp(startProgress, 1f, e.progress))
             }
+            // A second Back in the same frame still sees the screen the first one popped.
+            if (backStack.size != entries.size) return@PredictiveBackHandler
             // Released: pop now and slide the ghost off in `scope`, which outlives this gesture's coroutine.
             val leaving = ExitingCard(
                 entry = top,
