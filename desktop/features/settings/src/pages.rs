@@ -849,10 +849,18 @@ impl Settings {
         };
         let source = link("Source code", "Everything that runs here can be read and checked.", "Open", SOURCE.into());
         let license = link("License", "AGPL-3.0. Anyone can use it, change it and pass it on.", "Read", format!("{SOURCE}/blob/main/LICENSE"));
-        let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+        let version = concat!("Version ", env!("CARGO_PKG_VERSION"), ". Asks GitHub once a day if there's a newer one.");
+        let newer = session::update::Update::get(cx).read(cx).0.clone().map(|newer| {
+            let get = small("Download the new version", "Download", false, theme, window, cx).on_click(|_, _, cx: &mut App| cx.open_url(session::update::DOWNLOADS));
+            row(format!("Version {newer} is out"), "Your chats stay when you install it.", theme).child(get).into_any_element()
+        });
+        let others = session::update::licenses().map(|file| {
+            let read = small("Read: Open source licenses", "Read", false, theme, window, cx).on_click(move |_, _, cx: &mut App| cx.open_with_system(&file));
+            row("Open source licenses", "The work of others that Promtuz is built with.", theme).child(read).into_any_element()
+        });
         let head = div().py(px(16.)).flex().items_center().gap(px(16.)).child(gpui::img(ui::LOGO).w(px(40.)).h(px(42.)));
         let head = head.child(row("Promtuz", version, theme).flex_1());
-        vec![section("", vec![head.into_any_element(), source, license], "", theme).into_any_element()]
+        vec![section("", [Some(head.into_any_element()), newer, Some(source), Some(license), others].into_iter().flatten().collect(), "", theme).into_any_element()]
     }
 }
 

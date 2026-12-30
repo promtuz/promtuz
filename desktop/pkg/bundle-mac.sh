@@ -24,6 +24,8 @@ case "$mode" in
 esac
 
 export CARGO_TARGET_DIR=../target
+mkdir -p ../target
+[ "$profile" = debug ] || python3 ../tools/licenses/desktop.py "$(rustc -vV | sed -n 's/^host: //p')" ../target/licenses-mac.txt
 # SQLCipher would otherwise use the OpenSSL they name, which other Macs lack.
 env -u OPENSSL_DIR -u OPENSSL_LIB_DIR -u OPENSSL_INCLUDE_DIR cargo build -p desktop "$@"
 
@@ -44,6 +46,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$work/Assets.car" "$work/Promtuz.icns" "$app/Contents/Resources/"
 sed "s/@VERSION@/$version/" pkg/macos/Info.plist > "$app/Contents/Info.plist"
 cp "../target/$profile/promtuz" "$app/Contents/MacOS/"
+[ "$profile" = debug ] || cp ../target/licenses-mac.txt "$app/Contents/Resources/licenses.txt"
 codesign --force --options runtime --entitlements pkg/macos/entitlements.plist --sign "${SIGN_IDENTITY:--}" "$app"
 if [ "$mode" != --dmg ]; then
     echo "target/Promtuz.app"

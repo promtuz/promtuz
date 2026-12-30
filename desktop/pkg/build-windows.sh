@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds target/Promtuz-Setup-<version>.exe and target/promtuz-windows-x86_64.zip, on Windows from
+# Builds target/Promtuz-Setup-<version>.exe and target/Promtuz-<version>-windows-x86_64.zip, on Windows from
 # Git Bash or on a Mac with cargo-xwin. The gpui 0.3.0 shaders are checked in under
 # desktop/pkg/windows/shaders; a Windows build compiles fresh ones into target/windows-shaders, and
 # GPUI_SHADERS_DIR can name another folder.
@@ -13,7 +13,8 @@ target=x86_64-pc-windows-msvc
 export RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=$HOME=home"
 export AWS_LC_SYS_PREBUILT_NASM=1
 out=target/$target/release
-mkdir -p target
+mkdir -p target/windows-package
+python3 -X utf8 tools/licenses/desktop.py $target target/windows-package/licenses.txt
 
 if [ "${OS:-}" = Windows_NT ]; then
     : "${OPENSSL_SRC_PERL:?names no perl for Windows, such as Strawberry Perl}"
@@ -67,16 +68,19 @@ else
     abspath() { printf '%s\n' "$PWD/$1"; }
 fi
 rm -f "target/Promtuz-Setup-$version.exe"
-makensis -DVERSION="$version" -DEXE="$(abspath "$out/promtuz.exe")" \
+# makensis crashes on a Mac without a UTF-8 locale.
+LC_ALL=en_US.UTF-8 makensis -DVERSION="$version" -DEXE="$(abspath "$out/promtuz.exe")" \
+    -DLICENSES="$(abspath target/windows-package/licenses.txt)" \
     -DICON="$(abspath desktop/pkg/windows/icon.ico)" \
     -DOUTFILE="$(abspath "target/Promtuz-Setup-$version.exe")" \
     desktop/pkg/windows/promtuz.nsi >/dev/null
 
-rm -f target/promtuz-windows-x86_64.zip
+archive=target/Promtuz-$version-windows-x86_64.zip
+rm -f "$archive"
 if command -v zip >/dev/null; then
-    zip -qj target/promtuz-windows-x86_64.zip $out/promtuz.exe
+    zip -qj "$archive" $out/promtuz.exe target/windows-package/licenses.txt
 else
-    powershell -Command "Compress-Archive $out/promtuz.exe target/promtuz-windows-x86_64.zip"
+    powershell -Command "Compress-Archive $out/promtuz.exe,target/windows-package/licenses.txt $archive"
 fi
 echo "target/Promtuz-Setup-$version.exe"
-echo "target/promtuz-windows-x86_64.zip"
+echo "$archive"

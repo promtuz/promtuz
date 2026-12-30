@@ -68,6 +68,7 @@ use pz::events::connection::ConnectionState;
 use session::Change;
 use session::Session;
 use session::backup::Backups;
+use session::update::Update;
 use settings::Settings;
 use ui::FieldEvent;
 use ui::Motion;
@@ -372,6 +373,7 @@ impl ChatsScreen {
             drawn: None,
         };
         cx.observe(&Backups::get(cx).clone(), |_, _, cx| cx.notify()).detach();
+        cx.observe(&Update::get(cx).clone(), |_, _, cx| cx.notify()).detach();
         let voice = Voice::get(cx);
         cx.observe(&voice, |_, _, cx| cx.notify()).detach();
         this.follow_connection(cx);

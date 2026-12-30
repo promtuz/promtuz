@@ -134,9 +134,14 @@ def rust_libraries(artifacts):
         manifests.add(Path(message["manifest_path"]))
     if built_targets != targets:
         raise ValueError("Rust license inventory needs buildRustCore artifacts for both Android targets")
+    yield from crates(manifests)
+
+
+def crates(manifests, sqlcipher=False):
     for manifest in sorted(manifests):
         directory = manifest.parent
-        if directory in (ROOT / "libcore", ROOT / "libcore" / "store", ROOT / "libcore" / "media", ROOT / "libcore" / "mls", ROOT / "libcore" / "net", ROOT / "libcore" / "call", ROOT / "common", ROOT / "media" / "avif"):
+        # Our own, except the one that carries libavif and dav1d.
+        if directory.is_relative_to(ROOT) and directory.name != "avif-sys":
             continue
         package = tomllib.loads(manifest.read_text())["package"]
         version, _ = package_field(package, "version", directory)
@@ -146,7 +151,7 @@ def rust_libraries(artifacts):
         for path in sorted(directory.rglob("*")):
             if path.is_file() and LICENSE_FILE.match(path.name):
                 # sqlcipher is an alternative backend, not our bundled SQLite build.
-                if package["name"] == "libsqlite3-sys" and "sqlcipher" in path.parts:
+                if package["name"] == "libsqlite3-sys" and "sqlcipher" in path.parts and not sqlcipher:
                     continue
                 notices.append((str(path.relative_to(directory)), path.read_text(errors="replace")))
         if package.get("license-file"):

@@ -9,6 +9,8 @@ use gpui::Stateful;
 use pz::api::messaging;
 use recovery::Phrase;
 use session::backup::Backups;
+use session::update::DOWNLOADS;
+use session::update::Update;
 use ui::Choice;
 
 use super::*;
@@ -23,6 +25,7 @@ pub(crate) enum Need {
     Phrase,
     Backup,
     Fix,
+    Update,
 }
 
 impl Need {
@@ -32,6 +35,7 @@ impl Need {
             Self::Phrase => ("Save your recovery phrase", "Without it, this account can be lost."),
             Self::Backup => ("Back up your chats", "They're only on this computer."),
             Self::Fix => ("Your chats aren't being backed up", "See what's wrong."),
+            Self::Update => ("A new version is out", "Download it from GitHub."),
         };
         (title, text.into())
     }
@@ -83,6 +87,7 @@ impl ChatsScreen {
             _ if backups.is_failing() => Some(Need::Fix),
             // A linked computer's chats are on the phone too.
             account if account.main && backups.is_missing() => Some(Need::Backup),
+            _ if Update::get(cx).read(cx).0.is_some() => Some(Need::Update),
             _ => None,
         }
     }
@@ -137,6 +142,7 @@ impl ChatsScreen {
         let click = cx.listener(move |this, _, window, cx| match need {
             Need::Clock(_) => platform::open_clock_settings(cx),
             Need::Phrase => this.open_phrase(false, window, cx),
+            Need::Update => cx.open_url(DOWNLOADS),
             _ => this.open_backup(window, cx),
         });
         self.card((title, text), arrow, &self.reminder, (self.remind.get(), 0.), frame, click)

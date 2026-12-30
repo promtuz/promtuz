@@ -41,6 +41,7 @@ Section
     nsExec::Exec "taskkill /IM promtuz.exe"
     SetOutPath "$INSTDIR"
     File "${EXE}"
+    File "${LICENSES}"
     WriteUninstaller "$INSTDIR\uninstall.exe"
 
     CreateDirectory "$SMPROGRAMS\${APP}"
@@ -60,6 +61,7 @@ SectionEnd
 Section "Uninstall"
     nsExec::Exec "taskkill /IM promtuz.exe"
     Delete "$INSTDIR\promtuz.exe"
+    Delete "$INSTDIR\licenses.txt"
     Delete "$INSTDIR\uninstall.exe"
     RMDir "$INSTDIR"
     Delete "$SMPROGRAMS\${APP}\${APP}.lnk"

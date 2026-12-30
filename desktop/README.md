@@ -19,8 +19,8 @@ Dependencies point down that list, and one feature never uses another.
 cargo run -p desktop           # plain binary
 ./desktop/pkg/bundle-mac.sh    # target/Promtuz.app at the repo root, with its icon and name
 ./desktop/pkg/bundle-mac.sh --dmg  # target/Promtuz-<version>-macOS-<arch>.dmg
-./desktop/pkg/build-linux.sh   # target/promtuz-linux-x86_64.tar.gz
-./desktop/pkg/build-windows.sh # target/Promtuz-Setup-<version>.exe and target/promtuz-windows-x86_64.zip
+./desktop/pkg/build-linux.sh   # target/Promtuz-<version>-linux-x86_64.tar.gz
+./desktop/pkg/build-windows.sh # target/Promtuz-Setup-<version>.exe and target/Promtuz-<version>-windows-x86_64.zip
 ```
 
 On macOS, install [uv](https://docs.astral.sh/uv/) for the disk image builder. The first run of `uvx` can download Python and dmgbuild. The `--dmg` option packages a release build for the build machine’s architecture. It leaves the local `target/Promtuz.app` alone. Open the DMG and drag Promtuz into Applications. Eject the image before launching the installed copy.

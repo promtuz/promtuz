@@ -1,10 +1,12 @@
 #!/bin/sh
-# Builds target/promtuz-linux-x86_64.tar.gz with cargo-zigbuild, on Linux or a Mac. It runs with glibc
+# Builds target/Promtuz-<version>-linux-x86_64.tar.gz with cargo-zigbuild, on Linux or a Mac. It runs with glibc
 # 2.31, as in Ubuntu 20.04 and Debian 11, and later. Linux itself can build it without, for its own glibc.
 set -e
 cd "$(dirname "$0")/../.."
 
 target=x86_64-unknown-linux-gnu
+mkdir -p target
+python3 tools/licenses/desktop.py $target target/licenses-linux.txt
 # Found when it runs, so that building doesn't need it.
 export RUST_FONTCONFIG_DLOPEN=1
 
@@ -34,19 +36,23 @@ fi
 app=target/linux/promtuz
 rm -rf "$app"
 mkdir -p "$app/bin" "$app/share/applications" "$app/share/icons/hicolor/scalable/apps" \
-    "$app/share/polkit-1/actions"
+    "$app/share/polkit-1/actions" "$app/share/doc/promtuz"
+cp target/licenses-linux.txt "$app/share/doc/promtuz/licenses.txt"
 cp target/$target/release/promtuz "$app/bin/"
 cp desktop/pkg/linux/com.promtuz.Desktop.desktop "$app/share/applications/"
 cp desktop/pkg/linux/com.promtuz.Desktop.policy "$app/share/polkit-1/actions/"
 cp desktop/pkg/icon.svg "$app/share/icons/hicolor/scalable/apps/com.promtuz.Desktop.svg"
+version=$(cargo pkgid -p desktop | sed 's/.*[#@]//')
+archive=target/Promtuz-$version-linux-x86_64.tar.gz
 # Whoever built it stays out of it.
-python3 - <<'END'
+python3 - "$archive" <<'END'
+import sys
 import tarfile
 def plain(it):
     it.uid = it.gid = 0
     it.uname = it.gname = "root"
     return it
-with tarfile.open("target/promtuz-linux-x86_64.tar.gz", "w:gz") as tar:
+with tarfile.open(sys.argv[1], "w:gz") as tar:
     tar.add("target/linux/promtuz", "promtuz", filter=plain)
 END
-echo "target/promtuz-linux-x86_64.tar.gz"
+echo "$archive"

@@ -21,6 +21,7 @@ use gpui::size;
 use notices::Notices;
 use session::Session;
 use session::backup::Backups;
+use session::update::Update;
 use settings::AtLogin;
 use settings::OpenAtLogin;
 use ui::Assets;
@@ -46,6 +47,7 @@ pub fn run(dir: PathBuf) {
         cx.set_app_identity(session::ID, NAME);
         Session::start(dir, cx);
         Backups::start(cx);
+        Update::start(cx);
         Notices::start(cx);
         faces::start(cx);
         cx.observe(&Notices::get(cx).clone(), |notices, cx| {

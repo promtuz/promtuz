@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use common::crypto::verify_ed25519;
 
 const UPDATE_MANIFEST_PUBLIC_KEY: [u8; 32] = [
@@ -10,4 +12,17 @@ const UPDATE_MANIFEST_PUBLIC_KEY: [u8; 32] = [
 pub fn verify_update_manifest(manifest: Vec<u8>, signature: Vec<u8>) -> bool {
     let Ok(signature) = signature.as_slice().try_into() else { return false };
     verify_ed25519(&UPDATE_MANIFEST_PUBLIC_KEY, &manifest, signature).is_ok()
+}
+
+/// The version of the newest published release, read off the address GitHub forwards to.
+pub async fn latest_release() -> Option<String> {
+    let http = reqwest::Client::builder()
+        .user_agent("promtuz")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .ok()?;
+    let answer = http.get("https://github.com/promtuz/promtuz/releases/latest").send().await.ok()?;
+    let to = answer.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
+    to.rsplit_once("/tag/v").map(|(_, version)| version.into())
 }

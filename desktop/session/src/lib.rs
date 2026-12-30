@@ -10,6 +10,7 @@ pub mod outbox;
 mod restore;
 mod secrets;
 pub mod settings;
+pub mod update;
 mod when;
 
 use std::panic::AssertUnwindSafe;
