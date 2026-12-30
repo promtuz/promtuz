@@ -348,7 +348,7 @@ fn show_members(members: &[String], max: usize) -> String {
     out
 }
 
-fn select_chats<'a>(snap: &'a Snapshot, limit: usize) -> Vec<&'a Chat> {
+fn select_chats(snap: &Snapshot, limit: usize) -> Vec<&Chat> {
     let mut chats: Vec<&Chat> = snap
         .chats
         .iter()
@@ -490,17 +490,16 @@ fn make_context(
                 room.name = chat.title.clone();
             }
             room.actors.insert(actor.clone(), chat.id.clone());
-            let peer = (chat.kind == 0).then(|| chat.peer.as_ref()).flatten();
+            let peer = (chat.kind == 0).then_some(chat.peer.as_ref()).flatten();
             for ipk in chat.members.iter().chain(chat.others.iter()).chain(peer) {
                 if !room.members.contains(ipk) {
                     room.members.push(ipk.clone());
                 }
             }
-            if chat.kind == 0 {
-                if !room.members.iter().any(|ipk| ipk == &snap.ipk) {
+            if chat.kind == 0
+                && !room.members.iter().any(|ipk| ipk == &snap.ipk) {
                     room.members.push(snap.ipk.clone());
                 }
-            }
             for ipk in chat.members.iter().chain(chat.others.iter()).chain(peer) {
                 if sim_by_ipk.contains_key(ipk) {
                     ensure_person(
@@ -660,11 +659,10 @@ fn make_context(
                 may_send: chat.can_send,
                 has_group: chat.has_group,
             };
-            if chat.kind == 0 {
-                if let Some(peer) = &chat.peer {
+            if chat.kind == 0
+                && let Some(peer) = &chat.peer {
                     actor_direct.insert((actor.clone(), peer.clone()), ac.clone());
                 }
-            }
             if room_handles.contains_key(&key) {
                 map.insert(handle, ac);
             }

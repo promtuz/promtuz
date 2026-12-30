@@ -204,7 +204,7 @@ impl Store {
             .filter_map(|r| r.ok())
             .filter_map(|(text, importance, created_tick)| {
                 let age = (current_tick - created_tick).max(0);
-                let score = importance as i64 * 100 - age * 3;
+                let score = importance * 100 - age * 3;
                 (score >= 80).then_some((score, created_tick, text))
             })
             .collect();

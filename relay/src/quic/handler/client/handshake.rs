@@ -118,8 +118,8 @@ pub(super) async fn handle_handshake(
     }
     // A list that removed this device may have landed between the check and the insert.
     if !crate::storage::listed_here(&relay.store, &device) {
-        relay.clients.write().remove_if_same(&ipk_bytes, device.device_id, &conn);
-        CloseReason::Reconnecting.close(&conn);
+        relay.clients.write().remove_if_same(&ipk_bytes, device.device_id, conn);
+        CloseReason::Reconnecting.close(conn);
         bail!("device {} was removed during its handshake", device.device_id);
     }
 

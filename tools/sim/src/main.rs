@@ -175,8 +175,8 @@ fn file_config(dir: &Path) -> Result<Config> {
     if !path.exists() {
         return Ok(Config::default());
     }
-    Ok(serde_json::from_str(&fs::read_to_string(&path)?)
-        .with_context(|| format!("read {}", path.display()))?)
+    serde_json::from_str(&fs::read_to_string(&path)?)
+        .with_context(|| format!("read {}", path.display()))
 }
 
 fn runtime_config(dir: &Path) -> Result<Config> {

@@ -79,7 +79,7 @@ async fn retry_pending_sweep(dht: Arc<Dht>) {
     for i in 0..pending.len().min(MAX_PENDING_RETRIES_PER_SWEEP) {
         let publish = &pending[start.wrapping_add(i) % pending.len()];
         if now_ms.abs_diff(publish.timestamp) > MAX_DHT_HELLO_SKEW_MS {
-            let _ = dht.store.remove_pending_push(&publish);
+            let _ = dht.store.remove_pending_push(publish);
             continue;
         }
         replicate_to_homes(dht.clone(), publish.clone()).await;
