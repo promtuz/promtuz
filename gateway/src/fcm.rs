@@ -269,4 +269,10 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn signing_has_a_crypto_provider() {
+        let key = EncodingKey::from_secret(b"any").unwrap();
+        jsonwebtoken::encode(&Header::default(), &serde_json::json!({}), &key).unwrap();
+    }
 }
