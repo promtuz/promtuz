@@ -62,7 +62,7 @@ use gpui::prelude::*;
 use gpui::px;
 use gpui::size;
 use gpui::svg;
-use pz::db::app_prefs;
+use pz::sync::app_prefs;
 use pz::chats::draft;
 use pz::events::connection::ConnectionState;
 use session::Change;

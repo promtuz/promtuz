@@ -7,7 +7,7 @@ pub struct Profile {
     pub bio: String,
     pub card: Vec<u8>,
 }
-crate::db::from_row!(Profile { name, bio, card });
+store::from_row!(Profile { name, bio, card });
 pub fn notify_changed() {
     if let Some(events) = core().events.get() {
         events.on_db_changed(vec![

@@ -70,7 +70,7 @@ fn save_job(conversation: &[u8; 16], did: &[u8; 16], p: &Placeholder, announced:
         (STATUS_PREPARING, conversation.as_slice(), did.as_slice()),
     )?;
     // A locked chat's source names a private file, so its job can't outlive the process.
-    let source = p.source.clone().filter(|_| !crate::locked::is_private_tx(&db, conversation).unwrap_or(true));
+    let source = p.source.clone().filter(|_| !store::vault::is_private_tx(&db, conversation).unwrap_or(true));
     db.execute(
         "INSERT OR REPLACE INTO send_jobs (conversation_id, dispatch_id, source, mime, name, quality, announced)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -172,11 +172,11 @@ fn swap(conversation: [u8; 16], dispatch_id: [u8; 16], staged_id: u64) -> Result
         (conversation.as_slice(), dispatch_id.as_slice()))?;
     let msg = tx.query_row(
         "SELECT * FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2",
-        (conversation.as_slice(), dispatch_id.as_slice()), crate::db::messages::MessageRow::from_row,
+        (conversation.as_slice(), dispatch_id.as_slice()), store::messages::MessageRow::from_row,
     )?;
     tx.commit()?;
     crate::chats::media::unlink_orphaned(core(), &db, old.as_slice());
-    if crate::locked::is_private_tx(&db, &conversation)? { crate::locked::files::cleanup_plaintext_tx(&db)?; }
+    if store::vault::is_private_tx(&db, &conversation)? { crate::locked::files::cleanup_plaintext_tx(&db)?; }
     else { for file in crate::chats::media::row_file_ids(&row) { crate::locked::files::publish_ordinary(&file)?; } }
     Ok(Some(Message { inner: msg }))
 }
@@ -223,10 +223,10 @@ pub fn fail(conversation: [u8; 16], dispatch_id: [u8; 16], reason: &str) {
     drop_job(core(), &conversation, &dispatch_id);
 }
 
-fn id_of(conversation: &[u8; 16], dispatch_id: &[u8; 16]) -> Result<Option<crate::db::ulid::ULID>> {
+fn id_of(conversation: &[u8; 16], dispatch_id: &[u8; 16]) -> Result<Option<store::ulid::ULID>> {
     Ok(core().db.messages().lock().query_row(
         "SELECT * FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2",
-        (conversation.as_slice(), dispatch_id.as_slice()), crate::db::messages::MessageRow::from_row,
+        (conversation.as_slice(), dispatch_id.as_slice()), store::messages::MessageRow::from_row,
     ).optional()?.map(|r| r.id))
 }
 

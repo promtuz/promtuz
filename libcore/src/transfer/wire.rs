@@ -4,58 +4,9 @@ use anyhow::Result;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-pub const CHUNK_SIZE: usize = 256 * 1024;
 // Auth encodes to 129 bytes. The small limit stops parallel unauthenticated streams from
 // allocating a large buffer before validation.
 pub(crate) const AUTH_FRAME_LIMIT: usize = 512;
-
-#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
-pub struct Manifest {
-    pub total_size: u64,
-    pub chunk_size: u32,
-    pub chunks: Vec<[u8; 32]>,
-}
-
-impl Manifest {
-    pub fn from_file(path: &str) -> Result<Manifest> {
-        use std::io::Read;
-        let mut f = crate::locked::files::StorageFile::open(path,false)?;
-        let mut chunks = Vec::new();
-        let mut total = 0u64;
-        let mut buf = vec![0u8; CHUNK_SIZE];
-        loop {
-            let mut filled = 0;
-            while filled < CHUNK_SIZE {
-                let n = f.read(&mut buf[filled..])?;
-                if n == 0 {
-                    break;
-                }
-                filled += n;
-            }
-            if filled == 0 {
-                break;
-            }
-            chunks.push(*blake3::hash(&buf[..filled]).as_bytes());
-            total += filled as u64;
-            if filled < CHUNK_SIZE {
-                break;
-            }
-        }
-        Ok(Manifest { total_size: total, chunk_size: CHUNK_SIZE as u32, chunks })
-    }
-
-    /// Content-addresses the manifest, not the file bytes: the same chunks always give the same id.
-    pub fn file_id(&self) -> [u8; 32] {
-        let mut h = blake3::Hasher::new();
-        h.update(b"promtuz/transfer/manifest");
-        h.update(&self.total_size.to_le_bytes());
-        h.update(&self.chunk_size.to_le_bytes());
-        for c in &self.chunks {
-            h.update(c);
-        }
-        *h.finalize().as_bytes()
-    }
-}
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Auth {

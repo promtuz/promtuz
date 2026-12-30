@@ -4,7 +4,7 @@ use anyhow::Result;
 use common::proto::sync::{Collection, Entry};
 use rusqlite::Connection;
 
-use crate::db::app_prefs;
+use crate::sync::app_prefs;
 
 pub(super) const SETTINGS: [&str; 5] = [
     "message_requests", crate::net::p2p::consent::RELAY_ONLY,
@@ -56,7 +56,7 @@ pub(crate) fn private_key(key: &[u8]) -> bool {
     crate::chats::conversation::Conversation::find_direct(&conn, &peer)
         .ok()
         .flatten()
-        .is_some_and(|c| crate::locked::is_private_tx(&conn, &c).unwrap_or(true))
+        .is_some_and(|c| store::vault::is_private_tx(&conn, &c).unwrap_or(true))
 }
 
 /// After the commit: screens refresh, and a block made elsewhere also drops their request here.

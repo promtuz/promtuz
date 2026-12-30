@@ -1,6 +1,6 @@
 //! How long a sent file stays available to recipients.
 
-use crate::db::app_prefs;
+use crate::sync::app_prefs;
 use crate::platform::CoreError;
 
 const KEY: &str = "keep_sent_days";

@@ -28,7 +28,7 @@ use rusqlite::Connection;
 use common::proto::device::DeviceId;
 
 use crate::devices::ThisDevice;
-use crate::db::Stores;
+use store::Stores;
 use crate::mls::GROUP_META_EXTENSION;
 use crate::mls::GroupMeta;
 use crate::mls::MLS_PADDING_SIZE;
@@ -190,9 +190,9 @@ type StorageRow = (Vec<u8>, i64, Vec<u8>, Vec<u8>);
 pub fn dump(conn: &Mutex<Connection>) -> Dump {
     let conn = conn.lock();
     let sql = "SELECT group_id, key_tag, sub_key, value FROM mls_storage ORDER BY 1, 2, 3";
-    let rows = crate::db::all(&conn, sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)));
+    let rows = store::all(&conn, sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)));
     let sql = "SELECT group_id, total_bytes FROM mls_group_size ORDER BY 1";
-    let sizes = crate::db::all(&conn, sql, [], |r| Ok((r.get(0)?, r.get(1)?)));
+    let sizes = store::all(&conn, sql, [], |r| Ok((r.get(0)?, r.get(1)?)));
     Dump(rows.unwrap(), sizes.unwrap())
 }
 

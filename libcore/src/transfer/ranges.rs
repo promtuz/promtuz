@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{store, wire};
 
-use crate::db::Stores;
+use ::store::Stores;
 use crate::state::Core;
 
 /// An 8 MiB manifest frame names at most this many chunk hashes.
@@ -55,8 +55,8 @@ pub(crate) struct ChunkRange {
 
 pub(crate) struct Receiver {
     db: &'static Stores,
-    file: crate::locked::files::StorageFile,
-    manifest: wire::Manifest,
+    file: ::store::files::StorageFile,
+    manifest: ::store::files::Manifest,
     partial: store::Partial,
     verified: Vec<u8>,
     cancel: Arc<CancellationToken>,
@@ -66,9 +66,9 @@ fn invalid(message: &str) -> anyhow::Error {
     wire::InvalidFrame(message.into()).into()
 }
 
-fn validate_manifest(m: &wire::Manifest, file_id: &[u8; 32], offered_size: u64) -> Result<()> {
+fn validate_manifest(m: &::store::files::Manifest, file_id: &[u8; 32], offered_size: u64) -> Result<()> {
     if m.chunk_size == 0
-        || m.chunk_size as usize > wire::CHUNK_SIZE
+        || m.chunk_size as usize > ::store::files::CHUNK_SIZE
         || m.chunks.len() > MAX_CHUNKS
         || m.total_size != offered_size
         || m.chunks.len() as u64 != m.total_size.div_ceil(m.chunk_size as u64)
@@ -109,17 +109,17 @@ impl Receiver {
     pub(crate) fn verified(&self) -> &[u8] { &self.verified }
 
     pub(crate) async fn open_async(
-        c: &'static Core, file_id: [u8; 32], peer: [u8; 32], manifest: wire::Manifest,
+        c: &'static Core, file_id: [u8; 32], peer: [u8; 32], manifest: ::store::files::Manifest,
         offered_size: u64, lease: &store::ReceiverLease,
     ) -> Result<Self> {
         blocking_scan(c, lease.clone(), move |lease, stop| {
-            Self::open_inner(&c.db, file_id, peer, manifest, offered_size, lease, Some(stop))
+            Self::open_inner(c.db, file_id, peer, manifest, offered_size, lease, Some(stop))
         })
         .await
     }
 
     fn open_inner(
-        db: &'static Stores, file_id: [u8; 32], peer: [u8; 32], manifest: wire::Manifest,
+        db: &'static Stores, file_id: [u8; 32], peer: [u8; 32], manifest: ::store::files::Manifest,
         offered_size: u64, lease: &store::ReceiverLease, stop: Option<&CancellationToken>,
     ) -> Result<Self> {
         let check_cancelled = || {
@@ -160,7 +160,7 @@ impl Receiver {
                 && (p.manifest.is_none() || p.manifest
                     .as_deref()
                     .filter(|bytes| bytes.len() <= 8 * 1024 * 1024)
-                    .and_then(|bytes| postcard::from_bytes::<wire::Manifest>(bytes).ok())
+                    .and_then(|bytes| postcard::from_bytes::<::store::files::Manifest>(bytes).ok())
                     .is_some_and(|saved| {
                         validate_manifest(&saved, &file_id, offered_size).is_ok()
                             && saved == manifest
@@ -343,7 +343,7 @@ mod tests {
     struct Fixture {
         dev:      Device,
         file_id:  [u8; 32],
-        manifest: wire::Manifest,
+        manifest: ::store::files::Manifest,
         bytes:    Vec<u8>,
         path:     String,
         lease:    store::ReceiverLease,
@@ -377,7 +377,7 @@ mod tests {
         fn open(&self) -> Receiver {
             let (m, size) = (self.manifest.clone(), self.manifest.total_size);
             Receiver::open_inner(
-                &self.dev.core.db,
+                self.dev.core.db,
                 self.file_id,
                 [0xe1; 32],
                 m,
@@ -406,7 +406,7 @@ mod tests {
     /// receiver still trusts, then fetches what it lacks and checks the result is byte-exact.
     fn reopen(
         seed: u8, disk: impl FnOnce(&mut Vec<u8>), have: u32, bitmap: Option<&[u8]>,
-        saved: impl FnOnce(&mut wire::Manifest),
+        saved: impl FnOnce(&mut ::store::files::Manifest),
     ) -> (u32, Vec<ChunkRange>, u32) {
         let f = fixture(seed);
         let mut bytes = f.bytes.clone();
@@ -452,7 +452,7 @@ mod tests {
         let bytes = (0..SIZE).map(|i| (i % 251) as u8).collect::<Vec<u8>>();
         let manifest = manifest(&bytes, C); let file = manifest.file_id();
         let first = store::receiver_lease(scope.core, file);
-        let open = |lease: &store::ReceiverLease| Receiver::open_inner(&scope.core.db,file,peer,manifest.clone(),SIZE as u64,lease,None).unwrap();
+        let open = |lease: &store::ReceiverLease| Receiver::open_inner(scope.core.db,file,peer,manifest.clone(),SIZE as u64,lease,None).unwrap();
         let mut ordinary = open(&first);
         ordinary.commit(0,&bytes[..C],&first).unwrap(); ordinary.commit(3,&bytes[3*C..4*C],&first).unwrap();
         let old = store::partial_get(&file).unwrap().path;
@@ -489,7 +489,7 @@ mod tests {
     #[tokio::test]
     async fn reopening_rechecks_every_saved_chunk_and_refetches_only_what_fails() {
         let corrupt = |b: &mut Vec<u8>, at: usize| b[at] ^= 0xff;
-        let keep = |_: &mut wire::Manifest| {};
+        let keep = |_: &mut ::store::files::Manifest| {};
         assert_eq!(
             reopen(
                 0x11,
@@ -570,7 +570,7 @@ mod tests {
         receiver.commit(0, f.chunk(0), &f.lease).unwrap();
         assert_eq!((receiver.prefix(), f.bitmap()), (1, Some(vec![0b101])), "a retry commits once");
 
-        receiver.file = crate::locked::files::StorageFile::plain(std::fs::File::open(&f.path).unwrap()).unwrap();
+        receiver.file = ::store::files::StorageFile::plain(std::fs::File::open(&f.path).unwrap()).unwrap();
         assert!(receiver.commit(1, f.chunk(1), &f.lease).unwrap_err().is::<std::io::Error>());
         assert!(!receiver.contains(1));
         assert_eq!(f.bitmap(), Some(vec![0b101]));

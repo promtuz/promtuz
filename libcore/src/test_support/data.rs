@@ -2,9 +2,9 @@ use ed25519_dalek::SigningKey;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-use crate::db::Stores;
+use store::Stores;
 
-/// A fresh in-memory database with the real migrations, e.g. `open(db::messages::migrate)`.
+/// A fresh in-memory database with the real schema, e.g. `open(db::messages::migrate)`.
 pub(crate) fn open(migrate: fn(&mut Connection)) -> Connection {
     let mut conn = Connection::open_in_memory().unwrap();
     migrate(&mut conn);

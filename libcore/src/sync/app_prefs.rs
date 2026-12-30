@@ -3,7 +3,7 @@
 use anyhow::Result;
 use rusqlite::Connection;
 
-use crate::db::all;
+use store::all;
 use crate::state::core;
 
 pub fn get(key: &str) -> Option<String> {

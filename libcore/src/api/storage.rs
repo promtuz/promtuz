@@ -1,7 +1,7 @@
 //! Storage inventory carries metadata, never media payloads, across FFI.
 use common::types::bytes::fixed;
 
-use crate::db::{all, one};
+use ::store::{all, one};
 use crate::events::Emittable;
 use crate::platform::CoreError;
 use crate::state::Core;
@@ -93,7 +93,7 @@ pub fn remove_stored_media(targets: Vec<StorageTarget>) -> Result<u32, CoreError
 }
 
 fn remove(c: &Core, targets: Vec<StorageTarget>) -> anyhow::Result<u32> {
-    use crate::db::messages::MessageRow;
+    use ::store::messages::MessageRow;
     let keys = targets.iter()
         .map(|t| {
             let conv = fixed::<16>(&t.conversation_id, "conversation id")?;
@@ -105,7 +105,7 @@ fn remove(c: &Core, targets: Vec<StorageTarget>) -> anyhow::Result<u32> {
     let mut removed = Vec::new();
     let mut orphans = Vec::new();
     for (conv, did) in keys {
-        if crate::locked::is_private_tx(&tx, &conv)? { continue; }
+        if ::store::vault::is_private_tx(&tx, &conv)? { continue; }
         let row = one(&tx,
             "SELECT m.* FROM messages m JOIN message_media mm
              ON m.conversation_id = mm.conversation_id AND m.dispatch_id = mm.dispatch_id

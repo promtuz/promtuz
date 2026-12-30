@@ -22,7 +22,7 @@ use crate::chats::conversation::Conversation;
 use crate::account::identity::Identity;
 use crate::chats::message::Message;
 use crate::chats::reaction::Reaction;
-use crate::db::outbox::OpType;
+use store::outbox::OpType;
 use crate::events::Emittable;
 use crate::events::messaging::MessageEv;
 use crate::events::messaging::ReactionEv;

@@ -27,11 +27,11 @@ pub(crate) fn open_payload(conn: &Connection, gid: &[u8; 32], bytes: &[u8]) -> R
 }
 fn seal(conn: &Connection, key: &[u8], bytes: &[u8], storage: bool) -> Result<Vec<u8>> {
     let Some((conv, public)) = metadata(conn, key, storage)? else { return Ok(bytes.to_vec()) };
-    crate::locked::seal_with_public(&conv, &public, bytes)
+    store::vault::seal_with_public(&conv, &public, bytes)
 }
 fn open(conn: &Connection, key: &[u8], bytes: &[u8], storage: bool) -> Result<Vec<u8>> {
     let Some((conv, _)) = metadata(conn, key, storage)? else { return Ok(bytes.to_vec()) };
-    crate::locked::open_bytes(&conv, bytes)
+    store::vault::open_bytes(&conv, bytes)
 }
 fn sealed(bytes: &[u8]) -> bool {
     bytes.starts_with(b"pz-private-v1:")
@@ -54,7 +54,7 @@ pub(crate) fn installed(gid: &[u8; 32], conv: &[u8; 16], public: &[u8]) -> bool 
 }
 
 fn recode_group(tx: &Connection, gid: &[u8; 32], key: &[u8], seal: bool) -> Result<()> {
-    let rows = crate::db::all(
+    let rows = store::all(
         tx,
         "SELECT key_tag,sub_key,value FROM mls_storage WHERE group_id=?1",
         [key],
@@ -78,7 +78,7 @@ fn recode_group(tx: &Connection, gid: &[u8; 32], key: &[u8], seal: bool) -> Resu
     // secrets, but must share the history code boundary rather than becoming a readable log.
     for (table, column) in [("mls_replay", "payload"), ("mls_group_received", "payload"),
         ("mls_branches", "change_blob"), ("mls_branches", "proof"), ("mls_join_history", "history")] {
-        let rows = crate::db::all(
+        let rows = store::all(
             tx,
             &format!("SELECT rowid,{column} FROM {table} WHERE group_id=?1 AND length({column})>0"),
             [gid],
@@ -320,7 +320,7 @@ pub(crate) fn prepare_outgoing_direct(
     ensure!(private.is_some() || crate::locked::hidden::concealed_sender(peer).is_none(), "peer is unreachable");
     if let Some((conv, public, salt, wrapped)) = private {
         let _operation = crate::mls::recovery::operation_lock(gid).lock();
-        ensure!(core().private_sessions.read().contains_key(&conv), "Chat is locked");
+        ensure!(core().db.sessions.read().contains_key(&conv), "Chat is locked");
         install(gid, &conv, &public, &salt, &wrapped)?;
     }
     Ok(())
@@ -332,7 +332,7 @@ pub(crate) fn welcome_deferred(provider: &crate::mls::PromtuzMlsProvider, gid: &
     Ok(target.is_some_and(|(conv, _)| {
         crate::locked::hidden::sealed_for_backup(&conv)
             || crate::locked::hidden::vault_present(&conv)
-            || !core().private_sessions.read().contains_key(&conv)
+            || !core().db.sessions.read().contains_key(&conv)
     }))
 }
 
@@ -356,7 +356,7 @@ pub(crate) fn maybe_buffer(
         let Some((mapped,public))=metadata(conn,&gid,false)? else{return Ok(false)};
         if mapped != conv { return Ok(false); }
         let backup_sealed = crate::locked::hidden::sealed_for_backup(&conv);
-        if !backup_sealed && !vaulted && core().private_sessions.read().contains_key(&conv) {return Ok(false)}
+        if !backup_sealed && !vaulted && core().db.sessions.read().contains_key(&conv) {return Ok(false)}
         let (key,hidden)=match &concealed {
             Some((marker,c)) if *c==conv => (*marker,true),
             _ if backup_sealed || vaulted || hidden_target => {
@@ -374,9 +374,9 @@ pub(crate) fn maybe_buffer(
         // entire envelope in the code boundary as well, so that package cannot bypass the code.
         // The sender's device rides along, since the replay checks its signatures again.
         let signed = zeroize::Zeroizing::new([&device.to_bytes()[..], payload].concat());
-        let mut protected=crate::locked::seal_with_public(&conv,&public,&signed)?;
+        let mut protected=store::vault::seal_with_public(&conv,&public,&signed)?;
         if hidden {
-            protected=crate::locked::seal_with_public(&conv,&public,&postcard::to_allocvec(&(sender,protected))?)?;
+            protected=store::vault::seal_with_public(&conv,&public,&postcard::to_allocvec(&(sender,protected))?)?;
         }
         conn.execute("INSERT INTO mls_private_inbox(group_id,sender,dispatch_id,accepted_at_ms,envelope,hidden) VALUES(?1,?2,?3,?4,?5,?6)",params![gid,key,id,accepted,protected,hidden])?;
         Ok(true)
@@ -386,7 +386,7 @@ pub(crate) fn maybe_buffer(
         if let Some(events) = core().events.get() {
             events.on_db_changed(vec!["private_conversations".into()]);
         }
-        let session = core().private_sessions.read().contains_key(&conv);
+        let session = core().db.sessions.read().contains_key(&conv);
         let open = !crate::locked::hidden::sealed_for_backup(&conv)
             && session
             && !crate::locked::hidden::vault_present(&conv);
@@ -421,7 +421,7 @@ pub(crate) async fn drain(conv: [u8; 16]) -> Result<()> {
 async fn drain_with<C: crate::net::dht_client::DhtClient>(
     ctx: &crate::messaging::session::MlsContext<'_, C>, conv: [u8; 16],
 ) -> Result<()> {
-    let generation=core().private_generation.load(std::sync::atomic::Ordering::SeqCst);
+    let generation=core().db.generation.load(std::sync::atomic::Ordering::SeqCst);
     drain_generation(ctx,conv,generation).await
 }
 async fn drain_generation<C: crate::net::dht_client::DhtClient>(
@@ -429,21 +429,21 @@ async fn drain_generation<C: crate::net::dht_client::DhtClient>(
 ) -> Result<()> {
     let provider = ctx.provider;
     let current=|| {
-        let generation_now = generation == core().private_generation.load(std::sync::atomic::Ordering::SeqCst);
-        let session = core().private_sessions.read().contains_key(&conv);
+        let generation_now = generation == core().db.generation.load(std::sync::atomic::Ordering::SeqCst);
+        let session = core().db.sessions.read().contains_key(&conv);
         generation_now && session
             && !crate::locked::hidden::sealed_for_backup(&conv)
             && !crate::locked::hidden::vault_present(&conv)
     };
     let rows=provider.storage().with_conn(|conn| -> Result<Vec<Parked>> {
-        Ok(crate::db::all(conn,"SELECT i.rowid,i.sender,i.dispatch_id,i.accepted_at_ms,i.envelope,i.hidden FROM mls_private_inbox i JOIN mls_private_conversations p ON p.group_id=i.group_id WHERE p.conversation_id=?1 ORDER BY i.rowid",[conv],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?)
+        Ok(store::all(conn,"SELECT i.rowid,i.sender,i.dispatch_id,i.accepted_at_ms,i.envelope,i.hidden FROM mls_private_inbox i JOIN mls_private_conversations p ON p.group_id=i.group_id WHERE p.conversation_id=?1 ORDER BY i.rowid",[conv],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?)
     })?;
     for (row, sender, id, accepted, payload, hidden) in rows {
         if !current() {
             break;
         }
         let (sender, payload) = if hidden {
-            match crate::locked::open_bytes(&conv, &payload) {
+            match store::vault::open_bytes(&conv, &payload) {
                 Ok(inner) => postcard::from_bytes::<([u8; 32], Vec<u8>)>(&inner)?,
                 Err(_) if !current() => break,
                 Err(error) => return Err(error),
@@ -451,7 +451,7 @@ async fn drain_generation<C: crate::net::dht_client::DhtClient>(
         } else {
             (sender, payload)
         };
-        let payload = match crate::locked::open_bytes(&conv, &payload) {
+        let payload = match store::vault::open_bytes(&conv, &payload) {
             Ok(payload) => zeroize::Zeroizing::new(payload),
             Err(_) if !current() => break,
             Err(error) => return Err(error),
@@ -484,8 +484,8 @@ async fn drain_generation<C: crate::net::dht_client::DhtClient>(
         provider.storage().with_conn(|conn| {
             // The database then capability lock order matches storage opens. Keep the final
             // validation and deletion together so rapid relocking cannot acknowledge old work.
-            let generation_now = generation == core().private_generation.load(std::sync::atomic::Ordering::SeqCst);
-            let session = core().private_sessions.read().contains_key(&conv);
+            let generation_now = generation == core().db.generation.load(std::sync::atomic::Ordering::SeqCst);
+            let session = core().db.sessions.read().contains_key(&conv);
             if !generation_now || !session || vaulted
                 || crate::locked::hidden::sealed_for_backup(&conv) { return Ok(0); }
             conn.execute("DELETE FROM mls_private_inbox WHERE rowid=?1", [row])
@@ -756,7 +756,7 @@ mod transport_tests {
             crate::mls::MlsGroupHandle::create(&provider, &leaf, credential, &replacement, None)
                 .unwrap();
         drop(g);
-        let raw:Vec<Vec<u8>>=crate::db::all(&scope.core.db.mls().lock(),"SELECT value FROM mls_storage WHERE group_id=(SELECT storage_key FROM mls_private_conversations WHERE group_id=?1)",[replacement],|r|r.get(0)).unwrap();
+        let raw:Vec<Vec<u8>>=store::all(&scope.core.db.mls().lock(),"SELECT value FROM mls_storage WHERE group_id=(SELECT storage_key FROM mls_private_conversations WHERE group_id=?1)",[replacement],|r|r.get(0)).unwrap();
         assert!(!raw.is_empty());
         assert!(raw.iter().all(|v| sealed(v)));
         // A fresh Welcome for a hidden contact is code-wrapped before its ordinary,
@@ -879,7 +879,7 @@ mod group_transport_tests {
         assert_eq!(scope.core.db.messages().lock().query_row("SELECT count(*) FROM messages WHERE conversation_id=?1",[conv],|r|r.get::<_,u32>(0)).unwrap(),1);
         assert!(crate::locked::unlock("incorrect-code").unwrap().is_none());
         crate::locked::unlock("signed-group-code").unwrap();
-        let interrupted=core().private_generation.load(std::sync::atomic::Ordering::SeqCst);
+        let interrupted=core().db.generation.load(std::sync::atomic::Ordering::SeqCst);
         crate::api::privacy::lock_private_conversations();
         crate::locked::unlock("signed-group-code").unwrap();
         drain_generation(&ctx,conv,interrupted).await.unwrap();

@@ -28,12 +28,12 @@ use crate::chats::conversation::KIND_SELF;
 use crate::chats::conversation::ROLE_ADMIN;
 use crate::account::identity::Identity;
 use crate::chats::message::Message;
-use crate::db::messages::SYSTEM_ADDED;
-use crate::db::messages::SYSTEM_LEFT;
-use crate::db::messages::SYSTEM_REMOVED;
-use crate::db::messages::SYSTEM_ROLE;
-use crate::db::messages::SYSTEM_RULES;
-use crate::db::outbox::OpType;
+use store::messages::SYSTEM_ADDED;
+use store::messages::SYSTEM_LEFT;
+use store::messages::SYSTEM_REMOVED;
+use store::messages::SYSTEM_ROLE;
+use store::messages::SYSTEM_RULES;
+use store::outbox::OpType;
 use crate::events::Emittable;
 use crate::events::messaging::MessageEv;
 use crate::messaging::send::SealedMessage;
@@ -221,7 +221,7 @@ pub async fn add_members(conversation: [u8; 16], who: Vec<[u8; 32]>) -> Result<b
         // Marks the adds we asked for, so we deliver only the Welcomes we wanted
         // delivered.
         for w in &who {
-            crate::db::app_prefs::set(&asked_key(&conversation, w), "1")?;
+            crate::sync::app_prefs::set(&asked_key(&conversation, w), "1")?;
         }
     }
     ask(conversation, GroupChange::Add { who: who.into_iter().map(Into::into).collect() }).await
@@ -750,10 +750,10 @@ pub(crate) fn narrate(conversation: [u8; 16], code: u8, actor: [u8; 32], target:
 /// How a system event is stored: its code, who did it, and its target, which
 /// is a member's hex for the membership events and the new name for a rename.
 pub(crate) fn system_row(event: &SystemEvent, author: [u8; 32]) -> (u8, [u8; 32], String) {
-    use crate::db::messages::SYSTEM_ADDED;
-    use crate::db::messages::SYSTEM_LEFT;
-    use crate::db::messages::SYSTEM_REMOVED;
-    use crate::db::messages::SYSTEM_TITLED;
+    use store::messages::SYSTEM_ADDED;
+    use store::messages::SYSTEM_LEFT;
+    use store::messages::SYSTEM_REMOVED;
+    use store::messages::SYSTEM_TITLED;
     match event {
         SystemEvent::Added { who } => (SYSTEM_ADDED, author, hex::encode(who.0)),
         SystemEvent::Left { who } => (SYSTEM_LEFT, author, hex::encode(who.0)),
@@ -783,11 +783,11 @@ fn pending(conversation: &[u8; 16]) -> Vec<Pending> {
 }
 
 fn pending_tx(conn: &rusqlite::Connection, conversation: &[u8; 16]) -> Result<Vec<Pending>> {
-    let Some(value) = crate::db::app_prefs::get_tx(conn, &pending_key(conversation)) else {
+    let Some(value) = crate::sync::app_prefs::get_tx(conn, &pending_key(conversation)) else {
         return Ok(Vec::new());
     };
-    let text = if crate::locked::is_private_tx(conn, conversation)? {
-        crate::locked::open_content(conversation, &value)?
+    let text = if store::vault::is_private_tx(conn, conversation)? {
+        store::vault::open_content(conversation, &value)?
     } else {
         value
     };
@@ -802,11 +802,11 @@ fn keep_pending_tx(
     conn: &rusqlite::Connection, conversation: &[u8; 16], list: &[Pending],
 ) -> Result<()> {
     if list.is_empty() {
-        return crate::db::app_prefs::remove_tx(conn, &pending_key(conversation));
+        return crate::sync::app_prefs::remove_tx(conn, &pending_key(conversation));
     }
     let value = hex::encode(postcard::to_allocvec(list)?);
-    let protected = crate::locked::seal_tx(conn, conversation, &value)?;
-    crate::db::app_prefs::set_tx(conn, &pending_key(conversation), &protected)
+    let protected = store::vault::seal_tx(conn, conversation, &value)?;
+    crate::sync::app_prefs::set_tx(conn, &pending_key(conversation), &protected)
 }
 
 fn remember(conversation: &[u8; 16], change: GroupChange) -> Result<()> {
@@ -866,7 +866,7 @@ pub(crate) fn is_leaving(conversation: &[u8; 16]) -> bool {
 }
 
 pub(crate) fn delete_pending(conversation: &[u8; 16]) -> bool {
-    crate::db::app_prefs::get(&format!("group_delete:{}", hex::encode(conversation))).is_some()
+    crate::sync::app_prefs::get(&format!("group_delete:{}", hex::encode(conversation))).is_some()
 }
 
 /// Hide the chat and remove its history, retaining the state needed to finish
@@ -1224,7 +1224,7 @@ pub(crate) fn forward_welcome(
     let asked = asked_key(&conversation, &who);
     // The MLS application gate checked the sender's role at its own epoch.
     // We only vouch for invitations we actually requested.
-    if crate::db::app_prefs::get(&asked).is_none() {
+    if crate::sync::app_prefs::get(&asked).is_none() {
         return Ok(());
     }
     let (me, signer) = local_signer()?;
@@ -1233,7 +1233,7 @@ pub(crate) fn forward_welcome(
     let envelope = recovery::welcome_envelope(env, &history, &signer)?;
     let mut copies = vec![welcome_copy(who, &envelope, &me, &signer)?];
     crate::messaging::delivery::enqueue_batch(&mut copies)?;
-    crate::db::app_prefs::remove(&asked)?;
+    crate::sync::app_prefs::remove(&asked)?;
     core().spawn(async move {
         recovery::dispatch(copies).await;
     });
@@ -1269,7 +1269,7 @@ pub(crate) fn came_back(gid: &[u8; 32]) -> Result<()> {
 fn delete_if_asked(conversation: &[u8; 16]) -> Result<()> {
     if delete_pending(conversation) {
         Conversation::delete(conversation)?;
-        crate::db::app_prefs::remove(&format!("group_delete:{}", hex::encode(conversation)))?;
+        crate::sync::app_prefs::remove(&format!("group_delete:{}", hex::encode(conversation)))?;
     }
     Ok(())
 }

@@ -307,7 +307,7 @@ tasks.register<Exec>("buildRustCore") {
             "build",
         ))
         // Unoptimized, core takes over a second to decode a chat's thumbnails.
-        if (isRelease) add("--release") else addAll(listOf("--config", "profile.dev.package.core.opt-level=3"))
+        if (isRelease) add("--release") else addAll(listOf("--config", "profile.dev.package.core.opt-level=3", "--config", "profile.dev.package.store.opt-level=3"))
     }
     commandLine(listOf(cargoNdk) + cargoNdkArgs)
 }

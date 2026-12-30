@@ -20,7 +20,7 @@ pub(super) fn apply(conn: &Connection, e: &Entry) -> Result<()> {
             continue;
         };
         let Some(conversation) = super::chat_of(conn, &chat) else { return Ok(()) };
-        if crate::locked::is_private_tx(conn, &conversation)? {
+        if store::vault::is_private_tx(conn, &conversation)? {
             return Ok(());
         }
         let on = !e.deleted && e.value.first() == Some(&1);
@@ -37,7 +37,7 @@ pub(crate) fn changed(conversation: &[u8; 16], column: &str) -> Result<()> {
     let me = crate::account::identity::Identity::local_ipk();
     let found = {
         let conn = core().db.messages().lock();
-        if crate::locked::is_private_tx(&conn, conversation)? {
+        if store::vault::is_private_tx(&conn, conversation)? {
             return Ok(());
         }
         super::chat_key(&conn, conversation, me).zip(crate::chats::conversation::Conversation::get_tx(&conn, conversation))
@@ -54,10 +54,10 @@ pub(crate) fn changed(conversation: &[u8; 16], column: &str) -> Result<()> {
 /// Pins and mutes this device already holds, for the first seeding.
 pub(super) fn held(conn: &Connection, me: Option<[u8; 32]>) -> Result<Vec<super::Held>> {
     let sql = "SELECT id, pinned, muted FROM conversations WHERE pinned = 1 OR muted = 1";
-    let rows = crate::db::all(conn, sql, [], |r| Ok((r.get::<_, [u8; 16]>(0)?, r.get(1)?, r.get(2)?)))?;
+    let rows = store::all(conn, sql, [], |r| Ok((r.get::<_, [u8; 16]>(0)?, r.get(1)?, r.get(2)?)))?;
     let mut out = Vec::new();
     for (conversation, pinned, muted) in rows {
-        if crate::locked::is_private_tx(conn, &conversation)? {
+        if store::vault::is_private_tx(conn, &conversation)? {
             continue;
         }
         let Some(chat) = super::chat_key(conn, &conversation, me) else { continue };
@@ -76,7 +76,7 @@ pub(crate) fn read(conversation: &[u8; 16], upto: &[u8; 16]) -> Result<()> {
     let me = crate::account::identity::Identity::local_ipk();
     let found = {
         let conn = core().db.messages().lock();
-        if crate::locked::is_private_tx(&conn, conversation)? {
+        if store::vault::is_private_tx(&conn, conversation)? {
             return Ok(());
         }
         let stamp: Option<u64> = conn.query_row(
@@ -100,7 +100,7 @@ fn apply_read(conn: &Connection, chat: &[u8; 32], e: &Entry) -> Result<()> {
     }
     let upto = &e.value[8..];
     let Some(conversation) = super::chat_of(conn, chat) else { return Ok(()) };
-    if crate::locked::is_private_tx(conn, &conversation)? {
+    if store::vault::is_private_tx(conn, &conversation)? {
         return Ok(());
     }
     let through = "conversation_id = ?1 AND outgoing = 0

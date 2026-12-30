@@ -125,7 +125,7 @@ pub(crate) fn split_body(body: Body) -> (String, Option<crate::chats::media::Med
 /// may only revise its own messages; `None` when the target is unknown, tombstoned or not theirs.
 pub(crate) fn apply_revise_body(
     conversation: &[u8; 16], target: &[u8; 16], body: Body, own: bool, author: Option<&[u8; 32]>,
-) -> Result<Option<(crate::db::messages::MessageRow, String)>> {
+) -> Result<Option<(store::messages::MessageRow, String)>> {
     let current = BodyKind::stored(crate::chats::media::get(conversation, target)?.map(|m| m.kind));
     let incoming = BodyKind::of(&body);
     if !current.revisable_to(incoming) {

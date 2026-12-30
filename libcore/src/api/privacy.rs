@@ -50,7 +50,7 @@ pub fn hide_conversation(conversation_id: Vec<u8>, code: Option<String>) -> Resu
             crate::locked::lock_open(&conv, &code)?;
             locked = true;
         },
-        None if !core().private_sessions.read().contains_key(&conv) => {
+        None if !core().db.sessions.read().contains_key(&conv) => {
             return Err(anyhow::anyhow!("Chat is locked").into());
         },
         None => {},
@@ -87,7 +87,7 @@ pub fn unhide_conversation(conversation_id: Vec<u8>) -> Result<(), CoreError> {
 #[uniffi::export]
 pub fn hidden_tag(conversation_id: Vec<u8>) -> Option<HiddenTag> {
     let conv = fixed::<16>(&conversation_id, "conversation id").ok()?;
-    if !core().private_sessions.read().contains_key(&conv) {
+    if !core().db.sessions.read().contains_key(&conv) {
         return None;
     }
     crate::locked::hidden::tag(&conv)
@@ -126,21 +126,21 @@ pub fn unlock_private_conversation_for(
 /// Read before deciding to unlock; any lock or cancel since then refuses the unlock.
 #[uniffi::export]
 pub fn private_generation() -> u64 {
-    core().private_generation.load(std::sync::atomic::Ordering::SeqCst)
+    core().db.generation.load(std::sync::atomic::Ordering::SeqCst)
 }
 /// Refuses unlocks already in flight without closing an open chat.
 #[uniffi::export]
 pub fn cancel_private_unlocks() {
-    let _sessions = core().private_sessions.write();
-    core().private_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let _sessions = core().db.sessions.write();
+    core().db.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 #[uniffi::export]
 pub fn lock_private_conversations() {
     let _apply = crate::locked::sync::apply_unsealed();
     let closed = {
         let _operations = core().mls_operations.iter().map(|lock| lock.lock()).collect::<Vec<_>>();
-        let mut sessions = core().private_sessions.write();
-        core().private_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut sessions = core().db.sessions.write();
+        core().db.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         core().private_lock_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let open = !sessions.is_empty();
         sessions.clear();
@@ -198,7 +198,7 @@ pub fn remove_conversation_lock(conversation_id: Vec<u8>) -> Result<(), CoreErro
 }
 #[uniffi::export]
 pub fn private_conversation_ids() -> Result<Vec<Vec<u8>>, CoreError> {
-    Ok(crate::locked::ids_tx(&core().db.messages().lock())?
+    Ok(store::vault::ids_tx(&core().db.messages().lock())?
         .into_iter()
         .map(|c| c.to_vec())
         .collect())
@@ -212,15 +212,15 @@ pub fn private_code_is_pin(conversation_id: Vec<u8>) -> bool {
 pub fn is_private_conversation_unlocked(conversation_id: Vec<u8>) -> bool {
     fixed::<16>(&conversation_id, "conversation id")
         .ok()
-        .is_some_and(|c| core().private_sessions.read().contains_key(&c))
+        .is_some_and(|c| core().db.sessions.read().contains_key(&c))
 }
 /// Scoped unread metadata for a code-unlocked chat. Global counts keep private chats excluded.
 #[uniffi::export]
 pub fn private_conversation_unread_count(conversation_id: Vec<u8>) -> Result<u32, CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     let conn = core().db.messages().lock();
-    let sessions = core().private_sessions.read();
-    if !crate::locked::is_private_tx(&conn, &conv)? || !sessions.contains_key(&conv) {
+    let sessions = core().db.sessions.read();
+    if !store::vault::is_private_tx(&conn, &conv)? || !sessions.contains_key(&conv) {
         return Err(anyhow::anyhow!("Chat is locked").into());
     }
     let count = conn.query_row(
@@ -249,7 +249,7 @@ pub struct PrivateResetOption {
 pub fn locked_conversation_reset_options() -> Result<Vec<PrivateResetOption>, CoreError> {
     use crate::chats::conversation::Conversation;
     use crate::chats::conversation::KIND_GROUP;
-    let ids = crate::locked::ids_tx(&core().db.messages().lock())?;
+    let ids = store::vault::ids_tx(&core().db.messages().lock())?;
     let row = |id: &[u8; 16]| -> Option<(u64, bool, bool)> {
         core().db.messages().lock()
             .query_row("SELECT locked_at,reset,reset_auth FROM private_conversations WHERE conversation_id=?1", [id],
@@ -309,8 +309,8 @@ fn reset(conversation_id: Vec<u8>, expected: Option<PrivateResetOption>) -> Resu
     let outcome: anyhow::Result<()> = (|| {
     let _operations = core().mls_operations.iter().map(|lock| lock.lock()).collect::<Vec<_>>();
     let closed = {
-        let mut sessions = core().private_sessions.write();
-        core().private_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut sessions = core().db.sessions.write();
+        core().db.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         core().private_lock_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         sessions.remove(&conv).is_some()
     };
@@ -325,7 +325,7 @@ fn reset(conversation_id: Vec<u8>, expected: Option<PrivateResetOption>) -> Resu
     {
         let mls = core().db.mls();
         let mut mls = mls.lock();
-        let groups = crate::db::all(
+        let groups = store::all(
             &mls,
             "SELECT group_id FROM mls_private_conversations WHERE conversation_id=?1",
             [conv],
@@ -340,7 +340,7 @@ fn reset(conversation_id: Vec<u8>, expected: Option<PrivateResetOption>) -> Resu
     }
     let mut conn = core().db.messages().lock();
     let tx = conn.transaction().map_err(anyhow::Error::from)?;
-    if !crate::locked::is_private_tx(&tx, &conv)? {
+    if !store::vault::is_private_tx(&tx, &conv)? {
         return Err(anyhow::anyhow!("Chat is not locked"));
     }
     let orphaned = crate::chats::conversation::Conversation::clear_history_tx(&tx, &conv)?;
@@ -428,7 +428,7 @@ pub fn lock_settings(conversation_id: Vec<u8>) -> Option<LockSettings> {
     ).ok()
 }
 fn require_open(conv: &[u8; 16]) -> Result<(), CoreError> {
-    if !core().private_sessions.read().contains_key(conv) {
+    if !core().db.sessions.read().contains_key(conv) {
         return Err(anyhow::anyhow!("Chat is locked").into());
     }
     Ok(())
@@ -492,14 +492,14 @@ pub fn private_unlock_key(conversation_id: Vec<u8>) -> Option<Vec<u8>> {
 /// receipt counts the same as a message.
 #[uniffi::export]
 pub fn locked_arrivals() -> u32 {
-    let convs: Vec<[u8; 16]> = crate::db::all(
+    let convs: Vec<[u8; 16]> = store::all(
         &core().db.messages().lock(),
         "SELECT conversation_id FROM private_conversations WHERE notify=1",
         [],
         |r| r.get(0),
     ).unwrap_or_default();
     let closed: Vec<_> = {
-        let open = core().private_sessions.read();
+        let open = core().db.sessions.read();
         convs.into_iter().filter(|c| !open.contains_key(c)).collect()
     };
     let mls = core().db.mls();

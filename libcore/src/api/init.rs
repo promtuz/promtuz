@@ -209,18 +209,25 @@ pub fn on_task_removed() {
     }
 }
 
+/// The crates whose records the log sinks keep.
+const OURS: [&str; 2] = ["core", "store"];
+
+pub fn is_ours(target: &str) -> bool {
+    OURS.contains(&target.split("::").next().unwrap_or_default())
+}
+
 #[cfg(target_os = "android")]
 fn init_logging() {
+    let mut filter = android_logger::FilterBuilder::new();
+    filter.filter(None, log::LevelFilter::Off);
+    for name in OURS {
+        filter.filter_module(name, log::LevelFilter::Debug);
+    }
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Debug)
             .with_tag("core")
-            .with_filter(
-                android_logger::FilterBuilder::new()
-                    .filter(None, log::LevelFilter::Off)
-                    .filter_module("core", log::LevelFilter::Debug)
-                    .build(),
-            ),
+            .with_filter(filter.build()),
     );
 }
 
@@ -230,7 +237,7 @@ fn init_logging() {
     struct Stderr;
     impl log::Log for Stderr {
         fn enabled(&self, m: &log::Metadata) -> bool {
-            m.target().starts_with("core") && m.level() <= log::Level::Debug
+            is_ours(m.target()) && m.level() <= log::Level::Debug
         }
         fn log(&self, r: &log::Record) {
             if self.enabled(r.metadata()) {
@@ -271,7 +278,7 @@ async fn relay_loop(seeds: Vec<ResolverSeed>, cancel: CancellationToken) -> Resu
 
         // A preferred relay wins whenever it is usable; best-scored is the fallback.
         let generation = core().relay_retry_gen.load(Ordering::SeqCst);
-        let preferred = core().take_preferred_relay().or_else(|| crate::db::app_prefs::get("preferred_relay"));
+        let preferred = core().take_preferred_relay().or_else(|| crate::sync::app_prefs::get("preferred_relay"));
         let best = Relay::fetch_best();
         let selected = match preferred.as_deref().and_then(|id| Relay::fetch_preferred(id).ok()) {
             Some(relay) => Ok(relay),

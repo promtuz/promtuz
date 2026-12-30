@@ -10,10 +10,10 @@ use log::warn;
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::db::app_prefs;
 use crate::chats::conversation::Conversation;
 use crate::state::core;
 
+pub mod app_prefs;
 pub(crate) mod chat_state;
 pub(crate) mod contacts;
 pub(crate) mod deleted;
@@ -95,7 +95,7 @@ pub(crate) fn load(conn: &Connection, c: Collection, key: &[u8]) -> Result<Optio
 
 fn entries(conn: &Connection, c: Collection) -> Result<Vec<Entry>> {
     let sql = "SELECT key, value, deleted, hlc, origin FROM sync_state WHERE collection = ?1";
-    Ok(crate::db::all(conn, sql, [c as u8], |r| {
+    Ok(store::all(conn, sql, [c as u8], |r| {
         Ok(Entry {
             collection: c,
             key: r.get(0)?,

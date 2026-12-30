@@ -1,3 +1,4 @@
+#[macro_export]
 macro_rules! from_row {
     ($ty:ident { $($field:ident),* $(,)? }) => {
         impl $ty {
@@ -11,5 +12,3 @@ macro_rules! from_row {
         }
     };
 }
-
-pub(crate) use from_row;

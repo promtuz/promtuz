@@ -35,9 +35,9 @@ fn dropped_key(key: &[u8; 32]) -> String {
 /// Carries a remembered removal over to the key a rebind gives the same chat.
 fn move_dropped(conn: &Connection, old: &[u8; 32], new: &[u8; 32]) -> Result<bool> {
     let old_key = dropped_key(old);
-    let Some(value) = crate::db::app_prefs::get_tx(conn, &old_key) else { return Ok(false) };
-    crate::db::app_prefs::set_tx(conn, &dropped_key(new), &value)?;
-    crate::db::app_prefs::remove_tx(conn, &old_key)?;
+    let Some(value) = crate::sync::app_prefs::get_tx(conn, &old_key) else { return Ok(false) };
+    crate::sync::app_prefs::set_tx(conn, &dropped_key(new), &value)?;
+    crate::sync::app_prefs::remove_tx(conn, &old_key)?;
     Ok(true)
 }
 
@@ -409,7 +409,7 @@ fn sealed_peer(
     {
         return Ok(Some(peer));
     }
-    let values: Vec<Vec<u8>> = crate::db::all(
+    let values: Vec<Vec<u8>> = store::all(
         conn,
         "SELECT value FROM sync_state WHERE collection=?1 AND deleted=0 AND length(value)>0",
         [Collection::Private as u8],
@@ -471,7 +471,7 @@ pub(crate) fn key_of(conv: &[u8; 16]) -> Option<[u8; 32]> {
         Some(key) => key,
         None if kind == KIND_DIRECT && local_hidden => {
             let hidden = hidden?;
-            let entries: Vec<(Vec<u8>, Vec<u8>)> = crate::db::all(
+            let entries: Vec<(Vec<u8>, Vec<u8>)> = store::all(
                 &conn,
                 "SELECT key,value FROM sync_state WHERE collection=?1 AND deleted=0",
                 [Collection::Private as u8],
@@ -535,7 +535,7 @@ fn find_conv_by_key(
         return Ok(Some(conv));
     }
     let Some(hidden) = hidden else { return Ok(None) };
-    let rows: Vec<[u8; 16]> = crate::db::all(
+    let rows: Vec<[u8; 16]> = store::all(
         conn,
         "SELECT conversation_id FROM private_conversations WHERE sync_key IS NULL",
         [],
@@ -632,7 +632,7 @@ fn publish_record_for(conv: &[u8; 16], explicit: bool) -> Result<()> {
     if !explicit {
         let pending = {
             let conn = core().db.messages().lock();
-            crate::db::app_prefs::get_tx(&conn, &dropped_key(&key)).is_some()
+            crate::sync::app_prefs::get_tx(&conn, &dropped_key(&key)).is_some()
         };
         if pending {
             return Ok(());
@@ -654,7 +654,7 @@ fn publish_record_for(conv: &[u8; 16], explicit: bool) -> Result<()> {
         },
     };
     crate::sync::write(Collection::Private, key.to_vec(), Some(value))?;
-    let _ = crate::db::app_prefs::remove(&dropped_key(&key));
+    let _ = crate::sync::app_prefs::remove(&dropped_key(&key));
     Ok(())
 }
 
@@ -723,16 +723,16 @@ pub(crate) fn dropped(key: &[u8]) -> Result<()> {
             conn.query_row("SELECT EXISTS(SELECT 1 FROM private_conversations)", [], |r| r.get::<_, bool>(0))?
         };
         if any {
-            crate::db::app_prefs::set(&dropped_key(&key), "")?;
+            crate::sync::app_prefs::set(&dropped_key(&key), "")?;
         } else {
-            let _ = crate::db::app_prefs::remove(&dropped_key(&key));
+            let _ = crate::sync::app_prefs::remove(&dropped_key(&key));
         }
         return Ok(());
     };
-    crate::db::app_prefs::set(&dropped_key(&key), &hex::encode(conv))?;
-    if core().private_sessions.read().contains_key(&conv) {
+    crate::sync::app_prefs::set(&dropped_key(&key), &hex::encode(conv))?;
+    if core().db.sessions.read().contains_key(&conv) {
         remove_lock_now(&conv, local.hidden, local.vault)?;
-        let _ = crate::db::app_prefs::remove(&dropped_key(&key));
+        let _ = crate::sync::app_prefs::remove(&dropped_key(&key));
     }
     Ok(())
 }
@@ -742,13 +742,13 @@ pub(crate) fn finish_dropped() {
     let _one = apply_lock();
     let me = crate::account::identity::Identity::local_ipk();
     let hidden = crate::account::identity::hidden_key().ok();
-    for (stored, conv_hex) in crate::db::app_prefs::with_prefix(DROPPED) {
+    for (stored, conv_hex) in crate::sync::app_prefs::with_prefix(DROPPED) {
         let Some(key) = stored
             .strip_prefix(DROPPED)
             .and_then(|k| hex::decode(k).ok())
             .and_then(|k| <[u8; 32]>::try_from(k).ok())
         else {
-            let _ = crate::db::app_prefs::remove(&stored);
+            let _ = crate::sync::app_prefs::remove(&stored);
             continue;
         };
         let found = {
@@ -763,7 +763,7 @@ pub(crate) fn finish_dropped() {
                 },
                 Ok(None) => {
                     if !conv_hex.is_empty() {
-                        let _ = crate::db::app_prefs::remove_tx(&conn, &stored);
+                        let _ = crate::sync::app_prefs::remove_tx(&conn, &stored);
                     }
                     continue;
                 },
@@ -776,14 +776,14 @@ pub(crate) fn finish_dropped() {
         let Some((conv, local)) = found else {
             continue;
         };
-        if !core().private_sessions.read().contains_key(&conv) {
+        if !core().db.sessions.read().contains_key(&conv) {
             continue;
         }
         if let Err(err) = remove_lock_now(&conv, local.hidden, local.vault) {
             warn!("SYNC: pending private removal waits: {err}");
             continue;
         }
-        let _ = crate::db::app_prefs::remove(&stored);
+        let _ = crate::sync::app_prefs::remove(&stored);
     }
 }
 
@@ -794,7 +794,7 @@ pub(crate) fn held(
 ) -> Result<Vec<crate::sync::Held>> {
     let hidden = keys.map(|keys| keys.hidden());
     let ids: Vec<[u8; 16]> =
-        crate::db::all(conn, "SELECT conversation_id FROM private_conversations", [], |r| r.get(0))?;
+        store::all(conn, "SELECT conversation_id FROM private_conversations", [], |r| r.get(0))?;
     let mut out = Vec::new();
     for conv in ids {
         let (key, rec) = match record_tx_with(conn, &conv, me, keys, origin) {
@@ -808,7 +808,7 @@ pub(crate) fn held(
                 continue;
             },
         };
-        if crate::db::app_prefs::get_tx(conn, &dropped_key(&key)).is_some() {
+        if crate::sync::app_prefs::get_tx(conn, &dropped_key(&key)).is_some() {
             continue;
         }
         if valid(&rec)
@@ -921,7 +921,7 @@ fn unique_tag(conv: &[u8; 16], tag: Option<String>, peer: Option<&[u8; 32]>) -> 
     let Some(tag) = tag else { return Ok((None, false)) };
     let taken: Vec<String> = {
         let conn = core().db.messages().lock();
-        crate::db::all(
+        store::all(
             &conn,
             "SELECT tag FROM private_conversations WHERE hidden=1 AND conversation_id<>?1 AND tag IS NOT NULL",
             [conv],
@@ -947,7 +947,7 @@ fn publish_record(key: &[u8; 32], rec: &Record, hidden: Option<&[u8; 32]>) -> Re
     let Some(hidden) = hidden else { return Err(anyhow!("link this device again to share private chats")) };
     let value = seal_record_with(rec, hidden)?;
     crate::sync::write(Collection::Private, key.to_vec(), Some(value))?;
-    let _ = crate::db::app_prefs::remove(&dropped_key(key));
+    let _ = crate::sync::app_prefs::remove(&dropped_key(key));
     Ok(())
 }
 
@@ -1025,18 +1025,18 @@ fn reconcile(key: &[u8; 32], target: Option<Record>) -> Result<()> {
         let conn = core().db.messages().lock();
         local_tx(&conn, &conv)?
     };
-    let session_open = core().private_sessions.read().contains_key(&conv);
+    let session_open = core().db.sessions.read().contains_key(&conv);
     let Some(rec) = target else {
         let Some(loc) = local else { return Ok(()) };
         if !session_open {
-            crate::db::app_prefs::set(&dropped_key(key), &hex::encode(conv))?;
+            crate::sync::app_prefs::set(&dropped_key(key), &hex::encode(conv))?;
             return Ok(());
         }
         remove_lock_now(&conv, loc.hidden, loc.vault)?;
-        let _ = crate::db::app_prefs::remove(&dropped_key(key));
+        let _ = crate::sync::app_prefs::remove(&dropped_key(key));
         return Ok(());
     };
-    let _ = crate::db::app_prefs::remove(&dropped_key(key));
+    let _ = crate::sync::app_prefs::remove(&dropped_key(key));
     let rec_peer = id(&rec.peer);
     let (rec_tag, tag_adjusted) = if rec.hidden {
         unique_tag(&conv, rec.tag.clone(), rec_peer.as_ref())?
@@ -1310,7 +1310,7 @@ mod tests {
         };
         put(&key, &rec, false, 10);
         put(&key, &rec, true, 20);
-        crate::db::app_prefs::set("private_salt", &hex::encode([7u8; 16])).unwrap();
+        crate::sync::app_prefs::set("private_salt", &hex::encode([7u8; 16])).unwrap();
         assert_eq!(crate::locked::unlock("hidden code").unwrap(), Some(conv));
         assert!(!crate::locked::is_private(&conv), "the synced removal wins");
         let entry = {

@@ -1,6 +1,6 @@
 //! When incoming media may be fetched without a tap.
 
-use crate::db::app_prefs;
+use crate::sync::app_prefs;
 use crate::platform::CoreError;
 
 const AUTO: &str = "downloads_auto";

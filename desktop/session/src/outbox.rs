@@ -88,7 +88,7 @@ pub enum Quality {
 
 impl Quality {
     pub fn preferred() -> Self {
-        match pz::db::app_prefs::get("send_quality").as_deref() {
+        match pz::sync::app_prefs::get("send_quality").as_deref() {
             Some("HD") => Self::High,
             Some("Original") => Self::File,
             _ => Self::Standard,
@@ -101,7 +101,7 @@ impl Quality {
             Self::High => "HD",
             Self::File => "Original",
         };
-        Ok(pz::db::app_prefs::set("send_quality", value)?)
+        Ok(pz::sync::app_prefs::set("send_quality", value)?)
     }
 }
 

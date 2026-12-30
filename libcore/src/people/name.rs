@@ -30,7 +30,7 @@ pub fn get(who: &[u8; 32]) -> Option<String> {
 /// The name to show, and whether it is only their own claim. Precedence: local nickname, then
 /// [`named`]. A key is no name.
 pub fn resolve_claimed(who: &[u8; 32]) -> (String, bool) {
-    let nickname = crate::db::app_prefs::get(&format!("nickname:{}", hex::encode(who)));
+    let nickname = crate::sync::app_prefs::get(&format!("nickname:{}", hex::encode(who)));
     if let Some(nickname) = nickname.filter(|s| !s.is_empty()) {
         return (nickname, false);
     }

@@ -28,7 +28,7 @@ use crate::test_support::transfer::manifest;
 
 /// One pull of `file` over `link`, as the download driver runs each attempt.
 async fn pull(
-    c: &'static Core, link: &PeerLink, file: &wire::Manifest, local: &wire::Auth,
+    c: &'static Core, link: &PeerLink, file: &::store::files::Manifest, local: &wire::Auth,
 ) -> Result<(), Failure> {
     let lease = store::receiver_lease(c, file.file_id());
     pull_live(c, link, file.file_id(), file.total_size, local, &lease).await
@@ -46,7 +46,7 @@ async fn request(
     (s, r, frame)
 }
 
-async fn describe(link: &PeerLink, local: &wire::Auth, manifest: &wire::Manifest) {
+async fn describe(link: &PeerLink, local: &wire::Auth, manifest: &::store::files::Manifest) {
     let (mut s, _r, frame) = request(link, local).await;
     assert_eq!(frame, Frame::Describe { file_id: manifest.file_id() });
     v2::write_frame(&mut s, &Frame::Manifest(manifest.clone())).await.unwrap();
@@ -54,7 +54,7 @@ async fn describe(link: &PeerLink, local: &wire::Auth, manifest: &wire::Manifest
     s.finish().unwrap();
 }
 
-fn chunk(manifest: &wire::Manifest, bytes: &[u8], index: u32) -> Frame {
+fn chunk(manifest: &::store::files::Manifest, bytes: &[u8], index: u32) -> Frame {
     let start = index as usize * manifest.chunk_size as usize;
     let end = (start + manifest.chunk_size as usize).min(bytes.len());
     Frame::Chunk { index, bytes: bytes[start..end].to_vec() }
@@ -78,7 +78,7 @@ async fn benchmark_request_parallelism() {
     let (s, r) = (device(), device());
     let path = s.dir.path().join("benchmark.bin");
     let mut output = std::fs::File::create(&path).unwrap();
-    let mut block = vec![0; wire::CHUNK_SIZE];
+    let mut block = vec![0; ::store::files::CHUNK_SIZE];
     for index in 0..64u8 {
         block.fill(index);
         output.write_all(&block).unwrap();
@@ -86,7 +86,7 @@ async fn benchmark_request_parallelism() {
     output.sync_all().unwrap();
     drop(output);
     drop(block);
-    let file = wire::Manifest::from_file(path.to_str().unwrap()).unwrap();
+    let file = ::store::files::Manifest::from_file(path.to_str().unwrap()).unwrap();
     store::retention_put_tx(
         &s.core.db.transfers().lock(), &file.file_id(), path.to_str().unwrap(),
         file.total_size, file.chunk_size, &postcard::to_allocvec(&file).unwrap(), u64::MAX,
@@ -102,7 +102,7 @@ async fn benchmark_request_parallelism() {
     let elapsed = start.elapsed().as_secs_f64();
     let done = r.partial(&file.file_id()).unwrap();
     assert!(done.is_complete());
-    assert_eq!(wire::Manifest::from_file(&done.path).unwrap(), file);
+    assert_eq!(::store::files::Manifest::from_file(&done.path).unwrap(), file);
     serving.abort();
     let _ = serving.await;
     println!("BENCH streams={slots} bytes={} seconds={elapsed:.6} mib_s={:.3}",
@@ -281,7 +281,7 @@ async fn group_media_without_pairing_is_scoped_and_revocable() {
     let done = r.partial(&file.file_id()).unwrap();
     assert!(done.is_complete());
     assert_eq!(std::fs::read(&done.path).unwrap(), content(1, 3));
-    let history = progress::Activities::default().details(&s.core.db, file.file_id()).unwrap();
+    let history = progress::Activities::default().details(s.core.db, file.file_id()).unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!((history[0].peer, history[0].bytes), (receiver.ipk, file.total_size));
     assert!(history[0].groups.iter().all(|group| group.completed == group.total));
@@ -395,7 +395,7 @@ async fn serving_and_pulling_refuse_before_any_state_or_bytes() {
             pull_live(r.core, &link.client, fid, claimed, &local, &lease).await.unwrap_err();
         assert!(kind.is_none_or(|kind| error.kind == kind), "{why}: {error:?}");
         assert!(r.partial(&fid).is_none(), "{why}: no row");
-        let part = store::partial_path(&r.core.db, &fid);
+        let part = store::partial_path(r.core.db, &fid);
         assert!(!std::path::Path::new(&part).exists(), "{why}: no bytes");
         serving.abort();
     }
@@ -408,7 +408,7 @@ async fn group_revocation_interrupts_a_flow_controlled_v2_response() {
     let (sender, receiver) = (identity(86), identity(87));
     let s = device();
     let group = s.group(&[sender.ipk, receiver.ipk]);
-    let file = s.retain(&vec![0x6d; 8 * wire::CHUNK_SIZE], wire::CHUNK_SIZE);
+    let file = s.retain(&vec![0x6d; 8 * ::store::files::CHUNK_SIZE], ::store::files::CHUNK_SIZE);
     s.offer(sender.ipk, group, &file);
     let link = linked(&sender, &receiver).await;
     let serving = tokio::spawn(serve_streams(s.core, link.server.clone(), sender.clone()));
@@ -662,8 +662,8 @@ async fn only_transport_failures_retry_and_automatic_resumes_respect_the_outcome
 async fn a_sealed_copy_is_written_once_and_only_leaves_whole() {
     let scope = crate::test_support::ScopedCore::new();
     scope.core.db.set_key(zeroize::Zeroizing::new([7; 32]));
-    let bytes: Vec<u8> = (0..wire::CHUNK_SIZE * 2 + 77).map(|i| ((i * 31) >> 3) as u8).collect();
-    let (path, manifest) = crate::locked::files::stage_ordinary(&mut bytes.as_slice(), bytes.len() as u64).unwrap();
+    let bytes: Vec<u8> = (0..::store::files::CHUNK_SIZE * 2 + 77).map(|i| ((i * 31) >> 3) as u8).collect();
+    let (path, manifest) = ::store::files::stage_ordinary(&mut bytes.as_slice(), bytes.len() as u64).unwrap();
     let file = manifest.file_id();
     let packed = postcard::to_allocvec(&manifest).unwrap();
     store::retention_put_tx(&scope.core.db.transfers().lock(), &file, &path, manifest.total_size, manifest.chunk_size, &packed, u64::MAX >> 1).unwrap();

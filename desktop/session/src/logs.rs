@@ -74,7 +74,7 @@ struct Logger;
 
 impl log::Log for Logger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.target().starts_with("core") && metadata.level() <= log::Level::Info
+        pz::api::init::is_ours(metadata.target()) && metadata.level() <= log::Level::Info
     }
 
     fn log(&self, record: &log::Record) {

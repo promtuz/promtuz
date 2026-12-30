@@ -6,10 +6,9 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
-use rusqlite_migration::{M, Migrations};
 use tokio_util::sync::CancellationToken;
 
-use crate::db::Stores;
+use store::Stores;
 use crate::state::Core;
 use crate::state::core;
 
@@ -50,70 +49,6 @@ impl Partial {
     pub fn is_complete(&self) -> bool {
         self.state == DONE && std::path::Path::new(&self.path).exists()
     }
-}
-
-const MIGRATION_ARRAY: &[M] = &[
-    M::up(
-        r#"--sql
-        CREATE TABLE retention (
-          file_id     BLOB PRIMARY KEY CHECK(length(file_id) = 32),
-          path        TEXT NOT NULL,
-          size        INTEGER NOT NULL,
-          chunk_size  INTEGER NOT NULL,
-          manifest    BLOB NOT NULL,
-          expires_at  INTEGER NOT NULL   -- u64 stored bitwise; u64::MAX = never
-        );
-        CREATE TABLE partials (
-          file_id     BLOB PRIMARY KEY CHECK(length(file_id) = 32),
-          source_ipk  BLOB NOT NULL CHECK(length(source_ipk) = 32),
-          total       INTEGER NOT NULL,
-          chunk_size  INTEGER NOT NULL,
-          manifest    BLOB,
-          have        INTEGER NOT NULL DEFAULT 0,
-          state       INTEGER NOT NULL DEFAULT 0,
-          path        TEXT NOT NULL,
-          updated_at  INTEGER NOT NULL
-        );
-    "#,
-    ),
-    M::up(
-        "ALTER TABLE partials ADD COLUMN last_wake_at INTEGER NOT NULL DEFAULT 0;
-     ALTER TABLE partials ADD COLUMN retry_after INTEGER NOT NULL DEFAULT 0;",
-    ),
-    M::up("ALTER TABLE partials ADD COLUMN wake_pending INTEGER NOT NULL DEFAULT 0;"),
-    // NULL marks an older prefix-only partial; its bytes are rechecked before any bitmap.
-    M::up("ALTER TABLE partials ADD COLUMN verified BLOB;"),
-    M::up(
-        "CREATE TABLE served (
-          file_id BLOB NOT NULL CHECK(length(file_id) = 32),
-          peer BLOB NOT NULL CHECK(length(peer) = 32),
-          total INTEGER NOT NULL,
-          chunk_size INTEGER NOT NULL,
-          sent BLOB NOT NULL CHECK(length(sent) <= 32768),
-          PRIMARY KEY(file_id, peer)
-        ) WITHOUT ROWID;",
-    )
-    .down("DROP TABLE served;"),
-    M::up(
-        "CREATE TABLE stream_follows (
-          key BLOB PRIMARY KEY CHECK(length(key) = 32),
-          conversation_id BLOB NOT NULL,
-          dispatch_id BLOB NOT NULL,
-          peer BLOB NOT NULL CHECK(length(peer) = 32),
-          path TEXT NOT NULL,
-          have INTEGER NOT NULL DEFAULT 0,
-          updated_at INTEGER NOT NULL
-        );",
-    )
-    .down("DROP TABLE stream_follows;"),
-    M::up("ALTER TABLE partials ADD COLUMN origin INTEGER NOT NULL DEFAULT 0;")
-        .down("ALTER TABLE partials DROP COLUMN origin;"),
-];
-const MIGRATIONS: Migrations = Migrations::from_slice(MIGRATION_ARRAY);
-
-pub fn migrate(conn: &mut Connection) {
-    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-    MIGRATIONS.to_latest(conn).expect("db migration failed");
 }
 
 pub fn partial_path(db: &Stores, file_id: &[u8; 32]) -> String {
@@ -333,11 +268,11 @@ pub(crate) fn verified_count_tx(conn: &Connection, p: &Partial) -> u32 {
 
 pub(crate) fn open_partial(
     db: &Stores, lease: &ReceiverLease, path: &str,
-) -> anyhow::Result<crate::locked::files::StorageFile> {
+) -> anyhow::Result<store::files::StorageFile> {
     let _ = db;
     ensure_live(lease)?;
     // Key lookup precedes transfers locking: the global order is messages, then transfers.
-    crate::locked::files::StorageFile::open(path,true)
+    store::files::StorageFile::open(path,true)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -454,7 +389,7 @@ pub fn forget_file(c: &Core, file_id: &[u8; 32]) {
     if let Some(cancel) = c.transfers.receivers.lock().get(file_id) {
         cancel.cancel();
     }
-    forget_row_tx(&conn, "partials", file_id, Some(partial_path(&c.db, file_id)));
+    forget_row_tx(&conn, "partials", file_id, Some(partial_path(c.db, file_id)));
     forget_row_tx(&conn, "retention", file_id, None);
     if let Err(e) = conn.execute("DELETE FROM served WHERE file_id = ?1", params![file_id]) {
         log::warn!("transfer: served progress for a forgotten file survives: {e}");
@@ -478,7 +413,7 @@ fn forget_row_tx(conn: &Connection, table: &str, file_id: &[u8; 32], fallback: O
     {
         log::warn!("transfer: {table} row for a forgotten file survives: {e}");
     }
-    if let Some(path) = path { crate::locked::files::remove_temporary(&path); }
+    if let Some(path) = path { store::files::remove_temporary(&path); }
 }
 
 /// Resumable partials; the `downloading` set makes re-driving a live pull a no-op.
@@ -516,6 +451,8 @@ pub(crate) fn ready_file_ids_for_tx(conn: &Connection, peer: &[u8; 32]) -> Vec<[
 mod tests {
     use std::path::Path;
 
+    use store::transfers::migrate;
+
     use super::*;
 
     fn row(file_id: [u8; 32], state: u8, path: &str, updated_at: u64) -> Partial {
@@ -533,33 +470,11 @@ mod tests {
         }
     }
 
-    fn put_legacy(conn: &Connection, p: &Partial) {
-        conn.execute(
-            "INSERT INTO partials
-               (file_id, source_ipk, total, chunk_size, manifest, have, state, path, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                p.file_id, p.source_ipk, p.total, p.chunk_size, p.manifest, p.have, p.state, p.path,
-                p.updated_at
-            ],
-        )
-        .unwrap();
-    }
-
     #[test]
-    fn migration_preserves_prefix_and_updates_preserve_retry_history() {
-        let mut db = Connection::open_in_memory().unwrap();
-        Migrations::from_slice(&MIGRATION_ARRAY[..1]).to_latest(&mut db).unwrap();
+    fn a_state_change_keeps_retry_and_range_history() {
+        let db = crate::test_support::data::open(migrate);
         let mut p = row([0xc1; 32], HELD, "/not-opened", 100);
-        put_legacy(&db, &p);
-        MIGRATIONS.to_latest(&mut db).unwrap();
-        let history = "SELECT have, last_wake_at, retry_after, verified FROM partials";
-        let read = |db: &Connection| {
-            db.query_row(history, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap()
-        };
-        let migrated: (u32, u64, u64, Option<Vec<u8>>) = read(&db);
-        assert_eq!(migrated, (1, 0, 0, None));
-        assert_eq!(partial_get_tx(&db, &[0xc1; 32]).unwrap().origin, crate::transfer::downloads::ORIGIN_MANUAL);
+        partial_put_locked(&db, &p).unwrap();
         db.execute(
             "UPDATE partials SET last_wake_at = 110, retry_after = 170, verified = x'01'",
             [],
@@ -568,38 +483,11 @@ mod tests {
         p.state = CONNECTING;
         p.updated_at = 120;
         partial_put_locked(&db, &p).unwrap();
-        let kept: (u32, u64, u64, Option<Vec<u8>>) = read(&db);
-        assert_eq!(
-            kept,
-            (1, 110, 170, Some(vec![1])),
-            "a state change keeps retry and range history"
-        );
-    }
-
-    #[test]
-    fn served_migration_and_rollback_preserve_existing_transfers() {
-        // Just before the served migration.
-        const BEFORE_SERVED: usize = 4;
-        let mut db = Connection::open_in_memory().unwrap();
-        MIGRATIONS.to_version(&mut db, BEFORE_SERVED).unwrap();
-        let file = [0xc2; 32];
-        let partial = row(file, HELD, "/not-opened", 100);
-        put_legacy(&db, &partial);
-        retention_put_tx(&db, &file, "/not-opened", 5, 5, b"manifest", u64::MAX).unwrap();
-        db.execute("UPDATE partials SET verified = x'01', retry_after = 170", []).unwrap();
-        MIGRATIONS.to_latest(&mut db).unwrap();
-        db.execute("INSERT INTO served VALUES (?1, ?2, 5, 5, x'01')", params![file, [9u8; 32]])
+        let history = "SELECT have, last_wake_at, retry_after, verified FROM partials";
+        let kept: (u32, u64, u64, Option<Vec<u8>>) = db
+            .query_row(history, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .unwrap();
-        MIGRATIONS.to_version(&mut db, BEFORE_SERVED).unwrap();
-        let have: u32 = db.query_row("SELECT have FROM partials WHERE file_id = ?1", [file.as_slice()], |r| r.get(0)).unwrap();
-        assert_eq!(have, 1);
-        assert_eq!(verified_bitmap_tx(&db, &file).unwrap(), Some(vec![1]));
-        assert_eq!(retry_after_tx(&db, &file), 170);
-        assert_eq!(retention_get_tx(&db, &file).unwrap().manifest, b"manifest");
-        MIGRATIONS.to_latest(&mut db).unwrap();
-        assert_eq!(partial_get_tx(&db, &file).unwrap().origin, crate::transfer::downloads::ORIGIN_MANUAL);
-        let count: u64 = db.query_row("SELECT count(*) FROM served", [], |r| r.get(0)).unwrap();
-        assert_eq!(count, 0, "rollback removes only derived serving history");
+        assert_eq!(kept, (1, 110, 170, Some(vec![1])));
     }
 
     #[test]

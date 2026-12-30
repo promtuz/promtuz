@@ -3,7 +3,7 @@
 use anyhow::{Result, anyhow, ensure};
 use common::types::bytes::fixed;
 
-use crate::db::app_prefs;
+use crate::sync::app_prefs;
 use crate::people::contact::Contact;
 use crate::people::contact::PAIR_STATUS_REQUEST;
 use crate::chats::conversation::Conversation;

@@ -326,7 +326,7 @@ impl EpochCatchupBuffer {
     /// The rows at the lowest buffered epoch the group has reached, in arrival order with its
     /// commits last: merging a commit retires the keys the epoch's other messages need.
     fn ready(&self, group_id: &[u8; 32], epoch: u64) -> Vec<Buffered> {
-        let mut rows: Vec<Buffered> = crate::db::all(
+        let mut rows: Vec<Buffered> = store::all(
             &self.conn.lock(),
             "SELECT dispatch_id, msg_blob, COALESCE(NULLIF(accepted_at_ms, 0), received_at_ms), \
                     original_dispatch_id, dispatch_sender \
@@ -473,7 +473,7 @@ mod tests {
         assert_eq!(buffered(&bob.db), 0);
         assert_eq!(gb.epoch(), ga.epoch());
         let sql = "SELECT payload FROM mls_group_received ORDER BY rowid";
-        let staged: Vec<Vec<u8>> = crate::db::all(&bob.db.lock(), sql, [], |r| r.get(0)).unwrap();
+        let staged: Vec<Vec<u8>> = store::all(&bob.db.lock(), sql, [], |r| r.get(0)).unwrap();
         assert_eq!(staged, [x, y]);
     }
 }

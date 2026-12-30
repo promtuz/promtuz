@@ -1,6 +1,6 @@
 //! Choosing an emoji, to write or to react with, or a sticker.
 
-use pz::db::app_prefs;
+use pz::sync::app_prefs;
 use ui::EmojiPicker;
 use ui::Picked;
 

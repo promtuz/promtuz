@@ -25,15 +25,15 @@ use crate::chats::media::StickerRefBackup;
 use crate::chats::message::Message;
 use crate::chats::reaction::Reaction;
 use crate::stickers::store::PackBackup;
-use crate::db::Stores;
-use crate::db::from_row;
-use crate::db::identity::IdentityRow;
-use crate::db::messages::ConversationRow;
-use crate::db::messages::MemberRow;
-use crate::db::messages::MessageRow;
-use crate::db::messages::ReactionRow;
-use crate::db::one;
-use crate::db::peers::ContactRow;
+use store::Stores;
+use store::from_row;
+use store::identity::IdentityRow;
+use store::messages::ConversationRow;
+use store::messages::MemberRow;
+use store::messages::MessageRow;
+use store::messages::ReactionRow;
+use store::one;
+use store::peers::ContactRow;
 use crate::state::core;
 
 const MAGIC: &[u8; 4] = b"PZBK";
@@ -222,7 +222,7 @@ fn next<T: DeserializeOwned + Default>(rest: &mut &[u8], what: &str) -> Result<T
 const GENERATION: &str = "backup_generation";
 
 fn main_generation() -> u32 {
-    crate::db::app_prefs::get(GENERATION).and_then(|g| g.parse().ok()).unwrap_or(0)
+    crate::sync::app_prefs::get(GENERATION).and_then(|g| g.parse().ok()).unwrap_or(0)
 }
 
 /// Main derives it; a linked device was given it when linked, and each new one since.
@@ -253,7 +253,7 @@ pub(crate) const ROTATION_DUE: &str = "backup_rotation_due";
 pub(crate) async fn rotate_if_due() {
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ONE_AT_A_TIME.lock().await;
-    if crate::db::app_prefs::get(ROTATION_DUE).is_none() || !crate::devices::is_main() {
+    if crate::sync::app_prefs::get(ROTATION_DUE).is_none() || !crate::devices::is_main() {
         return;
     }
     if let Err(e) = rotate().await {
@@ -268,8 +268,8 @@ async fn rotate() -> Result<()> {
         // The channel refuses to send until its key leaves out every removed device.
         send_key(own, &me, next).await?;
     }
-    crate::db::app_prefs::set(GENERATION, &next.to_string())?;
-    crate::db::app_prefs::remove(ROTATION_DUE)?;
+    crate::sync::app_prefs::set(GENERATION, &next.to_string())?;
+    crate::sync::app_prefs::remove(ROTATION_DUE)?;
     log::info!("BACKUP: key moved to generation {next}");
     Ok(())
 }
@@ -295,7 +295,7 @@ async fn send_key(own: [u8; 16], me: &[u8; 32], generation: u32) -> Result<()> {
 pub(crate) async fn resend_key() {
     static LAST: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
     let generation = main_generation();
-    if generation == 0 || !crate::devices::is_main() || crate::db::app_prefs::get(ROTATION_DUE).is_some() {
+    if generation == 0 || !crate::devices::is_main() || crate::sync::app_prefs::get(ROTATION_DUE).is_some() {
         return;
     }
     {
@@ -323,7 +323,7 @@ pub(crate) fn after_restore(list_version: u64) {
     if !crate::devices::is_main() || generation <= main_generation() {
         return;
     }
-    match crate::db::app_prefs::set(GENERATION, &generation.to_string()) {
+    match crate::sync::app_prefs::set(GENERATION, &generation.to_string()) {
         Ok(()) => log::info!("BACKUP: restored; key moved to generation {generation}"),
         Err(e) => log::warn!("BACKUP: restored, but the key generation wasn't raised: {e}"),
     }
@@ -353,7 +353,7 @@ pub(crate) fn take_key(generation: u32, key: [u8; 32], sig: [u8; 64]) -> Result<
 pub fn export() -> Result<Vec<u8>> {
     let key = account_backup_key()?;
     // A hidden person never leaves the device in the clear, even from an open session.
-    let (payload, suffixes) = crate::locked::hidden::sealed_during(|| dump(&core().db))?;
+    let (payload, suffixes) = crate::locked::hidden::sealed_during(|| dump(core().db))?;
     encode(&key, &payload, &suffixes)
 }
 
@@ -370,14 +370,14 @@ fn dump(db: &Stores) -> Result<(BackupPayload<Packed>, Suffixes)> {
         .ok_or_else(|| anyhow!("no identity"))?;
     let contacts = Contact::dump_all_tx(&db.contacts().lock())?;
     let conn = db.messages().lock();
-    let private = crate::locked::ids_tx(&conn)?;
+    let private = store::vault::ids_tx(&conn)?;
     let (mut conversations, mut members) = Conversation::dump_all_tx(&conn)?;
     conversations.retain(|r| !private.contains(&r.id));
     members.retain(|r| !private.contains(&r.conversation_id));
     let (mut read_state, mut member_read) = crate::chats::message::dump_read_state_tx(&conn)?;
     read_state.retain(|r| !private.contains(&r.conversation_id));
     member_read.retain(|r| !private.contains(&r.conversation_id));
-    let mut prefs = crate::db::app_prefs::dump_all_tx(&conn)?;
+    let mut prefs = crate::sync::app_prefs::dump_all_tx(&conn)?;
     // A restored device has no KeyPackage private keys, and a pre-backup refresh nonce
     // could ask peers for an already-consumed Welcome, so refresh state stays behind.
     // Sync bookkeeping belongs to this device; carried over it would stop the next one seeding.
@@ -411,7 +411,7 @@ fn dump(db: &Stores) -> Result<(BackupPayload<Packed>, Suffixes)> {
         receipts: crate::chats::receipts::dump_tx(&conn)?,
         preparations: crate::chats::media::dump_preparations_tx(&conn, "1")?,
         private_history: crate::account::private_backup::dump(&conn)?,
-        forwards: crate::db::all(&conn,
+        forwards: store::all(&conn,
             "SELECT conversation_id, dispatch_id, forwarded_from FROM messages WHERE forwarded_from IS NOT NULL
                AND conversation_id NOT IN (SELECT conversation_id FROM private_conversations)",
             [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?,
@@ -498,8 +498,8 @@ pub(crate) fn piece(at: &Place, budget: usize) -> Result<Piece> {
                             s.groups.extend(crate::groups::picture::of_tx(&conn, c)?);
                             continue;
                         }
-                        p.read_state.extend(crate::db::all(&conn, "SELECT * FROM read_state WHERE conversation_id = ?1", c, ReadRow::from_row)?);
-                        p.member_read.extend(crate::db::all(&conn, "SELECT * FROM member_read_state WHERE conversation_id = ?1", c, MemberReadRow::from_row)?);
+                        p.read_state.extend(store::all(&conn, "SELECT * FROM read_state WHERE conversation_id = ?1", c, ReadRow::from_row)?);
+                        p.member_read.extend(store::all(&conn, "SELECT * FROM member_read_state WHERE conversation_id = ?1", c, MemberReadRow::from_row)?);
                     }
                     if at.stage == CHATS {
                         s.receipts = crate::chats::receipts::peers_tx(&conn, chats)?;
@@ -586,16 +586,16 @@ fn chat_rows(conn: &rusqlite::Connection, chats: impl Iterator<Item = [u8; 16]>)
     let mut p = BackupPayload::default();
     for id in chats {
         let id = [id.as_slice()];
-        for mut c in crate::db::all(conn, "SELECT * FROM conversations WHERE id = ?1", id, ConversationRow::from_row)? {
+        for mut c in store::all(conn, "SELECT * FROM conversations WHERE id = ?1", id, ConversationRow::from_row)? {
             if c.kind == crate::chats::conversation::KIND_SELF {
                 c.mls_group_id = None;
             }
             // A group's anchor pins its chat's identity, so it travels with the chat.
             let anchor = c.mls_group_id.as_ref().map(|g| format!("group_anchor:{}", hex::encode(g)));
-            p.prefs.extend(anchor.and_then(|k| Some((k.clone(), crate::db::app_prefs::get_tx(conn, &k)?))));
+            p.prefs.extend(anchor.and_then(|k| Some((k.clone(), crate::sync::app_prefs::get_tx(conn, &k)?))));
             p.conversations.push(c);
         }
-        p.members.extend(crate::db::all(conn, "SELECT * FROM conversation_members WHERE conversation_id = ?1", id, MemberRow::from_row)?);
+        p.members.extend(store::all(conn, "SELECT * FROM conversation_members WHERE conversation_id = ?1", id, MemberRow::from_row)?);
     }
     Ok(p)
 }
@@ -624,10 +624,10 @@ fn pack(
     let peers: HashSet<_> = p.members.iter().filter(|m| !groups.contains(&m.conversation_id)).map(|m| m.member_ipk).collect();
     p.contacts = contacts.iter().filter(|c| peers.contains(&c.ipk)).cloned().collect();
     p.messages = messages.to_vec();
-    p.reactions = crate::db::all(conn, "SELECT r.* FROM temp.packed JOIN reactions r USING (conversation_id, dispatch_id)", [], ReactionRow::from_row)?;
+    p.reactions = store::all(conn, "SELECT r.* FROM temp.packed JOIN reactions r USING (conversation_id, dispatch_id)", [], ReactionRow::from_row)?;
     p.media = slim(crate::chats::media::dump_packed_tx(conn, inline)?);
-    s.stickers.0 = crate::db::all(conn, "SELECT conversation_id, dispatch_id, sticker FROM temp.packed JOIN message_media USING (conversation_id, dispatch_id) WHERE sticker IS NOT NULL", [], StickerRefBackup::from_row)?;
-    s.forwards = crate::db::all(conn, "SELECT m.conversation_id, m.dispatch_id, m.forwarded_from FROM temp.packed JOIN messages m USING (id) WHERE m.forwarded_from IS NOT NULL", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    s.stickers.0 = store::all(conn, "SELECT conversation_id, dispatch_id, sticker FROM temp.packed JOIN message_media USING (conversation_id, dispatch_id) WHERE sticker IS NOT NULL", [], StickerRefBackup::from_row)?;
+    s.forwards = store::all(conn, "SELECT m.conversation_id, m.dispatch_id, m.forwarded_from FROM temp.packed JOIN messages m USING (id) WHERE m.forwarded_from IS NOT NULL", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     s.receipts = crate::chats::receipts::packed_tx(conn)?;
     s.preparations = crate::chats::media::dump_preparations_tx(conn, "(p.conversation_id, p.dispatch_id) IN (SELECT conversation_id, dispatch_id FROM temp.packed)")?;
     encode(key, &p, &s)
@@ -656,7 +656,7 @@ pub(crate) fn chat_since(conversation: &[u8; 16], after: &str, since: u64, budge
     let contacts = contacts()?;
     loop {
         let conn = core().db.messages().lock();
-        if crate::locked::is_private_tx(&conn, conversation)? {
+        if store::vault::is_private_tx(&conn, conversation)? {
             return Ok(vec![]);
         }
         let inline = crate::chats::media::inline_from_tx(&conn)?;
@@ -691,10 +691,10 @@ pub(crate) enum Main {
 
 /// Merges one snapshot blob from our main device.
 pub(crate) fn merge_snapshot(blob: &[u8], from: Main) -> Result<()> {
-    import_as(&core().db, &key_for(blob)?, blob, false, Some(from))?;
+    import_as(core().db, &key_for(blob)?, blob, false, Some(from))?;
     // Main can send a message again just before it hears that we deleted it.
     let me = crate::account::identity::Identity::local_ipk().unwrap_or_default();
-    let deleted: Vec<([u8; 16], [u8; 16])> = crate::db::all(
+    let deleted: Vec<([u8; 16], [u8; 16])> = store::all(
         &core().db.messages().lock(),
         "SELECT d.conversation_id, d.dispatch_id FROM message_deletions d CROSS JOIN messages m USING (conversation_id, dispatch_id)
             WHERE m.deleted = 0 AND d.sender_ipk = COALESCE(m.sender_ipk, ?1)",
@@ -754,10 +754,10 @@ pub struct BackupMergeReport {
 /// row is replaced and our profile only gets a bio and picture if it had neither, as whoever holds the isk can edit the blob.
 pub fn import(blob: &[u8], replace: bool) -> Result<BackupMergeReport> {
     let key = key_for(blob)?;
-    let report = import_into(&core().db, &key, blob, replace);
+    let report = import_into(core().db, &key, blob, replace);
     // A restored main keeps writing at least the generation it restored, or an old key reads on.
     if report.is_ok() && crate::devices::is_main() && key.generation > main_generation() {
-        crate::db::app_prefs::set(GENERATION, &key.generation.to_string())?;
+        crate::sync::app_prefs::set(GENERATION, &key.generation.to_string())?;
     }
     crate::people::avatar::notify_changed();
     crate::people::profile_sync::store::wake();
@@ -849,7 +849,7 @@ fn import_as(
         let changed = tx.execute(
             "UPDATE messages SET content = ?3, edited = ?4, deleted = ?5 WHERE conversation_id = ?1 AND dispatch_id = ?2
                 AND deleted = 0 AND (?5 OR NOT edited OR ?6)",
-            (&m.conversation_id, &m.dispatch_id, crate::locked::seal_tx(&tx, &m.conversation_id, &m.content)?,
+            (&m.conversation_id, &m.dispatch_id, store::vault::seal_tx(&tx, &m.conversation_id, &m.content)?,
                 m.edited, m.deleted, main == Some(Main::Late)),
         )?;
         // An edit can replace or remove the photo or file too. Without its bytes the old one stays.
@@ -857,7 +857,7 @@ fn import_as(
         let (file, blob) = media.map_or((None, None), |x| (x.file_id.as_ref(), x.blob.as_ref()));
         if changed > 0
             && (media.is_none() || file.is_some() || blob.is_some())
-            && !crate::locked::is_private_tx(&tx, &m.conversation_id)?
+            && !store::vault::is_private_tx(&tx, &m.conversation_id)?
             && one(&tx, "SELECT 1 FROM message_media WHERE conversation_id = ?1 AND dispatch_id = ?2 AND (?5 OR file_id IS NOT ?3 OR blob IS NOT COALESCE(?4, blob))",
                 (&m.conversation_id, &m.dispatch_id, file, blob, media.is_none()), |_| Ok(()))?.is_some()
         {
@@ -876,7 +876,7 @@ fn import_as(
     crate::chats::message::import_read_state_tx(&tx, &payload.read_state, &payload.member_read)?;
     crate::chats::receipts::backfill_tx(&tx, newest)?;
     crate::chats::receipts::restore_tx(&tx, &suffixes.receipts)?;
-    crate::db::app_prefs::import_rows_tx(&tx, &payload.prefs)?;
+    crate::sync::app_prefs::import_rows_tx(&tx, &payload.prefs)?;
     crate::groups::picture::restore_tx(&tx, &suffixes.groups)?;
     for m in payload.messages.iter().filter(|_| main.is_some()) {
         let gone = "SELECT 1 FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2 AND deleted = 1";
@@ -954,13 +954,13 @@ mod tests {
     async fn device_local_network_choices_stay_out_of_backups() {
         let source = crate::test_support::ScopedCore::new();
         identity(&source.core.db.identity().lock(), 77);
-        crate::db::app_prefs::set("preferred_relay", "relay-a").unwrap();
-        crate::db::app_prefs::set("downloads_auto", "true").unwrap();
-        crate::db::app_prefs::set("downloads_max_mb", "50").unwrap();
-        crate::db::app_prefs::set("downloads_saved", "true").unwrap();
-        crate::db::app_prefs::set("keep_sent_days", "30").unwrap();
-        crate::db::app_prefs::set("privacy_presence", "false").unwrap();
-        let (payload, _) = dump(&source.core.db).unwrap();
+        crate::sync::app_prefs::set("preferred_relay", "relay-a").unwrap();
+        crate::sync::app_prefs::set("downloads_auto", "true").unwrap();
+        crate::sync::app_prefs::set("downloads_max_mb", "50").unwrap();
+        crate::sync::app_prefs::set("downloads_saved", "true").unwrap();
+        crate::sync::app_prefs::set("keep_sent_days", "30").unwrap();
+        crate::sync::app_prefs::set("privacy_presence", "false").unwrap();
+        let (payload, _) = dump(source.core.db).unwrap();
         assert!(!payload.prefs.iter().any(|(key, _)| key == "preferred_relay"
             || key == "keep_sent_days"
             || key.starts_with("downloads_")));
@@ -978,12 +978,12 @@ mod tests {
         crate::locked::lock(&conv,"backup passphrase").unwrap();
         crate::locked::unlock("backup passphrase").unwrap();
         let key=BackupKey{key:[80u8;32],generation:0};
-        let blob=export_from(&source.core.db,&key).unwrap();
+        let blob=export_from(source.core.db,&key).unwrap();
         let inner=unseal(&key,&blob).unwrap();
         assert!(!inner.windows(b"code-only backup history".len()).any(|w|w==b"code-only backup history"));
         let dest=crate::test_support::ScopedCore::new();
         identity(&dest.core.db.identity().lock(),77);
-        import_into(&dest.core.db,&key,&blob,false).unwrap();
+        import_into(dest.core.db,&key,&blob,false).unwrap();
         assert!(Contact::exists(&peer));
         assert!(crate::api::messaging::get_messages(conv.to_vec(),100,"".into()).is_err());
         assert!(crate::locked::unlock("wrong code").unwrap().is_none());
@@ -1005,13 +1005,13 @@ mod tests {
         assert_eq!(Message::get_messages(&own, 10, "")[0].status, crate::chats::message::STATUS_SENT);
         Conversation::bind_group(&own, &[9; 32]).unwrap();
         let key = BackupKey { key: [80u8; 32], generation: 0 };
-        let blob = export_from(&source.core.db, &key).unwrap();
+        let blob = export_from(source.core.db, &key).unwrap();
 
         let dest = crate::test_support::ScopedCore::new();
         identity(&dest.core.db.identity().lock(), 77);
         let local = Conversation::ensure_own().unwrap();
-        import_into(&dest.core.db, &key, &blob, false).unwrap();
-        let rows: Vec<(Vec<u8>, Option<Vec<u8>>)> = crate::db::all(
+        import_into(dest.core.db, &key, &blob, false).unwrap();
+        let rows: Vec<(Vec<u8>, Option<Vec<u8>>)> = store::all(
             &dest.core.db.messages().lock(),
             "SELECT id, mls_group_id FROM conversations WHERE kind = 2",
             [],
@@ -1067,7 +1067,7 @@ mod tests {
         let live = Conversation::for_peer(&b).unwrap();
         Message::save_incoming(live, b, &[201; 16], "bo new", 2, None).unwrap();
         for blob in blobs.iter().chain(&blobs) {
-            import_into(&dest.core.db, &key, blob, false).unwrap();
+            import_into(dest.core.db, &key, blob, false).unwrap();
         }
         let count = |sql: &str| -> u32 { dest.core.db.messages().lock().query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(count("SELECT COUNT(*) FROM messages"), 82);
@@ -1089,7 +1089,7 @@ mod tests {
         dest.core.db.messages().lock().execute("INSERT INTO message_media (conversation_id, dispatch_id, kind, mime, name, size, width, height, blob)
             VALUES (?1, ?2, 0, 'image/avif', '', 1, 1, 1, x'01')", (live.as_slice(), [200u8; 16].as_slice())).unwrap();
         for blob in changed.chain(blobs.clone()) {
-            import_as(&dest.core.db, &key, &blob, false, Some(Main::History)).unwrap();
+            import_as(dest.core.db, &key, &blob, false, Some(Main::History)).unwrap();
         }
         assert_eq!(count("SELECT COUNT(*) FROM messages WHERE content = 'bo edited' AND edited = 1"), 1);
         assert_eq!(count("SELECT COUNT(*) FROM messages WHERE content = '' AND deleted = 1"), 1);
@@ -1116,11 +1116,11 @@ mod tests {
         };
         let payload = AppPayload::Media(MediaUpdate::Preparing(pending.clone())).ser().unwrap();
         receive_application_content(conversation, author, [9; 16], 100_000, &payload).unwrap();
-        let blob = export_from(&original.core.db, &key).unwrap();
+        let blob = export_from(original.core.db, &key).unwrap();
 
         let restored = ScopedCore::new();
         identity(&restored.core.db.identity().lock(), 7);
-        import_into(&restored.core.db, &key, &blob, false).unwrap();
+        import_into(restored.core.db, &key, &blob, false).unwrap();
         let details: Vec<u8> = restored.core.db.messages().lock().query_row(
             "SELECT details FROM message_media_preparations", [], |row| row.get(0),
         ).unwrap();

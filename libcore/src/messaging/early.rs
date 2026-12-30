@@ -79,7 +79,7 @@ pub(crate) async fn replay<C: DhtClient>(ctx: &MlsContext<'_, C>, gid: &[u8; 32]
         .provider
         .storage()
         .with_conn(|conn| -> Result<Vec<Row>> {
-            Ok(crate::db::all(
+            Ok(store::all(
                 conn,
                 "SELECT rowid, dispatch_id, accepted_at_ms, envelope FROM mls_early_inbox WHERE group_id = ?1 ORDER BY rowid",
                 [gid],
@@ -118,7 +118,7 @@ pub(crate) async fn recover<C: DhtClient>(ctx: &MlsContext<'_, C>) {
         .provider
         .storage()
         .with_conn(|conn| -> Result<Vec<[u8; 32]>> {
-            Ok(crate::db::all(conn, "SELECT DISTINCT group_id FROM mls_early_inbox", [], |r| r.get(0))?)
+            Ok(store::all(conn, "SELECT DISTINCT group_id FROM mls_early_inbox", [], |r| r.get(0))?)
         })
         .unwrap_or_default();
     for gid in groups {

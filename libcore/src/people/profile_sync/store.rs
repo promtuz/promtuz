@@ -3,7 +3,7 @@ use super::crypto;
 use crate::people::contact::Contact;
 use crate::people::contact::PAIR_STATUS_PAIRED;
 use crate::account::identity::Identity;
-use crate::db::one;
+use store::one;
 use crate::state::core;
 use anyhow::{Result, anyhow, bail, ensure};
 use common::{
@@ -82,7 +82,7 @@ pub fn update_profile_sharing(
         if let Some(expected) = expected && policy_tx(conn, field.into())? != expected {
             bail!(crate::platform::Refused("Privacy changed. Review the latest settings and try again.".into()));
         }
-        crate::db::app_prefs::set_tx(conn, &key, &value)
+        crate::sync::app_prefs::set_tx(conn, &key, &value)
     };
     if let Some(origin) = crate::sync::this_device() {
         let collection = common::proto::sync::Collection::Settings;
@@ -227,7 +227,7 @@ fn key_hex(hex: &str) -> Option<[u8; 32]> {
 /// until the main device's syncs, and those fields wait rather than race it with another key.
 fn own_key(field: Field) -> Result<Option<[u8; 32]>> {
     let pref = format!("profile-key:{}", field.id());
-    if let Some(key) = crate::db::app_prefs::get(&pref).as_deref().and_then(key_hex) {
+    if let Some(key) = crate::sync::app_prefs::get(&pref).as_deref().and_then(key_hex) {
         return Ok(Some(key));
     }
     if !crate::devices::is_main() {
@@ -256,7 +256,7 @@ fn stage(owner: &[u8; 32], field: Field, fingerprint: &[u8], value: &Value) -> R
 }
 fn rotate(field: Field) -> Result<[u8; 32]> {
     let key = get_nonce::<32>();
-    crate::db::app_prefs::set(&format!("profile-key:{}", field.id()), &hex::encode(key))?;
+    crate::sync::app_prefs::set(&format!("profile-key:{}", field.id()), &hex::encode(key))?;
     Ok(key)
 }
 fn peer_pref(peer: &[u8; 32], field: Field) -> String {
@@ -264,7 +264,7 @@ fn peer_pref(peer: &[u8; 32], field: Field) -> String {
 }
 /// A contact's keys for one field, newest first, so a fetch still matches across a rotation race.
 fn peer_keys(peer: &[u8; 32], field: Field) -> Vec<[u8; 32]> {
-    crate::db::app_prefs::get(&peer_pref(peer, field))
+    crate::sync::app_prefs::get(&peer_pref(peer, field))
         .map(|v| v.split(',').filter_map(key_hex).collect())
         .unwrap_or_default()
 }
@@ -287,10 +287,10 @@ pub(crate) fn keys_received(conversation: [u8; 16], author: [u8; 32], keys: Vec<
                 held.retain(|h| *h != key.0);
                 held.insert(0, key.0);
                 held.truncate(MAX_ACCESS);
-                crate::db::app_prefs::set(&pref, &held.iter().map(hex::encode).collect::<Vec<_>>().join(","))
+                crate::sync::app_prefs::set(&pref, &held.iter().map(hex::encode).collect::<Vec<_>>().join(","))
             },
             None => {
-                crate::db::app_prefs::remove(&pref)?;
+                crate::sync::app_prefs::remove(&pref)?;
                 withdraw(&core().db.messages().lock(), &author, k.field)
             },
         }
@@ -316,7 +316,7 @@ fn left(sharing: &ProfileSharing, peer: &[u8; 32]) -> bool {
 /// Who any device of ours sent this field's key to, and that key's access tag.
 fn holders(field: Field) -> Vec<([u8; 32], String)> {
     let suffix = format!(":{}", field.id());
-    crate::db::app_prefs::with_prefix("profile-sent:")
+    crate::sync::app_prefs::with_prefix("profile-sent:")
         .into_iter()
         .filter_map(|(k, v)| Some((key_hex(k.strip_prefix("profile-sent:")?.strip_suffix(&suffix)?)?, v)))
         .collect()
@@ -338,13 +338,13 @@ fn rotate_leaked() -> Result<()> {
 pub(crate) fn forgotten(peer: &[u8; 32]) -> Result<()> {
     for field in Field::ALL {
         let pref = sent_pref(peer, field);
-        let Some(held) = crate::db::app_prefs::get(&pref) else { continue };
-        if crate::db::app_prefs::get(&format!("profile-key:{}", field.id())).as_deref().and_then(key_hex)
+        let Some(held) = crate::sync::app_prefs::get(&pref) else { continue };
+        if crate::sync::app_prefs::get(&format!("profile-key:{}", field.id())).as_deref().and_then(key_hex)
             .is_some_and(|k| hex::encode(super::crypto::access(&k)) == held)
         {
             rotate(field)?;
         }
-        crate::db::app_prefs::remove(&pref)?;
+        crate::sync::app_prefs::remove(&pref)?;
     }
     wake();
     Ok(())
@@ -367,7 +367,7 @@ async fn share_keys(peers: &[[u8; 32]]) -> Result<()> {
             }
         }
         for peer in &audience {
-            if crate::db::app_prefs::get(&sent_pref(peer, field)).as_deref() != Some(tag.as_str()) {
+            if crate::sync::app_prefs::get(&sent_pref(peer, field)).as_deref() != Some(tag.as_str()) {
                 out.entry(*peer).or_default().push(common::proto::mls_wire::ProfileKeyP { field, key: Some(key.into()) });
                 marks.push((*peer, field, Some(tag.clone())));
             }
@@ -386,8 +386,8 @@ async fn share_keys(peers: &[[u8; 32]]) -> Result<()> {
         }
         for (_, field, tag) in marks.iter().filter(|(p, _, _)| *p == peer) {
             match tag {
-                Some(tag) => crate::db::app_prefs::set(&sent_pref(&peer, *field), tag)?,
-                None => crate::db::app_prefs::remove(&sent_pref(&peer, *field))?,
+                Some(tag) => crate::sync::app_prefs::set(&sent_pref(&peer, *field), tag)?,
+                None => crate::sync::app_prefs::remove(&sent_pref(&peer, *field))?,
             }
         }
     }
@@ -410,7 +410,7 @@ pub(super) async fn reconcile() -> Result<()> {
         if !crate::devices::is_main() {
             return Ok(());
         }
-        crate::db::app_prefs::set(
+        crate::sync::app_prefs::set(
             &format!("profile-host:{}", hex::encode(owner)),
             &session.relay.id,
         )?;
@@ -711,7 +711,7 @@ mod tests {
     }
     #[test]
     fn fields_withdraw_independently_and_failed_transactions_leave_no_high_watermark() {
-        let conn = crate::test_support::data::open(crate::db::messages::migrate);
+        let conn = crate::test_support::data::open(store::messages::migrate);
         let name = || Some(Content::Name { name: "Alice".into(), card: vec![] });
         assert!(apply(&conn, &value(Field::Name, 1), name()).unwrap());
         assert!(apply(&conn, &value(Field::Bio, 20), Some(Content::Bio("hello".into()))).unwrap());
@@ -759,7 +759,7 @@ mod tests {
         let old = own_key(Field::Bio).unwrap().unwrap();
         let tag = |k: &[u8; 32]| hex::encode(crypto::access(k));
         share_keys(&[stay, leave]).await.unwrap();
-        assert_eq!(crate::db::app_prefs::get(&sent_pref(&leave, Field::Bio)), Some(tag(&old)));
+        assert_eq!(crate::sync::app_prefs::get(&sent_pref(&leave, Field::Bio)), Some(tag(&old)));
         assert_eq!(own_key(Field::Bio).unwrap().unwrap(), old, "nothing changed, nothing rotates");
         assert!(crate::sync::prefs::collection(&sent_pref(&leave, Field::Bio)).is_some(), "every device knows who holds it");
         set_profile_sharing(ProfileField::Bio, ProfileSharing { accepted_contacts: true, excluded: vec![leave.to_vec()] }).unwrap();
@@ -767,17 +767,17 @@ mod tests {
         share_keys(&[stay, leave]).await.unwrap();
         let new = own_key(Field::Bio).unwrap().unwrap();
         assert_ne!(new, old);
-        assert_eq!(crate::db::app_prefs::get(&sent_pref(&stay, Field::Bio)), Some(tag(&new)));
-        assert_eq!(crate::db::app_prefs::get(&sent_pref(&leave, Field::Bio)), None);
+        assert_eq!(crate::sync::app_prefs::get(&sent_pref(&stay, Field::Bio)), Some(tag(&new)));
+        assert_eq!(crate::sync::app_prefs::get(&sent_pref(&leave, Field::Bio)), None);
         assert_eq!(own_key(Field::Name).unwrap().unwrap(), own_key(Field::Name).unwrap().unwrap());
-        assert_eq!(crate::db::app_prefs::get(&sent_pref(&leave, Field::Name)), Some(tag(&own_key(Field::Name).unwrap().unwrap())));
+        assert_eq!(crate::sync::app_prefs::get(&sent_pref(&leave, Field::Name)), Some(tag(&own_key(Field::Name).unwrap().unwrap())));
         let unknown = [74; 32];
-        crate::db::app_prefs::set(&sent_pref(&unknown, Field::Bio), &tag(&new)).unwrap();
+        crate::sync::app_prefs::set(&sent_pref(&unknown, Field::Bio), &tag(&new)).unwrap();
         rotate_leaked().unwrap();
         assert_eq!(own_key(Field::Bio).unwrap().unwrap(), new, "a contact not synced here yet hasn't left");
         forgotten(&stay).unwrap();
         assert_ne!(own_key(Field::Bio).unwrap().unwrap(), new, "forgetting someone replaces their key");
-        assert_eq!(crate::db::app_prefs::get(&sent_pref(&stay, Field::Bio)), None);
+        assert_eq!(crate::sync::app_prefs::get(&sent_pref(&stay, Field::Bio)), None);
     }
 
     #[tokio::test]
@@ -818,7 +818,7 @@ mod tests {
         let peer_id = peer.verifying_key().to_bytes();
         Contact::save(peer_id, "Peer".into()).unwrap();
         let their_key = [74; 32];
-        crate::db::app_prefs::set(&peer_pref(&peer_id, Field::Name), &hex::encode(their_key)).unwrap();
+        crate::sync::app_prefs::set(&peer_pref(&peer_id, Field::Name), &hex::encode(their_key)).unwrap();
         let their_name = crypto::seal(
             &DeviceAuth::certify(&peer, 1, peer_id, peer_id),
             &peer,

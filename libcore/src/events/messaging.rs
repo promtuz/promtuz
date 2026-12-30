@@ -1,4 +1,4 @@
-use crate::db::ulid::ULID;
+use store::ulid::ULID;
 use crate::events::Emittable;
 
 #[derive(Debug, Clone)]

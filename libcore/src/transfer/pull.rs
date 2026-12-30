@@ -142,7 +142,7 @@ async fn download_episode(
     // requested download retries a FAILED file.
     let current = store::partial_get_tx(&c.db.transfers().lock(), &file_id);
     if let Some(partial)=current.as_ref().filter(|p|p.is_complete()) {
-        if !crate::state::owns_stores(&c.db) || !crate::locked::files::is_private_path(&partial.path)? {
+        if !crate::state::owns_stores(c.db) || !crate::locked::files::is_private_path(&partial.path)? {
             return Ok(())
         }
         // Only the owning unlocked chat may reuse a private partial. An ordinary duplicate
@@ -216,7 +216,7 @@ async fn download_episode(
             manifest: None,
             have: 0,
             state: store::HELD,
-            path: store::partial_path(&c.db, &file_id),
+            path: store::partial_path(c.db, &file_id),
             updated_at: now_secs(),
             origin: kind,
         };
@@ -340,7 +340,7 @@ where
             set_state(c, &file_id, peer, store::HELD, lease)?;
             return Ok(false);
         }
-        let consent = crate::net::p2p::consent::may_connect_in(&c.db, &peer);
+        let consent = crate::net::p2p::consent::may_connect_in(c.db, &peer);
         if consent == crate::net::p2p::consent::Decision::No {
             set_state(c, &file_id, peer, store::FAILED, lease)?;
             report_failure(FailureKind::Unavailable);
@@ -451,7 +451,7 @@ pub(super) fn set_state(
         manifest: None,
         have: 0,
         state,
-        path: store::partial_path(&c.db, file_id),
+        path: store::partial_path(c.db, file_id),
         updated_at: 0,
         origin,
     });

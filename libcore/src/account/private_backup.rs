@@ -66,7 +66,7 @@ pub(crate) struct History {
     tables: Vec<Table>,
 }
 fn columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
-    Ok(crate::db::all(conn, &format!("PRAGMA table_info({table})"), [], |r| r.get(1))?)
+    Ok(store::all(conn, &format!("PRAGMA table_info({table})"), [], |r| r.get(1))?)
 }
 fn dump_sql<P: rusqlite::Params>(conn: &Connection, name: &str, filter: &str, params: P) -> Result<Table> {
     let columns = columns(conn, name)?;
@@ -101,7 +101,7 @@ pub(crate) fn insert(conn: &Connection, table: &Table) -> Result<()> {
     Ok(())
 }
 pub(crate) fn dump(conn: &Connection) -> Result<Vec<History>> {
-    let ids = crate::locked::ids_tx(conn)?;
+    let ids = store::vault::ids_tx(conn)?;
     let mut histories = Vec::new();
     for id in ids {
         let public = conn.query_row(

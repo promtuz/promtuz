@@ -172,7 +172,7 @@ impl Snapshot {
 
 /// Opens sealed snapshot values when the group's lock is removed; [privatize_snapshots] is the reverse.
 pub(crate) fn publicize_snapshots(conn:&Connection,gid:&[u8;32],key:&[u8])->Result<()> {
-    let rows=crate::db::all(conn,"SELECT branch,snapshot FROM mls_branches WHERE group_id=?1 AND length(snapshot)>0",[gid],
+    let rows=store::all(conn,"SELECT branch,snapshot FROM mls_branches WHERE group_id=?1 AND length(snapshot)>0",[gid],
         |r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,Vec<u8>>(1)?)))?;
     for (branch,bytes) in rows {
         let mut snapshot=Snapshot::decode(&bytes)?;
@@ -186,7 +186,7 @@ pub(crate) fn publicize_snapshots(conn:&Connection,gid:&[u8;32],key:&[u8])->Resu
     Ok(())
 }
 pub(crate) fn privatize_snapshots(conn:&Connection,gid:&[u8;32],key:&[u8])->Result<()> {
-    let rows=crate::db::all(conn,"SELECT branch,snapshot FROM mls_branches WHERE group_id=?1 AND length(snapshot)>0",[gid],
+    let rows=store::all(conn,"SELECT branch,snapshot FROM mls_branches WHERE group_id=?1 AND length(snapshot)>0",[gid],
         |r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,Vec<u8>>(1)?)))?;
     for (branch,bytes) in rows {
         let mut snapshot=Snapshot::decode(&bytes)?;
@@ -734,7 +734,7 @@ mod tests {
     /// losers; a cycle in stored history is an error rather than an endless walk.
     #[test]
     fn branch_election_follows_rank_then_commit_hash_and_refuses_a_cycle() {
-        let conn = crate::db::Stores::in_memory(String::new()).mls();
+        let conn = store::Stores::in_memory(String::new()).mls();
         let conn = conn.lock();
         let (gid, branch) = ([7; 32], |n: u8| [n; 32]);
         conn.execute("INSERT INTO mls_recovery_roots VALUES (?1, ?2)", params![gid, branch(0)])

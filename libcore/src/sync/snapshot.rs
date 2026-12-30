@@ -16,7 +16,7 @@ use common::utils::now_ms;
 use log::{info, warn};
 use parking_lot::Mutex;
 
-use crate::db::app_prefs;
+use crate::sync::app_prefs;
 use crate::account::backup::ALL;
 use crate::account::backup::Main;
 use crate::account::backup::NEWEST;
@@ -307,7 +307,7 @@ async fn flush_cuts() {
     };
     let cuts: Vec<(DeviceId, [u8; 16], String, u64)> = {
         let conn = core().db.messages().lock();
-        crate::db::all(&conn, "SELECT device_id, conversation_id, after_id, at_ms FROM snapshot_cuts", [], |r| {
+        store::all(&conn, "SELECT device_id, conversation_id, after_id, at_ms FROM snapshot_cuts", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })
         .unwrap_or_default()

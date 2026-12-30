@@ -15,7 +15,7 @@ use parking_lot::RwLock;
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
-use crate::db::identity::IdentityRow;
+use store::identity::IdentityRow;
 use crate::state::core;
 
 /// Covers async Welcome delivery and a reconnect while bounding a shoulder-surfed QR.

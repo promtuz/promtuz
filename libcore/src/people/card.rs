@@ -7,9 +7,6 @@ use common::types::bytes::fixed;
 use ed25519_dalek::Signer;
 
 use crate::devices::ThisDevice;
-use hpke_rs::{Hpke, Mode};
-use hpke_rs_crypto::types::{AeadAlgorithm, KdfAlgorithm, KemAlgorithm};
-use hpke_rs_rust_crypto::HpkeRustCrypto;
 use serde::{Deserialize, Serialize};
 
 const CARD_DOMAIN: &[u8] = b"promtuz-contact-card-v2";
@@ -20,14 +17,6 @@ pub(crate) struct Card {
     pub name: String,
     pub device: DeviceAuth,
     pub signature: Bytes<64>,
-}
-pub(crate) fn hpke() -> Hpke<HpkeRustCrypto> {
-    Hpke::new(
-        Mode::Base,
-        KemAlgorithm::DhKem25519,
-        KdfAlgorithm::HkdfSha256,
-        AeadAlgorithm::ChaCha20Poly1305,
-    )
 }
 fn card_input(ipk: &[u8; 32], name: &str) -> Result<Vec<u8>> {
     let mut bytes = CARD_DOMAIN.to_vec();

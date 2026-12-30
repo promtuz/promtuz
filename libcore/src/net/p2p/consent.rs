@@ -1,9 +1,9 @@
 //! Our own devices and paired contacts may connect directly. Active group co-members may transfer
 //! through a relay without gaining access to our public or LAN addresses.
 
-use crate::db::app_prefs;
+use crate::sync::app_prefs;
 use crate::people::contact::Contact;
-use crate::db::Stores;
+use store::Stores;
 use crate::platform::CoreError;
 use crate::state::core;
 
@@ -30,7 +30,7 @@ pub enum Decision {
 }
 
 pub fn may_connect(ipk: &[u8; 32]) -> Decision {
-    may_connect_in(&core().db, ipk)
+    may_connect_in(core().db, ipk)
 }
 
 /// The group branch still reads the process's identity and messages.

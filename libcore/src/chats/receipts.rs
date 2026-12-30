@@ -5,7 +5,7 @@ use crate::chats::message::STATUS_FAILED;
 use crate::chats::message::STATUS_PENDING;
 use crate::chats::message::STATUS_READ;
 use crate::chats::message::STATUS_SENT;
-use crate::db::all;
+use store::all;
 use crate::state::core;
 use anyhow::{Result, ensure};
 use common::proto::mls_wire::{AppPayload, ReceiptDetails, ReceiptEntry, ReceiptKind};
@@ -735,7 +735,7 @@ mod tests {
 
     /// A chat of A and B on a device of ours that is not in the roster.
     fn db() -> (Connection, [u8; 16]) {
-        let conn = open(crate::db::messages::migrate);
+        let conn = open(store::messages::migrate);
         let conv = Conversation::join_group_tx(&conn, &A, &[A, B]).unwrap();
         (conn, conv)
     }
@@ -1013,7 +1013,7 @@ mod tests {
         let core = scope.core;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            crate::state::SCOPED.set(Some(core));
+            crate::state::set_scoped(Some(core));
             tx.send(read(&[1; 16], &[2; 16]).is_ok()).ok();
         });
         assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).expect("read never came back"));

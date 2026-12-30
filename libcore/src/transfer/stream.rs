@@ -23,7 +23,7 @@ use super::{
 use crate::chats::message::STATUS_PREPARING;
 use crate::state::{Core, core};
 
-const CHUNK: u64 = wire::CHUNK_SIZE as u64;
+const CHUNK: u64 = ::store::files::CHUNK_SIZE as u64;
 const POLL: Duration = Duration::from_secs(1);
 
 /// Conversation ids are local to each device, so the key names the author and its dispatch id.
@@ -81,7 +81,7 @@ fn publish_in(c: &'static Core, me: [u8; 32], conversation: [u8; 16], target: [u
 }
 
 /// Every whole chunk written so far. A muxer only patches its header when it finishes.
-fn snapshot(c: &Core, key: &[u8; 32]) -> Option<(String, wire::Manifest)> {
+fn snapshot(c: &Core, key: &[u8; 32]) -> Option<(String, ::store::files::Manifest)> {
     let (path, mut chunks, serial) = {
         let sources = c.transfers.streams.sources.lock();
         let s = sources.get(key)?;
@@ -101,7 +101,7 @@ fn snapshot(c: &Core, key: &[u8; 32]) -> Option<(String, wire::Manifest)> {
             s.chunks = chunks.clone();
         }
     }
-    Some((path, wire::Manifest { total_size: chunks.len() as u64 * CHUNK, chunk_size: CHUNK as u32, chunks }))
+    Some((path, ::store::files::Manifest { total_size: chunks.len() as u64 * CHUNK, chunk_size: CHUNK as u32, chunks }))
 }
 
 fn rehash(c: &Core, key: &[u8; 32], index: usize, hash: [u8; 32]) {
@@ -227,7 +227,7 @@ pub async fn follow(conversation: [u8; 16], target: [u8; 16]) -> Result<()> {
         "INSERT OR IGNORE INTO stream_follows (key, conversation_id, dispatch_id, peer, path, have, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
         params![key.as_slice(), conversation.as_slice(), target.as_slice(), peer.as_slice(),
-            store::partial_path(&c.db, &key), now_secs() as i64],
+            store::partial_path(c.db, &key), now_secs() as i64],
     )?;
     run(c, key).await;
     Ok(())
@@ -374,7 +374,7 @@ async fn pull_more(
     let ranges = vec![ChunkRange { start: start as u32, end: end as u32 }];
     bounded(CONTROL_TIMEOUT, v2::write_frame(&mut s, &v2::Frame::Pull { file_id: key, ranges })).await?;
     s.finish().map_err(|e| Failure::wire(e.into()))?;
-    let mut file = crate::locked::files::StorageFile::open(&row.path, true)
+    let mut file = ::store::files::StorageFile::open(&row.path, true)
         .map_err(Failure::storage)?;
     for (index, want) in (start..).zip(&manifest.chunks[start..end]) {
         let (got, bytes) = match bounded(CHUNK_DEADLINE, v2::read_frame_for(&mut r, v2::ReadPhase::Chunk)).await? {
@@ -416,7 +416,7 @@ pub(crate) fn seed(author: &[u8; 32], target: &[u8; 16], file_id: [u8; 32], size
     drop(stopped);
     let chunks = size.div_ceil(CHUNK) as u32;
     let fresh = store::partial_get_tx(&c.db.transfers().lock(), &file_id).is_none();
-    let usable = fresh && std::path::Path::new(&row.path).exists() && crate::locked::files::StorageFile::open(&row.path, true)
+    let usable = fresh && std::path::Path::new(&row.path).exists() && ::store::files::StorageFile::open(&row.path, true)
         .and_then(|mut f| if f.len() > size { Ok(f.set_len(size)?) } else { Ok(()) }).is_ok();
     if usable {
         let partial = store::Partial {

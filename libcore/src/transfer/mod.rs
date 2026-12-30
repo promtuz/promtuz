@@ -216,7 +216,7 @@ pub(crate) fn check_retry_media(conversation: &[u8; 16], dispatch: &[u8; 16]) ->
         let here = if private {
             let conn = core().db.messages().lock();
             crate::locked::files::retention_tx(&conn, conversation, file)?
-                .is_some_and(|kept| kept.expires_at > now_secs() && crate::locked::files::present(&kept.path))
+                .is_some_and(|kept| kept.expires_at > now_secs() && ::store::files::present(&kept.path))
         } else {
             retain_for_forward(file)?
         };
@@ -231,12 +231,12 @@ pub(crate) fn check_retry_media(conversation: &[u8; 16], dispatch: &[u8; 16]) ->
 pub fn sweep_orphaned_retention(started: std::time::SystemTime) {
     let fids = store::retention_file_ids_tx(&core().db.transfers().lock());
     crate::chats::media::unlink_orphaned(core(), &core().db.messages().lock(), &fids);
-    crate::locked::files::sweep_stages(started);
+    ::store::files::sweep_stages(started);
 }
 
 /// A whole file we hold, read from any place. Each part is given out only once it matches what the
 /// sender named. A locked chat's can't be opened.
-pub struct Reader { file: crate::locked::files::StorageFile, manifest: wire::Manifest, held: Option<(usize, zeroize::Zeroizing<Vec<u8>>)> }
+pub struct Reader { file: ::store::files::StorageFile, manifest: ::store::files::Manifest, held: Option<(usize, zeroize::Zeroizing<Vec<u8>>)> }
 
 impl Reader {
     pub fn open(file_id: &[u8; 32]) -> anyhow::Result<Self> {
@@ -244,9 +244,9 @@ impl Reader {
         let held = partial.and_then(|p| Some((p.path, p.manifest?))).or_else(|| store::retention_get(file_id).map(|r| (r.path, r.manifest)));
         let (path, manifest) = held.ok_or_else(|| anyhow::anyhow!("This file isn't on this device"))?;
         anyhow::ensure!(!crate::locked::files::is_private_path(&path)?, "Chat is locked");
-        let manifest: wire::Manifest = postcard::from_bytes(&manifest)?;
-        anyhow::ensure!(manifest.file_id() == *file_id && (1..=wire::CHUNK_SIZE).contains(&(manifest.chunk_size as usize)), "This file is damaged");
-        Ok(Self { file: crate::locked::files::StorageFile::open(&path, false)?, manifest, held: None })
+        let manifest: ::store::files::Manifest = postcard::from_bytes(&manifest)?;
+        anyhow::ensure!(manifest.file_id() == *file_id && (1..=::store::files::CHUNK_SIZE).contains(&(manifest.chunk_size as usize)), "This file is damaged");
+        Ok(Self { file: ::store::files::StorageFile::open(&path, false)?, manifest, held: None })
     }
 
     pub fn size(&self) -> u64 {
@@ -327,7 +327,7 @@ pub fn prepare_send(
     path: &str, ttl_secs: u64, hold: impl FnOnce([u8; 32]),
 ) -> anyhow::Result<([u8; 32], u64)> {
     let size = std::fs::metadata(path)?.len();
-    let (kept,m) = crate::locked::files::stage_reader(&mut std::fs::File::open(path)?,size)?;
+    let (kept,m) = ::store::files::stage_reader(&mut std::fs::File::open(path)?,size)?;
     let file_id = m.file_id();
     hold(file_id);
     let expires = now_secs() + ttl_secs;
@@ -335,7 +335,7 @@ pub fn prepare_send(
     let db = core().db.transfers().lock();
     if let Some(old) = store::retention_get_tx(&db,&file_id) {
         // An already retained file can be shared by other messages. Leave it immutable.
-        crate::locked::files::remove_temporary(&kept);
+        ::store::files::remove_temporary(&kept);
         store::retention_put_tx(&db,&file_id,&old.path,size,m.chunk_size,&manifest,old.expires_at.max(expires))?;
     } else {
         store::retention_put_tx(&db,&file_id,&kept,size,m.chunk_size,&manifest,expires)?;
@@ -351,7 +351,7 @@ pub fn retain_for_forward(file_id: &[u8; 32]) -> anyhow::Result<bool> {
     let expires = now_secs() + crate::chats::retention::secs();
     let db = core().db.transfers().lock();
     if let Some(old) = store::retention_get_tx(&db, file_id)
-        && crate::locked::files::present(&old.path)
+        && ::store::files::present(&old.path)
     {
         store::retention_put_tx(&db, file_id, &old.path, old.size, old.chunk_size, &old.manifest, old.expires_at.max(expires))?;
         return Ok(true);

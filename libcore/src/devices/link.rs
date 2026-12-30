@@ -873,7 +873,7 @@ fn replace_list(own: &DeviceList, devices: Vec<DeviceEntry>, removed: bool) -> R
     })?;
     ensure!(crate::devices::store_own_list(&list)?, "the new device list was refused");
     if removed {
-        crate::db::app_prefs::set(crate::account::backup::ROTATION_DUE, "1")?;
+        crate::sync::app_prefs::set(crate::account::backup::ROTATION_DUE, "1")?;
     }
     core().spawn(async move {
         if let Some(session) = core().session()
@@ -906,7 +906,7 @@ async fn unlist(added: &DeviceList, before: &DeviceList) {
         log::error!("DEVICES: couldn't take an unfinished device off the list: {stored:?}");
         return;
     }
-    if let Err(e) = crate::db::app_prefs::set(crate::account::backup::ROTATION_DUE, "1") {
+    if let Err(e) = crate::sync::app_prefs::set(crate::account::backup::ROTATION_DUE, "1") {
         log::error!("DEVICES: couldn't mark backup rotation due: {e}");
     }
     if let Some(session) = core().session()

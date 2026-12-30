@@ -14,7 +14,7 @@ pub(crate) fn changed(conversation: &[u8; 16], target: &[u8; 16], sender: [u8; 3
     let chat = {
         let conn = core().db.messages().lock();
         block(&conn, conversation, target, &sender)?;
-        if crate::locked::is_private_tx(&conn, conversation)? {
+        if store::vault::is_private_tx(&conn, conversation)? {
             return Ok(());
         }
         super::chat_key(&conn, conversation, me)
@@ -43,7 +43,7 @@ fn parse(e: &Entry) -> Option<([u8; 32], [u8; 16], [u8; 32])> {
 pub(super) fn apply(conn: &rusqlite::Connection, e: &Entry) -> Result<()> {
     let Some((chat, target, sender)) = parse(e) else { return Ok(()) };
     match super::chat_of(conn, &chat) {
-        Some(conversation) if !crate::locked::is_private_tx(conn, &conversation)? => {
+        Some(conversation) if !store::vault::is_private_tx(conn, &conversation)? => {
             block(conn, &conversation, &target, &sender)
         },
         _ => Ok(()),
@@ -56,7 +56,7 @@ pub(super) fn remove(e: &Entry) {
     let conversation = {
         let conn = core().db.messages().lock();
         match super::chat_of(&conn, &chat) {
-            Some(c) if !crate::locked::is_private_tx(&conn, &c).unwrap_or(true) => c,
+            Some(c) if !store::vault::is_private_tx(&conn, &c).unwrap_or(true) => c,
             _ => return,
         }
     };

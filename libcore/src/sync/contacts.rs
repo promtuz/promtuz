@@ -10,7 +10,7 @@ use crate::people::contact::Contact;
 use crate::people::contact::PAIR_STATUS_PAIRED;
 use crate::people::contact::PAIR_STATUS_PENDING;
 use crate::people::contact::PAIR_STATUS_REQUEST;
-use crate::db::peers::ContactRow;
+use store::peers::ContactRow;
 use crate::chats::conversation::Conversation;
 use crate::state::core;
 

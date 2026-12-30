@@ -48,7 +48,7 @@ struct SourceAdapter(Arc<dyn MediaSourceAdapter>,Option<([u8;16],u64)>);
 impl SourceAdapter {
     fn check(&self)->anyhow::Result<()> {
         if let Some((conv,generation))=self.1 {
-            if generation!=core().private_generation.load(std::sync::atomic::Ordering::SeqCst) {return Err(anyhow::anyhow!("Chat is locked"))}
+            if generation!=core().db.generation.load(std::sync::atomic::Ordering::SeqCst) {return Err(anyhow::anyhow!("Chat is locked"))}
             let _access = crate::locked::require_access(&conv)?;
         } Ok(())
     }
@@ -224,7 +224,7 @@ impl MediaImport {
         let conv=fixed::<16>(&conversation_id,"conversation id")?;
         let _access=match crate::locked::require_access(&conv) {Ok(gate)=>gate,Err(error)=>{source.release();return Err(error.into())}};
         if !crate::locked::is_private(&conv) {source.release();return Err(anyhow::anyhow!("Chat is not hidden").into())}
-        let generation=core().private_generation.load(std::sync::atomic::Ordering::SeqCst);
+        let generation=core().db.generation.load(std::sync::atomic::Ordering::SeqCst);
         let cancellation=crate::media::MediaCancellation::with_callback({let source=source.clone();Arc::new(move||source.cancel())}).with_private(conv,generation);
         let source=crate::media::ports::SourceLease::open(Box::new(SourceAdapter(source.clone(),Some((conv,generation))))).inspect_err(|_| source.release())?;
         Ok(Arc::new(Self{source:parking_lot::Mutex::new(Some(source)),cancellation}))
@@ -232,7 +232,7 @@ impl MediaImport {
 
     /// Documents stream directly into encrypted staging, without an intermediate plaintext file.
     pub fn stage_attachment(&self,name:String,mime:String,original:Option<String>)->Result<u64,CoreError> {
-        let release=||if let Some(uri)=&original {crate::locked::files::remove_temporary(uri)};
+        let release=||if let Some(uri)=&original {::store::files::remove_temporary(uri)};
         if let Err(error)=self.cancellation.check() {release();return Err(error.into())}
         let Some(source)=self.source.lock().take() else {release();return Err(anyhow::anyhow!("This media import was discarded").into())};
         let id=crate::transfer::staging::stage_source_attachment(source,name,mime,self.cancellation.privacy(),original.clone()).inspect_err(|_|release())?;
@@ -709,7 +709,7 @@ pub fn attachment_transfer_details(
 ) -> Result<Vec<AttachmentTransferRecord>, CoreError> {
     use crate::transfer::{progress, store};
     let file = fixed::<32>(&file_id, "file_id")?;
-    let mut records: Vec<AttachmentTransferRecord> = core().transfers.activity.details(&core().db, file)?
+    let mut records: Vec<AttachmentTransferRecord> = core().transfers.activity.details(core().db, file)?
         .into_iter().filter(|row| row.file == file && row.outgoing == outgoing)
         .map(Into::into).collect();
     if !outgoing {
@@ -804,7 +804,7 @@ fn media_record(conv:[u8;16], did: [u8; 16], r: crate::chats::media::MediaRow, p
             },
             None => match fid.and_then(store::retention_get) {
                 Some(ret) => {let chunks=ret.size.div_ceil(ret.chunk_size.max(1) as u64) as u32;
-                    let present=crate::locked::files::present(&ret.path);
+                    let present=::store::files::present(&ret.path);
                     (store::DONE,chunks,chunks,present.then_some(ret.path))},
                 None => (store::PENDING,0,0,None),
             },
@@ -901,7 +901,7 @@ pub fn shared_media(conversation_id: Vec<u8>) -> Result<Vec<SharedMediaItem>, Co
 /// No decrypted temporary path or long-lived file key crosses the host boundary.
 #[derive(uniffi::Object)]
 pub struct PrivateMediaReader {
-    file: parking_lot::Mutex<crate::locked::files::StorageFile>,
+    file: parking_lot::Mutex<::store::files::StorageFile>,
     generation: u64,
     conversation: [u8;16],
 }
@@ -912,7 +912,7 @@ impl PrivateMediaReader {
         use std::io::{Read,Seek,SeekFrom};
         if max_bytes>1024*1024 {return Err(anyhow::anyhow!("Read exceeds media window").into())}
         let check=|| -> anyhow::Result<crate::locked::sync::GateRead> {
-            anyhow::ensure!(self.generation==core().private_generation.load(std::sync::atomic::Ordering::SeqCst),"Chat is locked");
+            anyhow::ensure!(self.generation==core().db.generation.load(std::sync::atomic::Ordering::SeqCst),"Chat is locked");
             crate::locked::require_access(&self.conversation)
         };
         let _access=check()?;
@@ -923,12 +923,15 @@ impl PrivateMediaReader {
     }
 }
 #[uniffi::export]
-pub fn set_document_store(store: Arc<dyn crate::platform::DocumentStore>) { crate::locked::files::set_documents(store) }
+pub fn set_document_store(store: Arc<dyn crate::platform::DocumentStore>) {
+    let release = store.clone();
+    ::store::files::set_documents(Arc::new(move |uri| store.open(uri)), Arc::new(move |uri| release.release(uri)))
+}
 
 #[uniffi::export]
 pub fn open_private_media(conversation_id:Vec<u8>,file_id:Vec<u8>)->Result<Arc<PrivateMediaReader>,CoreError> {
     let conv=fixed::<16>(&conversation_id,"conversation id")?;let file=fixed::<32>(&file_id,"file id")?;
-    let generation=core().private_generation.load(std::sync::atomic::Ordering::SeqCst);
+    let generation=core().db.generation.load(std::sync::atomic::Ordering::SeqCst);
     let _access = crate::locked::require_access(&conv)?;
     if !crate::locked::is_private(&conv) {return Err(anyhow::anyhow!("Chat is not hidden").into())}
     let conn=core().db.messages().lock();
@@ -937,7 +940,7 @@ pub fn open_private_media(conversation_id:Vec<u8>,file_id:Vec<u8>)->Result<Arc<P
     if !crate::locked::files::complete_tx(&conn,&conv,&file)? {return Err(anyhow::anyhow!("Media is not downloaded").into())}
     let ret=crate::locked::files::retention_tx(&conn,&conv,&file)?.ok_or_else(||anyhow::anyhow!("Media is not downloaded"))?;
     drop(conn);
-    let reader=crate::locked::files::StorageFile::open(&ret.path,false)?;
-    if generation!=core().private_generation.load(std::sync::atomic::Ordering::SeqCst) {return Err(anyhow::anyhow!("Chat is locked").into())}
+    let reader=::store::files::StorageFile::open(&ret.path,false)?;
+    if generation!=core().db.generation.load(std::sync::atomic::Ordering::SeqCst) {return Err(anyhow::anyhow!("Chat is locked").into())}
     Ok(Arc::new(PrivateMediaReader{file:parking_lot::Mutex::new(reader),generation,conversation:conv}))
 }

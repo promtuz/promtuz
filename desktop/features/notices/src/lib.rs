@@ -19,7 +19,7 @@ use gpui::SystemNotificationAction;
 use pz::api::messaging;
 use pz::api::messaging::ConversationRecord;
 use pz::api::privacy;
-use pz::db::app_prefs;
+use pz::sync::app_prefs;
 use pz::chats::conversation::KIND_GROUP;
 use pz::chats::message::Message;
 use pz::events::connection::ConnectionState;

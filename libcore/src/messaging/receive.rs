@@ -423,7 +423,7 @@ fn process_pair_decline_inbound(sender: &DeviceAuth, d: PairDeclineP) -> Result<
                 conversation,
                 sender_ipk,
                 &note,
-                crate::db::messages::SYSTEM_DECLINED,
+                store::messages::SYSTEM_DECLINED,
                 "",
                 now_secs(),
                 false,
@@ -1130,7 +1130,7 @@ mod tests {
     #[tokio::test]
     async fn our_post_from_another_device_is_stored_as_sent() {
         let scope = ScopedCore::new();
-        let db = &scope.core.db;
+        let db = scope.core.db;
         identity(&db.identity().lock(), 0xB6);
         let me = Identity::local_ipk().unwrap();
         let peer = Party::new(0xA6).ipk;
@@ -1383,7 +1383,7 @@ mod tests {
     async fn caught_up_messages_apply_as_their_mls_author_wrote_them() {
         let scope = ScopedCore::new();
         let (alice, bob, carol) = (Party::new(0xA5), Party::new(0xB5), Party::new(0xC5));
-        let db = &scope.core.db;
+        let db = scope.core.db;
         identity(&db.identity().lock(), 0xB5);
         let gid = [0xD5; 32];
         let meta = GroupMeta::founded("Catch-up".into(), alice.ipk);

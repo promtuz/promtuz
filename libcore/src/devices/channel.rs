@@ -21,7 +21,7 @@ use common::proto::pack::Packer as _;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::devices::ThisDevice;
-use crate::db::outbox::OpType;
+use store::outbox::OpType;
 
 /// Keys kept per sender for messages that arrive out of order.
 const MAX_SKIPPED: u32 = 256;

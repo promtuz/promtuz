@@ -20,7 +20,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::net::seeds::ResolverSeed;
 use crate::account::identity::CachedIsk;
-use crate::db::Stores;
+use store::Stores;
 use crate::platform::CoreEvents;
 use crate::platform::SecureStore;
 use crate::net::dialer::ClientConfigs;
@@ -28,11 +28,9 @@ use crate::net::server::Session;
 
 pub struct Core {
     pub(crate) private_configuration: Mutex<()>,
-    pub(crate) private_generation: AtomicU64,
     pub(crate) private_lock_epoch: AtomicU64,
-    pub(crate) private_sessions: parking_lot::RwLock<std::collections::HashMap<[u8; 16], zeroize::Zeroizing<Vec<u8>>>>,
     pub(crate) channel_state: Mutex<Option<crate::devices::channel::State>>,
-    pub db: Stores,
+    pub db: &'static Stores,
     /// The runtime every core task runs on.
     pub runtime: Handle,
     /// Set by `init`. Events before it are dropped.
@@ -88,7 +86,12 @@ pub(crate) struct Net {
 }
 
 impl Core {
-    pub fn new(db: Stores, runtime: Handle) -> Self {
+    pub fn new(db: &'static Stores, runtime: Handle) -> Self {
+        let _ = store::ON_CHANGE.set(|tables| {
+            if let Some(events) = core().events.get() {
+                events.on_db_changed(tables.to_vec());
+            }
+        });
         Self {
             db,
             runtime,
@@ -127,9 +130,7 @@ impl Core {
             groups: Default::default(),
             messaging: Default::default(),
             receipts: Default::default(),
-            private_sessions: Default::default(),
             channel_state: Mutex::new(None),
-            private_generation: AtomicU64::new(0),
             private_lock_epoch: AtomicU64::new(0),
             private_configuration: Mutex::new(()),
         }
@@ -214,20 +215,26 @@ impl Core {
 static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new().unwrap());
 
 static CORE: LazyLock<Core> =
-    LazyLock::new(|| Core::new(Stores::open_default(), RUNTIME.handle().clone()));
+    LazyLock::new(|| Core::new(store::stores(), RUNTIME.handle().clone()));
 
 #[cfg(test)]
 thread_local! {
     /// A test's own core, installed by `test_support::ScopedCore`.
-    pub(crate) static SCOPED: std::cell::Cell<Option<&'static Core>> =
+    static SCOPED: std::cell::Cell<Option<&'static Core>> =
         const { std::cell::Cell::new(None) };
 }
 
 /// The process's core. The FFI reaches it before `init`, so it is built on first use.
 /// Storage-only fixtures are intentionally independent of the process singleton.
-pub(crate) fn owns_stores(db:&crate::db::Stores)->bool {
-    #[cfg(test)] {SCOPED.get().is_some_and(|c|std::ptr::eq(db,&c.db))}
-    #[cfg(not(test))] {std::ptr::eq(db,&core().db)}
+pub(crate) fn owns_stores(db: &Stores) -> bool {
+    std::ptr::eq(db, store::stores())
+}
+
+/// Points this thread's core and databases at `core`, and returns the core it had.
+#[cfg(test)]
+pub(crate) fn set_scoped(core: Option<&'static Core>) -> Option<&'static Core> {
+    store::SCOPED.set(core.map(|c| c.db));
+    SCOPED.replace(core)
 }
 
 /// False only in a test with no `ScopedCore`, where MLS fixtures run without app storage.

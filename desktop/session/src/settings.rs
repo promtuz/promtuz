@@ -39,7 +39,7 @@ pub use pz::api::relays::set_relay_only;
 use pz::api::storage;
 pub use pz::api::storage::StorageTarget;
 pub use pz::api::storage::remove_stored_media;
-use pz::db::app_prefs;
+use pz::sync::app_prefs;
 use pz::people::contact::PAIR_STATUS_PAIRED;
 use pz::chats::conversation::KIND_SELF;
 use pz::devices;

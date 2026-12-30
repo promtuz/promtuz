@@ -1,7 +1,7 @@
 //! Emoji reactions, one row per (message, reactor, emoji).
 
-use crate::db::all;
-use crate::db::messages::ReactionRow;
+use store::all;
+use store::messages::ReactionRow;
 use crate::state::core;
 
 pub struct Reaction;
@@ -12,7 +12,7 @@ impl Reaction {
         timestamp: u64,
     ) -> bool {
         let conn = core().db.messages().lock();
-        if crate::locked::is_private_tx(&conn, conversation_id).unwrap_or(true) {
+        if store::vault::is_private_tx(&conn, conversation_id).unwrap_or(true) {
             return private_apply_tx(
                 &conn,
                 conversation_id,
@@ -42,7 +42,7 @@ impl Reaction {
 
     pub fn for_conversation(conversation_id: &[u8; 16]) -> Vec<ReactionRow> {
         let conn = core().db.messages().lock();
-        if crate::locked::is_private_tx(&conn, conversation_id).unwrap_or(true) {
+        if store::vault::is_private_tx(&conn, conversation_id).unwrap_or(true) {
             return private_rows_tx(&conn, conversation_id).unwrap_or_default();
         }
         drop(conn);
@@ -57,7 +57,7 @@ impl Reaction {
 
     /// Those on messages from `from` up to `to`, by message id.
     pub fn between(conversation_id: &[u8; 16], from: &str, to: &str) -> Vec<ReactionRow> {
-        if crate::locked::is_private_tx(&core().db.messages().lock(), conversation_id).unwrap_or(true) {
+        if store::vault::is_private_tx(&core().db.messages().lock(), conversation_id).unwrap_or(true) {
             return Self::for_conversation(conversation_id);
         }
         all(
@@ -89,7 +89,7 @@ impl Reaction {
         );
         let mut n = 0usize;
         for r in rows {
-            if crate::locked::is_private_tx(conn, &r.conversation_id)? {
+            if store::vault::is_private_tx(conn, &r.conversation_id)? {
                 continue;
             }
             n += conn.execute(
@@ -117,7 +117,7 @@ pub(crate) fn private_rows_tx(conn: &rusqlite::Connection, conversation_id: &[u8
     )?;
     let mut rows: Vec<ReactionRow> = Vec::new();
     for op in operations {
-        let bytes = crate::locked::open_bytes(conversation_id, &op)?;
+        let bytes = store::vault::open_bytes(conversation_id, &op)?;
         let (dispatch_id, reactor, emoji, add, timestamp) =
             postcard::from_bytes::<(Vec<u8>, [u8; 32], String, bool, u64)>(&bytes)?;
         rows.retain(|r| !(r.dispatch_id == dispatch_id && r.reactor == reactor && r.emoji == emoji));
@@ -134,7 +134,7 @@ pub(crate) fn private_apply_tx(
     let bytes = postcard::to_allocvec(&(did, reactor, emoji, add, timestamp))?;
     conn.execute(
         "INSERT INTO private_reactions(conversation_id,operation) VALUES(?1,?2)",
-        (conv.as_slice(), crate::locked::seal_bytes_tx(conn, conv, &bytes)?),
+        (conv.as_slice(), store::vault::seal_bytes_tx(conn, conv, &bytes)?),
     )?;
     Ok(())
 }

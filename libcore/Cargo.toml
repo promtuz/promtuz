@@ -21,6 +21,7 @@ host-tests = []
 [dependencies]
 # Workspace Crates
 common = { path = "../common", features = ["crypto", "proto"] }
+store = { path = "store" }
 
 # Shared
 anyhow.workspace = true
@@ -39,7 +40,6 @@ android_logger = "0.15.1"
 # TODO: bumping to latest version causes "the trait `ToSql` is not implemented for `u64`"
 rusqlite = { version = "0.43.0", features = ["bundled", "hooks", "fallible_uint"] }
 parking_lot = { version = "0.13.0", features = ["arc_lock"] }
-rusqlite_migration = "2.9.0"
 ulid = { version = "3.0.0", features = ["serde"] }
 unicode-normalization = "0.1.26"
 ciborium = "0.2.2"
@@ -59,7 +59,6 @@ hkdf = "0.13.0"
 # Existing MLS HPKE implementation, also used for encrypted contact requests.
 hpke-rs = { version = "0.8.2", features = ["hazmat"] }
 hpke-rs-crypto = "0.8.1"
-hpke-rs-rust-crypto = "0.8.1"
 hpke-rs-libcrux = "0.8.2"
 lz4_flex = "0.14.2"
 postcard = { version = "1.2.0", features = ["alloc"] }
@@ -104,6 +103,7 @@ webrtc-util = "0.17.4"
 
 # openmls `test-utils` gates `MlsMessageOut::into_welcome()`, which the fixtures need.
 [dev-dependencies]
+store = { path = "store", features = ["test-support"] }
 rcgen = "0.14.12"
 openmls = { version = "0.9.2", features = ["test-utils"] }
 openmls_rust_crypto = { version = "0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }

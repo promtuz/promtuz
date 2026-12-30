@@ -14,7 +14,7 @@ use rustls::RootCertStore;
 use tempfile::TempDir;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::db::Stores;
+use store::Stores;
 use crate::messaging::session::MlsContext;
 use crate::mls::EpochCatchupBuffer;
 use crate::mls::KeyPackageStash;
@@ -245,7 +245,7 @@ pub async fn connection() -> (Connection, Connection) {
 
 /// A relay session over `conn`, owned by a throwaway core on the current runtime.
 pub fn session(conn: Connection) -> Session {
-    let core = Core::new(Stores::in_memory(String::new()), tokio::runtime::Handle::current());
+    let core = Core::new(Box::leak(Box::new(Stores::in_memory(String::new()))), tokio::runtime::Handle::current());
     let relay = crate::net::relays::Relay {
         id:     "relay".into(),
         host:   "127.0.0.1".into(),

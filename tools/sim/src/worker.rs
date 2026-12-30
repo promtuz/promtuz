@@ -390,7 +390,7 @@ async fn run_cmd(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
                 .map(|c| {
                     let group = <[u8; 16]>::try_from(c.id.as_slice())
                         .ok()
-                        .and_then(|id| pz::data::conversation::Conversation::group_of(&id))
+                        .and_then(|id| pz::chats::conversation::Conversation::group_of(&id))
                         .map(hex::encode);
                     json!({
                         "id": hex::encode(&c.id),
@@ -432,7 +432,7 @@ async fn run_cmd(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
                 })
                 .collect();
             let blocked: Vec<String> =
-                pz::requests::blocked_people().into_iter().map(|p| hex::encode(p.ipk)).collect();
+                pz::people::requests::blocked_people().into_iter().map(|p| hex::encode(p.ipk)).collect();
             json!({
                 "ipk": hex::encode(ipk),
                 "name": api::profile::profile_name(),
@@ -446,7 +446,7 @@ async fn run_cmd(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
         "messages" => {
             let conv = bytes(cmd, "conversation")?;
             let limit = cmd["limit"].as_u64().unwrap_or(20).clamp(1, 100) as u32;
-            let me = pz::data::identity::Identity::local_ipk().map(hex::encode).unwrap_or_default();
+            let me = pz::account::identity::Identity::local_ipk().map(hex::encode).unwrap_or_default();
             let messages: Vec<Value> = api::messaging::get_messages(
                 conv.clone(),
                 limit,
@@ -596,19 +596,19 @@ async fn run_cmd(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             Value::Null
         },
         "accept_request" => {
-            pz::requests::accept_message_request(bytes(cmd, "peer")?)?;
+            pz::people::requests::accept_message_request(bytes(cmd, "peer")?)?;
             Value::Null
         },
         "delete_request" => {
-            pz::requests::delete_message_request(bytes(cmd, "peer")?).await?;
+            pz::people::requests::delete_message_request(bytes(cmd, "peer")?).await?;
             Value::Null
         },
         "block_request" => {
-            pz::requests::block_message_request(bytes(cmd, "peer")?).await?;
+            pz::people::requests::block_message_request(bytes(cmd, "peer")?).await?;
             Value::Null
         },
         "unblock" => {
-            pz::requests::unblock(bytes(cmd, "peer")?)?;
+            pz::people::requests::unblock(bytes(cmd, "peer")?)?;
             Value::Null
         },
         "forget" => {

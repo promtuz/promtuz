@@ -9,10 +9,10 @@ pub(crate) fn snapshot(conv: &[u8; 16]) -> Option<(u64, Option<Vec<u8>>)> {
         "SELECT revision, avif FROM group_pictures WHERE conversation_id=?1",
         [conv.as_slice()], |r| Ok((r.get(0)?, r.get(1)?)),
     ).ok()?;
-    let private = crate::locked::is_private_tx(&db, conv).ok()?;
-    if private && !core().private_sessions.read().contains_key(conv) { return None; }
+    let private = store::vault::is_private_tx(&db, conv).ok()?;
+    if private && !core().db.sessions.read().contains_key(conv) { return None; }
     let avif = stored.map(|bytes| {
-        if private { crate::locked::open_bytes(conv, &bytes) } else { Ok(bytes) }
+        if private { store::vault::open_bytes(conv, &bytes) } else { Ok(bytes) }
     }).transpose().ok()?;
     Some((revision, avif))
 }
@@ -34,7 +34,7 @@ pub(crate) fn receive_authorized(
 ) -> anyhow::Result<()> {
     use crate::chats::message::Message;
     use crate::chats::message::SystemLine;
-    use crate::db::messages::SYSTEM_PICTURE;
+    use store::messages::SYSTEM_PICTURE;
     use crate::events::messaging::MessageEv;
     use crate::events::Emittable;
 
@@ -92,7 +92,7 @@ fn store(
     if let Some(bytes) = &avif {
         crate::people::avatar::check_avif(bytes)?;
     }
-    let avif = avif.map(|bytes| crate::locked::seal_bytes_tx(db, conv, &bytes)).transpose()?;
+    let avif = avif.map(|bytes| store::vault::seal_bytes_tx(db, conv, &bytes)).transpose()?;
     let revision = i64::try_from(revision)?;
     let changed = db.execute(
         "INSERT INTO group_pictures(conversation_id, revision, avif) VALUES (?1, ?2, ?3)
@@ -108,7 +108,7 @@ fn store(
 pub(crate) fn privatize_tx(db: &rusqlite::Connection, conv: &[u8;16]) -> anyhow::Result<()> {
     let photo:Option<Vec<u8>>=db.query_row("SELECT avif FROM group_pictures WHERE conversation_id=?1",[conv],|r|r.get::<_,Option<Vec<u8>>>(0)).optional()?.flatten();
     if let Some(photo)=photo {
-        let protected=crate::locked::seal_bytes_tx(db,conv,&photo)?;
+        let protected=store::vault::seal_bytes_tx(db,conv,&photo)?;
         db.execute("UPDATE group_pictures SET avif=?2 WHERE conversation_id=?1",rusqlite::params![conv,protected])?;
     }
     Ok(())
@@ -121,10 +121,10 @@ pub struct Backup {
     pub avif: Option<Vec<u8>>,
 }
 
-crate::db::from_row!(Backup { conversation, revision, avif });
+store::from_row!(Backup { conversation, revision, avif });
 
 pub fn dump_tx(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Backup>> {
-    crate::db::all(
+    store::all(
         conn,
         "SELECT conversation_id AS conversation, revision, avif FROM group_pictures
          WHERE conversation_id NOT IN (SELECT conversation_id FROM private_conversations)",
@@ -134,7 +134,7 @@ pub fn dump_tx(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Backup>> {
 }
 
 pub(crate) fn of_tx(conn: &rusqlite::Connection, conversation: [&[u8]; 1]) -> rusqlite::Result<Option<Backup>> {
-    crate::db::one(conn, "SELECT conversation_id AS conversation, revision, avif FROM group_pictures WHERE conversation_id = ?1", conversation, Backup::from_row)
+    store::one(conn, "SELECT conversation_id AS conversation, revision, avif FROM group_pictures WHERE conversation_id = ?1", conversation, Backup::from_row)
 }
 
 /// A picture whose chat is missing, or that fails the gate, is skipped: it must not fail the
@@ -176,7 +176,7 @@ mod privacy_tests {
         db.lock().execute_batch("DROP TRIGGER fail_history").unwrap();
         set(11, None).unwrap();
         let n: usize = db.lock().query_row("SELECT count(*) FROM messages WHERE system=?1",
-            [crate::db::messages::SYSTEM_PICTURE], |row| row.get(0)).unwrap();
+            [store::messages::SYSTEM_PICTURE], |row| row.get(0)).unwrap();
         assert_eq!(n, 2);
     }
 

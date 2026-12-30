@@ -5,9 +5,9 @@ use ulid::Ulid;
 
 use crate::account::backup::MemberReadRow;
 use crate::account::backup::ReadRow;
-use crate::db::all;
-use crate::db::messages::MessageRow;
-use crate::db::one;
+use store::all;
+use store::messages::MessageRow;
+use store::one;
 use crate::state::core;
 
 /// Failed is a send outcome, not progress past sent; delivery and read evidence outrank it.
@@ -69,16 +69,6 @@ pub struct Message {
     pub inner: MessageRow,
 }
 
-impl MessageRow {
-    /// Outgoing rows store no sender, so they resolve to `me`.
-    pub fn sender(&self, me: &[u8; 32]) -> [u8; 32] {
-        self.sender_ipk
-            .as_ref()
-            .and_then(|v| v.as_slice().try_into().ok())
-            .unwrap_or(*me)
-    }
-}
-
 impl Message {
     pub fn save_outgoing(
         conversation_id: [u8; 16], content: &str, reply_to: Option<[u8; 16]>,
@@ -96,13 +86,13 @@ impl Message {
         conn: &rusqlite::Connection, conversation_id: [u8; 16], content: &str,
         reply_to: Option<[u8; 16]>, me: Option<[u8; 32]>,
     ) -> Result<Self> {
-        if crate::locked::is_private_tx(conn,&conversation_id)? { anyhow::ensure!(core().private_sessions.read().contains_key(&conversation_id),"Chat is locked"); }
+        if store::vault::is_private_tx(conn,&conversation_id)? { anyhow::ensure!(core().db.sessions.read().contains_key(&conversation_id),"Chat is locked"); }
         let dispatch_id = next_dispatch_id();
         let id = row_id(&conversation_id, &dispatch_id, None);
         let timestamp = now_secs();
         conn.execute(
             "INSERT INTO messages (id, conversation_id, content, outgoing, timestamp, status, dispatch_id, reply_to) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7)",
-            (&id.to_string(), conversation_id.as_slice(), crate::locked::seal_tx(conn, &conversation_id, content)?, timestamp, STATUS_PENDING, dispatch_id.as_slice(), reply_to.as_ref().map(|r| r.as_slice())),
+            (&id.to_string(), conversation_id.as_slice(), store::vault::seal_tx(conn, &conversation_id, content)?, timestamp, STATUS_PENDING, dispatch_id.as_slice(), reply_to.as_ref().map(|r| r.as_slice())),
         )?;
 
         // Snapshot failure must roll the message back, not freeze an empty
@@ -122,7 +112,7 @@ impl Message {
                 edited: false,
                 deleted: false,
                 reply_to: reply_to.map(|r| r.to_vec()),
-                system: crate::db::messages::SYSTEM_NONE,
+                system: store::messages::SYSTEM_NONE,
             },
         })
     }
@@ -185,7 +175,7 @@ impl Message {
              WHERE NOT EXISTS (SELECT 1 FROM message_deletions
                  WHERE conversation_id = ?2 AND sender_ipk = ?3 AND dispatch_id = ?7)
              ON CONFLICT(conversation_id, dispatch_id) DO NOTHING",
-            (&id.to_string(), conversation_id.as_slice(), sender.as_slice(), crate::locked::seal_tx(conn, &conversation_id, content)?, timestamp, STATUS_SENT, dispatch_id.as_slice(), reply_to.as_ref().map(|r| r.as_slice())),
+            (&id.to_string(), conversation_id.as_slice(), sender.as_slice(), store::vault::seal_tx(conn, &conversation_id, content)?, timestamp, STATUS_SENT, dispatch_id.as_slice(), reply_to.as_ref().map(|r| r.as_slice())),
         )?;
 
         if changed == 0 {
@@ -206,7 +196,7 @@ impl Message {
                 edited: false,
                 deleted: false,
                 reply_to: reply_to.map(|r| r.to_vec()),
-                system: crate::db::messages::SYSTEM_NONE,
+                system: store::messages::SYSTEM_NONE,
             },
         }))
     }
@@ -241,7 +231,7 @@ impl Message {
             (conversation_id.as_slice(), dispatch_id),
             |r| r.get(0),
         ).optional()?.flatten();
-        from.map(|f| crate::locked::open_text_if_sealed(conversation_id, f)).transpose()
+        from.map(|f| store::vault::open_text_if_sealed(conversation_id, f)).transpose()
     }
 
     pub fn forward_origins(conversation_id: &[u8; 16]) -> Result<Vec<(Vec<u8>, String)>> {
@@ -252,7 +242,7 @@ impl Message {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         rows.into_iter()
-            .map(|(d, f)| Ok((d, crate::locked::open_text_if_sealed(conversation_id, f)?)))
+            .map(|(d, f)| Ok((d, store::vault::open_text_if_sealed(conversation_id, f)?)))
             .collect()
     }
 
@@ -261,7 +251,7 @@ impl Message {
     ) -> Result<()> {
         conn.execute(
             "UPDATE messages SET forwarded_from = ?3 WHERE conversation_id = ?1 AND dispatch_id = ?2",
-            (conversation_id.as_slice(), dispatch_id, crate::locked::seal_tx(conn, conversation_id, from)?),
+            (conversation_id.as_slice(), dispatch_id, store::vault::seal_tx(conn, conversation_id, from)?),
         )?;
         Ok(())
     }
@@ -453,7 +443,7 @@ impl Message {
                 &id.to_string(),
                 conversation_id.as_slice(),
                 actor.as_slice(),
-                crate::locked::seal_tx(conn, &conversation_id, target)?,
+                store::vault::seal_tx(conn, &conversation_id, target)?,
                 outgoing,
                 timestamp,
                 STATUS_SENT,
@@ -505,7 +495,7 @@ impl Message {
                     &r.id,
                     r.conversation_id.as_slice(),
                     &r.sender_ipk,
-                    crate::locked::seal_tx(conn, &r.conversation_id, &r.content)?,
+                    store::vault::seal_tx(conn, &r.conversation_id, &r.content)?,
                     r.outgoing,
                     r.timestamp,
                     r.status,
@@ -890,7 +880,7 @@ mod tests {
 
     #[test]
     fn a_search_in_steps_finds_each_message_once() {
-        let conn = open(crate::db::messages::migrate);
+        let conn = open(store::messages::migrate);
         for i in 0..25u8 {
             let text = if i % 5 == 0 { "Über 100%" } else { "else" };
             conn.execute(
@@ -926,7 +916,7 @@ mod tests {
     #[test]
     fn early_deletion_is_author_scoped_durable_and_transactional() {
         let (conv, author, other, target) = ([0xD3; 16], [0xD4; 32], [0xD5; 32], [0xD6; 16]);
-        let mut conn = open(crate::db::messages::migrate);
+        let mut conn = open(store::messages::migrate);
         assert!(receive_delete(&mut conn, &conv, &target, &author).unwrap().is_none());
 
         // A copy of the database knows it, so the ledger is not process memory.
@@ -964,7 +954,7 @@ mod tests {
 
     #[test]
     fn notification_acknowledgement_does_not_consume_a_racing_arrival() {
-        let db = open(crate::db::messages::migrate);
+        let db = open(store::messages::migrate);
         let (conversation, sender) = ([8; 16], [7; 32]);
         let insert = |did: [u8; 16], time| {
             Message::save_incoming_tx(&db, conversation, sender, &did, "message", time, None)

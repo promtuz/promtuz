@@ -16,7 +16,7 @@ use thiserror::Error;
 use tokio::io::AsyncWriteExt;
 
 use crate::net::seeds::ResolverSeed;
-use crate::db::all;
+use store::all;
 use crate::events::Emittable;
 use crate::events::connection::ConnectionState;
 use crate::net::dialer::DialerError;
@@ -511,7 +511,7 @@ mod tests {
 
     #[test]
     fn failures_open_the_circuit_with_backoff_and_a_success_closes_it() {
-        let conn = open(crate::db::network::migrate);
+        let conn = open(store::network::migrate);
         Relay::refresh_tx(&conn, &[descriptor("10.0.0.1:443")]).unwrap();
         let relay = Relay::fetch_best_tx(&conn).unwrap();
         for n in 1..FAILURE_THRESHOLD {
@@ -550,7 +550,7 @@ mod tests {
 
     #[test]
     fn preferred_relay_is_used_only_when_healthy_and_current() {
-        let conn = open(crate::db::network::migrate);
+        let conn = open(store::network::migrate);
         Relay::refresh_tx(&conn, &[descriptor("10.0.0.1:443")]).unwrap();
         let id = NodeId::from_bytes([1; 32]).to_string();
         assert_eq!(Relay::fetch_preferred_tx(&conn, &id).unwrap().id.as_ref(), id.as_str());
@@ -565,7 +565,7 @@ mod tests {
 
     #[test]
     fn an_error_inside_fetch_best_leaves_no_transaction_open() {
-        let mut conn = open(crate::db::network::migrate);
+        let mut conn = open(store::network::migrate);
         Relay::refresh_tx(&conn, &[descriptor("10.0.0.1:443")]).unwrap();
         conn.execute("UPDATE relays SET circuit_state = 'open', backoff_until = 1", []).unwrap();
         with_failing_trigger(&mut conn, "relays", "UPDATE", |conn| {

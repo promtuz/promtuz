@@ -83,7 +83,7 @@ pub fn person_profile(ipk: Vec<u8>) -> Result<PersonProfile, CoreError> {
             .unwrap_or_default(),
         can_share: profile.as_ref().is_some_and(|p| !p.card.is_empty()),
         bio: profile.map(|p| p.bio).unwrap_or_default(),
-        nickname: crate::db::app_prefs::get(&format!("nickname:{}", hex::encode(who))).unwrap_or_default(),
+        nickname: crate::sync::app_prefs::get(&format!("nickname:{}", hex::encode(who))).unwrap_or_default(),
     })
 }
 
@@ -103,7 +103,7 @@ pub fn set_contact_nickname(ipk: Vec<u8>, nickname: String) -> Result<(), CoreEr
     let who = fixed::<32>(&ipk, "ipk")?;
     if !crate::people::contact::Contact::exists(&who) { return Err(anyhow::anyhow!("contact not found").into()); }
     if nickname.chars().count() > 32 { return Err(anyhow::anyhow!("Nickname is limited to 32 characters").into()); }
-    crate::db::app_prefs::set(&format!("nickname:{}", hex::encode(who)), nickname.trim())?;
+    crate::sync::app_prefs::set(&format!("nickname:{}", hex::encode(who)), nickname.trim())?;
     crate::people::profile::notify_changed();
     Ok(())
 }

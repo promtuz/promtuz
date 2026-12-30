@@ -25,7 +25,7 @@ use super::session::leaf_signer_for_group;
 use crate::chats::conversation::Conversation;
 use crate::account::identity::Identity;
 use crate::chats::message::Message;
-use crate::db::outbox::OpType;
+use store::outbox::OpType;
 use crate::messaging::delivery;
 use crate::messaging::delivery::dispatch_queued;
 use crate::groups::recovery::Outbound;

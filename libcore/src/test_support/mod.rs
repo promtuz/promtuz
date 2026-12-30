@@ -46,18 +46,19 @@ pub(crate) struct ScopedCore {
 impl ScopedCore {
     pub fn new() -> Self {
         let (db, files) = data::stores();
+        let db = Box::leak(Box::new(db));
         let core = Box::leak(Box::new(Core::new(db, tokio::runtime::Handle::current())));
         let events = Arc::new(Events::default());
         let _ = core.events.set(events.clone());
         let _ = core.secure_store.set(Arc::new(Plain));
-        let previous = crate::state::SCOPED.replace(Some(core));
+        let previous = crate::state::set_scoped(Some(core));
         Self { core, previous, _files: files }
     }
 }
 
 impl Drop for ScopedCore {
     fn drop(&mut self) {
-        crate::state::SCOPED.set(self.previous);
+        crate::state::set_scoped(self.previous);
     }
 }
 

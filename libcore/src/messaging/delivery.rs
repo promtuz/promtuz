@@ -27,8 +27,8 @@ use rusqlite::params;
 use crate::account::identity::Identity;
 use crate::chats::message::STATUS_FAILED;
 use crate::chats::message::STATUS_SENT;
-use crate::db::outbox::OpType;
-use crate::db::outbox::OutboxRow;
+use store::outbox::OpType;
+use store::outbox::OutboxRow;
 use crate::groups::recovery::Copy;
 use crate::net::dht_client::DhtClient;
 use crate::net::server::Session;
@@ -188,7 +188,7 @@ pub(crate) fn pending_ops_for_tx(conn: &Connection, ipk: &[u8; 32]) -> rusqlite:
 const OUTBOX_BATCH: u32 = 32;
 
 pub(crate) fn due_tx(conn: &Connection, now_ms: u64) -> rusqlite::Result<Vec<OutboxRow>> {
-    crate::db::all(
+    store::all(
         conn,
         "SELECT * FROM outbox WHERE state = 0 AND next_attempt <= ?1 ORDER BY created_at ASC LIMIT ?2",
         params![ms_i64(now_ms), OUTBOX_BATCH],
@@ -558,7 +558,7 @@ mod tests {
 
     fn outbox() -> Mutex<Connection> {
         let mut conn = Connection::open_in_memory().unwrap();
-        crate::db::outbox::migrate(&mut conn);
+        store::outbox::migrate(&mut conn);
         Mutex::new(conn)
     }
 

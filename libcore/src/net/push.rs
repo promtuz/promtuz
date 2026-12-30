@@ -32,8 +32,8 @@ use tokio::sync::Notify;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use crate::db::all;
-use crate::db::one;
+use store::all;
+use store::one;
 use crate::net::dialer::connect_to_any_seed;
 use crate::state::core;
 
@@ -282,7 +282,7 @@ mod tests {
     /// A new key would orphan the gateway registration, and with it every wake.
     #[test]
     fn push_identity_survives_cache_loss() {
-        let db = crate::test_support::data::open(crate::db::network::migrate);
+        let db = crate::test_support::data::open(store::network::migrate);
         let first = load_push_key(&db, &XorStore).unwrap();
         let reopened = load_push_key(&db, &XorStore).unwrap();
         assert_eq!(first.verifying_key(), reopened.verifying_key());

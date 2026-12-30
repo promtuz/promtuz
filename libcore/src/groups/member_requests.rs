@@ -15,10 +15,10 @@ use ed25519_dalek::Signer;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::db::app_prefs;
+use crate::sync::app_prefs;
 use crate::chats::conversation::Conversation;
 use crate::account::identity::Identity;
-use crate::db::outbox::OpType;
+use store::outbox::OpType;
 use crate::mls::MlsGroupHandle;
 use crate::mls::PromtuzMlsProvider;
 use crate::state::core;

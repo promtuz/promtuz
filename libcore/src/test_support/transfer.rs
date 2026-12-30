@@ -26,7 +26,7 @@ pub(crate) struct Device {
 /// paused clock covers them.
 pub(crate) fn device() -> Device {
     let (db, dir) = crate::test_support::data::stores();
-    let core = Box::leak(Box::new(Core::new(db, tokio::runtime::Handle::current())));
+    let core = Box::leak(Box::new(Core::new(Box::leak(Box::new(db)), tokio::runtime::Handle::current())));
     Device { core, dir }
 }
 
@@ -41,7 +41,7 @@ impl Device {
         Conversation::join_group_tx(&self.core.db.messages().lock(), &members[0], members).unwrap()
     }
 
-    pub fn retain(&self, bytes: &[u8], chunk: usize) -> wire::Manifest {
+    pub fn retain(&self, bytes: &[u8], chunk: usize) -> ::store::files::Manifest {
         let manifest = manifest(bytes, chunk);
         let path = self.dir.path().join(hex::encode(manifest.file_id()));
         std::fs::write(&path, bytes).unwrap();
@@ -59,7 +59,7 @@ impl Device {
     }
 
     /// Our outgoing attachment message in `conversation`, which scopes who may pull the file.
-    pub fn offer(&self, me: [u8; 32], conversation: [u8; 16], manifest: &wire::Manifest) {
+    pub fn offer(&self, me: [u8; 32], conversation: [u8; 16], manifest: &::store::files::Manifest) {
         let db = self.core.db.messages().lock();
         let sent = Message::save_outgoing_tx(&db, conversation, "", None, Some(me)).unwrap();
         let dispatch: [u8; 16] = sent.inner.dispatch_id.try_into().unwrap();
@@ -95,8 +95,8 @@ pub(crate) fn attachment(file_id: [u8; 32], size: u64) -> MediaRow {
     }
 }
 
-pub(crate) fn manifest(bytes: &[u8], chunk: usize) -> wire::Manifest {
-    wire::Manifest {
+pub(crate) fn manifest(bytes: &[u8], chunk: usize) -> ::store::files::Manifest {
+    ::store::files::Manifest {
         total_size: bytes.len() as u64,
         chunk_size: chunk as u32,
         chunks:     bytes.chunks(chunk).map(|c| *blake3::hash(c).as_bytes()).collect(),

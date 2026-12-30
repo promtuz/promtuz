@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::keypackage::KeyPackageStash;
 use super::provider::PromtuzMlsProvider;
-use crate::db::outbox::OpType;
+use store::outbox::OpType;
 use crate::net::dht_client::DhtClient;
 use crate::net::relay_dht_client::RelayDhtClient;
 use crate::state::core;

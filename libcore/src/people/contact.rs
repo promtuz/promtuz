@@ -5,8 +5,8 @@ use common::utils::now_secs;
 use rusqlite::Connection;
 use rusqlite::params;
 
-use crate::db::all;
-use crate::db::peers::ContactRow;
+use store::all;
+use store::peers::ContactRow;
 use crate::state::core;
 
 /// Pairing status, stored in `contacts.status`.

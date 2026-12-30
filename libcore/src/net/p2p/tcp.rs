@@ -218,7 +218,7 @@ mod tests {
 
     #[test]
     fn offered_address_never_supplies_its_own_tls_identity() {
-        let db = crate::test_support::data::open(crate::db::network::migrate);
+        let db = crate::test_support::data::open(store::network::migrate);
         let relay = |key: u8, addr: &str| RelayDescriptor {
             id:     NodeId::new([key; 32]),
             addr:   addr.parse().unwrap(),

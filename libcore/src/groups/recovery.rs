@@ -20,7 +20,7 @@ use openmls::prelude::tls_codec::Deserialize as _;
 use rusqlite::params;
 
 use crate::chats::conversation::Conversation;
-use crate::db::outbox::OpType;
+use store::outbox::OpType;
 use crate::messaging::receive::InboundDecoded;
 use crate::messaging::send::SealedMessage;
 use crate::mls::MlsGroupHandle;
@@ -55,7 +55,7 @@ pub fn clear_marker(conversation: &[u8; 16]) -> Result<Option<(String, u64)>> {
 }
 
 pub fn finish_clears() -> Result<()> {
-    for (key, value) in crate::db::app_prefs::with_prefix("group_replay_clear:") {
+    for (key, value) in crate::sync::app_prefs::with_prefix("group_replay_clear:") {
         let gid: [u8; 32] = hex::decode(key.trim_start_matches("group_replay_clear:"))?
             .try_into()
             .map_err(|_| anyhow!("invalid cleared group"))?;
@@ -784,7 +784,7 @@ fn restore_requests(
         {
             if let common::proto::mls_wire::GroupChange::Add { who } = &signed.change {
                 for who in who {
-                    crate::db::app_prefs::set(&super::asked_key(&conversation, &who.0), "1")?;
+                    crate::sync::app_prefs::set(&super::asked_key(&conversation, &who.0), "1")?;
                 }
             }
             super::remember(&conversation, signed.change)?;

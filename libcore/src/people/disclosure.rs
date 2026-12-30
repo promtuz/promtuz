@@ -1,6 +1,6 @@
 //! What this device tells others about the user's activity.
 
-use crate::db::app_prefs;
+use crate::sync::app_prefs;
 use crate::platform::CoreError;
 use crate::state::core;
 

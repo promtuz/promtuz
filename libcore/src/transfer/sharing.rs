@@ -75,7 +75,7 @@ impl Grant {
         let bytes: Vec<u8> = row.get("recipients")?;
         let private_offer = if bytes.starts_with(b"pz-private-v1:") {
             let conv: [u8;16] = row.get("conversation_id")?;
-            let plain = zeroize::Zeroizing::new(crate::locked::open_bytes(&conv,&bytes)
+            let plain = zeroize::Zeroizing::new(::store::vault::open_bytes(&conv,&bytes)
                 .map_err(|_| rusqlite::Error::InvalidQuery)?);
             Some(postcard::from_bytes::<AttachmentSharing>(&plain).map_err(|_| rusqlite::Error::InvalidQuery)?)
         } else { None };
@@ -128,9 +128,9 @@ fn validate(author: &[u8; 32], offer: &AttachmentSharing, now: u64) -> Result<()
 }
 
 fn insert(conn: &Connection, grant: &Grant) -> Result<()> {
-    let private = crate::locked::is_private_tx(conn,&grant.conversation)?;
+    let private = ::store::vault::is_private_tx(conn,&grant.conversation)?;
     let recipients = if private {
-        crate::locked::seal_bytes_tx(conn,&grant.conversation,&postcard::to_allocvec(&grant.offer)?)?
+        ::store::vault::seal_bytes_tx(conn,&grant.conversation,&postcard::to_allocvec(&grant.offer)?)?
     } else { postcard::to_allocvec(&grant.offer.recipients)? };
     let file = if private { [0;32] } else { grant.offer.file_id };
     let size = if private { 0 } else { grant.offer.size };
@@ -147,7 +147,7 @@ fn insert(conn: &Connection, grant: &Grant) -> Result<()> {
 }
 
 pub(crate) fn snapshot_tx(conn: &Connection, conversation: &[u8;16]) -> Result<Vec<Grant>> {
-    Ok(crate::db::all(conn,"SELECT * FROM attachment_sharing WHERE conversation_id=?1",[conversation],Grant::from_row)?)
+    Ok(::store::all(conn,"SELECT * FROM attachment_sharing WHERE conversation_id=?1",[conversation],Grant::from_row)?)
 }
 /// Writes grants read by `snapshot_tx` back in the clear once their chat is no longer private.
 pub(crate) fn restore_tx(conn: &Connection, grants: &[Grant]) -> Result<()> {
@@ -161,16 +161,16 @@ pub(crate) fn restore_tx(conn: &Connection, grants: &[Grant]) -> Result<()> {
 
 /// Seal existing grants while the ordinary media descriptors are converted in the same transaction.
 pub(crate) fn privatize_tx(conn: &Connection, conversation: &[u8;16]) -> Result<()> {
-    let grants = crate::db::all(conn,"SELECT * FROM attachment_sharing WHERE conversation_id=?1",[conversation],Grant::from_row)?;
+    let grants = ::store::all(conn,"SELECT * FROM attachment_sharing WHERE conversation_id=?1",[conversation],Grant::from_row)?;
     for grant in grants {
-        let bytes = crate::locked::seal_bytes_tx(conn,conversation,&postcard::to_allocvec(&grant.offer)?)?;
+        let bytes = ::store::vault::seal_bytes_tx(conn,conversation,&postcard::to_allocvec(&grant.offer)?)?;
         conn.execute("UPDATE attachment_sharing SET file_id=zeroblob(32),size=0,recipients=?2 WHERE grant_id=?1",(grant.id,bytes))?;
     }
     Ok(())
 }
 
 fn media_matches(conn:&Connection,conversation:&[u8;16],message:&[u8;16],file:&[u8;32],size:u64)->Result<bool> {
-    let row = crate::db::one(conn,"SELECT * FROM message_media WHERE conversation_id=?1 AND dispatch_id=?2",
+    let row = ::store::one(conn,"SELECT * FROM message_media WHERE conversation_id=?1 AND dispatch_id=?2",
         (conversation,message),crate::chats::media::MediaRow::from_row)?;
     Ok(row.is_some_and(|row| row.kind == crate::chats::media::KIND_ATTACHMENT && row.file_id.as_deref() == Some(file.as_slice()) && row.size == size))
 }
@@ -389,8 +389,8 @@ pub(super) fn candidates(
     let mut available = grants.collect::<rusqlite::Result<Vec<_>>>()?;
     // Private file ids exist only inside the code-bound offer. Scan the unlocked chats rather
     // than restoring a globally searchable plaintext file index.
-    for conversation in c.private_sessions.read().keys().copied().collect::<Vec<_>>() {
-        available.extend(crate::db::all(&conn,"SELECT * FROM attachment_sharing WHERE conversation_id=?1 AND author=?2 AND control_id IS NULL AND expires_at>?3",
+    for conversation in c.db.sessions.read().keys().copied().collect::<Vec<_>>() {
+        available.extend(::store::all(&conn,"SELECT * FROM attachment_sharing WHERE conversation_id=?1 AND author=?2 AND control_id IS NULL AND expires_at>?3",
             (conversation,original,now_secs()),Grant::from_row)?);
     }
     let mut out = Vec::new();
@@ -460,7 +460,7 @@ mod tests {
 
     /// A four-member group where member 2 holds author 1's grant to share file 7 with member 3.
     fn fixture() -> (Connection, Grant) {
-        let mut db = crate::test_support::data::open(crate::db::messages::migrate);
+        let mut db = crate::test_support::data::open(::store::messages::migrate);
         let members = [[1; 32], [2; 32], [3; 32], [4; 32]];
         let conv = Conversation::join_group_tx(&db, &[1; 32], &members).unwrap();
         Conversation::bind_group_tx(&db, &conv, &[5; 32]).unwrap();
@@ -613,7 +613,7 @@ mod tests {
     /// `me`'s copy of author `author`'s post of `file` to `recipients`, with the grant it carried.
     fn shared(
         dev: &Device, me: [u8; 32], author: [u8; 32], recipients: &[[u8; 32]],
-        file: &wire::Manifest, expires_at: u64,
+        file: &::store::files::Manifest, expires_at: u64,
     ) -> [u8; 32] {
         let mut db = dev.core.db.messages().lock();
         let members = [&[author][..], recipients].concat();
@@ -650,8 +650,8 @@ mod tests {
         let mut recipients = vec![receiver.ipk, old.ipk, bad.ipk, good.ipk];
         recipients.sort_unstable();
         let bytes: Vec<u8> =
-            (0..6 * wire::CHUNK_SIZE + 31).map(|i| (i / wire::CHUNK_SIZE) as u8 + 37).collect();
-        let file = manifest(&bytes, wire::CHUNK_SIZE);
+            (0..6 * ::store::files::CHUNK_SIZE + 31).map(|i| (i / ::store::files::CHUNK_SIZE) as u8 + 37).collect();
+        let file = manifest(&bytes, ::store::files::CHUNK_SIZE);
         let (fid, chunks) = (file.file_id(), file.chunks.len() as u32);
         let expires = now_secs() + 3600;
 
@@ -679,7 +679,7 @@ mod tests {
             shared(&dev, helper.ipk, author, &recipients, &file, expires);
             let mut copy = bytes.clone();
             if helper.ipk == bad.ipk {
-                copy[2 * wire::CHUNK_SIZE] ^= 1;
+                copy[2 * ::store::files::CHUNK_SIZE] ^= 1;
             }
             let path = dev.dir.path().join("copy");
             std::fs::write(&path, copy).unwrap();
@@ -722,7 +722,7 @@ mod tests {
         .await
         .unwrap();
         for i in [0, 5] {
-            let range = i * wire::CHUNK_SIZE..(i + 1) * wire::CHUNK_SIZE;
+            let range = i * ::store::files::CHUNK_SIZE..(i + 1) * ::store::files::CHUNK_SIZE;
             partial.commit(i as u32, &bytes[range], &lease).unwrap();
         }
         drop(partial);

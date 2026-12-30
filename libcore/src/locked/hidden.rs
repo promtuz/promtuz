@@ -272,7 +272,7 @@ pub(crate) fn is_concealed(conv: &[u8; 16]) -> bool {
         .ok()
         .flatten();
     let Some((true, vault)) = row else { return false };
-    vault || sealed_for_backup(conv) || !core().private_sessions.read().contains_key(conv)
+    vault || sealed_for_backup(conv) || !core().db.sessions.read().contains_key(conv)
 }
 pub(crate) fn tag(conv: &[u8; 16]) -> Option<HiddenTag> {
     let conn = core().db.messages().lock();
@@ -375,7 +375,7 @@ pub(crate) fn chat_with(peer: &[u8; 32]) -> Option<[u8; 16]> {
 }
 
 pub(crate) fn fresh_tag(peer: &[u8; 32], conv: &[u8; 16]) -> Result<HiddenTag> {
-    let taken: Vec<String> = crate::db::all(
+    let taken: Vec<String> = store::all(
         &core().db.messages().lock(),
         "SELECT tag FROM private_conversations WHERE hidden=1 AND tag IS NOT NULL AND conversation_id<>?1",
         [conv],
@@ -396,7 +396,7 @@ pub(crate) fn hide(conv: &[u8; 16]) -> Result<HiddenTag> {
         let direct = crate::chats::conversation::Conversation::get_tx(&conn, conv)
             .is_some_and(|c| c.kind == crate::chats::conversation::KIND_DIRECT);
         ensure!(direct, "Only a chat with one person can be hidden");
-        ensure!(crate::locked::is_private_tx(&conn, conv)?, "Lock the chat first");
+        ensure!(store::vault::is_private_tx(&conn, conv)?, "Lock the chat first");
         ensure!(!is_hidden_tx(&conn, conv)?, "Chat is already hidden");
         crate::chats::conversation::Conversation::peer_of_tx(&conn, conv, me).ok_or_else(|| anyhow!("Chat not found"))?
     };
@@ -417,7 +417,7 @@ pub(crate) fn hide(conv: &[u8; 16]) -> Result<HiddenTag> {
 /// Back to an ordinary locked chat. The person's rows are already restored by the open session.
 pub(crate) fn unhide(conv: &[u8; 16]) -> Result<()> {
     let _configuration = core().private_configuration.lock();
-    ensure!(core().private_sessions.read().contains_key(conv), "Chat is locked");
+    ensure!(core().db.sessions.read().contains_key(conv), "Chat is locked");
     let conn = core().db.messages().lock();
     ensure!(is_hidden_tx(&conn, conv)?, "Chat is not hidden");
     ensure!(
@@ -445,7 +445,7 @@ fn marker_peer(marker: &[u8]) -> Option<[u8; 32]> {
     let mut candidates = HashSet::new();
     {
         let conn = core().db.messages().lock();
-        let keys = crate::db::all(
+        let keys = store::all(
             &conn,
             "SELECT key FROM app_prefs WHERE key LIKE 'nickname:%' OR key LIKE 'blocked:%' \
                 OR key LIKE 'profile-peer:%' OR key LIKE 'profile-sent:%'",
@@ -464,7 +464,7 @@ fn marker_peer(marker: &[u8]) -> Option<[u8; 32]> {
         }
         for (t, f) in PROFILE_ROWS {
             let column = f.split('=').next().unwrap_or("");
-            let rows = crate::db::all(&conn, &format!("SELECT {column} FROM {t}"), [], |r| r.get::<_, Vec<u8>>(0))
+            let rows = store::all(&conn, &format!("SELECT {column} FROM {t}"), [], |r| r.get::<_, Vec<u8>>(0))
                 .unwrap_or_default();
             for row in rows {
                 if let Ok(peer) = <[u8; 32]>::try_from(row) {
@@ -474,7 +474,7 @@ fn marker_peer(marker: &[u8]) -> Option<[u8; 32]> {
         }
     }
     for rows in [
-        crate::db::all(&core().db.identity().lock(), "SELECT ipk FROM peer_device_list", [], |r| r.get::<_, Vec<u8>>(0)),
+        store::all(&core().db.identity().lock(), "SELECT ipk FROM peer_device_list", [], |r| r.get::<_, Vec<u8>>(0)),
     ] {
         for row in rows.unwrap_or_default() {
             if let Ok(peer) = <[u8; 32]>::try_from(row) {
@@ -483,7 +483,7 @@ fn marker_peer(marker: &[u8]) -> Option<[u8; 32]> {
         }
     }
     {
-        let rows = crate::db::all(
+        let rows = store::all(
             &core().db.network().lock(),
             "SELECT owner FROM profile_publication",
             [],
@@ -520,7 +520,7 @@ pub(crate) fn seal_held_forced(conv: &[u8; 16]) -> Result<()> {
 }
 
 fn seal_impl(conv: &[u8; 16], force: bool) -> Result<()> {
-    if !force && core().private_sessions.read().contains_key(conv) {
+    if !force && core().db.sessions.read().contains_key(conv) {
         return Ok(());
     }
     let me = crate::account::identity::Identity::local_ipk();
@@ -534,7 +534,7 @@ fn seal_impl(conv: &[u8; 16], force: bool) -> Result<()> {
             )
             .optional()?;
         let Some((true, vault, public, marker)) = row else { return Ok(()) };
-        let extras = crate::db::app_prefs::get_tx(&conn, &extras_marker(conv));
+        let extras = crate::sync::app_prefs::get_tx(&conn, &extras_marker(conv));
         let peer = crate::chats::conversation::Conversation::peer_of_tx(&conn, conv, me);
         (peer, vault, public, marker, extras)
     };
@@ -577,7 +577,7 @@ fn seal_impl(conv: &[u8; 16], force: bool) -> Result<()> {
             Person {
                 ipk: peer,
                 title: conn.query_row("SELECT title FROM conversations WHERE id=?1", [conv], |r| r.get(0))?,
-                senders: crate::db::all(
+                senders: store::all(
                     &conn,
                     "SELECT id FROM messages WHERE conversation_id=?1 AND sender_ipk=?2",
                     params![conv, peer],
@@ -588,7 +588,7 @@ fn seal_impl(conv: &[u8; 16], force: bool) -> Result<()> {
                 messages,
             }
         };
-        Some(crate::locked::seal_with_public(conv, &public, &zeroize::Zeroizing::new(postcard::to_allocvec(&person)?))?)
+        Some(store::vault::seal_with_public(conv, &public, &zeroize::Zeroizing::new(postcard::to_allocvec(&person)?))?)
     } else {
         None
     };
@@ -597,7 +597,7 @@ fn seal_impl(conv: &[u8; 16], force: bool) -> Result<()> {
         if migrating || (profile && (!captured_profile || !last_profile)) {
             let extras = dump_extras(&peer, &peer_hex, migrating, profile)?;
             if !extras.network.is_empty() || !extras.messages.is_empty() {
-                let blob = crate::locked::seal_with_public(
+                let blob = store::vault::seal_with_public(
                     conv,
                     &public,
                     &zeroize::Zeroizing::new(postcard::to_allocvec(&extras)?),
@@ -644,14 +644,14 @@ fn seal_impl(conv: &[u8; 16], force: bool) -> Result<()> {
         let mls = core().db.mls();
         let mut conn = mls.lock();
         let tx = conn.transaction()?;
-        let buffered: Vec<(i64, [u8; 32], Vec<u8>)> = crate::db::all(
+        let buffered: Vec<(i64, [u8; 32], Vec<u8>)> = store::all(
             &tx,
             "SELECT rowid,sender,envelope FROM mls_private_inbox WHERE group_id=?1 AND hidden=0",
             [gid],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         for (row, sender, envelope) in buffered {
-            let wrapped = crate::locked::seal_with_public(conv, &public, &zeroize::Zeroizing::new(postcard::to_allocvec(&(sender, envelope))?))?;
+            let wrapped = store::vault::seal_with_public(conv, &public, &zeroize::Zeroizing::new(postcard::to_allocvec(&(sender, envelope))?))?;
             tx.execute(
                 "UPDATE OR IGNORE mls_private_inbox SET sender=?2,envelope=?3,hidden=1 WHERE rowid=?1",
                 params![row, marker, wrapped],
@@ -699,7 +699,7 @@ fn seal_impl(conv: &[u8; 16], force: bool) -> Result<()> {
 pub(crate) fn open(conv: &[u8; 16]) -> Result<()> {
     let _configuration = core().private_configuration.lock();
     // A lock since the session began has already sealed the person again.
-    if !core().private_sessions.read().contains_key(conv) {
+    if !core().db.sessions.read().contains_key(conv) {
         return Ok(());
     }
     let (vault, extras_value) = {
@@ -708,15 +708,15 @@ pub(crate) fn open(conv: &[u8; 16]) -> Result<()> {
             .query_row("SELECT vault FROM private_conversations WHERE conversation_id=?1 AND hidden=1", [conv], |r| r.get(0))
             .optional()?
             .flatten();
-        let extras = crate::db::app_prefs::get_tx(&conn, &extras_marker(conv));
+        let extras = crate::sync::app_prefs::get_tx(&conn, &extras_marker(conv));
         (vault, extras)
     };
     let Some(vault) = vault else { return Ok(()) };
-    let mut person: Person = postcard::from_bytes(&zeroize::Zeroizing::new(crate::locked::open_bytes(conv, &vault)?))?;
+    let mut person: Person = postcard::from_bytes(&zeroize::Zeroizing::new(store::vault::open_bytes(conv, &vault)?))?;
     if let Some(value) = extras_value {
         let (mut network, mut messages) = (Vec::new(), Vec::new());
         for blob in parse_extras(&value)?.2 {
-            let bytes = crate::locked::open_bytes(conv, &blob)?;
+            let bytes = store::vault::open_bytes(conv, &blob)?;
             let extras: Extras = postcard::from_bytes(&zeroize::Zeroizing::new(bytes))?;
             network.extend(extras.network);
             messages.extend(extras.messages);
@@ -858,7 +858,7 @@ pub(crate) fn open(conv: &[u8; 16]) -> Result<()> {
 
 /// Seals every hidden chat whose session is closed: on lock, and at startup after a crash.
 pub(crate) fn seal_all() {
-    let ids: Vec<[u8; 16]> = crate::db::all(
+    let ids: Vec<[u8; 16]> = store::all(
         &core().db.messages().lock(),
         "SELECT conversation_id FROM private_conversations WHERE hidden=1",
         [],
@@ -880,7 +880,7 @@ pub(crate) fn sealed_during<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     let mut guard = BackupSealedGuard(Vec::new());
     let (epoch, sealed, sealing) = {
         let _apply = crate::locked::sync::apply_unsealed();
-        let unsealed: Vec<[u8; 16]> = crate::db::all(
+        let unsealed: Vec<[u8; 16]> = store::all(
             &core().db.messages().lock(),
             "SELECT conversation_id FROM private_conversations WHERE hidden=1 AND vault IS NULL",
             [],
@@ -908,12 +908,12 @@ pub(crate) fn sealed_during<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     if epoch == core().private_lock_epoch.load(std::sync::atomic::Ordering::SeqCst) {
         let _apply = crate::locked::sync::apply_unsealed();
         for conv in &sealed {
-            let open_now = core().private_sessions.read().contains_key(conv);
+            let open_now = core().db.sessions.read().contains_key(conv);
             if let Err(error) = open(conv) {
                 log::warn!("HIDDEN: could not restore an open chat: {error:#}");
                 if open_now {
-                    core().private_sessions.write().remove(conv);
-                    core().private_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    core().db.sessions.write().remove(conv);
+                    core().db.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     failed_open = true;
                 }
                 if let Err(cleanup) = seal_held_forced(conv) {
@@ -953,10 +953,10 @@ mod tests {
 
     /// Every row in `conn` holding `peer` in any column.
     fn mentions(conn: &Connection, peer: &[u8; 32]) -> Vec<String> {
-        let tables: Vec<String> = crate::db::all(conn, "SELECT name FROM sqlite_master WHERE type='table'", [], |r| r.get(0)).unwrap();
+        let tables: Vec<String> = store::all(conn, "SELECT name FROM sqlite_master WHERE type='table'", [], |r| r.get(0)).unwrap();
         let mut found = Vec::new();
         for table in tables {
-            let columns: Vec<String> = crate::db::all(conn, &format!("PRAGMA table_info({table})"), [], |r| r.get(1)).unwrap();
+            let columns: Vec<String> = store::all(conn, &format!("PRAGMA table_info({table})"), [], |r| r.get(1)).unwrap();
             for column in columns {
                 let n: u32 = conn
                     .query_row(&format!("SELECT count(*) FROM {table} WHERE \"{column}\"=?1"), [peer], |r| r.get(0))
@@ -969,7 +969,7 @@ mod tests {
         found
     }
     fn everywhere(scope: &crate::test_support::ScopedCore, peer: &[u8; 32]) -> Vec<String> {
-        let db = &scope.core.db;
+        let db = scope.core.db;
         let mut found = mentions(&db.messages().lock(), peer);
         found.extend(mentions(&db.contacts().lock(), peer));
         found.extend(mentions(&db.network().lock(), peer));
@@ -1010,11 +1010,11 @@ mod tests {
         {
             let conn = scope.core.db.messages().lock();
             let peer_hex = hex::encode(peer);
-            crate::db::app_prefs::set_tx(&conn, &format!("nickname:{peer_hex}"), "Lenny").unwrap();
-            crate::db::app_prefs::set_tx(&conn, &format!("blocked:{peer_hex}"), "Lennox").unwrap();
-            crate::db::app_prefs::set_tx(&conn, &format!("profile-peer:{peer_hex}:0"), "key").unwrap();
-            crate::db::app_prefs::set_tx(&conn, &format!("profile-sent:{peer_hex}:0"), "tag").unwrap();
-            crate::db::app_prefs::set_tx(&conn, "profile-sharing:0", &format!("excluded:{peer_hex}")).unwrap();
+            crate::sync::app_prefs::set_tx(&conn, &format!("nickname:{peer_hex}"), "Lenny").unwrap();
+            crate::sync::app_prefs::set_tx(&conn, &format!("blocked:{peer_hex}"), "Lennox").unwrap();
+            crate::sync::app_prefs::set_tx(&conn, &format!("profile-peer:{peer_hex}:0"), "key").unwrap();
+            crate::sync::app_prefs::set_tx(&conn, &format!("profile-sent:{peer_hex}:0"), "tag").unwrap();
+            crate::sync::app_prefs::set_tx(&conn, "profile-sharing:0", &format!("excluded:{peer_hex}")).unwrap();
         }
         Message::save_incoming(conv, peer, &[1; 16], "hello", 1, None).unwrap();
         Seen::record(&peer, &[1; 16], 1);
@@ -1042,11 +1042,11 @@ mod tests {
         assert_eq!(everywhere(&scope, &peer), Vec::<String>::new());
         assert!(!peer_prefs(&scope, &peer));
         assert_eq!(
-            crate::db::app_prefs::get("profile-sharing:0"),
+            crate::sync::app_prefs::get("profile-sharing:0"),
             Some(format!("excluded:{}", hex::encode(peer))),
             "an account-wide sharing policy naming the peer stays intact"
         );
-        assert!(crate::db::app_prefs::get(&super::extras_marker(&conv)).is_some());
+        assert!(crate::sync::app_prefs::get(&super::extras_marker(&conv)).is_some());
         assert!(!crate::api::messaging::list_conversations().iter().any(|c| c.id == conv));
         assert!(!crate::api::messaging::get_conversations().iter().any(|m| m.conversation_id == conv));
         assert!(super::concealed_sender(&peer).is_some_and(|(_, c)| c == conv));
@@ -1059,16 +1059,16 @@ mod tests {
 
         assert_eq!(crate::locked::unlock("hidden-code").unwrap(), Some(conv));
         assert!(peer_prefs(&scope, &peer));
-        assert_eq!(crate::db::app_prefs::get(&format!("nickname:{}", hex::encode(peer))), Some("Lenny".into()));
-        assert_eq!(crate::db::app_prefs::get(&format!("blocked:{}", hex::encode(peer))), Some("Lennox".into()));
+        assert_eq!(crate::sync::app_prefs::get(&format!("nickname:{}", hex::encode(peer))), Some("Lenny".into()));
+        assert_eq!(crate::sync::app_prefs::get(&format!("blocked:{}", hex::encode(peer))), Some("Lennox".into()));
         assert_eq!(
-            crate::db::app_prefs::get("profile-sharing:0"),
+            crate::sync::app_prefs::get("profile-sharing:0"),
             Some(format!("excluded:{}", hex::encode(peer)))
         );
         let devices: u64 = scope.core.db.identity().lock()
             .query_row("SELECT count(*) FROM peer_device_list WHERE ipk=?1", [peer], |r| r.get(0)).unwrap();
         assert_eq!(devices, 1, "the peer's device list comes back with the vault");
-        assert!(crate::db::app_prefs::get(&super::extras_marker(&conv)).is_none());
+        assert!(crate::sync::app_prefs::get(&super::extras_marker(&conv)).is_none());
         assert!(Contact::exists(&peer));
         assert_eq!(Conversation::peer_of(&conv), Some(peer));
         assert_eq!(Message::get_messages(&conv, 10, "")[0].sender_ipk, Some(peer.to_vec()));
@@ -1129,7 +1129,7 @@ mod tests {
         let (peer, conv) = chat(&scope);
         hide_conversation(conv.to_vec(), Some("crash-code".into())).unwrap();
         // The app died while the chat was open: its session is gone, its rows are in the clear.
-        scope.core.private_sessions.write().clear();
+        scope.core.db.sessions.write().clear();
         super::seal_all();
         assert_eq!(everywhere(&scope, &peer), Vec::<String>::new());
         crate::locked::unlock("crash-code").unwrap();
@@ -1146,7 +1146,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(scope.core.private_sessions.read().contains_key(&conv));
+        assert!(scope.core.db.sessions.read().contains_key(&conv));
         assert!(Contact::exists(&peer));
     }
 
@@ -1171,7 +1171,7 @@ mod tests {
                 messages.push(super::dump_where(&conn, t, f, &peer).unwrap());
             }
             let title: String = conn.query_row("SELECT title FROM conversations WHERE id=?1", [conv], |r| r.get(0)).unwrap();
-            let senders = crate::db::all(
+            let senders = store::all(
                 &conn,
                 "SELECT id FROM messages WHERE conversation_id=?1 AND sender_ipk=?2",
                 rusqlite::params![conv, peer],
@@ -1187,7 +1187,7 @@ mod tests {
             .lock()
             .query_row("SELECT public_key FROM private_conversations WHERE conversation_id=?1", [conv], |r| r.get(0))
             .unwrap();
-        let sealed = crate::locked::seal_with_public(
+        let sealed = store::vault::seal_with_public(
             &conv,
             &public,
             &zeroize::Zeroizing::new(postcard::to_allocvec(&person).unwrap()),
@@ -1221,12 +1221,12 @@ mod tests {
             tx.execute("DELETE FROM seen_dispatch WHERE sender_ipk=?1", [peer]).unwrap();
             tx.commit().unwrap();
         }
-        scope.core.private_sessions.write().remove(&conv);
+        scope.core.db.sessions.write().remove(&conv);
         assert!(peer_prefs(&scope, &peer));
         super::seal_all();
         assert_eq!(everywhere(&scope, &peer), Vec::<String>::new());
         assert!(!peer_prefs(&scope, &peer));
-        let marker_value = crate::db::app_prefs::get(&super::extras_marker(&conv)).unwrap();
+        let marker_value = crate::sync::app_prefs::get(&super::extras_marker(&conv)).unwrap();
         assert!(marker_value.starts_with("11|"), "{marker_value}");
         crate::locked::unlock("legacy-code").unwrap();
         assert!(Contact::exists(&peer));
@@ -1247,7 +1247,7 @@ mod tests {
             .query_row("SELECT count(*) FROM profile_publication WHERE owner=?1", [peer], |r| r.get(0))
             .unwrap();
         assert_eq!(publication, 1);
-        assert!(crate::db::app_prefs::get(&super::extras_marker(&conv)).is_none());
+        assert!(crate::sync::app_prefs::get(&super::extras_marker(&conv)).is_none());
     }
 
 
@@ -1263,15 +1263,15 @@ mod tests {
         }
         hide_conversation(conv.to_vec(), Some("group-code".into())).unwrap();
         lock_private_conversations();
-        assert_eq!(crate::db::app_prefs::get(&super::extras_marker(&conv)).as_deref(), Some("00"));
-        assert_eq!(crate::db::all::<i64>(&scope.core.db.messages().lock(), "SELECT count(*) FROM peer_names WHERE ipk=?1", [peer], |r| r.get(0)).unwrap()[0], 1);
+        assert_eq!(crate::sync::app_prefs::get(&super::extras_marker(&conv)).as_deref(), Some("00"));
+        assert_eq!(store::all::<i64>(&scope.core.db.messages().lock(), "SELECT count(*) FROM peer_names WHERE ipk=?1", [peer], |r| r.get(0)).unwrap()[0], 1);
         assert_eq!(scope.core.db.identity().lock().query_row("SELECT count(*) FROM peer_device_list WHERE ipk=?1", [peer], |r| r.get::<_, i64>(0)).unwrap(), 1);
         scope.core.db.messages().lock().execute("UPDATE peer_names SET name='NewName' WHERE ipk=?1", [peer]).unwrap();
         scope.core.db.messages().lock().execute("DELETE FROM conversation_members WHERE conversation_id=?1", [group]).unwrap();
         scope.core.db.messages().lock().execute("DELETE FROM conversations WHERE id=?1", [group]).unwrap();
         super::seal_held_forced(&conv).unwrap();
         assert_eq!(everywhere(&scope, &peer), Vec::<String>::new());
-        let marker = crate::db::app_prefs::get(&super::extras_marker(&conv)).unwrap();
+        let marker = crate::sync::app_prefs::get(&super::extras_marker(&conv)).unwrap();
         assert!(marker.starts_with("11|"), "{marker}");
         crate::locked::unlock("group-code").unwrap();
         assert!(Contact::exists(&peer));
@@ -1310,7 +1310,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(!scope.core.private_sessions.read().contains_key(&conv));
+        assert!(!scope.core.db.sessions.read().contains_key(&conv));
         assert_eq!(everywhere(&scope, &peer), Vec::<String>::new());
 
         crate::locked::unlock("backup-code").unwrap();

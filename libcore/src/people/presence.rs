@@ -394,7 +394,7 @@ pub(crate) fn handle_presence(list: Vec<common::proto::client_rel::PresenceP>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::Stores;
+    use store::Stores;
 
     #[tokio::test]
     async fn offline_edits_and_lost_acks_keep_revocations_bounded() {

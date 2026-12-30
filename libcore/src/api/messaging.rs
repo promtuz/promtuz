@@ -5,7 +5,7 @@ use common::types::bytes::fixed;
 use crate::people::contact::Contact;
 use crate::chats::conversation::Conversation;
 use crate::chats::message::Message;
-use crate::db::messages::MessageRow;
+use store::messages::MessageRow;
 use crate::platform::CoreError;
 use crate::state::core;
 
@@ -648,7 +648,7 @@ pub fn list_conversations() -> Vec<ConversationRecord> {
         .collect()
 }
 
-fn conversation_record(c: crate::db::messages::ConversationRow) -> ConversationRecord {
+fn conversation_record(c: store::messages::ConversationRow) -> ConversationRecord {
     let others = Conversation::recipients(&c.id);
     let me = crate::account::identity::Identity::local_ipk();
     let roster = Conversation::members(&c.id);
@@ -700,7 +700,7 @@ fn conversation_record(c: crate::db::messages::ConversationRow) -> ConversationR
 }
 
 /// A group's name can be missing when the rename never reached us, so fall back to its members.
-fn display_name(c: &crate::db::messages::ConversationRow, others: &[[u8; 32]]) -> String {
+fn display_name(c: &store::messages::ConversationRow, others: &[[u8; 32]]) -> String {
     if c.kind == crate::chats::conversation::KIND_SELF {
         return "Saved Messages".into();
     }
@@ -781,13 +781,13 @@ pub fn set_alerted_at(conversation_id: Vec<u8>, ts_secs: u64) -> Result<(), Core
 
 #[uniffi::export]
 pub fn get_pref(key: String) -> Option<String> {
-    crate::db::app_prefs::get(&key)
+    crate::sync::app_prefs::get(&key)
 }
 
 /// Kept in core rather than platform preferences so the backup carries it across a reinstall.
 #[uniffi::export]
 pub fn set_pref(key: String, value: String) -> Result<(), CoreError> {
-    Ok(crate::db::app_prefs::set(&key, &value)?)
+    Ok(crate::sync::app_prefs::set(&key, &value)?)
 }
 
 /// The last `limit` incoming, undeleted messages, oldest first: what a notification summarises.

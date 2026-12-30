@@ -381,7 +381,7 @@ impl PromtuzStorageProvider {
         self.write(|conn| {
             // Encrypted list elements have randomized ciphertext, so compare decoded bytes and
             // delete by their stable sub-key rather than matching plaintext in SQL.
-            let candidates = crate::db::all(conn,
+            let candidates = store::all(conn,
                 "SELECT sub_key,value FROM mls_storage WHERE group_id=?1 AND key_tag=?2 ORDER BY sub_key",
                 params![group_id,key_tag], |r| Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,Vec<u8>>(1)?)))?;
             let mut row = None;
@@ -624,7 +624,7 @@ mod tests {
     /// the bytes it stores, and unscoped rows are never counted.
     #[test]
     fn group_size_is_the_bytes_stored_through_random_writes() {
-        let conn = crate::db::Stores::in_memory(String::new()).mls();
+        let conn = store::Stores::in_memory(String::new()).mls();
         let p = PromtuzStorageProvider::new(conn.clone());
         let groups: [&[u8]; 3] = [b"one", b"two", b""];
         let mut state = 0x9E37_79B9_7F4A_7C15u64;

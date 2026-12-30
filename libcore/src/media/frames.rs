@@ -68,7 +68,7 @@ struct StoredFrame {
 
 enum Storage {
     Memory(Vec<Frame>),
-    Spool { file: crate::locked::files::Scratch, frames: Vec<StoredFrame> },
+    Spool { file: store::files::Scratch, frames: Vec<StoredFrame> },
 }
 
 pub struct FrameStore {
@@ -137,7 +137,7 @@ impl FrameStore {
         else {
             unreachable!();
         };
-        let mut file = crate::locked::files::Scratch::new(self.byte_limit)?;
+        let mut file = store::files::Scratch::new(self.byte_limit)?;
         let mut stored = Vec::with_capacity(frames.len() + 1);
         for frame in frames.into_iter().chain(std::iter::once(next)) {
             let offset = file.as_file_mut().stream_position()?;

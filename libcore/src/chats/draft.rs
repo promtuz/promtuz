@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::db::app_prefs;
+use crate::sync::app_prefs;
 use crate::state::core;
 
 /// Backups leave out what starts with `desktop_`.
@@ -42,7 +42,7 @@ fn key(conversation: &[u8]) -> String {
 pub fn set(conversation: &[u8; 16], draft: Option<&Draft>) -> Result<()> {
     let conn = core().db.messages().lock();
     match draft {
-        Some(draft) if exists(&conn, conversation)? && !crate::locked::is_private_tx(&conn, conversation)? => {
+        Some(draft) if exists(&conn, conversation)? && !store::vault::is_private_tx(&conn, conversation)? => {
             app_prefs::set_tx(&conn, &key(conversation), &hex::encode(postcard::to_allocvec(draft)?))
         },
         _ => remove_tx(&conn, conversation),

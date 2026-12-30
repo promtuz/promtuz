@@ -173,7 +173,7 @@ pub fn stage_prepared_image(image: crate::media::image::PreparedImage, binding: 
 pub fn stage_hd_image(image: crate::media::image::PreparedImage, binding: Option<([u8;16],u64)>) -> Result<u64> {
     use crate::media::policy::POSTER;
     let size = image.bytes.len() as u64;
-    let (path, manifest) = crate::locked::files::stage_reader(&mut std::io::Cursor::new(&image.bytes), size)?;
+    let (path, manifest) = store::files::stage_reader(&mut std::io::Cursor::new(&image.bytes), size)?;
     let still = crate::media::image::decode_avif_sdr(&image.bytes, POSTER.max_edge * 2)
         .and_then(|frame| crate::media::image::encode_sdr_still(frame, POSTER));
     let mut staged = blank(KIND_ATTACHMENT);
@@ -187,7 +187,7 @@ pub fn stage_hd_image(image: crate::media::image::PreparedImage, binding: Option
 /// Consume the anonymous codec output before its file descriptor is released.
 pub fn stage_prepared_video(video: &mut crate::media::video::PreparedVideo, binding: Option<([u8;16],u64)>) -> Result<u64> {
     let size = video.size()?;
-    let (path, manifest) = crate::locked::files::stage_reader(&mut video.reader()?, size)?;
+    let (path, manifest) = store::files::stage_reader(&mut video.reader()?, size)?;
     let mut staged = blank(KIND_ATTACHMENT);
     staged.mime = "video/mp4".into(); staged.name = "video.mp4".into(); staged.size = size;
     staged.width = video.width; staged.height = video.height;
@@ -262,9 +262,9 @@ fn insert_bound(staged: Staged, binding: Option<([u8;16],u64)>) -> Result<u64> {
 fn insert_bound_inner(mut staged: Staged, binding: Option<([u8;16],u64)>) -> Result<u64> {
     // Hold the session read guard through publication. Locking either sees a bound item and
     // discards it, or wins first and prevents publication entirely.
-    let sessions = core().private_sessions.read();
+    let sessions = core().db.sessions.read();
     if let Some((conv, generation)) = binding {
-        anyhow::ensure!(generation == core().private_generation.load(Ordering::SeqCst)
+        anyhow::ensure!(generation == core().db.generation.load(Ordering::SeqCst)
             && sessions.contains_key(&conv), "Chat is locked");
     }
     staged.privacy = binding;
@@ -274,28 +274,28 @@ fn insert_bound_inner(mut staged: Staged, binding: Option<([u8;16],u64)>) -> Res
     Ok(id)
 }
 
-fn retain_staged(staged: Staged, path: String, manifest: crate::transfer::wire::Manifest, binding: Option<([u8;16],u64)>) -> Result<u64> {
+fn retain_staged(staged: Staged, path: String, manifest: store::files::Manifest, binding: Option<([u8;16],u64)>) -> Result<u64> {
     let expires = common::utils::now_secs() + crate::chats::retention::secs();
     // The messages lock serializes composer ownership with deletion and storage collection.
     let messages = core().db.messages().lock();
     let id = match insert_bound_inner(staged, binding) {
         Ok(id) => id,
-        Err(error) => { crate::locked::files::remove_temporary(&path); return Err(error) }
+        Err(error) => { store::files::remove_temporary(&path); return Err(error) }
     };
     let result = put_retention(&path, &manifest, expires);
     drop(messages);
     ring();
-    if let Err(error) = result { discard(id); crate::locked::files::remove_temporary(&path); return Err(error) }
+    if let Err(error) = result { discard(id); store::files::remove_temporary(&path); return Err(error) }
     Ok(id)
 }
 
-fn put_retention(path: &str, manifest: &crate::transfer::wire::Manifest, expires: u64) -> Result<()> {
+fn put_retention(path: &str, manifest: &store::files::Manifest, expires: u64) -> Result<()> {
     let file = manifest.file_id();
     let transfers = core().db.transfers().lock();
     if let Some(old) = crate::transfer::store::retention_get_tx(&transfers, &file) {
         crate::transfer::store::retention_put_tx(&transfers, &file, &old.path, old.size,
             old.chunk_size, &old.manifest, old.expires_at.max(expires))?;
-        if old.path != path { crate::locked::files::remove_temporary(path); }
+        if old.path != path { store::files::remove_temporary(path); }
     } else {
         crate::transfer::store::retention_put_tx(&transfers, &file, path, manifest.total_size,
             manifest.chunk_size, &postcard::to_allocvec(manifest)?, expires)?;
@@ -318,7 +318,7 @@ pub(crate) fn stage_source_attachment(mut source:crate::media::ports::SourceLeas
     let id=insert_bound(staged,binding)?;
     core().spawn_blocking(move || {
         if let Err(error)=prepare_source(id,&mut source,size,&mime,binding,original.clone()) {
-            if let Some(uri)=&original {crate::locked::files::remove_temporary(uri)}
+            if let Some(uri)=&original {store::files::remove_temporary(uri)}
             finish(id,|s|{s.state=FAILED;s.error=Some(error.to_string())});
         }
     });
@@ -348,10 +348,10 @@ fn prepare_source(id:u64,source:&mut crate::media::ports::SourceLease,size:u64,m
     }
     let mut reader=Reader{id,source:&mut *source,file,offset:0,shown:0,step:(size/100).max(1<<20)};
     let (path,manifest)=match original {
-        Some(uri) if binding.is_none() => {let manifest=crate::locked::files::hash_reader(&mut reader,size)?;(uri,manifest)},
+        Some(uri) if binding.is_none() => {let manifest=store::files::hash_reader(&mut reader,size)?;(uri,manifest)},
         original => {
-            if let Some(uri)=original {crate::locked::files::remove_temporary(&uri)}
-            if binding.is_none() {crate::locked::files::stage_ordinary(&mut reader,size)?} else {crate::locked::files::stage_reader(&mut reader,size)?}
+            if let Some(uri)=original {store::files::remove_temporary(&uri)}
+            if binding.is_none() {store::files::stage_ordinary(&mut reader,size)?} else {store::files::stage_reader(&mut reader,size)?}
         },
     };
     // A poster lets a photo or video sent as a file show as media on the other side.
@@ -361,21 +361,21 @@ fn prepare_source(id:u64,source:&mut crate::media::ports::SourceLease,size:u64,m
     // The messages lock serializes composer ownership with deletion and storage collection.
     let messages=core().db.messages().lock();
     let live={
-        let sessions=core().private_sessions.read();
+        let sessions=core().db.sessions.read();
         let mut items=core().staging.items.lock();
         match items.get_mut(&id) {
-            Some(s) if s.privacy.is_none_or(|(conv,generation)|generation==core().private_generation.load(Ordering::SeqCst)&&sessions.contains_key(&conv)) => {
+            Some(s) if s.privacy.is_none_or(|(conv,generation)|generation==core().db.generation.load(Ordering::SeqCst)&&sessions.contains_key(&conv)) => {
                 if let Some((poster,width,height,duration_ms))=poster {s.thumb=Some(poster);s.width=width;s.height=height;s.duration_ms=duration_ms;}
                 s.file_id=Some(file);s.progress=size;s.state=READY;true
             },
             _ => false,
         }
     };
-    if !live {drop(messages);crate::locked::files::remove_temporary(&path);return Ok(())}
+    if !live {drop(messages);store::files::remove_temporary(&path);return Ok(())}
     let result=put_retention(&path,&manifest,expires);
     drop(messages);
     if let Err(error)=result {
-        crate::locked::files::remove_temporary(&path);
+        store::files::remove_temporary(&path);
         finish(id,|s|{s.file_id=None;s.state=FAILED;s.error=Some(error.to_string())});
     } else {ring()}
     Ok(())
@@ -430,7 +430,7 @@ pub fn commit_all(
         for item in &staged {
             if let Some((conv,generation))=item.privacy {
                 anyhow::ensure!(conv==*conversation,"This media belongs to another chat");
-                anyhow::ensure!(generation==core().private_generation.load(Ordering::SeqCst),"Chat is locked");
+                anyhow::ensure!(generation==core().db.generation.load(Ordering::SeqCst),"Chat is locked");
             }
         }
     }
@@ -538,7 +538,7 @@ mod tests {
         let scope = ScopedCore::new(); let conv = [67;16];
         scope.core.db.messages().lock().execute("INSERT INTO conversations(id) VALUES(?1)",[conv]).unwrap();
         crate::locked::lock(&conv,"staging-code").unwrap(); crate::locked::unlock("staging-code").unwrap();
-        let generation = scope.core.private_generation.load(Ordering::SeqCst);
+        let generation = scope.core.db.generation.load(Ordering::SeqCst);
         let image = || crate::media::image::PreparedImage { bytes: b"private pixels".to_vec(), width:1,height:1,animated:false,animation_fallback:false };
         let id = stage_prepared_image(image(),Some((conv,generation))).unwrap();
         assert_eq!(list()[0].id,id);
@@ -554,7 +554,7 @@ mod tests {
         let threads = scoped.clone();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
-            .on_thread_start(move || crate::state::SCOPED.set(Some(*threads.get().unwrap())))
+            .on_thread_start(move || { crate::state::set_scoped(Some(*threads.get().unwrap())); })
             .build()
             .unwrap();
         let _entered = runtime.enter();
@@ -576,10 +576,10 @@ mod tests {
         let file = staged[0].file_id.unwrap();
         let kept = crate::transfer::store::retention_get(&file).unwrap();
         let mut logical = Vec::new();
-        std::io::Read::read_to_end(&mut crate::locked::files::StorageFile::open(&kept.path, false).unwrap(), &mut logical).unwrap();
+        std::io::Read::read_to_end(&mut store::files::StorageFile::open(&kept.path, false).unwrap(), &mut logical).unwrap();
         assert_eq!(logical, bytes);
         assert_ne!(std::fs::read(&kept.path).unwrap(), bytes);
-        assert_eq!(crate::transfer::wire::Manifest::from_file(&kept.path).unwrap().file_id(), file);
+        assert_eq!(store::files::Manifest::from_file(&kept.path).unwrap().file_id(), file);
         for (item, mime) in
             staged.iter().zip(["image/avif", "video/mp4", "application/octet-stream"])
         {
@@ -614,7 +614,7 @@ mod tests {
     #[tokio::test]
     async fn a_chip_holds_its_file_from_before_it_is_retained() {
         let scope = ScopedCore::new();
-        let db = &scope.core.db;
+        let db = scope.core.db;
         let picked = format!("{}/picked.bin", db.files_dir("picked"));
         std::fs::write(&picked, [5u8; 2048]).unwrap();
         let id = insert(blank(KIND_ATTACHMENT));

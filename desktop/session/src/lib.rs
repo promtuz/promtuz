@@ -30,7 +30,7 @@ use gpui::SharedString;
 use pz::api::init;
 use pz::api::link;
 use pz::api::messaging;
-use pz::db::app_prefs;
+use pz::sync::app_prefs;
 pub use pz::events::connection::ConnectionState;
 use pz::platform::CallEvent;
 use pz::platform::CoreError;

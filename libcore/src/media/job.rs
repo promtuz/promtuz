@@ -37,7 +37,7 @@ impl MediaCancellation {
     pub(crate) fn stream(&self)->Option<([u8;16],[u8;16])> {self.stream.filter(|_| self.privacy.is_none())}
     pub(crate) fn check(&self) -> Result<()> {
         if let Some((conv,generation))=self.privacy {
-            anyhow::ensure!(generation==crate::state::core().private_generation.load(Ordering::SeqCst),"Chat is locked");
+            anyhow::ensure!(generation==crate::state::core().db.generation.load(Ordering::SeqCst),"Chat is locked");
             let _access = crate::locked::require_access(&conv)?;
         }
         if self.cancelled.load(Ordering::Acquire) { bail!("Media preparation was cancelled.") }

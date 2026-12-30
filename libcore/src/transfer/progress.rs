@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use rusqlite::params;
 
-use crate::db::Stores;
+use ::store::Stores;
 
-use super::wire::Manifest;
+use ::store::files::Manifest;
 
 const HISTORY: usize = 128;
 const RATE_WINDOW: Duration = Duration::from_secs(3);
@@ -288,7 +288,7 @@ fn saved(db: &Stores, file: [u8; 32], peer: Option<[u8; 32]>) -> anyhow::Result<
         let chunks = row.chunks();
         anyhow::ensure!(
             row.chunk_size > 0
-                && row.chunk_size as usize <= super::wire::CHUNK_SIZE
+                && row.chunk_size as usize <= ::store::files::CHUNK_SIZE
                 && chunks <= 8 * 1024 * 1024 / 32
                 && row.bits.len() == chunks.div_ceil(8)
                 && (chunks.is_multiple_of(8)
@@ -463,15 +463,15 @@ mod tests {
         let manifest = dev.retain(b"123456789", 4);
         let file = manifest.file_id();
         let activities = &dev.core.transfers.activity;
-        let guard = activities.start_serving(&dev.core.db, file, [2; 32], &manifest).unwrap();
+        let guard = activities.start_serving(dev.core.db, file, [2; 32], &manifest).unwrap();
         guard.record(0, 4).unwrap();
         super::super::store::forget_file(dev.core, &file);
         assert!(guard.record(1, 4).is_err());
-        assert!(Activities::default().details(&dev.core.db, file).unwrap().is_empty());
+        assert!(Activities::default().details(dev.core.db, file).unwrap().is_empty());
         dev.retain(b"123456789", 4);
-        let resent = activities.start_serving(&dev.core.db, file, [2; 32], &manifest).unwrap();
+        let resent = activities.start_serving(dev.core.db, file, [2; 32], &manifest).unwrap();
         resent.record(2, 1).unwrap();
-        let restored = Activities::default().details(&dev.core.db, file).unwrap();
+        let restored = Activities::default().details(dev.core.db, file).unwrap();
         assert_eq!(restored[0].bytes, 1, "a new offer cannot inherit forgotten history");
         assert_eq!(restored[0].groups, groups(&[0b100], 3));
     }

@@ -6,7 +6,7 @@ use rusqlite::types::ToSqlOutput;
 use rusqlite::types::ValueRef;
 use serde::Deserialize;
 use serde::Serialize;
-use ulid::Ulid;
+use ::ulid::Ulid;
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy)]
 pub struct ULID(Ulid);
@@ -17,14 +17,14 @@ impl From<Ulid> for ULID {
     }
 }
 
-impl From<ULID> for ulid::Ulid {
+impl From<ULID> for ::ulid::Ulid {
     fn from(val: ULID) -> Self {
         val.0
     }
 }
 
 impl std::ops::Deref for ULID {
-    type Target = ulid::Ulid;
+    type Target = ::ulid::Ulid;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
@@ -34,7 +34,7 @@ impl FromSql for ULID {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         value
             .as_str()?
-            .parse::<ulid::Ulid>()
+            .parse::<::ulid::Ulid>()
             .map(ULID)
             .map_err(|e| FromSqlError::Other(Box::new(e)))
     }

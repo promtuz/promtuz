@@ -35,7 +35,7 @@ use crate::people::contact::Contact;
 use crate::chats::conversation::Conversation;
 use crate::account::identity::Identity;
 use crate::chats::message::Message;
-use crate::db::messages::SYSTEM_CALL;
+use store::messages::SYSTEM_CALL;
 use crate::platform::CallEndReason;
 use crate::platform::CallEvent;
 use crate::state::core;

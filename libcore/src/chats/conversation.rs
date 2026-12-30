@@ -7,9 +7,9 @@ use rusqlite::{Connection, OptionalExtension};
 use ulid::Ulid;
 
 use crate::account::identity::Identity;
-use crate::db::all;
-use crate::db::messages::ConversationRow;
-use crate::db::messages::MemberRow;
+use store::all;
+use store::messages::ConversationRow;
+use store::messages::MemberRow;
 use crate::mls::GroupMeta;
 use crate::mls::GroupState;
 use crate::state::core;
@@ -527,21 +527,21 @@ impl Conversation {
         // These rows are the only pointer at a received attachment's bytes, and the transfer GC
         // reaps only failed or held partials.
         let mut orphaned = crate::chats::media::MediaFileIds::default();
-        orphaned.extend(crate::db::all(
+        orphaned.extend(store::all(
             conn,
             "SELECT DISTINCT file_id FROM message_media \
              WHERE conversation_id = ?1 AND file_id IS NOT NULL",
             [id.as_slice()],
             |r| r.get(0),
         )?);
-        orphaned.extend(crate::db::all(
+        orphaned.extend(store::all(
             conn,
             "SELECT DISTINCT file_id FROM message_media_renditions WHERE conversation_id = ?1",
             [id.as_slice()],
             |r| r.get(0),
         )?);
 
-        orphaned.extend(crate::db::all(
+        orphaned.extend(store::all(
             conn,
             "SELECT DISTINCT file_id FROM private_file_refs WHERE conversation_id=?1",
             [id.as_slice()], |r| r.get(0),
@@ -711,7 +711,7 @@ mod tests {
     /// stays, and a group id another chat still claims moves rather than colliding.
     #[test]
     fn rebinding_the_mls_group_keeps_history_and_evicts_the_previous_holder() {
-        let conn = open(crate::db::messages::migrate);
+        let conn = open(store::messages::migrate);
         let peer = [2u8; 32];
         let id = direct(&conn, &peer);
         Message::save_incoming_tx(&conn, id, peer, &[1; 16], "before the restore", 100, None)
@@ -735,7 +735,7 @@ mod tests {
     /// that DM at the group's keys.
     #[test]
     fn joining_a_group_leaves_the_inviters_dm_alone() {
-        let conn = open(crate::db::messages::migrate);
+        let conn = open(store::messages::migrate);
         let (inviter, third) = ([2u8; 32], [3u8; 32]);
         let dm = direct(&conn, &inviter);
         Conversation::bind_group_tx(&conn, &dm, &[0xAA; 32]).unwrap();
@@ -760,7 +760,7 @@ mod tests {
 
     #[test]
     fn transport_uses_only_existing_active_encrypted_chats() {
-        let conn = open(crate::db::messages::migrate);
+        let conn = open(store::messages::migrate);
         let (peer, admin) = ([12u8; 32], [13u8; 32]);
         let resolve = |paired| Conversation::for_peer_transport_tx(&conn, &ME, &peer, paired);
         assert_eq!(resolve(false), None);
@@ -793,7 +793,7 @@ mod tests {
     /// orphans for the caller to unlink after commit.
     #[test]
     fn clearing_history_hands_back_the_attachments_it_orphans() {
-        let conn = open(crate::db::messages::migrate);
+        let conn = open(store::messages::migrate);
         let group = Conversation::join_group_tx(&conn, &[2; 32], &[ME, [2; 32]]).unwrap();
         let file = [0xAB; 32];
         let media = MediaRow {

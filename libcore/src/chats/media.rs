@@ -1,9 +1,9 @@
 //! Media rows keyed by (conversation_id, dispatch_id); the caption lives in `messages.content`.
 use anyhow::Result;
 use rusqlite::OptionalExtension;
-use crate::db::all;
-use crate::db::from_row;
-use crate::db::one;
+use store::all;
+use store::from_row;
+use store::one;
 use crate::state::core;
 
 pub const KIND_IMAGE: u8 = 1;
@@ -44,7 +44,7 @@ impl MediaRow {
             let conv: [u8; 16] = row.get("conversation_id")?;
             let bytes: Vec<u8> = row.get("blob")?;
             let decode = || -> anyhow::Result<Self> {
-                let plain = crate::locked::open_bytes(&conv, &bytes)?;
+                let plain = store::vault::open_bytes(&conv, &bytes)?;
                 Ok(postcard::from_bytes(&plain)?)
             };
             return decode().map_err(|_| rusqlite::Error::InvalidQuery);
@@ -147,7 +147,7 @@ pub fn save_tx(
 ) -> Result<()> {
     // Keep the complete media descriptor inside one authenticated envelope. File offers remain
     // in that envelope. File data keys are separately wrapped for the same private chat.
-    let private=crate::locked::is_private_tx(conn,conv)?;
+    let private=store::vault::is_private_tx(conn,conv)?;
     let private_files=if private {row_file_ids(r)} else {Vec::new()};
     let sealed;
     let r = if private {
@@ -155,7 +155,7 @@ pub fn save_tx(
         sealed = MediaRow {
             kind: r.kind, group_id: None, mime: PRIVATE_MEDIA_MIME.into(), name: String::new(),
             size: 0, width: 0, height: 0, duration_ms: 0,
-            blob: Some(crate::locked::seal_bytes_tx(conn, conv, &postcard::to_allocvec(r)?)?),
+            blob: Some(store::vault::seal_bytes_tx(conn, conv, &postcard::to_allocvec(r)?)?),
             thumb: None, file_id: None, sticker: None, hd: None,
         };
         &sealed
@@ -204,7 +204,7 @@ pub(crate) fn privatize_tx(conn: &rusqlite::Connection, conv: &[u8;16]) -> Resul
     let preparing:Vec<([u8;16],Vec<u8>)>=all(conn,"SELECT dispatch_id,details FROM message_media_preparations WHERE conversation_id=?1",[conv],|r|Ok((r.get(0)?,r.get(1)?)))?;
     for (did,details) in preparing {
         conn.execute("UPDATE message_media_preparations SET details=?3 WHERE conversation_id=?1 AND dispatch_id=?2",
-            (conv.as_slice(),did.as_slice(),crate::locked::seal_bytes_tx(conn,conv,&details)?))?;
+            (conv.as_slice(),did.as_slice(),store::vault::seal_bytes_tx(conn,conv,&details)?))?;
     }
     Ok(())
 }
@@ -216,7 +216,7 @@ pub(crate) fn snapshot_tx(conn: &rusqlite::Connection, conv: &[u8;16]) -> Result
         |r| Ok((r.get::<_,[u8;16]>("dispatch_id")?, MediaRow::from_row(r)?)))?;
     let preparing = all(conn,"SELECT dispatch_id,details FROM message_media_preparations WHERE conversation_id=?1",[conv],
         |r|Ok((r.get::<_,[u8;16]>(0)?,r.get::<_,Vec<u8>>(1)?)))?
-        .into_iter().map(|(did,details)| Ok((did, crate::locked::open_if_sealed(conv,&details)?))).collect::<Result<_>>()?;
+        .into_iter().map(|(did,details)| Ok((did, store::vault::open_if_sealed(conv,&details)?))).collect::<Result<_>>()?;
     Ok(Snapshot { rows, preparing })
 }
 pub(crate) fn restore_tx(conn: &rusqlite::Connection, conv: &[u8;16], snapshot: Snapshot) -> Result<()> {
@@ -236,7 +236,7 @@ type PrivateFileRow=([u8;16],[u8;16],MediaRow);
 
 /// Private file references are read only from chat ciphertext and only for a live session.
 pub(crate) fn private_file_rows_tx(conn:&rusqlite::Connection,file:&[u8;32])->Result<Vec<PrivateFileRow>> {
-    let sessions=core().private_sessions.read().keys().copied().collect::<Vec<_>>();
+    let sessions=core().db.sessions.read().keys().copied().collect::<Vec<_>>();
     let mut found=Vec::new();
     for conv in sessions {
         let rows=all(conn,"SELECT * FROM message_media WHERE conversation_id=?1",[conv],|r|Ok((r.get::<_,[u8;16]>("dispatch_id")?,MediaRow::from_row(r)?)))?;
@@ -269,7 +269,7 @@ pub fn dump_preparations_tx(conn: &rusqlite::Connection, only: &str) -> rusqlite
 
 pub fn restore_preparations_tx(conn: &rusqlite::Connection, rows: &[PreparationBackup]) -> Result<()> {
     for row in rows {
-        if crate::locked::is_private_tx(conn, &row.conversation_id)? { continue; }
+        if store::vault::is_private_tx(conn, &row.conversation_id)? { continue; }
         let pending: common::proto::media::PreparingMedia = postcard::from_bytes(&row.details)?;
         conn.execute("INSERT OR IGNORE INTO message_media_preparations (conversation_id, dispatch_id, details)
             SELECT ?1, ?2, ?3 FROM messages m JOIN message_media mm
@@ -342,7 +342,7 @@ pub fn save_outgoing_full(
     }
     tx.commit()?;
     let Some(r) = r else { return Ok(msg) };
-    if crate::locked::is_private_tx(&db,conv)? { crate::locked::files::cleanup_plaintext_tx(&db)?; }
+    if store::vault::is_private_tx(&db,conv)? { crate::locked::files::cleanup_plaintext_tx(&db)?; }
     else { for file in row_file_ids(r) { crate::locked::files::publish_ordinary(&file)?; } }
     Ok(msg)
 }
@@ -351,14 +351,14 @@ pub fn save_outgoing_full(
 pub fn apply_revise(
     conv: &[u8; 16], dispatch_id: &[u8; 16], content: &str, media: Option<&MediaRow>, own: bool,
     author: Option<&[u8; 32]>,
-) -> Result<Option<crate::db::messages::MessageRow>> {
+) -> Result<Option<store::messages::MessageRow>> {
     let mut db = core().db.messages().lock();
     let tx = db.transaction()?;
     let n = tx.execute(
         "UPDATE messages SET content = ?1, edited = 1 \
          WHERE conversation_id = ?2 AND dispatch_id = ?3 AND outgoing = ?4 AND deleted = 0 \
            AND (?5 IS NULL OR sender_ipk = ?5)",
-        rusqlite::params![crate::locked::seal_tx(&tx, conv, content)?, conv.as_slice(), dispatch_id.as_slice(), own, author.map(|a| a.as_slice())],
+        rusqlite::params![store::vault::seal_tx(&tx, conv, content)?, conv.as_slice(), dispatch_id.as_slice(), own, author.map(|a| a.as_slice())],
     )?;
     if n == 0 {
         return Ok(None);
@@ -371,7 +371,7 @@ pub fn apply_revise(
     let row = tx.query_row(
         "SELECT * FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2",
         rusqlite::params![conv.as_slice(), dispatch_id.as_slice()],
-        crate::db::messages::MessageRow::from_row,
+        store::messages::MessageRow::from_row,
     )?;
     tx.commit()?;
     unlink_orphaned(core(), &db, old);
@@ -506,7 +506,7 @@ pub fn import_sticker_refs_tx(
 ) -> Result<usize> {
     let mut n = 0usize;
     for r in rows {
-        if crate::locked::is_private_tx(conn, &r.conversation_id)? { continue; }
+        if store::vault::is_private_tx(conn, &r.conversation_id)? { continue; }
         n += conn.execute(
             "UPDATE message_media SET sticker = ?3 \
              WHERE conversation_id = ?1 AND dispatch_id = ?2 AND sticker IS NULL",
@@ -622,7 +622,7 @@ pub fn import_rows_tx(conn: &rusqlite::Connection, rows: &[MediaBackupRow]) -> R
     rows.sort_by_key(|r| r.dispatch_id);
     let mut n = 0usize;
     for r in rows {
-        if crate::locked::is_private_tx(conn, &r.conversation_id)? { continue; }
+        if store::vault::is_private_tx(conn, &r.conversation_id)? { continue; }
         n += conn.execute(
             "INSERT OR IGNORE INTO message_media \
              (conversation_id, dispatch_id, kind, group_id, mime, name, size, width, height, blob, thumb, file_id, duration_ms) \
@@ -732,7 +732,7 @@ mod tests {
         assert_eq!(groups_for(&conv).unwrap().get(did.as_slice()), Some(&vec![7;16]));
         let path = crate::locked::files::retention_tx(&scope.core.db.messages().lock(), &conv, &file).unwrap().unwrap().path;
         assert_ne!(path, old); assert!(!std::fs::read(&path).unwrap().windows(bytes.len()).any(|part| part == bytes));
-        let mut opened = crate::locked::files::StorageFile::open(&path, false).unwrap();
+        let mut opened = store::files::StorageFile::open(&path, false).unwrap();
         let mut decoded = Vec::new(); opened.read_to_end(&mut decoded).unwrap(); assert_eq!(decoded, bytes);
         let host = crate::api::media::open_private_media(conv.to_vec(), file.to_vec()).unwrap();
         assert_eq!(host.read(0, 1024).unwrap(), bytes);
@@ -774,7 +774,7 @@ mod tests {
 
     #[test]
     fn hd_rendition_is_transactional_with_its_image_row() {
-        let conn = open(crate::db::messages::migrate);
+        let conn = open(store::messages::migrate);
         let conv = [1; 16];
         let did = [2; 16];
         let hd = common::proto::mls_wire::ImageRendition {

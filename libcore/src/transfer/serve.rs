@@ -47,7 +47,7 @@ pub(super) fn offered_to(c: &Core, file_id: &[u8; 32], peer: &[u8; 32], me: &[u8
     )
     .is_ok();
     if ordinary {return true}
-    if !crate::state::owns_stores(&c.db) {return false}
+    if !crate::state::owns_stores(c.db) {return false}
     let Ok(rows)=crate::chats::media::private_file_rows_tx(&db,file_id) else{return false};
     rows.into_iter().any(|(conv,did,_)| db.query_row("SELECT EXISTS(SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN conversation_members cm ON cm.conversation_id=c.id LEFT JOIN conversation_members mine ON mine.conversation_id=c.id AND mine.member_ipk=?4 WHERE m.conversation_id=?1 AND m.dispatch_id=?2 AND m.outgoing=1 AND m.deleted=0 AND cm.member_ipk=?3 AND cm.active=1 AND ((c.kind=?5 AND mine.active=1) OR (c.kind=?6 AND ?7)))",
         rusqlite::params![conv,did,peer,me,crate::chats::conversation::KIND_GROUP,crate::chats::conversation::KIND_DIRECT,paired],|r|r.get::<_,bool>(0)).unwrap_or(false))
@@ -154,7 +154,7 @@ fn sent_or_private(c: &Core, file_id: &[u8; 32]) -> Option<store::Retention> {
     // Apart, or the lock is still held for the second, which takes it too.
     let ordinary = store::retention_get_tx(&c.db.transfers().lock(), file_id);
     ordinary
-        .or_else(|| crate::state::owns_stores(&c.db).then(|| crate::locked::files::available_retention(file_id).ok().flatten()).flatten())
+        .or_else(|| crate::state::owns_stores(c.db).then(|| crate::locked::files::available_retention(file_id).ok().flatten()).flatten())
 }
 
 /// Any complete copy here: ours as sender whatever its expiry, an unlocked private one, or one we pulled.
@@ -187,13 +187,13 @@ async fn serve_v2_file(
         sent_or_private(c, &file_id)
     };
     let Some(retained) = retained else { return v2_error(s, v2::ErrorCode::Unavailable).await };
-    let manifest: wire::Manifest = match postcard::from_bytes(&retained.manifest) {
+    let manifest: ::store::files::Manifest = match postcard::from_bytes(&retained.manifest) {
         Ok(manifest) => manifest,
         Err(_) => return v2_error(s, v2::ErrorCode::Storage).await,
     };
     if manifest.file_id() != file_id
         || manifest.chunk_size == 0
-        || manifest.chunk_size as usize > wire::CHUNK_SIZE
+        || manifest.chunk_size as usize > ::store::files::CHUNK_SIZE
         || manifest.chunks.len() as u64 != manifest.total_size.div_ceil(manifest.chunk_size as u64)
         || manifest.total_size != retained.size
     {
@@ -210,10 +210,10 @@ async fn serve_v2_file(
         Ok(count) => count,
         Err(_) => return v2_error(s, v2::ErrorCode::InvalidRequest).await,
     };
-    let activity = c.transfers.activity.start_serving(&c.db, file_id, link.ipk, &manifest)
+    let activity = c.transfers.activity.start_serving(c.db, file_id, link.ipk, &manifest)
         .map_err(Failure::storage)?;
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = match crate::locked::files::StorageFile::open(&retained.path,false) {
+    let mut file = match ::store::files::StorageFile::open(&retained.path,false) {
         Ok(file) => file,
         Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e|e.kind() == std::io::ErrorKind::NotFound) => {
             return v2_error(s, v2::ErrorCode::Unavailable).await;
@@ -259,7 +259,7 @@ mod tests {
         let core = scope.core;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            crate::state::SCOPED.set(Some(core));
+            crate::state::set_scoped(Some(core));
             tx.send(held(core, &[7; 32]).is_none()).ok();
         });
         assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the lookup never came back"));

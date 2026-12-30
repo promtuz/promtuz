@@ -24,7 +24,7 @@ use gpui::prelude::*;
 use gpui::px;
 use gpui::size;
 use platform::Owner;
-use pz::db::app_prefs;
+use pz::sync::app_prefs;
 use ui::FocusNext;
 use ui::FocusPrevious;
 use ui::Motion;

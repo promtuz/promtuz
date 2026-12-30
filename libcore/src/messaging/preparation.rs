@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::chats::media;
 use crate::chats::media::MediaRow;
 use crate::chats::message::Message;
-use crate::db::messages::MessageRow;
+use store::messages::MessageRow;
 use crate::events::{Emittable, messaging::MessageEv};
 use crate::state::core;
 
@@ -152,7 +152,7 @@ fn current(
         )
         .optional()?;
     bytes.map(|bytes| {
-        let bytes=if crate::locked::is_private_tx(db,conversation)? {crate::locked::open_bytes(conversation,&bytes)?}else{bytes};
+        let bytes=if store::vault::is_private_tx(db,conversation)? {store::vault::open_bytes(conversation,&bytes)?}else{bytes};
         postcard::from_bytes(&bytes).map_err(Into::into)
     }).transpose()
 }
@@ -228,7 +228,7 @@ fn prepare(
     tx.execute(
         "INSERT INTO message_media_preparations (conversation_id, dispatch_id, details)
                 VALUES (?1, ?2, ?3)",
-        (conversation.as_slice(), pending.target.as_slice(), crate::locked::seal_bytes_tx(&tx,conversation,&postcard::to_allocvec(&pending)?)?),
+        (conversation.as_slice(), pending.target.as_slice(), store::vault::seal_bytes_tx(&tx,conversation,&postcard::to_allocvec(&pending)?)?),
     )?;
     tx.commit()?;
     Ok(Some(Stored { message, first }))
@@ -237,7 +237,7 @@ fn prepare(
 fn recaption_tx(tx: &rusqlite::Connection, conversation: &[u8; 16], target: &[u8; 16], caption: &str) -> Result<Message> {
     tx.execute(
         "UPDATE messages SET content = ?3 WHERE conversation_id = ?1 AND dispatch_id = ?2",
-        (conversation.as_slice(), target.as_slice(), crate::locked::seal_tx(tx, conversation, caption)?),
+        (conversation.as_slice(), target.as_slice(), store::vault::seal_tx(tx, conversation, caption)?),
     )?;
     let inner = tx.query_row(
         "SELECT * FROM messages WHERE conversation_id = ?1 AND dispatch_id = ?2",
@@ -539,7 +539,7 @@ mod tests {
         let path = files.path().join("messages.db");
         let reopen = || {
             let mut db = Connection::open(&path).unwrap();
-            crate::db::messages::migrate(&mut db);
+            store::messages::migrate(&mut db);
             *scope.core.db.messages().lock() = db;
         };
         reopen();

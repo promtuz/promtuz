@@ -8,7 +8,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout};
 
 use super::ranges::ChunkRange;
-use super::wire::{CHUNK_SIZE, InvalidFrame, Manifest};
+use store::files::CHUNK_SIZE;
+use store::files::Manifest;
+use super::wire::InvalidFrame;
 
 const HEADER_LEN: usize = 7;
 const REQUIRED: u8 = 1;
