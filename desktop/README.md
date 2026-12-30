@@ -17,13 +17,13 @@ Dependencies point down that list, and one feature never uses another.
 
 ```sh
 cargo run -p desktop           # plain binary
-./desktop/pkg/bundle-mac.sh    # target/Promtuz.app at the repo root, with its icon and name
+./desktop/pkg/bundle-mac.sh    # target/Promtuz Dev.app at the repo root, with an amber icon and its own account
 ./desktop/pkg/bundle-mac.sh --dmg  # target/Promtuz-<version>-macOS-<arch>.dmg
 ./desktop/pkg/build-linux.sh   # target/Promtuz-<version>-linux-x86_64.tar.gz
 ./desktop/pkg/build-windows.sh # target/Promtuz-Setup-<version>.exe and target/Promtuz-<version>-windows-x86_64.zip
 ```
 
-On macOS, install [uv](https://docs.astral.sh/uv/) for the disk image builder. The first run of `uvx` can download Python and dmgbuild. The `--dmg` option packages a release build for the build machine’s architecture. It leaves the local `target/Promtuz.app` alone. Open the DMG and drag Promtuz into Applications. Eject the image before launching the installed copy.
+On macOS, install [uv](https://docs.astral.sh/uv/) for the disk image builder. The first run of `uvx` can download Python and dmgbuild. The `--dmg` option packages a release build for the build machine’s architecture. It leaves the development build alone. Open the DMG and drag Promtuz into Applications. Eject the image before launching the installed copy.
 
 `pkg/macos/Installer.swift` draws the pixel background at 1× and 2×. Keep its arrow and label positions aligned with the native Finder icons in `pkg/macos/dmg.py`.
 
