@@ -802,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "backup"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "core",
  "gpui",
@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "chats"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "async-channel",
  "backup",
@@ -1602,7 +1602,7 @@ dependencies = [
 
 [[package]]
 name = "conversation"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2201,7 +2201,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "chats",
@@ -3096,7 +3096,7 @@ checksum = "312d2295c7302019c395cfb90dacd00a82a2eabd700429bba9c7a3f38dbbe11b"
 
 [[package]]
 name = "gateway"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4596,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "invite"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "core",
  "gpui",
@@ -5521,7 +5521,7 @@ checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 
 [[package]]
 name = "link"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "core",
@@ -5759,7 +5759,7 @@ dependencies = [
 
 [[package]]
 name = "media-bench"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "blake3",
  "promtuz-avif",
@@ -6131,7 +6131,7 @@ checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
 
 [[package]]
 name = "notices"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "async-channel",
  "conversation",
@@ -7237,7 +7237,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platform"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -7971,7 +7971,7 @@ dependencies = [
 
 [[package]]
 name = "recovery"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "core",
  "gpui",
@@ -8065,7 +8065,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "relay"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8144,7 +8144,7 @@ dependencies = [
 
 [[package]]
 name = "resolver"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -8723,7 +8723,7 @@ dependencies = [
 
 [[package]]
 name = "session"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -8747,7 +8747,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "gpui",
  "log",
@@ -8882,7 +8882,7 @@ dependencies = [
 
 [[package]]
 name = "sim"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "call",
@@ -9451,7 +9451,7 @@ dependencies = [
 
 [[package]]
 name = "tests"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -9927,7 +9927,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "emojis",
  "gpui",
