@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use crate::sync::app_prefs;
 
 pub(super) const SETTINGS: [&str; 5] = [
-    "message_requests", crate::net::p2p::consent::RELAY_ONLY,
+    "message_requests", crate::people::consent::RELAY_ONLY,
     "privacy_presence", "privacy_typing", "privacy_receipts",
 ];
 
@@ -65,7 +65,7 @@ pub(super) fn applied(e: &Entry) {
     if [&b"profile-key:"[..], b"profile-sharing:", b"profile-sent:", b"profile-host:"].iter().any(|p| e.key.starts_with(p)) {
         crate::people::profile_sync::store::wake();
     }
-    if e.key == crate::net::p2p::consent::RELAY_ONLY.as_bytes() {
+    if e.key == crate::people::consent::RELAY_ONLY.as_bytes() {
         crate::net::p2p::drop_refused();
     }
     if e.key == b"privacy_presence" {

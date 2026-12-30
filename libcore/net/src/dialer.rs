@@ -9,19 +9,15 @@ use common::quic::tunnel;
 use quinn::{Connection, ConnectionError, Endpoint};
 use thiserror::Error;
 
-use crate::net::seeds::ResolverSeed;
-use crate::state::core;
+use crate::seeds::ResolverSeed;
+use crate::net;
 
 const UDP_HEAD_START: Duration = Duration::from_secs(2);
 const TUNNEL_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 
-pub(crate) struct ClientConfigs {
+pub struct ClientConfigs {
     pub quic:  quinn::ClientConfig,
     pub roots: rustls::RootCertStore,
-}
-
-pub(crate) fn roots() -> anyhow::Result<&'static rustls::RootCertStore> {
-    Ok(&core().net.get().ok_or_else(|| anyhow::anyhow!("node dialer not initialized"))?.dialer.roots)
 }
 
 pub fn quinn_err<E>(e: E) -> DialerError
@@ -44,7 +40,7 @@ pub enum DialerError {
 }
 
 impl DialerError {
-    pub(crate) fn is_security(&self) -> bool {
+    pub fn is_security(&self) -> bool {
         matches!(self, Self::Security(_))
     }
 }
@@ -83,8 +79,8 @@ fn validate_protocol(conn: &Connection) -> Result<(), DialerError> {
 
 /// The outer Control pipe reveals no user identity; the inner protocol keeps its own
 /// authentication and privacy boundary.
-pub(crate) async fn connect(addr: SocketAddr, name: &str) -> Result<Connection, DialerError> {
-    let net = core().net.get().ok_or_else(|| io::Error::other("endpoint not initialized"))?;
+pub async fn connect(addr: SocketAddr, name: &str) -> Result<Connection, DialerError> {
+    let net = net().transport.get().ok_or_else(|| io::Error::other("endpoint not initialized"))?;
     connect_with(&net.endpoint, &net.dialer, addr, name).await
 }
 
@@ -248,7 +244,7 @@ async fn connect_tunnel(
         .await
         .map_err(quic_failure)?;
     validate_protocol(&conn)?;
-    core().spawn(async move {
+    net().spawn(async move {
         // No Connection clone here: a caller failing its handshake drops its last handle to close
         // it. The endpoint stays live until Quinn finishes that connection's drain.
         tokio::select! {
@@ -294,11 +290,7 @@ pub async fn connect_to_any_seed(seeds: &[ResolverSeed]) -> Result<Connection, D
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::net;
-
-    fn configs(role: ProtoRole, roots: rustls::RootCertStore) -> ClientConfigs {
-        ClientConfigs { quic: net::client_config(role, &roots), roots }
-    }
+    use crate::test_support as net;
 
     /// No downgrade: a security failure on either carrier beats a success on the other, and the
     /// successful carrier is closed.
@@ -333,7 +325,7 @@ mod tests {
             });
             let roots = if trusted { roots } else { rustls::RootCertStore::empty() };
             let result =
-                connect_with(&net::client_endpoint(), &configs(role, roots), addr, "localhost")
+                connect_with(&net::client_endpoint(), &net::configs(role, roots), addr, "localhost")
                     .await;
             assert!(matches!(result, Err(DialerError::Security(_))), "{role:?}: {result:?}");
             assert_eq!(tcp.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock, "{role:?}");
@@ -406,7 +398,7 @@ mod tests {
 
         let conn = connect_with(
             &net::client_endpoint(),
-            &configs(ProtoRole::Client, roots),
+            &net::configs(ProtoRole::Client, roots),
             addr,
             "localhost",
         )
@@ -447,7 +439,7 @@ mod tests {
         let started = tokio::time::Instant::now();
         let conn = connect_with(
             &net::client_endpoint(),
-            &configs(ProtoRole::Client, roots),
+            &net::configs(ProtoRole::Client, roots),
             addr,
             "localhost",
         )

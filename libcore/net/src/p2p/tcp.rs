@@ -15,8 +15,9 @@ use tokio::time::Instant;
 
 use super::diagnostics::{self, Event};
 use super::socket::TurnRoutes;
-use crate::account::identity::Identity;
-use crate::state::core;
+use crate::above;
+use crate::net;
+use crate::this_for;
 
 const HEAD_START: Duration = Duration::from_millis(600);
 const JOIN_DEADLINE: Duration = Duration::from_secs(8);
@@ -27,7 +28,7 @@ const DISCOVERY_CONCURRENCY: usize = 4;
 /// A peer may name a relay address, but never supplies the identity trusted by
 /// TLS. Only our resolver-authenticated local relay records supply that name.
 fn known_relay_name(relay: SocketAddr) -> Option<String> {
-    let db = core().db.network().lock();
+    let db = store::stores().network().lock();
     known_relay_name_in(&db, relay)
 }
 
@@ -103,24 +104,24 @@ where
 }
 
 async fn refresh_descriptors(wanted: SocketAddr) -> anyhow::Result<()> {
-    let seeds = &core()
-        .net
+    let seeds = &net()
+        .transport
         .get()
         .ok_or_else(|| anyhow::anyhow!("no trusted resolver seeds"))?
         .seeds;
-    let relays = race_seed_lookups(seeds.len(), &core().p2p.discovery_cursor, |index| {
+    let relays = race_seed_lookups(seeds.len(), &net().p2p.discovery_cursor, |index| {
         query_descriptors(&seeds[index], wanted)
     })
     .await?;
-    crate::net::relays::Relay::refresh(&relays)?;
+    crate::relays::Relay::refresh(&relays)?;
     Ok(())
 }
 
 async fn query_descriptors(
-    seed: &crate::net::seeds::ResolverSeed, wanted: SocketAddr,
+    seed: &crate::seeds::ResolverSeed, wanted: SocketAddr,
 ) -> anyhow::Result<Vec<RelayDescriptor>> {
     let address = seed.addr.resolve(DEFAULT_RESOLVER_PORT).await?;
-    let connection = crate::net::dialer::connect(address, &seed.key.to_string()).await?;
+    let connection = crate::dialer::connect(address, &seed.key.to_string()).await?;
     struct Guard(quinn::Connection);
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -154,24 +155,23 @@ pub(super) fn start(
     if !routes.lock().begin_tcp(&token, synth, relay) {
         return;
     }
-    let Some(identity) = Identity::get() else { return };
-    let ipk = identity.ipk();
+    let Some(ipk) = (above().local_ipk)() else { return };
     let weak = Arc::downgrade(routes);
-    let worker = core().spawn(async move {
+    let worker = net().spawn(async move {
         tokio::time::sleep(HEAD_START).await;
         if !needed(&weak, synth) { return; }
         let setup = async {
-            let roots = crate::net::dialer::roots()?;
-            let discovery = &core().p2p.relay_discovery;
+            let transport = net().transport.get().ok_or_else(|| anyhow::anyhow!("node dialer not initialized"))?;
+            let discovery = &net().p2p.relay_discovery;
             let name = refreshed_name(discovery, || known_relay_name(relay), || refresh_descriptors(relay))
                 .await.ok_or_else(|| anyhow::anyhow!("offered relay has no trusted identity"))?;
             anyhow::ensure!(needed(&weak, synth), "route no longer needs TCP");
-            let device = crate::devices::this_for(&ipk)?;
+            let device = this_for(&ipk)?;
             let request = Request::Assist {
                 token, device: device.auth, peer,
                 sign: Arc::new(move |message| Ok(ed25519_dalek::Signer::sign(&device, message).to_bytes())),
             };
-            tunnel::connect(relay, &name, roots, request).await
+            tunnel::connect(relay, &name, &transport.dialer.roots, request).await
         };
         let channel = match tokio::time::timeout(JOIN_DEADLINE, setup).await {
             Ok(Ok(channel)) => channel,
@@ -218,14 +218,14 @@ mod tests {
 
     #[test]
     fn offered_address_never_supplies_its_own_tls_identity() {
-        let db = crate::test_support::data::open(store::network::migrate);
+        let db = crate::test_support::open(store::network::migrate);
         let relay = |key: u8, addr: &str| RelayDescriptor {
             id:     NodeId::new([key; 32]),
             addr:   addr.parse().unwrap(),
             pubkey: Bytes([key; 32]),
         };
         let (trusted, other_port) = (relay(1, "203.0.113.10:443"), relay(2, "203.0.113.10:444"));
-        crate::net::relays::Relay::refresh_tx(&db, &[trusted.clone(), other_port]).unwrap();
+        crate::relays::Relay::refresh_tx(&db, &[trusted.clone(), other_port]).unwrap();
         let name = |addr: &str| known_relay_name_in(&db, addr.parse().unwrap());
         assert_eq!(name("203.0.113.10:443"), Some(trusted.id.to_string()));
         assert_eq!(name("[::ffff:203.0.113.10]:443"), Some(trusted.id.to_string()));

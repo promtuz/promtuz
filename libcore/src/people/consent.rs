@@ -1,6 +1,7 @@
 //! Our own devices and paired contacts may connect directly. Active group co-members may transfer
 //! through a relay without gaining access to our public or LAN addresses.
 
+use crate::net::p2p::Decision;
 use crate::sync::app_prefs;
 use crate::people::contact::Contact;
 use store::Stores;
@@ -18,15 +19,8 @@ pub fn relay_only() -> bool {
 #[uniffi::export]
 pub fn set_relay_only(on: bool) -> Result<(), CoreError> {
     if on { app_prefs::set(RELAY_ONLY, "on")? } else { app_prefs::remove(RELAY_ONLY)? }
-    super::drop_refused();
+    crate::net::p2p::drop_refused();
     Ok(())
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Decision {
-    Direct,
-    RelayedOnly,
-    No,
 }
 
 pub fn may_connect(ipk: &[u8; 32]) -> Decision {

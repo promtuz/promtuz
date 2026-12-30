@@ -491,7 +491,7 @@ pub async fn sync_messages() -> Result<(), CoreError> {
             loop {
                 let session = core().session();
                 if let Some(session) = session.filter(|s| s.conn.close_reason().is_none()) {
-                    return session.sync_incoming(ipk).await;
+                    return crate::messaging::online::sync_incoming(&session, ipk).await;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }

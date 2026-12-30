@@ -38,11 +38,12 @@ use super::punch;
 use super::signal;
 use super::socket::Poke;
 use super::tcp;
-use crate::state::core;
-use crate::utils::addr_short;
-use crate::utils::addrs_short;
+use crate::above;
+use crate::addr_short;
+use crate::addrs_short;
+use crate::net;
 
-/// Unchecked: identity comes from [`crate::transfer::auth`], which binds the IPK to the TLS key.
+/// Unchecked: identity comes from `transfer::auth`, which binds the IPK to the TLS key.
 const PEER_SNI: &str = "peer";
 const PUNCH_TIMEOUT: Duration = Duration::from_secs(10);
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(8);
@@ -64,20 +65,16 @@ fn channel_for(a: &Peer, b: &Peer) -> [u8; 8] {
     chan
 }
 
-fn rand_bytes<const N: usize>() -> [u8; N] {
-    rand::random()
-}
-
 /// Falls back to the connected relay even without UDP assist: its authenticated tunnel may still
 /// grant TCP assist. The `assist` flag means UDP assist only.
 fn assist_relay() -> Option<SocketAddr> {
-    let live = core()
+    let live = net()
         .session()
         .filter(|s| s.conn.close_reason().is_none())
         .map(|s| (s.relay.host.to_string(), s.relay.port, s.relay.assist));
     let (host, port) = match live.as_ref().filter(|(_, _, assist)| *assist) {
         Some((host, port, _)) => (host.clone(), *port),
-        None => match crate::net::relays::Relay::fetch_assist_capable() {
+        None => match crate::relays::Relay::fetch_assist_capable() {
             Some(r) => (r.host.to_string(), r.port),
             None => {
                 let (host, port, _) = live?;
@@ -94,7 +91,7 @@ async fn refresh_reflexive(ep: Arc<P2pEndpoint>) -> Option<SocketAddr> {
     if let Some(addr) = ep.reflexive.lock().cached(relay, REFLEXIVE_MAX_AGE) {
         return Some(addr);
     }
-    let tx = rand_bytes::<8>();
+    let tx = rand::random::<[u8; 8]>();
     let reply = ep.reflexive.lock().begin(tx, relay, REFLEXIVE_WAIT)?;
     struct ProbeGuard(Arc<P2pEndpoint>, [u8; 8]);
     impl Drop for ProbeGuard {
@@ -115,7 +112,7 @@ fn open_turn_route(
     // Re-sent every 4 s: a symmetric NAT drops an idle mapping and strands the relay's return path.
     let pokes = ep.pokes.clone();
     let alloc = RelayMsg::TurnAlloc { token }.encode();
-    let keepalive = core().spawn(async move {
+    let keepalive = net().spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(4));
         loop {
             tick.tick().await;
@@ -124,14 +121,14 @@ fn open_turn_route(
             }
         }
     });
-    (synth, (AbortGuard(keepalive), TurnGuard(ep, token)))
+    (synth, (AbortGuard::new(keepalive), TurnGuard(ep, token)))
 }
 
 /// quinn sends to the synth for the connection's whole life, so the route outlives the session.
 fn hold_route_while_open(
     ep: Arc<P2pEndpoint>, conn: Connection, guards: Vec<RouteGuards>, tasks: Vec<AbortGuard>,
 ) {
-    core().spawn(async move {
+    net().spawn(async move {
         conn.closed().await;
         diagnostics::record(if ep.turn.lock().is_direct(conn.remote_address()) {
             Event::DirectLost
@@ -147,6 +144,14 @@ fn expect_inbound(
     let (tx, rx) = mpsc::unbounded_channel();
     ep.inbound.lock().claim(&addrs, tx.clone());
     (rx, InboundGuard { ep, addrs, tx })
+}
+
+async fn dial(ep: &P2pEndpoint, addr: SocketAddr, what: &str) -> Result<Connection> {
+    timeout(DIAL_TIMEOUT, ep.endpoint.connect(addr, PEER_SNI)?)
+        .await
+        .map_err(|_| anyhow!("{what} dial timed out after {}s", DIAL_TIMEOUT.as_secs()))
+        .and_then(|r| r.map_err(Into::into))
+        .inspect_err(|_| diagnostics::record(Event::HandshakeFailed))
 }
 
 async fn punch_upgrade(
@@ -181,14 +186,13 @@ pub(super) async fn connect_inner(
     let (poke_tx, poke_rx) = mpsc::channel(64);
     ep.sessions.lock().insert(chan, poke_tx.clone());
     let poke_guard = PokeGuard { ep: ep.clone(), chan, tx: poke_tx };
-    let (offers, offer_tx) = signal::listen(peer);
-    let offer_guard = OfferGuard { peer, tx: offer_tx };
+    let (offers, offer_guard) = signal::listen(peer);
 
     let session = Session {
         ep: ep.clone(),
         peer,
         chan,
-        id: rand_bytes::<16>(),
+        id: rand::random::<[u8; 16]>(),
         answering,
         disclosure,
         poke_rx,
@@ -224,25 +228,25 @@ pub(super) async fn connect_inner(
     log::info!(
         "P2P[{}]: connected via {route} — {}",
         hex::encode(&peer.0[..4]),
-        addr_short(link.remote_address())
+        addr_short(link.conn.remote_address())
     );
     if !link.still_permitted() {
         link.conn.close(0u32.into(), b"consent revoked");
         bail!("consent: revoked during connection setup");
     }
-    ep.turn.lock().established(link.remote_address());
+    ep.turn.lock().established(link.conn.remote_address());
     ep.links.lock().publish(generation, link.clone())?;
     pending.0 = None;
     diagnostics::record(Event::LinkReady);
     let closed = link.conn.clone();
-    core().spawn(async move {
+    net().spawn(async move {
         closed.closed().await;
         // An old connection closing must never evict its replacement.
         ep.links.lock().remove_closed(&peer, closed.stable_id());
     });
     // Both ends serve pulls, so a file offered in either direction is fetchable over this link.
-    core().spawn(crate::transfer::serve_link(link.clone()));
-    crate::transfer::on_link_ready(peer.0);
+    net().spawn((above().serve_link)(link.clone()));
+    (above().link_ready)(peer.0);
     Ok(link)
 }
 
@@ -287,8 +291,8 @@ impl Session {
         // before it connects. A relay-only session publishes no candidates.
         let reflexive = if direct { refresh_reflexive(ep.clone()).await } else { None };
         let our_relay = assist_relay();
-        let my_token = rand_bytes::<16>();
-        let my_disco_key = rand_bytes::<32>();
+        let my_token = rand::random::<[u8; 16]>();
+        let my_disco_key = rand::random::<[u8; 32]>();
         let cands = if direct {
             let mut c = candidate::local_candidates(ep.port);
             c.extend(reflexive);
@@ -321,7 +325,7 @@ impl Session {
             let Session { poke_rx, poke_guard, offer_guard, mut offers, id, answering, .. } = self;
             let short = hex::encode(&peer.0[..4]);
             let upgrade_ep = ep.clone();
-            let upgrade = AbortGuard(core().spawn(async move {
+            let upgrade = AbortGuard::new(net().spawn(async move {
                 let _poke_guard = poke_guard;
                 let deadline = tokio::time::Instant::now() + SIGNAL_TIMEOUT;
                 let offer = loop {
@@ -357,11 +361,7 @@ impl Session {
                 );
                 punch_upgrade(upgrade_ep, poke_rx, key, offer.candidates, my_token, peer.0).await;
             }));
-            let conn = timeout(DIAL_TIMEOUT, ep.endpoint.connect(synth, PEER_SNI)?)
-                .await
-                .map_err(|_| anyhow!("bridge dial timed out after {}s", DIAL_TIMEOUT.as_secs()))
-                .and_then(|r| r.map_err(Into::into))
-                .inspect_err(|_| diagnostics::record(Event::HandshakeFailed))?;
+            let conn = dial(&ep, synth, "bridge").await?;
             hold_route_while_open(ep.clone(), conn.clone(), vec![guards], vec![upgrade]);
             return Ok((PeerLink::new(conn, true, disclosure, peer), "relay"));
         }
@@ -398,11 +398,7 @@ impl Session {
                     anyhow!("no relay and no direct path")
                 })?;
             log::info!("P2P[{}]: hole punched, dialing {}", self.short(), addr_short(addr));
-            let conn = timeout(DIAL_TIMEOUT, ep.endpoint.connect(addr, PEER_SNI)?)
-                .await
-                .map_err(|_| anyhow!("direct dial timed out after {}s", DIAL_TIMEOUT.as_secs()))
-                .and_then(|r| r.map_err(Into::into))
-                .inspect_err(|_| diagnostics::record(Event::HandshakeFailed))?;
+            let conn = dial(&ep, addr, "direct").await?;
             diagnostics::record(Event::DirectReady);
             hold_route_while_open(ep.clone(), conn.clone(), vec![], vec![]);
             return Ok((PeerLink::new(conn, true, disclosure, peer), "direct"));
@@ -435,7 +431,7 @@ impl Session {
         let short = hex::encode(&peer.0[..4]);
         let peer_cands = offer.candidates.clone();
         let upgrade_ep = ep.clone();
-        let upgrade = AbortGuard(core().spawn(async move {
+        let upgrade = AbortGuard::new(net().spawn(async move {
             let _poke_guard = poke_guard;
             if direct && !peer_cands.is_empty() {
                 punch_upgrade(upgrade_ep, poke_rx, key, peer_cands, token, peer.0).await;

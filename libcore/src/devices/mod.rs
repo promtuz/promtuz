@@ -25,6 +25,7 @@ use crate::account::identity::Identity;
 use crate::account::identity::cached_or_open;
 use crate::state::core;
 use mls::ThisDevice;
+pub(crate) use net::this_for;
 
 pub mod channel;
 pub(crate) mod key_packages;
@@ -53,12 +54,6 @@ pub(crate) fn this() -> Result<ThisDevice> {
 }
 
 /// This device, refusing when local state belongs to another identity.
-pub(crate) fn this_for(expected: &[u8; 32]) -> Result<ThisDevice> {
-    let device = this()?;
-    anyhow::ensure!(device.ipk() == *expected, "device belongs to another identity");
-    Ok(device)
-}
-
 pub(crate) fn auth_tx(conn: &Connection) -> Result<Option<DeviceAuth>> {
     let bytes: Option<Vec<u8>> = conn
         .query_row("SELECT device_auth FROM identity WHERE id = 0", [], |r| r.get(0))
@@ -385,6 +380,15 @@ pub async fn refresh_peer_list(ipk: [u8; 32]) -> Result<Option<DeviceList>> {
         rusqlite::params![&ipk[..], now_ms()],
     )?;
     Ok(peer_list(&ipk))
+}
+
+/// Every device of `ipk`, main first, fetching the list when we hold none.
+pub(crate) async fn devices_of(ipk: [u8; 32]) -> Vec<DeviceId> {
+    let list = match peer_list(&ipk) {
+        Some(l) => Some(l),
+        None => refresh_peer_list(ipk).await.ok().flatten(),
+    };
+    list.map(|l| l.devices.iter().map(|d| d.device_id).collect()).unwrap_or_default()
 }
 
 /// Lists older than a day, so removals spread even when no chat carries them.

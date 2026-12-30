@@ -1630,11 +1630,11 @@ dependencies = [
  "hpke-rs 0.8.2",
  "hpke-rs-crypto 0.8.1",
  "hpke-rs-libcrux 0.8.2",
- "if-addrs",
  "log",
  "lz4_flex 0.14.2",
  "media",
  "mls",
+ "net",
  "openmls",
  "openmls_basic_credential",
  "openmls_traits",
@@ -1644,10 +1644,8 @@ dependencies = [
  "promtuz-avif",
  "quinn",
  "rand 0.10.5",
- "rcgen",
  "reqwest",
  "rusqlite",
- "rustls",
  "serde",
  "serde_bytes",
  "sha2 0.11.3",
@@ -1664,7 +1662,6 @@ dependencies = [
  "uniffi",
  "uuid",
  "webrtc-util",
- "x509-parser",
  "zeroize",
 ]
 
@@ -6013,6 +6010,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
+]
+
+[[package]]
+name = "net"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "chacha20poly1305 0.11.0",
+ "common",
+ "ed25519-dalek 3.0.0",
+ "hex",
+ "if-addrs",
+ "log",
+ "mls",
+ "parking_lot 0.13.0",
+ "postcard",
+ "quinn",
+ "rand 0.10.5",
+ "rcgen",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "store",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "x509-parser",
 ]
 
 [[package]]

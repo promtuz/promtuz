@@ -1,6 +1,3 @@
-use std::net::Ipv4Addr;
-use std::sync::Arc;
-
 use ed25519_dalek::SigningKey;
 use tempfile::TempDir;
 
@@ -8,14 +5,11 @@ use crate::chats::conversation::Conversation;
 use crate::chats::media::MediaRow;
 use crate::chats::message::Message;
 use crate::net::p2p::PeerLink;
-use crate::net::peer_config::build_peer_client_cfg;
-use crate::net::peer_config::build_peer_server_cfg;
+use crate::net::test_support::TLS_SEED;
+use crate::net::test_support::handshake;
 use crate::state::Core;
 use crate::transfer::store;
 use crate::transfer::wire;
-
-/// Every loopback endpoint presents this TLS key, so each test identity binds to it.
-const TLS_SEED: [u8; 32] = [0xf4; 32];
 
 pub(crate) struct Device {
     pub core: &'static Core,
@@ -26,7 +20,7 @@ pub(crate) struct Device {
 /// paused clock covers them.
 pub(crate) fn device() -> Device {
     let (db, dir) = crate::test_support::data::stores();
-    let core = Box::leak(Box::new(Core::new(Box::leak(Box::new(db)), tokio::runtime::Handle::current())));
+    let core = Box::leak(Box::new(Core::new(Box::leak(Box::new(db)), crate::net::test_support::leaked())));
     Device { core, dir }
 }
 
@@ -122,36 +116,6 @@ pub(crate) fn identity_device(id: u8, device_id: common::proto::device::DeviceId
     let tls_pub = SigningKey::from_bytes(&TLS_SEED).verifying_key().to_bytes();
     let device = common::proto::device::DeviceAuth::certify(&key, device_id, [id; 32], tls_pub);
     wire::Auth { ipk: key.verifying_key().to_bytes(), tls_pub, device }
-}
-
-pub(crate) struct Handshake {
-    pub accepted:  Result<quinn::Connection, quinn::ConnectionError>,
-    pub dialed:    Result<quinn::Connection, quinn::ConnectionError>,
-    pub endpoints: [quinn::Endpoint; 2],
-}
-
-/// The dialer's small receive windows make a large response wait on its reader.
-pub(crate) async fn handshake() -> Handshake {
-    let _ = common::quic::config::setup_crypto_provider();
-    let key = Arc::new(common::quic::config::build_self_signed_ed25519_cert(
-        SigningKey::from_bytes(&TLS_SEED),
-    ));
-    let server = build_peer_server_cfg(key.clone()).unwrap();
-    let mut client = build_peer_client_cfg(key).unwrap();
-    let mut transport = quinn::TransportConfig::default();
-    transport.stream_receive_window((64u32 * 1024).into());
-    transport.receive_window((128u32 * 1024).into());
-    client.transport_config(Arc::new(transport));
-    let server = quinn::Endpoint::server(server, (Ipv4Addr::LOCALHOST, 0).into()).unwrap();
-    let mut dialer = quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
-    dialer.set_default_client_config(client);
-    let dial = dialer.connect(server.local_addr().unwrap(), "peer").unwrap();
-    let (accepted, dialed) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::join!(async { server.accept().await.unwrap().accept().unwrap().await }, dial)
-    })
-    .await
-    .expect("loopback handshake is bounded");
-    Handshake { accepted, dialed, endpoints: [server, dialer] }
 }
 
 /// The serving end (expecting `receiver`) and the pulling end (expecting `sender`) of one link.

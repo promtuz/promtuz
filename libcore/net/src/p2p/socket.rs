@@ -27,9 +27,10 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 
 use super::disco;
-use crate::net::peer_config::build_peer_client_cfg;
-use crate::net::peer_config::build_peer_server_cfg;
-use crate::utils::addr_short;
+use crate::peer_config::build_peer_client_cfg;
+use crate::peer_config::build_peer_server_cfg;
+use crate::above;
+use crate::addr_short;
 
 /// Anything past this many pending handshakes is unauthenticated UDP piling up.
 const MAX_INCOMING: usize = 16;
@@ -501,18 +502,10 @@ impl UdpPoller for PokePoller {
     }
 }
 
-pub struct BuiltEndpoint {
-    pub endpoint: Endpoint,
-    pub pokes: PokeSender,
-    pub inbox: mpsc::Receiver<Poke>,
-    pub stun_rx: mpsc::Receiver<StunReply>,
-    pub turn: Arc<Mutex<TurnRoutes>>,
-}
-
 /// `grease_quic_bit(false)` makes quinn drop a stray poke instead of parsing it as QUIC.
-pub fn build_endpoint() -> Result<BuiltEndpoint> {
+pub fn build_endpoint() -> Result<(Endpoint, Bound)> {
     let bound = PunchSocket::bind((Ipv6Addr::UNSPECIFIED, 0).into())?;
-    let key = Arc::new(build_self_signed_ed25519_cert(crate::devices::this()?.tls_key()));
+    let key = Arc::new(build_self_signed_ed25519_cert((above().this)()?.tls_key()));
 
     let mut ep_cfg = EndpointConfig::default();
     ep_cfg.grease_quic_bit(false);
@@ -523,17 +516,11 @@ pub fn build_endpoint() -> Result<BuiltEndpoint> {
     let mut endpoint = Endpoint::new_with_abstract_socket(
         ep_cfg,
         Some(server_cfg),
-        bound.socket,
+        bound.socket.clone(),
         Arc::new(TokioRuntime),
     )?;
     endpoint.set_default_client_config(build_peer_client_cfg(key)?);
-    Ok(BuiltEndpoint {
-        endpoint,
-        pokes: bound.pokes,
-        inbox: bound.inbox,
-        stun_rx: bound.stun_rx,
-        turn: bound.turn,
-    })
+    Ok((endpoint, bound))
 }
 
 #[cfg(test)]

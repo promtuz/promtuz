@@ -1,0 +1,38 @@
+[package]
+name = "net"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[features]
+host-tests = []
+test-support = ["rcgen", "store/test-support"]
+
+[dependencies]
+common = { path = "../../common", features = ["contracts", "crypto", "proto"] }
+store = { path = "../store" }
+mls = { path = "../mls" }
+anyhow.workspace = true
+quinn.workspace = true
+tokio.workspace = true
+rustls.workspace = true
+serde.workspace = true
+ed25519-dalek = { workspace = true, features = ["zeroize"] }
+rand.workspace = true
+hex.workspace = true
+log.workspace = true
+rusqlite = { version = "0.43.0", features = ["bundled", "hooks", "fallible_uint"] }
+parking_lot = { version = "0.13.0", features = ["arc_lock"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+thiserror = "2.0.21"
+blake3 = "1.8.9"
+if-addrs = "0.16.0"
+x509-parser = "0.18.1"
+chacha20poly1305 = "0.11.0"
+postcard = { version = "1.2.0", features = ["alloc"] }
+rcgen = { version = "0.14.12", optional = true }
+
+[dev-dependencies]
+store = { path = "../store", features = ["test-support"] }
+rcgen = "0.14.12"
+tokio = { workspace = true, features = ["full", "test-util"] }

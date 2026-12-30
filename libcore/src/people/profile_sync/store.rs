@@ -848,36 +848,7 @@ mod tests {
         .unwrap();
         let publications = Arc::new(parking_lot::Mutex::new(BTreeMap::<u8, Value>::new()));
         let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        use common::proto::client_rel::{
-            CHandshakePacket, SHandshakePacket, ServerHandshakeResultP,
-        };
-        use common::quic::protorole::ProtoRole;
-        let (endpoint, roots) = net::server(ProtoRole::Client);
-        let relay = crate::net::relays::Relay {
-            id: "localhost".into(),
-            host: "127.0.0.1".into(),
-            port: endpoint.local_addr().unwrap().port(),
-            pubkey: None,
-            assist: false,
-        };
-        assert!(
-            scope
-                .core
-                .net
-                .set(crate::state::Net {
-                    endpoint: net::client_endpoint(),
-                    dialer: crate::net::dialer::ClientConfigs {
-                        quic: net::client_config(ProtoRole::Client, &roots),
-                        roots
-                    },
-                    seeds: vec![],
-                })
-                .is_ok()
-        );
-        scope.core.db.network().lock().execute(
-            "INSERT INTO relays(id,host,port,protocol_version,window_start,last_seen) VALUES ('localhost','127.0.0.1',?1,?2,0,0)",
-            (relay.port, common::PROTOCOL_VERSION),
-        ).unwrap();
+        let (endpoint, relay) = net::relay_host(scope.core);
         let task = tokio::spawn({
             let publications = publications.clone();
             let sent = sent.clone();
@@ -885,41 +856,7 @@ mod tests {
                 let mut lose_ack = true;
                 while let Some(incoming) = endpoint.accept().await {
                     let theirs = incoming.await.unwrap();
-                    let (mut tx, mut rx) = theirs.accept_bi().await.unwrap();
-                    let CHandshakePacket::Hello { device, .. } =
-                        CHandshakePacket::unpack(&mut rx).await.unwrap()
-                    else {
-                        panic!("hello")
-                    };
-                    let nonce = [8; 32];
-                    SHandshakePacket::Challenge { nonce: nonce.into() }
-                        .send(&mut tx)
-                        .await
-                        .unwrap();
-                    let CHandshakePacket::Proof { sig } =
-                        CHandshakePacket::unpack(&mut rx).await.unwrap()
-                    else {
-                        panic!("proof")
-                    };
-                    common::crypto::verify_ed25519(
-                        &device.device_pk.0,
-                        &common::proto::client_rel::client_auth_message(
-                            &nonce,
-                            &common::quic::client_auth_binding(&theirs).unwrap(),
-                        ),
-                        &sig.0,
-                    )
-                    .unwrap();
-                    SHandshakePacket::HandshakeResult(ServerHandshakeResultP::Accept {
-                        timestamp: common::utils::now_secs(),
-                        relay_node_id: None,
-                        assist: false,
-                        turn_port: None,
-                    })
-                    .send(&mut tx)
-                    .await
-                    .unwrap();
-                    tx.finish().unwrap();
+                    net::accept_handshake(&theirs, |_| {}).await;
                     while let Ok((mut tx, mut rx)) = theirs.accept_bi().await {
                         let packet = CRelayPacket::unpack(&mut rx).await.unwrap();
                         let response = match packet {

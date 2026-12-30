@@ -631,7 +631,7 @@ async fn default_store() -> Result<u16> {
 }
 
 async fn fetch_directory() -> Result<Vec<common::proto::client_res::StoreDescriptor>> {
-    let seeds = &core().net.get().context("resolver seeds not set")?.seeds;
+    let seeds = &core().transport.get().context("resolver seeds not set")?.seeds;
     let conn = connect_to_any_seed(seeds).await?;
     let (mut send, mut recv) = conn.open_bi().await?;
     send.write_all(&ClientRequest::GetStores().pack()?).await?;

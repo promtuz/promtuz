@@ -8,6 +8,7 @@ members = [
     "libcore/store",
     "libcore/media",
     "libcore/mls",
+    "libcore/net",
     "desktop/app",
     "desktop/features/backup",
     "desktop/features/chats",

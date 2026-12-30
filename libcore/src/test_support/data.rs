@@ -4,12 +4,8 @@ use tempfile::TempDir;
 
 use store::Stores;
 
-/// A fresh in-memory database with the real schema, e.g. `open(db::messages::migrate)`.
-pub(crate) fn open(migrate: fn(&mut Connection)) -> Connection {
-    let mut conn = Connection::open_in_memory().unwrap();
-    migrate(&mut conn);
-    conn
-}
+pub(crate) use crate::net::test_support::open;
+pub(crate) use crate::net::test_support::with_failing_trigger;
 
 /// One device's databases, all in memory. The directory backs `files_dir` and lives as long as
 /// the returned handle.
@@ -33,19 +29,4 @@ pub(crate) fn identity(conn: &Connection, n: u8) -> SigningKey {
 /// The `n`th ULID, so rows sort by `n` without waiting on the clock.
 pub(crate) fn ulid(n: u8) -> String {
     ulid::Ulid::from_parts(u64::from(n), 0).to_string()
-}
-
-/// Runs `f` while every `op` (`INSERT`, `UPDATE` or `DELETE`) on `table` fails, as a full disk
-/// would fail it.
-pub(crate) fn with_failing_trigger<T>(
-    conn: &mut Connection, table: &str, op: &str, f: impl FnOnce(&mut Connection) -> T,
-) -> T {
-    conn.execute_batch(&format!(
-        "CREATE TEMP TRIGGER injected_failure BEFORE {op} ON {table} \
-         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;"
-    ))
-    .unwrap();
-    let out = f(conn);
-    conn.execute_batch("DROP TRIGGER temp.injected_failure;").unwrap();
-    out
 }

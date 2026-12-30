@@ -16,7 +16,7 @@ use x509_parser::oid_registry::asn1_rs::oid;
 use x509_parser::prelude::FromDer;
 use x509_parser::prelude::X509Certificate;
 
-use crate::net::p2p::protocol::ALPN;
+use crate::p2p::protocol::ALPN;
 
 const ED25519_OID: x509_parser::der_parser::Oid<'static> = oid!(1.3.101 .112);
 

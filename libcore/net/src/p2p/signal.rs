@@ -8,9 +8,11 @@ use common::proto::mls_wire::AppPayload;
 use common::utils::now_ms;
 use tokio::sync::mpsc;
 
-use crate::state::core;
-use crate::utils::addr_short;
-use crate::utils::addrs_short;
+use crate::above;
+use crate::addr_short;
+use crate::addrs_short;
+use crate::net;
+use crate::p2p::Decision;
 
 const CLOCK_SKEW_MS: u64 = 5_000;
 
@@ -40,11 +42,10 @@ impl Offer {
     }
 }
 
-/// The returned sender identifies this listener to [`stop`].
-pub(crate) fn listen(peer: super::Peer) -> (mpsc::UnboundedReceiver<Offer>, mpsc::UnboundedSender<Offer>) {
+pub(crate) fn listen(peer: super::Peer) -> (mpsc::UnboundedReceiver<Offer>, super::OfferGuard) {
     let (tx, rx) = mpsc::unbounded_channel();
-    core().p2p.offer_listeners.lock().insert(peer, tx.clone());
-    if let Some(buffered) = core().p2p.early_offers.lock().remove(&peer) {
+    net().p2p.offer_listeners.lock().insert(peer, tx.clone());
+    if let Some(buffered) = net().p2p.early_offers.lock().remove(&peer) {
         if buffered.is_fresh(now_ms()) {
             log::info!("P2P[{}]: draining buffered offer", hex::encode(&peer.0[..4]));
             let _ = tx.send(buffered);
@@ -52,11 +53,11 @@ pub(crate) fn listen(peer: super::Peer) -> (mpsc::UnboundedReceiver<Offer>, mpsc
             log::debug!("P2P[{}]: buffered offer expired, dropped", hex::encode(&peer.0[..4]));
         }
     }
-    (rx, tx)
+    (rx, super::OfferGuard { peer, tx })
 }
 
 /// `to` is the device the offer names; another device of ours leaves it alone.
-pub(crate) fn deliver(from: super::Peer, to: Option<common::proto::device::DeviceId>, mut offer: Offer) {
+pub fn deliver(from: super::Peer, to: Option<common::proto::device::DeviceId>, mut offer: Offer) {
     let Ok(me) = super::me() else { return };
     if from == me || to.is_some_and(|d| d != me.1) || (from.0 == me.0 && to.is_none()) {
         return;
@@ -67,45 +68,36 @@ pub(crate) fn deliver(from: super::Peer, to: Option<common::proto::device::Devic
         log::info!("P2P[{}]: offer expired in transit, dropped", hex::encode(&from.0[..4]));
         return;
     }
-    let listener = core().p2p.offer_listeners.lock().get(&from).cloned();
+    let listener = net().p2p.offer_listeners.lock().get(&from).cloned();
     match listener {
         Some(tx) if tx.send(offer.clone()).is_ok() => {},
         _ => {
-            if matches!(crate::net::p2p::consent::may_connect(&from.0), crate::net::p2p::consent::Decision::No)
-            {
+            if (above().may_connect)(&from.0) == Decision::No {
                 log::info!("P2P[{}]: offer denied by consent", hex::encode(&from.0[..4]));
                 return;
             }
             // Disclosure is reciprocal: a peer who showed us their addresses gets ours; one who
             // offered only a bridge gets only a bridge.
             let disclosure = if offer.candidates.is_empty() {
-                crate::net::p2p::Disclosure::RelayOnly
+                crate::p2p::Disclosure::RelayOnly
             } else {
-                crate::net::p2p::Disclosure::Direct
+                crate::p2p::Disclosure::Direct
             };
             log::info!(
                 "P2P[{}]: offer arrived with no waiting session ({} cands) — answering {}",
                 hex::encode(&from.0[..4]),
                 offer.candidates.len(),
-                if disclosure == crate::net::p2p::Disclosure::Direct { "direct" } else { "relayed" }
+                if disclosure == crate::p2p::Disclosure::Direct { "direct" } else { "relayed" }
             );
             let session = offer.session;
-            core().p2p.early_offers.lock().insert(from, offer);
-            core().spawn(async move {
-                let r = crate::net::p2p::connect_with(from, disclosure, Some(session)).await;
+            net().p2p.early_offers.lock().insert(from, offer);
+            net().spawn(async move {
+                let r = crate::p2p::connect_with(from, disclosure, Some(session)).await;
                 if let Err(e) = r {
                     log::debug!("P2P[{}]: answer ended — {e}", hex::encode(&from.0[..4]));
                 }
             });
         },
-    }
-}
-
-/// A newer session for the same peer keeps its own listener.
-pub(crate) fn stop(peer: super::Peer, tx: &mpsc::UnboundedSender<Offer>) {
-    let mut listeners = core().p2p.offer_listeners.lock();
-    if listeners.get(&peer).is_some_and(|t| t.same_channel(tx)) {
-        listeners.remove(&peer);
     }
 }
 
@@ -118,19 +110,10 @@ pub(crate) async fn send_offer(peer: super::Peer, offer: &Offer) -> Result<()> {
         offer.relay.map(addr_short).unwrap_or_else(|| "none".into()),
         if offer.in_reply_to.is_some() { " (reply)" } else { "" },
     );
-    // Only this member, via a shared group when there is no paired direct chat; never a broadcast.
-    // Our own devices are reached through Saved Messages' group.
     let (ipk, device) = peer;
     let from = super::me()?;
-    let conversation = if ipk == from.0 {
-        crate::sync::own_group()
-    } else {
-        let paired = crate::people::contact::Contact::is_paired(&ipk);
-        crate::chats::conversation::Conversation::for_peer_transport(&ipk, paired)
-    }
-    .ok_or_else(|| anyhow::anyhow!("no shared chat for peer signaling"))?;
-    crate::messaging::send_control_to(
-        conversation,
+    (above().send_signal)(
+        ipk,
         AppPayload::P2pOffer {
             from_device:   from.1,
             to_device:     Some(device),
@@ -142,7 +125,6 @@ pub(crate) async fn send_offer(peer: super::Peer, offer: &Offer) -> Result<()> {
             token:         offer.token,
             disco_key:     offer.disco_key,
         },
-        ipk,
     )
     .await
 }

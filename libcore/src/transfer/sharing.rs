@@ -658,7 +658,7 @@ mod tests {
         let old_link = linked(&old, &receiver).await;
         let (server, local) = (old_link.server.clone(), old.clone());
         let old_peer = tokio::spawn(async move {
-            let (mut s, mut r) = server.accept_stream().await.unwrap();
+            let (mut s, mut r) = server.conn.accept_bi().await.unwrap();
             super::super::auth::exchange(&server.conn, &mut s, &mut r, server.ipk, &local)
                 .await
                 .unwrap();

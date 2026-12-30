@@ -19,22 +19,23 @@ use quinn::Endpoint;
 use quinn::TransportConfig;
 use tokio_util::sync::CancellationToken;
 
+use crate::messaging::online;
+use crate::messaging::online::RelayConnError;
+use crate::messaging::online::ResolveError;
 use crate::net::seeds::ResolverSeed;
 use crate::net::seeds::parse_seeds;
 use crate::account::identity::Identity;
 use crate::net::relays::Relay;
 use crate::net::relays::RelayError;
-use crate::net::relays::ResolveError;
 use crate::events::Emittable;
 use crate::events::connection::ConnectionState;
 use crate::platform::CoreError;
 use crate::platform::CoreEvents;
 use crate::platform::SecureStore;
 use crate::net::dialer::ClientConfigs;
-use crate::net::server::RelayConnError;
-use crate::state::Net;
 use crate::state::core;
-use crate::utils::node_short;
+use net::Transport;
+use net::node_short;
 
 /// Root CA for relay and resolver TLS, read at build time from the gitignored `.tls/RootCA.pem`.
 const ROOT_CA: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../.tls/RootCA.pem"));
@@ -94,8 +95,8 @@ fn init_inner(
 
     endpoint.set_default_client_config(client_cfg.clone());
     let dialer = ClientConfigs { quic: client_cfg, roots };
-    core.net
-        .set(Net { endpoint, dialer, seeds: seeds.clone() })
+    core.transport
+        .set(Transport { endpoint, dialer, seeds: seeds.clone() })
         .map_err(|_| anyhow::anyhow!("init called twice"))?;
 
     let started = std::time::SystemTime::now();
@@ -210,7 +211,7 @@ pub fn on_task_removed() {
 }
 
 /// The crates whose records the log sinks keep.
-const OURS: [&str; 4] = ["core", "store", "media", "mls"];
+const OURS: [&str; 5] = ["core", "store", "media", "mls", "net"];
 
 pub fn is_ours(target: &str) -> bool {
     OURS.contains(&target.split("::").next().unwrap_or_default())
@@ -289,7 +290,7 @@ async fn relay_loop(seeds: Vec<ResolverSeed>, cancel: CancellationToken) -> Resu
             Ok(relay) => relay,
             Err(RelayError::NoneAvailable) => {
                 debug!("no relay available, resolving");
-                match Relay::resolve(&seeds).await {
+                match online::resolve_relays(&seeds).await {
                     Ok(_) => {},
                     Err(ResolveError::EmptyResponse) => {
                         error!("resolver returned no relays; retrying")
@@ -332,7 +333,7 @@ async fn relay_loop(seeds: Vec<ResolverSeed>, cancel: CancellationToken) -> Resu
         }
         let mut switched = false;
         let connected = tokio::select! {
-            result = relay.connect(ipk) => Some(result),
+            result = online::connect(relay, ipk) => Some(result),
             _ = &mut retry => {
                 switched = true;
                 None

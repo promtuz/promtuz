@@ -34,8 +34,10 @@ use tokio_util::sync::CancellationToken;
 
 use store::all;
 use store::one;
-use crate::net::dialer::connect_to_any_seed;
-use crate::state::core;
+use crate::dialer::connect_to_any_seed;
+use crate::above;
+use crate::net;
+use crate::this_for;
 
 const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(15);
 const GATEWAY_RETRY_AFTER: Duration = Duration::from_secs(600);
@@ -54,29 +56,28 @@ pub(crate) struct Push {
 /// Per-install key, sealed by the platform and excluded from identity backups.
 /// Restarting the app must not replace a still-working relay/gateway binding.
 fn push_key() -> Result<SigningKey> {
-    let mut key = core().push.key.lock();
+    let mut key = net().push.key.lock();
     if let Some(key) = key.as_ref() {
         return Ok(key.clone());
     }
-    let store = core().secure_store.get().context("secure store not initialized")?;
-    let db = core().db.network().lock();
-    let loaded = load_push_key(&db, store.as_ref())?;
+    let db = store::stores().network().lock();
+    let loaded = load_push_key(&db, above().seal, above().unseal)?;
     *key = Some(loaded.clone());
     Ok(loaded)
 }
 
-fn load_push_key(
-    db: &rusqlite::Connection, store: &dyn crate::platform::SecureStore,
-) -> Result<SigningKey> {
+type Seal = fn(Vec<u8>) -> Result<Vec<u8>>;
+
+fn load_push_key(db: &rusqlite::Connection, seal: Seal, unseal: Seal) -> Result<SigningKey> {
     let sealed: Option<Vec<u8>> =
         one(db, "SELECT sealed_key FROM push_identity WHERE singleton = 1", [], |r| r.get(0))?;
     let seed = match sealed {
         Some(sealed) => {
-            store.open(sealed)?.try_into().map_err(|_| anyhow!("invalid push key length"))?
+            unseal(sealed)?.try_into().map_err(|_| anyhow!("invalid push key length"))?
         },
         None => {
             let seed: [u8; 32] = rand::random();
-            let sealed = store.seal(seed.to_vec())?;
+            let sealed = seal(seed.to_vec())?;
             db.execute(
                 "INSERT INTO push_identity (singleton, sealed_key) VALUES (1, ?1)",
                 [sealed],
@@ -88,7 +89,7 @@ fn load_push_key(
 }
 
 pub fn request_registration() {
-    core().push.refresh.notify_one();
+    net().push.refresh.notify_one();
 }
 
 pub async fn maintain_registration(cancel: CancellationToken) -> Result<()> {
@@ -97,7 +98,7 @@ pub async fn maintain_registration(cancel: CancellationToken) -> Result<()> {
     loop {
         tokio::select! {
             _ = tokio::time::sleep(wait) => {},
-            _ = core().push.refresh.notified() => {},
+            _ = net().push.refresh.notified() => {},
             _ = cancel.cancelled() => return Ok(()),
         }
         let result = async {
@@ -123,9 +124,9 @@ pub async fn maintain_registration(cancel: CancellationToken) -> Result<()> {
 pub async fn register_push() -> Result<()> {
     let pseudonym = push_key()?.verifying_key().to_bytes();
     let timestamp = now_ms();
-    let ipk = crate::account::identity::Identity::local_ipk().context("no identity")?;
+    let ipk = (above().local_ipk)().context("no identity")?;
     let sig = ed25519_dalek::Signer::sign(
-        &crate::devices::this_for(&ipk)?,
+        &this_for(&ipk)?,
         &push_pseudonym_signing_input(&ipk, &pseudonym, timestamp),
     )
     .to_bytes();
@@ -133,7 +134,7 @@ pub async fn register_push() -> Result<()> {
         CRelayPacket::RegisterPush { pseudonym: Bytes(pseudonym), timestamp, sig: Bytes(sig) }
             .pack()
             .map_err(|e| anyhow!("pack register_push: {e}"))?;
-    let Some(conn) = core().session().map(|s| s.conn.clone()) else { return Ok(()) };
+    let Some(conn) = net().session().map(|s| s.conn.clone()) else { return Ok(()) };
     timeout(REGISTRATION_TIMEOUT, async {
         let (mut tx, _rx) = conn.open_bi().await?;
         tx.write_all(&bytes).await?;
@@ -148,7 +149,7 @@ pub async fn register_push() -> Result<()> {
 }
 
 pub async fn set_push_token(token: Vec<u8>) -> Result<()> {
-    *core().push.token.write() = Some(token);
+    *net().push.token.write() = Some(token);
     request_registration();
     register_token_at_gateway().await
 }
@@ -156,9 +157,9 @@ pub async fn set_push_token(token: Vec<u8>) -> Result<()> {
 /// Dials the gateway directly so the relay never learns the token, and signs with `P` so the
 /// gateway never learns the IPK.
 pub async fn register_token_at_gateway() -> Result<()> {
-    let push = &core().push;
+    let push = &net().push;
     let _guard = push.registration.lock().await;
-    if core().net.get().is_none() {
+    if net().transport.get().is_none() {
         return Err(anyhow!("endpoint not initialized"));
     }
     let Some(token) = push.token.read().clone() else { return Ok(()) };
@@ -186,7 +187,7 @@ pub async fn register_token_at_gateway() -> Result<()> {
 
 /// CA-attested capabilities from a dialed node's leaf cert. The node is the TLS server, so its
 /// chain was validated against the root CA in the handshake.
-pub(crate) fn capabilities_from_conn(conn: &quinn::Connection) -> Option<NodeCapabilities> {
+pub fn capabilities_from_conn(conn: &quinn::Connection) -> Option<NodeCapabilities> {
     let identity = conn.peer_identity()?;
     let chain = identity.downcast_ref::<Vec<rustls::pki_types::CertificateDer<'static>>>()?;
     cert_capabilities(chain.first()?)
@@ -194,7 +195,7 @@ pub(crate) fn capabilities_from_conn(conn: &quinn::Connection) -> Option<NodeCap
 
 async fn send_registration(gateway: &GatewayDescriptor, token: Vec<u8>) -> Result<()> {
     let reg = RegisterToken::signed(&push_key()?, PushProvider::Fcm, token);
-    let conn = crate::net::dialer::connect(gateway.addr, &gateway.id.to_string()).await?;
+    let conn = crate::dialer::connect(gateway.addr, &gateway.id.to_string()).await?;
 
     // The resolver checked this gateway's cert when it registered. The token still goes only to a
     // node that answers here with a CA-issued cert carrying PUSH_GATEWAY.
@@ -216,8 +217,8 @@ async fn send_registration(gateway: &GatewayDescriptor, token: Vec<u8>) -> Resul
     }
 }
 
-pub(crate) async fn fetch_gateways() -> Result<Vec<GatewayDescriptor>> {
-    let seeds = &core().net.get().context("resolver seeds not set")?.seeds;
+pub async fn fetch_gateways() -> Result<Vec<GatewayDescriptor>> {
+    let seeds = &net().transport.get().context("resolver seeds not set")?.seeds;
     let conn = connect_to_any_seed(seeds).await?;
     let (mut send, mut recv) = conn.open_bi().await?;
     send.write_all(&ClientRequest::GetGateways().pack()?).await?;
@@ -234,7 +235,7 @@ pub(crate) async fn fetch_gateways() -> Result<Vec<GatewayDescriptor>> {
 }
 
 fn cached_gateways() -> Vec<GatewayDescriptor> {
-    let rows = all(&core().db.network().lock(), "SELECT id, addr, pubkey FROM gateways", [], |row| {
+    let rows = all(&store::stores().network().lock(), "SELECT id, addr, pubkey FROM gateways", [], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, [u8; 32]>(2)?))
     });
     rows.unwrap_or_default()
@@ -250,7 +251,7 @@ fn cached_gateways() -> Vec<GatewayDescriptor> {
 }
 
 fn cache_gateways(gateways: &[GatewayDescriptor]) {
-    let conn = core().db.network().lock();
+    let conn = store::stores().network().lock();
     for g in gateways {
         let _ = conn.execute(
             "INSERT INTO gateways (id, addr, pubkey) VALUES (?1, ?2, ?3)
@@ -264,27 +265,17 @@ fn cache_gateways(gateways: &[GatewayDescriptor]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::CoreError;
-    use crate::platform::SecureStore;
 
-    struct XorStore;
-
-    impl SecureStore for XorStore {
-        fn seal(&self, bytes: Vec<u8>) -> Result<Vec<u8>, CoreError> {
-            Ok(bytes.into_iter().map(|b| b ^ 0xA5).collect())
-        }
-
-        fn open(&self, bytes: Vec<u8>) -> Result<Vec<u8>, CoreError> {
-            self.seal(bytes)
-        }
+    fn xor(bytes: Vec<u8>) -> Result<Vec<u8>> {
+        Ok(bytes.into_iter().map(|b| b ^ 0xA5).collect())
     }
 
     /// A new key would orphan the gateway registration, and with it every wake.
     #[test]
     fn push_identity_survives_cache_loss() {
-        let db = crate::test_support::data::open(store::network::migrate);
-        let first = load_push_key(&db, &XorStore).unwrap();
-        let reopened = load_push_key(&db, &XorStore).unwrap();
+        let db = crate::test_support::open(store::network::migrate);
+        let first = load_push_key(&db, xor, xor).unwrap();
+        let reopened = load_push_key(&db, xor, xor).unwrap();
         assert_eq!(first.verifying_key(), reopened.verifying_key());
         let sealed: Vec<u8> =
             db.query_row("SELECT sealed_key FROM push_identity", [], |r| r.get(0)).unwrap();

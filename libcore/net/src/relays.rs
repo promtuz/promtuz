@@ -2,27 +2,14 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use common::PROTOCOL_VERSION;
-use common::proto::client_res::ClientRequest;
-use common::proto::client_res::ClientResponse;
 use common::proto::client_res::RelayDescriptor;
-use common::proto::pack::Packer;
-use common::proto::pack::UnpackError;
-use common::proto::pack::Unpacker;
 use common::utils::now_ms;
 use log::info;
 use rusqlite::Connection;
 use rusqlite::params;
 use thiserror::Error;
-use tokio::io::AsyncWriteExt;
 
-use crate::net::seeds::ResolverSeed;
 use store::all;
-use crate::events::Emittable;
-use crate::events::connection::ConnectionState;
-use crate::net::dialer::DialerError;
-use crate::net::dialer::connect_to_any_seed;
-use crate::net::dialer::quinn_err;
-use crate::state::core;
 
 const FAILURE_THRESHOLD: u32 = 3;
 const BACKOFF_BASE_MS: u64 = 5_000;
@@ -55,7 +42,7 @@ const REFRESH_UPSERT: &str = "\
       protocol_version     = excluded.protocol_version,
       pubkey               = excluded.pubkey";
 
-/// A relay row. The live connection to it is a [`crate::net::server::Session`].
+/// A relay row. The live connection to it is a [`crate::server::Session`].
 #[derive(Clone)]
 pub struct Relay {
     pub id:     Arc<str>,
@@ -67,17 +54,6 @@ pub struct Relay {
     pub assist: bool,
 }
 
-impl std::fmt::Debug for Relay {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Relay")
-            .field("id", &self.id)
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field("pubkey", &self.pubkey.as_ref().map(|pk| hex::encode(&pk[..4])))
-            .finish()
-    }
-}
-
 #[derive(Error, Debug)]
 pub enum RelayError {
     #[error("no relay available matching criteria")]
@@ -87,19 +63,11 @@ pub enum RelayError {
     Db(#[from] rusqlite::Error),
 }
 
-#[derive(Error, Debug)]
-pub enum ResolveError {
-    #[error("resolver did not return any relay")]
-    EmptyResponse,
-
-    #[error("dialer error: {0}")]
-    DialerError(#[from] DialerError),
-
-    #[error("failed to unpack: {0}")]
-    UnpackError(#[from] UnpackError),
-
-    #[error("relay error: {0}")]
-    RelayError(#[from] RelayError),
+fn no_row(e: rusqlite::Error) -> RelayError {
+    match e {
+        rusqlite::Error::QueryReturnedNoRows => RelayError::NoneAvailable,
+        other => RelayError::Db(other),
+    }
 }
 
 impl Relay {
@@ -114,7 +82,7 @@ impl Relay {
     }
 
     pub fn fetch_best() -> Result<Self, RelayError> {
-        Self::fetch_best_tx(&core().db.network().lock())
+        Self::fetch_best_tx(&store::stores().network().lock())
     }
 
     pub(crate) fn fetch_best_tx(conn: &Connection) -> Result<Self, RelayError> {
@@ -209,10 +177,7 @@ impl Relay {
 
     /// Bypasses scoring: a bridge that answers beats a faster one that drops the datagrams.
     pub fn fetch_assist_capable() -> Option<Self> {
-        Self::fetch_assist_capable_tx(&core().db.network().lock())
-    }
-
-    pub(crate) fn fetch_assist_capable_tx(conn: &Connection) -> Option<Self> {
+        let conn = store::stores().network().lock();
         conn.query_row(
             "SELECT * FROM relays
               WHERE assist = 1 AND circuit_state IN ('closed', 'half_open')
@@ -225,10 +190,7 @@ impl Relay {
     }
 
     pub fn record_assist(&self, assist: bool) -> Result<(), RelayError> {
-        self.record_assist_tx(&core().db.network().lock(), assist)
-    }
-
-    pub(crate) fn record_assist_tx(&self, conn: &Connection, assist: bool) -> Result<(), RelayError> {
+        let conn = store::stores().network().lock();
         conn.execute(
             "UPDATE relays SET assist = ?1 WHERE id = ?2",
             params![assist as i64, self.id.as_ref()],
@@ -238,7 +200,7 @@ impl Relay {
 
     /// The relay whose backoff ends first, so an all-open table is still probed.
     pub fn fetch_backoff_candidate() -> Result<Self, RelayError> {
-        Self::fetch_backoff_candidate_tx(&core().db.network().lock())
+        Self::fetch_backoff_candidate_tx(&store::stores().network().lock())
     }
 
     pub(crate) fn fetch_backoff_candidate_tx(conn: &Connection) -> Result<Self, RelayError> {
@@ -248,19 +210,13 @@ impl Relay {
                 params![PROTOCOL_VERSION],
                 |row| row.get(0),
             )
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => RelayError::NoneAvailable,
-                other => RelayError::Db(other),
-            })?;
+            .map_err(no_row)?;
         Self::fetch_by_id_tx(conn, &id)
     }
 
     /// A new network invalidates every open circuit.
     pub fn reset_circuits() -> Result<(), RelayError> {
-        Self::reset_circuits_tx(&core().db.network().lock())
-    }
-
-    pub(crate) fn reset_circuits_tx(conn: &Connection) -> Result<(), RelayError> {
+        let conn = store::stores().network().lock();
         conn.execute(
             "UPDATE relays SET circuit_state = 'closed', backoff_until = NULL, consecutive_failures = 0
              WHERE circuit_state != 'closed'",
@@ -270,20 +226,15 @@ impl Relay {
     }
 
     pub fn fetch_by_id(id: &str) -> Result<Self, RelayError> {
-        Self::fetch_by_id_tx(&core().db.network().lock(), id)
+        Self::fetch_by_id_tx(&store::stores().network().lock(), id)
     }
 
     pub(crate) fn fetch_by_id_tx(conn: &Connection, id: &str) -> Result<Self, RelayError> {
-        conn.query_row("SELECT * FROM relays WHERE id = ?1", params![id], Self::from_row).map_err(
-            |e| match e {
-                rusqlite::Error::QueryReturnedNoRows => RelayError::NoneAvailable,
-                other => RelayError::Db(other),
-            },
-        )
+        conn.query_row("SELECT * FROM relays WHERE id = ?1", params![id], Self::from_row).map_err(no_row)
     }
 
     pub fn fetch_preferred(id: &str) -> Result<Self, RelayError> {
-        Self::fetch_preferred_tx(&core().db.network().lock(), id)
+        Self::fetch_preferred_tx(&store::stores().network().lock(), id)
     }
 
     pub(crate) fn fetch_preferred_tx(conn: &Connection, id: &str) -> Result<Self, RelayError> {
@@ -293,14 +244,11 @@ impl Relay {
             params![id, PROTOCOL_VERSION],
             Self::from_row,
         )
-        .map_err(|error| match error {
-            rusqlite::Error::QueryReturnedNoRows => RelayError::NoneAvailable,
-            other => RelayError::Db(other),
-        })
+        .map_err(no_row)
     }
 
     pub fn refresh(relays: &[RelayDescriptor]) -> Result<(), RelayError> {
-        Self::refresh_tx(&core().db.network().lock(), relays)
+        Self::refresh_tx(&store::stores().network().lock(), relays)
     }
 
     pub(crate) fn refresh_tx(conn: &Connection, relays: &[RelayDescriptor]) -> Result<(), RelayError> {
@@ -325,7 +273,7 @@ impl Relay {
 
     /// Latency comes from live RTT via [`Relay::record_rtt`], not the handshake time.
     pub fn record_success(&self) -> Result<(), RelayError> {
-        self.record_success_tx(&core().db.network().lock())
+        self.record_success_tx(&store::stores().network().lock())
     }
 
     pub(crate) fn record_success_tx(&self, conn: &Connection) -> Result<(), RelayError> {
@@ -349,10 +297,7 @@ impl Relay {
     }
 
     pub fn record_rtt(&self, rtt_ms: u64) -> Result<(), RelayError> {
-        self.record_rtt_tx(&core().db.network().lock(), rtt_ms)
-    }
-
-    pub(crate) fn record_rtt_tx(&self, conn: &Connection, rtt_ms: u64) -> Result<(), RelayError> {
+        let conn = store::stores().network().lock();
         let now = now_ms() as i64;
 
         conn.execute(
@@ -384,7 +329,7 @@ impl Relay {
 
     /// Cert and auth failures do not clear within a retry loop, so the circuit opens at once.
     pub fn record_terminal_failure(&self) -> Result<(), RelayError> {
-        self.record_terminal_failure_tx(&core().db.network().lock())
+        self.record_terminal_failure_tx(&store::stores().network().lock())
     }
 
     pub(crate) fn record_terminal_failure_tx(&self, conn: &Connection) -> Result<(), RelayError> {
@@ -411,7 +356,7 @@ impl Relay {
     }
 
     pub fn record_failure(&self) -> Result<(), RelayError> {
-        self.record_failure_tx(&core().db.network().lock())
+        self.record_failure_tx(&store::stores().network().lock())
     }
 
     pub(crate) fn record_failure_tx(&self, conn: &Connection) -> Result<(), RelayError> {
@@ -449,47 +394,14 @@ impl Relay {
     }
 }
 
-impl Relay {
-    pub async fn resolve(seeds: &[ResolverSeed]) -> Result<(), ResolveError> {
-        use ConnectionState as CS;
-
-        CS::Resolving.emit();
-
-        let conn = connect_to_any_seed(seeds).await.inspect_err(|_| CS::Failed.emit())?;
-
-        let req = ClientRequest::GetRelays().pack().unwrap();
-
-        let (mut send, mut recv) = conn.open_bi().await.map_err(quinn_err)?;
-        send.write_all(&req).await.map_err(quinn_err)?;
-        send.flush().await.map_err(quinn_err)?;
-
-        loop {
-            let client_resp = ClientResponse::unpack(&mut recv).await?;
-
-            #[allow(irrefutable_let_patterns)]
-            if let ClientResponse::GetRelays { relays } = client_resp {
-                if relays.is_empty() {
-                    break Err(ResolveError::EmptyResponse);
-                }
-
-                info!("resolver returned {} relay(s)", relays.len());
-                Relay::refresh(&relays)?;
-                conn.close(quinn::VarInt::from_u32(1), &[]);
-
-                break Ok(());
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use common::types::bytes::Bytes;
     use common::types::id::NodeId;
 
     use super::*;
-    use crate::test_support::data::open;
-    use crate::test_support::data::with_failing_trigger;
+    use crate::test_support::open;
+    use crate::test_support::with_failing_trigger;
 
     fn descriptor(addr: &str) -> RelayDescriptor {
         RelayDescriptor {

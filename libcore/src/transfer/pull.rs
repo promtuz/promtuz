@@ -304,7 +304,7 @@ async fn other_devices(
     c: &'static Core, file_id: [u8; 32], peer: [u8; 32], size: u64, local: &wire::Auth, lease: &store::ReceiverLease,
 ) -> Option<anyhow::Result<bool>> {
     let me = crate::net::p2p::me().ok()?;
-    for d in crate::net::p2p::devices_of(peer).await {
+    for d in crate::devices::devices_of(peer).await {
         if (peer, d) == me {
             continue;
         }
@@ -340,8 +340,8 @@ where
             set_state(c, &file_id, peer, store::HELD, lease)?;
             return Ok(false);
         }
-        let consent = crate::net::p2p::consent::may_connect_in(c.db, &peer);
-        if consent == crate::net::p2p::consent::Decision::No {
+        let consent = crate::people::consent::may_connect_in(c.db, &peer);
+        if consent == crate::net::p2p::Decision::No {
             set_state(c, &file_id, peer, store::FAILED, lease)?;
             report_failure(FailureKind::Unavailable);
             anyhow::bail!("attachment sender is no longer permitted");
@@ -482,7 +482,7 @@ pub(super) async fn open_v2_request(
     // Match the peer's serving bound across files, not just within one download. Queueing
     // locally does not consume a remote stream or its handshake deadline.
     let slot = link.requests.clone().acquire_owned().await.map_err(Failure::storage)?;
-    let (s, mut r) = bounded(CONTROL_TIMEOUT, link.open_stream()).await?;
+    let (s, mut r) = bounded(CONTROL_TIMEOUT, async { Ok(link.conn.open_bi().await?) }).await?;
     let mut s = TransferSend::new(s);
     s._request = Some(slot);
     bounded(CONTROL_TIMEOUT, auth::exchange_on(link, &mut s, &mut r, local)).await?;

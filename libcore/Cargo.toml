@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 # The `tests` crate's headless devices: lets them trust a test network's CA.
-host-tests = []
+host-tests = ["net/host-tests"]
 
 [dependencies]
 # Workspace Crates
@@ -24,12 +24,12 @@ common = { path = "../common", features = ["crypto", "proto"] }
 store = { path = "store" }
 media = { path = "media" }
 mls = { path = "mls" }
+net = { path = "net" }
 
 # Shared
 anyhow.workspace = true
 quinn.workspace = true
 tokio.workspace = true
-rustls.workspace = true
 serde.workspace = true
 ed25519-dalek = { workspace = true, features = ["zeroize"] }
 rand.workspace = true
@@ -45,7 +45,6 @@ parking_lot = { version = "0.13.0", features = ["arc_lock"] }
 ulid = { version = "3.0.0", features = ["serde"] }
 unicode-normalization = "0.1.26"
 ciborium = "0.2.2"
-if-addrs = "0.16.0"
 tokio-util = { version = "0.7.20", features = ["rt"] }
 thiserror = "2.0.21"
 uuid = { version = "1.29.3", features = ["v7"] }
@@ -64,7 +63,6 @@ hpke-rs-crypto = "0.8.1"
 hpke-rs-libcrux = "0.8.2"
 lz4_flex = "0.14.2"
 postcard = { version = "1.2.0", features = ["alloc"] }
-x509-parser = "0.18.1"
 # HTTPS downloads of encrypted sticker objects. No bundled provider: it uses the aws-lc-rs
 # default init installs, which offers X25519MLKEM768, and panics rather than fall back to ring.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
@@ -96,8 +94,7 @@ webrtc-util = "0.17.4"
 [dev-dependencies]
 store = { path = "store", features = ["test-support"] }
 mls = { path = "mls", features = ["test-support"] }
-rcgen = "0.14.12"
+net = { path = "net", features = ["test-support"] }
 tokio = { workspace = true, features = ["full", "test-util"] }
-x509-parser = "0.18.1"
 expect-test = "1.5.1"
 tempfile = "3.27.0"

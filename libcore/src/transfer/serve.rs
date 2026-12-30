@@ -58,7 +58,7 @@ pub(super) async fn serve_streams(c: &'static Core, link: crate::net::p2p::PeerL
     loop {
         tokio::select! {
             _ = streams.join_next(), if !streams.is_empty() => {},
-            accepted = link.accept_stream(), if streams.len() < crate::net::p2p::protocol::STREAMS_PER_LINK => {
+            accepted = link.conn.accept_bi(), if streams.len() < crate::net::p2p::protocol::STREAMS_PER_LINK => {
                 let Ok((mut s, mut r)) = accepted else { break };
                 // Never queue work: a busy stream resets, and its caller retries within its budget.
                 let Ok(slot) = c.transfers.serving.try_acquire() else {

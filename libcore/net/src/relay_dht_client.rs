@@ -25,9 +25,10 @@ use common::types::bytes::Bytes;
 use common::utils::now_ms;
 use quinn::Connection;
 
-use crate::net::dht_client::DhtClient;
-use crate::net::dht_client::DhtClientError;
-use crate::net::dht_client::DhtClientResult;
+use crate::dht_client::DhtClient;
+use crate::dht_client::DhtClientError;
+use crate::dht_client::DhtClientResult;
+use crate::this_for;
 
 /// K-quorum minimum the home enforces (`FORWARD_K_MIN`); mirrored here
 /// only to populate the `QuorumNotMet` error detail.
@@ -51,7 +52,7 @@ impl RelayDhtClient {
     }
 
     fn sign(&self, msg: &[u8]) -> DhtClientResult<[u8; 64]> {
-        crate::devices::this_for(&self.user_ipk)
+        this_for(&self.user_ipk)
             .map(|d| ed25519_dalek::Signer::sign(&d, msg).to_bytes())
             .map_err(|e| DhtClientError::Protocol(format!("sign: {e}")))
     }
@@ -73,7 +74,15 @@ impl RelayDhtClient {
             .map_err(|_| DhtClientError::Transport("relay did not answer".into()))?
     }
 
-    async fn publish_inner(&self, records: &[KeyPackageRecord]) -> DhtClientResult<()> {
+    fn require_home_node_id(&self) -> DhtClientResult<NodeId> {
+        self.home_node_id
+            .map(NodeId::from_bytes)
+            .ok_or_else(dht_unavailable)
+    }
+}
+
+impl DhtClient for RelayDhtClient {
+    async fn publish_keypackages(&self, records: &[KeyPackageRecord]) -> DhtClientResult<()> {
         let timestamp = now_ms();
         let digest = kp_publish_records_digest(MLS_WIRE_VERSION, records);
         let count = records.len() as u32;
@@ -98,12 +107,6 @@ impl RelayDhtClient {
             SRelayPacket::DhtUnavailable => Err(dht_unavailable()),
             other => Err(unexpected(&other)),
         }
-    }
-}
-
-impl DhtClient for RelayDhtClient {
-    async fn publish_keypackages(&self, records: &[KeyPackageRecord]) -> DhtClientResult<()> {
-        self.publish_inner(records).await
     }
 
     async fn fetch_keypackage_for(
@@ -145,13 +148,14 @@ impl DhtClient for RelayDhtClient {
             )));
         }
 
-        let id = random_dispatch_id();
+        // Welcomes have no persisted dispatch id; the recipient dedups on this one.
+        let id: [u8; 16] = rand::random();
         let sig_message = dispatch_sig_message(common::PROTOCOL_VERSION, &to, &self.user_ipk, &id, &payload);
         let sig = self.sign(&sig_message)?;
         let fwd = DispatchP {
             to:      Bytes(to),
             from:    Bytes(self.user_ipk),
-            from_device: crate::devices::this_for(&self.user_ipk)
+            from_device: this_for(&self.user_ipk)
                 .map_err(|e| DhtClientError::Protocol(format!("device: {e}")))?
                 .auth,
             id:      Bytes(id),
@@ -209,19 +213,6 @@ impl DhtClient for RelayDhtClient {
             other => Err(unexpected(&other)),
         }
     }
-}
-
-impl RelayDhtClient {
-    fn require_home_node_id(&self) -> DhtClientResult<NodeId> {
-        self.home_node_id
-            .map(NodeId::from_bytes)
-            .ok_or_else(dht_unavailable)
-    }
-}
-
-/// Welcomes have no persisted dispatch id; the recipient dedups on this one.
-fn random_dispatch_id() -> [u8; 16] {
-    rand::random()
 }
 
 fn dht_unavailable() -> DhtClientError {

@@ -6,12 +6,12 @@ use std::collections::VecDeque;
 use common::utils::now_ms;
 use parking_lot::Mutex;
 
-use crate::state::core;
+use crate::net;
 
 const HISTORY_LIMIT: usize = 128;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Event {
+pub enum Event {
     NetworkChanged,
     SignalingFailed,
     MissingCandidates,
@@ -35,14 +35,11 @@ pub(crate) enum Event {
     TransferComplete,
 }
 
-#[derive(Default)]
-pub(super) struct Diagnostics {
-    events: Mutex<VecDeque<(u64, Event)>>,
-}
+pub(super) type Diagnostics = Mutex<VecDeque<(u64, Event)>>;
 
-pub(crate) fn record(event: Event) {
+pub fn record(event: Event) {
     let at = now_ms();
-    let mut events = core().p2p.diagnostics.events.lock();
+    let mut events = net().p2p.diagnostics.lock();
     if events.len() == HISTORY_LIMIT {
         events.pop_front();
     }
@@ -50,12 +47,7 @@ pub(crate) fn record(event: Event) {
     log::debug!("transmission: {event:?}");
 }
 
-#[cfg(test)]
-pub(crate) struct Snapshot {
-    pub events: Vec<(u64, Event)>,
-}
-
-#[cfg(test)]
-pub(crate) fn snapshot() -> Snapshot {
-    Snapshot { events: core().p2p.diagnostics.events.lock().iter().copied().collect() }
+#[cfg(any(test, feature = "test-support"))]
+pub fn snapshot() -> Vec<(u64, Event)> {
+    net().p2p.diagnostics.lock().iter().copied().collect()
 }

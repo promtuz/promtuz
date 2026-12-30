@@ -1,18 +1,12 @@
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Duration;
 
+pub use ::net::test_support::*;
 use common::proto::mls_wire::KeyPackageRecord;
 use common::proto::mls_wire::WelcomeEntry;
 use common::proto::mls_wire::MlsEnvelopeP;
-use common::quic::protorole::ProtoRole;
 use ed25519_dalek::SigningKey;
 use parking_lot::Mutex;
-use quinn::Connection;
-use quinn::Endpoint;
-use rustls::RootCertStore;
 use tempfile::TempDir;
-use tokio_util::task::AbortOnDropHandle;
 
 use store::Stores;
 use crate::messaging::session::MlsContext;
@@ -23,8 +17,6 @@ use mls::PromtuzMlsProvider;
 use crate::net::dht_client::DhtClient;
 use crate::net::dht_client::DhtClientError;
 use crate::net::dht_client::DhtClientResult;
-use crate::net::server::Session;
-use crate::state::Core;
 
 /// The DHT as one shared map: every party handed the same fake reaches the same homes.
 #[derive(Debug, Default)]
@@ -177,82 +169,4 @@ pub fn join(device: &Device, dht: &FakeDhtClient, welcome: &WelcomeEntry) -> Mls
         Some(history) => mls::recovery::accept_welcome(&device.provider, &welcome.envelope, history, None, None, None).unwrap(),
         None => mls::process_welcome(&device.provider, &welcome.envelope).unwrap(),
     }
-}
-
-/// Under a paused clock, time otherwise jumps to the next timer whenever every task waits, even on
-/// loopback IO still in flight. Stepping it a millisecond at a time keeps timeouts behind the IO.
-pub fn step_paused_clock() -> AbortOnDropHandle<()> {
-    AbortOnDropHandle::new(tokio::spawn(async {
-        let mut tick = tokio::time::interval(Duration::from_millis(1));
-        loop {
-            tick.tick().await;
-        }
-    }))
-}
-
-/// A TLS server config for a fresh "localhost" certificate offering `alpn`, and roots trusting it.
-pub fn tls_server(alpn: &[u8]) -> (rustls::ServerConfig, RootCertStore) {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-    let mut roots = RootCertStore::empty();
-    roots.add(cert.der().clone()).unwrap();
-    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der());
-    let mut tls = rustls::ServerConfig::builder_with_provider(common::quic::config::crypto_provider())
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert.der().clone()], key.into())
-        .unwrap();
-    tls.alpn_protocols = vec![alpn.to_vec()];
-    (tls, roots)
-}
-
-pub fn quic_server(tls: rustls::ServerConfig) -> quinn::ServerConfig {
-    quinn::ServerConfig::with_crypto(Arc::new(
-        quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap(),
-    ))
-}
-
-/// A UDP endpoint on 127.0.0.1 serving `role` as "localhost", and the roots that trust it.
-pub fn server(role: ProtoRole) -> (Endpoint, RootCertStore) {
-    let (tls, roots) = tls_server(role.alpn().as_bytes());
-    (Endpoint::server(quic_server(tls), "127.0.0.1:0".parse().unwrap()).unwrap(), roots)
-}
-
-/// The production client configuration for `role`, trusting `roots`.
-pub fn client_config(role: ProtoRole, roots: &RootCertStore) -> quinn::ClientConfig {
-    common::quic::config::build_client_cfg(role, roots).unwrap()
-}
-
-pub fn client_endpoint() -> Endpoint {
-    Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap()
-}
-
-/// Both ends of one loopback connection: ours, then the relay's.
-pub async fn connection() -> (Connection, Connection) {
-    let (server, roots) = server(ProtoRole::Client);
-    let dial = client_endpoint()
-        .connect_with(
-            client_config(ProtoRole::Client, &roots),
-            server.local_addr().unwrap(),
-            "localhost",
-        )
-        .unwrap();
-    let (ours, theirs) = tokio::join!(dial, async { server.accept().await.unwrap().await });
-    (ours.unwrap(), theirs.unwrap())
-}
-
-/// A relay session over `conn`, owned by a throwaway core on the current runtime.
-pub fn session(conn: Connection) -> Session {
-    let core = Core::new(Box::leak(Box::new(Stores::in_memory(String::new()))), tokio::runtime::Handle::current());
-    let relay = crate::net::relays::Relay {
-        id:     "relay".into(),
-        host:   "127.0.0.1".into(),
-        port:   conn.remote_address().port(),
-        pubkey: None,
-        assist: false,
-    };
-    let ipk = SigningKey::from_bytes(&[0x5e; 32]).verifying_key();
-    Session::new(&core, relay, conn, ipk, None, None)
 }

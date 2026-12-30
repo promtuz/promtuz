@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use rusqlite::params;
 
 use store::network::CircuitState;
-pub use crate::net::p2p::consent::relay_only;
-pub use crate::net::p2p::consent::set_relay_only;
+pub use crate::people::consent::relay_only;
+pub use crate::people::consent::set_relay_only;
 use crate::platform::CoreError;
 use crate::state::core;
 

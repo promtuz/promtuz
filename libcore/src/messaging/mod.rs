@@ -34,6 +34,7 @@ use crate::state::core;
 pub mod delivery;
 pub(crate) mod body;
 pub(crate) mod early;
+pub(crate) mod online;
 mod preparation;
 pub mod receive;
 pub mod send;
@@ -189,6 +190,19 @@ pub(crate) async fn send_control_to(
     conversation: [u8; 16], payload: AppPayload, to: [u8; 32],
 ) -> Result<()> {
     send_control_inner(conversation, payload, Wake::No, Some(to)).await
+}
+
+/// Peer signaling goes only to this member, via a shared group when there is no paired direct chat;
+/// never a broadcast. Our own devices are reached through Saved Messages' group.
+pub(crate) async fn send_signal(ipk: [u8; 32], payload: AppPayload) -> Result<()> {
+    let conversation = if ipk == crate::devices::this()?.ipk() {
+        crate::sync::own_group()
+    } else {
+        let paired = crate::people::contact::Contact::is_paired(&ipk);
+        crate::chats::conversation::Conversation::for_peer_transport(&ipk, paired)
+    }
+    .ok_or_else(|| anyhow::anyhow!("no shared chat for peer signaling"))?;
+    send_control_to(conversation, payload, ipk).await
 }
 
 /// [`send_control`] to one member with a push wake, so an offline peer is revived.

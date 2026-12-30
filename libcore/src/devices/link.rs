@@ -337,11 +337,11 @@ pub async fn offer(name: String, kind: u8) -> Result<String> {
         state.cancel.cancel();
         *state = NewState { side: None, cancel: cancel.clone() };
     }
-    let net = core().net.get().ok_or(anyhow!("not initialized"))?;
+    let net = core().transport.get().ok_or(anyhow!("not initialized"))?;
     let relay = match Relay::fetch_best() {
         Ok(relay) => relay,
         Err(_) => {
-            let resolved = Relay::resolve(&net.seeds).await;
+            let resolved = crate::messaging::online::resolve_relays(&net.seeds).await;
             Relay::fetch_best().or_else(|_| Relay::fetch_backoff_candidate()).or_else(|e| resolved.and(Err(e.into())))?
         },
     };

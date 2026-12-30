@@ -38,7 +38,7 @@ async fn pull(
 async fn request(
     link: &PeerLink, local: &wire::Auth,
 ) -> (quinn::SendStream, quinn::RecvStream, Frame) {
-    let (mut s, mut r) = link.accept_stream().await.unwrap();
+    let (mut s, mut r) = link.conn.accept_bi().await.unwrap();
     auth::exchange(&link.conn, &mut s, &mut r, link.ipk, local).await.unwrap();
     v2::exchange_hello(&mut s, &mut r).await.unwrap();
     let frame = v2::read_frame_for(&mut r, ReadPhase::Request).await.unwrap();
@@ -550,7 +550,7 @@ async fn bad_auth_or_capabilities_fail_once_before_any_metadata() {
         let link = linked(&sender, &receiver).await;
         let (server, local) = (link.server.clone(), sender.clone());
         let serve = tokio::spawn(async move {
-            let (mut s, mut r) = server.accept_stream().await.unwrap();
+            let (mut s, mut r) = server.conn.accept_bi().await.unwrap();
             if bad_auth {
                 let _: wire::Auth =
                     wire::read_frame_limited(&mut r, wire::AUTH_FRAME_LIMIT).await.unwrap();

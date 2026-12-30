@@ -29,7 +29,7 @@ impl ScopedCore {
     pub fn new() -> Self {
         let (db, files) = data::stores();
         let db = Box::leak(Box::new(db));
-        let core = Box::leak(Box::new(Core::new(db, tokio::runtime::Handle::current())));
+        let core = Box::leak(Box::new(Core::new(db, crate::net::test_support::leaked())));
         let events = Arc::new(Events::default());
         let _ = core.events.set(events.clone());
         let _ = core.secure_store.set(Arc::new(Plain));
