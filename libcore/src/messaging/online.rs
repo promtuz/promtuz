@@ -393,22 +393,29 @@ async fn sync_incoming_inner(session: &Session, ipk: VerifyingKey) -> Result<()>
         // The relay later asks us to sign deletion of the ids it claims it delivered; this set
         // is what that claim is checked against.
         let mut drained: HashSet<[u8; 16]> = HashSet::new();
-        while let Some(packet) = read_relay_packet(&mut rx).await? {
-            match packet {
-                SRelayPacket::Deliver(msg) => {
-                    let id = msg.id.0;
-                    match process_deliver(ipk, msg, session.dht.as_ref()).await {
-                        Ok(()) => {
-                            drained.insert(id);
-                        },
-                        Err(e) => {
-                            warn!("relay {} drain: retaining message for retry: {e}", node_short(&session.relay.id));
-                        },
-                    }
+        let mut batch = Vec::new();
+        let ended = loop {
+            match read_relay_packet(&mut rx).await {
+                Ok(Some(SRelayPacket::Deliver(msg))) => batch.push(msg),
+                Ok(Some(other)) => debug!("unexpected packet in drain response: {other:?}"),
+                Ok(None) => break Ok(()),
+                Err(e) => break Err(e),
+            }
+        };
+        // The relay streams several queues one after another; stored in the order they were sent.
+        batch.sort_by_key(|msg| msg.accepted_at_ms);
+        for msg in batch {
+            let id = msg.id.0;
+            match process_deliver(ipk, msg, session.dht.as_ref()).await {
+                Ok(()) => {
+                    drained.insert(id);
                 },
-                other => debug!("unexpected packet in drain response: {other:?}"),
+                Err(e) => {
+                    warn!("relay {} drain: retaining message for retry: {e}", node_short(&session.relay.id));
+                },
             }
         }
+        ended?;
 
         if drained.is_empty() {
             sync.completed = true;
