@@ -1,100 +1,138 @@
-# Promtuz
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="design/readme/hero-dark.svg">
+  <img src="design/readme/hero-light.svg" alt="Promtuz, above two chat messages that turn into noise and back" width="100%">
+</picture>
 
-A decentralized, end-to-end encrypted messenger built in Rust on QUIC, with an Android client in Kotlin/Compose. Your identity is an Ed25519 keypair; you don't need a phone number.
+A messenger that needs no phone number and no company's server in the middle. Chats are end-to-end encrypted, also against future quantum computers, and travel through relays that see only noise. Your account is a key that only you hold.
 
-This is a personal project, not an attempt to compete with Signal or Telegram. I just wanted to understand what it takes to build one of these from the ground up. It's still under active development.
+Written in Rust, with apps for Android and the desktop.
 
-## What works
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/desktop-dark.webp">
+    <img src="design/readme/desktop-light.webp" alt="A chat in the desktop app" width="100%">
+  </picture>
+</p>
 
-- Direct and group chats support replies, edits, deletion, reactions, delivered/read receipts, typing and presence. Groups have owners, admins and configurable member permissions.
-- Exchange contacts through QR codes, invite links or contact cards, with message requests for new contacts.
-- Send still and animated AVIF images, videos, voice notes with waveforms and sticker packs. You can also turn videos into stickers. Photos, avatars and stickers go through the same processing in core; Android's codec adapter processes video.
-- Choosing File sends the original bytes, even for photos and videos, without compression or metadata stripping.
-- Larger attachments download in parallel, hash-verified 256 KiB chunks. Verified download progress and sender transfer history survive app restarts. Transfer details show each recipient's activity, speed, estimated time remaining and a map of file parts.
-- Relays queue encrypted messages for offline recipients within storage and expiry limits. Optional push wakeups let the app drain those queues in the background. Transfers retry when connectivity returns or the sender comes online.
-- Code-locked chats encrypt their local history, stay out of ordinary chat lists and silence notifications. Enter the code in home search to open them.
-- Recover your identity through a 24-word phrase or Android Block Store, and restore history from an encrypted backup.
-- Updates have signed manifests and release notes, manual download/install, a choice of channels and release history you can read offline.
+## Get it
+
+| | |
+|---|---|
+| **Android** 8 or later | [APK](https://github.com/promtuz/promtuz/releases/latest). It keeps itself up to date. |
+| **macOS** 12 or later, Apple silicon | [Disk image](https://github.com/promtuz/promtuz/releases/latest), preview |
+| **Linux** x86-64 | [Archive](https://github.com/promtuz/promtuz/releases/latest), preview |
+| **Windows** 64-bit | [Installer](https://github.com/promtuz/promtuz/releases/latest), preview |
+| **A relay of your own** | `curl -fsSL https://apt.promtuz.dev/install.sh \| sudo sh`, then the [operator guide](relay/README.md). To join a network it needs a certificate from it. |
+
+The Mac app isn't notarized by Apple yet, so macOS stops it the first time. Allow it under System Settings › Privacy & Security.
+
+There is no iPhone or web app yet.
+
+## What it does
+
+<table>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="design/readme/devices-dark.svg"><img src="design/readme/devices-light.svg" alt="A heart sent on a phone shows on a laptop and a tablet too" width="100%"></picture>
+
+**All your devices.** Link phones and computers by scanning a code. History, contacts and settings follow, and a device you remove is cut off from your chats.
+</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="design/readme/pieces-dark.svg"><img src="design/readme/pieces-light.svg" alt="The parts of a file arrive from two devices until the file is whole" width="100%"></picture>
+
+**Files in pieces.** Big files come in verified parts from every device that has them, and carry on where they stopped.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="design/readme/lock-dark.svg"><img src="design/readme/lock-light.svg" alt="Four digits open a lock, and the noise beside it becomes a message" width="100%"></picture>
+
+**Locked chats.** Each has its own code and encryption, and can stay out of the chat list altogether.
+</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="design/readme/mesh-dark.svg"><img src="design/readme/mesh-light.svg" alt="A message crosses a net of relays. One goes dark, and the next message takes another way" width="100%"></picture>
+
+**No single server.** Relays share the work. One is enough for a network, and with more, one can drop out.
+</td>
+</tr>
+</table>
+
+And the rest you'd expect:
+
+- **Chats and groups** with replies, edits, reactions, read receipts, typing and presence. Groups have owners, admins and rules for what members may do.
+- **Photos, videos, voice notes and stickers**, animated ones too. Standard and HD are made smaller and lose their location, Original stays untouched, byte for byte.
+- **Backups** only you can open.
+- **You choose who reaches you** and who sees your profile, when you're online and what you've read.
+
+Calls are built but switched off while they are being finished.
 
 ## How it works
 
-The network has three infrastructure roles. It works with a single relay; adding relays distributes routing and replication. Infrastructure nodes need certificates issued by the network's CA to join.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="design/readme/trip-dark.svg">
+  <img src="design/readme/trip-light.svg" alt="A message is readable on the phone and on the laptop, and noise on the relay between them" width="100%">
+</picture>
 
-A resolver keeps an in-memory directory of available relays and gateways. Clients find nodes through configured resolver seeds. Resolvers hold no chat history, and each keeps its own directory without synchronizing with other resolvers.
+**Relays** pass encrypted messages on and hold them while you're offline, for a limited time. Together they form a distributed hash table for presence and for the keys that start a chat.
 
-Relays authenticate clients, publish presence and route encrypted messages. They form a Kademlia-style DHT that replicates presence, MLS KeyPackages and Welcomes. Queued ciphertext is stored on disk for offline delivery, with expiry and storage limits. Relays can also help peers connect when direct UDP traversal fails. They don't keep a permanent archive of chat history.
+**Resolvers** tell the apps which relays there are. **Gateways** wake phones through push, without knowing for which account or why, and store encrypted stickers.
 
-A gateway handles FCM push wakeups and encrypted sticker storage. For push, the relay keeps an `identity → pseudonym` mapping and the gateway keeps a separate `pseudonym → device token` mapping. A wakeup asks the app to fetch queued messages without carrying their contents.
+**Your devices** hold everything else.
 
-The client library, libcore, handles identity, MLS state, delivery, media policy, local storage and attachment transfers. Android calls it through UniFFI and supplies the UI, secure key storage, notifications and video codecs.
+<table>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="design/readme/walls-dark.svg"><img src="design/readme/walls-light.svg" alt="Two phones knock on the wall between them until a hole opens, and a heart goes straight through" width="100%"></picture>
 
-A client discovers a relay, then authenticates with an Ed25519 challenge-response bound to its TLS session. Messages use MLS for both direct and group conversations. Relays route ciphertext to recipients or queue it while they are offline. Small images and voice notes travel inside the encrypted message; larger attachments are fetched separately from available peers.
+**Straight across when it can.** Two devices knock from both sides until their networks let them through. Where that's blocked, relays forward the encrypted traffic, over TCP if they must.
+</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="design/readme/wait-dark.svg"><img src="design/readme/wait-light.svg" alt="Messages wait on a relay while a phone sleeps, and move to it when it wakes" width="100%"></picture>
 
-Peer connections use QUIC with hole punching and optional relay forwarding. For networks that block UDP, node operators can enable a TLS/TCP fallback that also supports attachment forwarding through a relay. This needs corresponding node configuration; it is not an HTTP proxy. See the [operator guide](relay/README.md#tcp-fallback-for-phones).
+**Asleep is fine.** Messages wait on the relay, sealed, and arrive when the phone is back.
+</td>
+</tr>
+</table>
 
-## Security and recovery
+Servers join a network with a certificate from its CA. That keeps strangers' servers out of the routing, and it is the one thing that isn't decentralized.
 
-- Identity uses Ed25519, with `NodeId = BLAKE3(pubkey)`. Android wraps the private key using an AES-256-GCM key in Android Keystore, preferring StrongBox when available. During use, Rust caches the unwrapped secret in zeroizing memory, so the secret also exists outside secure hardware.
-- Messages use [MLS (RFC 9420)](https://www.rfc-editor.org/rfc/rfc9420) through [OpenMLS](https://github.com/openmls/openmls). Leaf signing keys are bound to identity keys, and receivers check group membership and permissions. Periodic MLS key updates aren't scheduled yet.
-- Connections use QUIC/TLS 1.3 with rustls and aws-lc-rs. Infrastructure connections validate CA-issued certificates and capabilities; peer connections pin self-signed keys to the expected node identity. Infrastructure that handles the traffic can still see routing identities, IP addresses and timing.
-- The 24-word BIP39 phrase restores your identity key. To restore history, you also need an encrypted backup, sealed with XChaCha20-Poly1305 under a key derived from that identity. Code-locked history needs its lock code too. The phrase alone cannot bring back missing messages, contacts or local attachment files.
+### What protects a chat
 
-Photos and videos are resized, recompressed and stripped of privacy-sensitive metadata before sending. JPEG, PNG, GIF and WebP decoders are bundled. AVIF uses libavif, with dav1d for decoding and rav1e for encoding; other supported inputs use platform adapters. HDR images have an SDR fallback. Outgoing video currently targets SDR H.264/AAC MP4. Choosing File preserves the original metadata along with the bytes.
+<table>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="design/readme/shells-dark.svg"><img src="design/readme/shells-light.svg" alt="A wave breaks the outer shell around a message, and the inner one holds" width="100%"></picture>
 
-## Project structure
+**Two locks, not one.** Every chat's keys come from a proven method and a post-quantum one together. If either is ever broken, the other still holds.
+</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="design/readme/words-dark.svg"><img src="design/readme/words-light.svg" alt="Twenty-four words light up one by one, and a key grows with them" width="100%"></picture>
+
+**24 words are your account.** Write them down once and they bring it back on a new device. There is nobody to ask for a reset.
+</td>
+</tr>
+</table>
+
+| | |
+|---|---|
+| Messages | [MLS (RFC 9420)](https://www.rfc-editor.org/rfc/rfc9420) through [OpenMLS](https://github.com/openmls/openmls), with X-Wing (X25519 and ML-KEM-768) for post-quantum secrecy |
+| Accounts | An Ed25519 key, sealed by Android Keystore, the Mac's keychain or the system's own key store |
+| Connections | QUIC with TLS 1.3, or TLS over TCP where UDP is blocked |
+| Backups | XChaCha20-Poly1305 with a key made from the account's |
+
+What it doesn't hide: a relay you use sees your IP address, which accounts exchange messages through it, and when. Nobody outside the project has audited the code.
+
+## What's inside
 
 ```
-common/     Shared crypto, wire types, identity and transport configuration
-libcore/    Client state, MLS, messaging, media policy, storage and transfers; UniFFI API
-media/      AVIF wrapper and native libavif/dav1d build; rav1e encoder integration
-android/    Working client: Kotlin, Jetpack Compose, Material 3 and platform adapters
-ios/        SwiftUI scaffold, not a working client
-desktop/    GPUI app for macOS, Windows and Linux, one crate per layer and feature; starts core, no screens yet
-relay/      Routing, DHT, offline queues and peer connection assistance
-resolver/   Relay and gateway discovery
-gateway/    Push registration, FCM dispatch and encrypted sticker storage
-web/        Invite-link assets, not a web messenger
-tools/      Bindings generator, media benchmark, licenses, packaging and release scripts
+libcore/    Everything the apps share: accounts, encryption, chats, transfers and storage
+android/    The Android app, in Kotlin and Compose
+desktop/    The macOS, Linux and Windows app, in Rust on GPUI
+relay/      Passes messages on and keeps them for whoever is offline
+resolver/   Knows which relays there are
+gateway/    Push and encrypted stickers
+common/     Crypto and wire types that all of them use
+media/      AVIF images
+tools/      Release scripts, bindings, licenses and a simulator
+ios/ web/   An early scaffold, and the page behind invite links
 ```
 
-## Current limits
-
-- Android is the only working client: Android 8.0+ on `arm64-v8a` and `x86_64`. No working iOS, desktop or web client yet.
-- You can use one active install per identity. Restoring a backup doesn't keep two devices in sync.
-- Audio/video calling is disabled while the existing calling code is being repaired.
-- Media processing must finish before sending. You can't resume an interrupted encode or download a video that's still being processed. The HD image option is disabled.
-- An attachment can only be downloaded while a peer holding it is available. Relay message queues don't replace local media storage or backups.
-
-## Building
-
-### Android
-
-Gradle cross-compiles libcore and generates the Kotlin bindings. You'll need:
-
-- Rust with `cargo-ndk` and the `aarch64-linux-android` / `x86_64-linux-android` targets.
-- Android SDK and NDK versions declared in [app/build.gradle.kts](android/app/build.gradle.kts), plus the Gradle daemon's [JDK toolchain](android/gradle/gradle-daemon-jvm.properties).
-- A C/C++ build toolchain, CMake, Meson and Ninja for the bundled codecs. NASM enables dav1d assembly on x86_64.
-- Python 3.11+ for the bundled [open-source license notices](tools/licenses/README.md).
-
-Set the SDK path in `android/local.properties` (`sdk.dir`) or `ANDROID_HOME`. Put the network's public CA certificate at `.tls/RootCA.pem`; it gets compiled into libcore.
-
-You'll also need your Firebase `android/app/google-services.json`. Set `RESOLVER_SEEDS=<resolver-public-key-hex>::<host:port>` in the ignored `android/secrets.properties`, separating multiple seeds with `\n` in that value.
-
-```sh
-cargo install cargo-ndk
-rustup target add aarch64-linux-android x86_64-linux-android
-cd android
-./gradlew :app:assembleDebug
-```
-
-APKs are split by ABI under `android/app/build/outputs/apk/`. For signing, release builds and publication, see [the release tools](tools/scripts/README.md).
-
-### Infrastructure
-
-The relay, resolver and gateway are Rust binaries (`cargo run -p relay`, `-p resolver`, `-p gateway`). They need node configuration and CA-issued certificates; `common` provides the `certgen` tool. See the [relay](relay/README.md) and [resolver](resolver/README.md) operator guides.
-
-Debian packages use `tools/scripts/build-deb.sh <crate>`, which builds through cargo-zigbuild against an older glibc. Packaging, signing and announcements are documented in [the release tools](tools/scripts/README.md).
+[Building](BUILDING.md) · [Desktop](desktop/README.md) · [Run a relay](relay/README.md) · [Releases](https://github.com/promtuz/promtuz/releases)
 
 ## License
 
-[AGPL-3.0-or-later](https://www.gnu.org/licenses/agpl-3.0.en.html).
+[AGPL-3.0-or-later](LICENSE). This is a personal project, made to find out what it takes to build one of these from the ground up.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="design/readme/lake-dark.svg"><img src="design/readme/lake-light.svg" alt="A lake of dots, at sunset or under a moon" width="100%"></picture>
