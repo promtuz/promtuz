@@ -322,7 +322,7 @@ fn retain_staged(staged: Staged, path: String, manifest: store::files::Manifest,
 fn put_retention(path: &str, manifest: &store::files::Manifest, expires: u64) -> Result<()> {
     let file = manifest.file_id();
     let transfers = core().db.transfers().lock();
-    if let Some(old) = crate::transfer::store::retention_get_tx(&transfers, &file) {
+    if let Some(old) = crate::transfer::store::retention_get_tx(&transfers, &file).filter(|old| store::files::present(&old.path)) {
         crate::transfer::store::retention_put_tx(&transfers, &file, &old.path, old.size,
             old.chunk_size, &old.manifest, old.expires_at.max(expires))?;
         if old.path != path { store::files::remove_temporary(path); }
@@ -657,6 +657,13 @@ mod tests {
         // A message with the same content is deleted before the chip lands.
         crate::chats::media::unlink_orphaned(scope.core, &db.messages().lock(), [file_id]);
         let kept = retained().expect("the chip keeps its retention");
+        assert!(Path::new(&kept).exists());
+
+        // Its copy is lost, and choosing the file again brings one back.
+        std::fs::remove_file(&kept).unwrap();
+        std::fs::write(&picked, [5u8; 2048]).unwrap();
+        crate::transfer::prepare_send(&picked, 60, |_| {}).unwrap();
+        let kept = retained().unwrap();
         assert!(Path::new(&kept).exists());
         discard(id);
         assert_eq!(retained(), None);

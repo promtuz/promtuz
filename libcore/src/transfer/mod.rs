@@ -333,7 +333,7 @@ pub fn prepare_send(
     let expires = now_secs() + ttl_secs;
     let manifest = postcard::to_allocvec(&m)?;
     let db = core().db.transfers().lock();
-    if let Some(old) = store::retention_get_tx(&db,&file_id) {
+    if let Some(old) = store::retention_get_tx(&db,&file_id).filter(|old| ::store::files::present(&old.path)) {
         // An already retained file can be shared by other messages. Leave it immutable.
         ::store::files::remove_temporary(&kept);
         store::retention_put_tx(&db,&file_id,&old.path,size,m.chunk_size,&manifest,old.expires_at.max(expires))?;
