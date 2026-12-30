@@ -59,7 +59,7 @@ pub(super) async fn handle_handshake(
     // through the removed device's presence lease.
     let mut list = match (verified, relay.dht.as_ref()) {
         (false, _) => None,
-        (true, Some(dht)) => crate::dht::device_list::current(dht, &ipk_bytes).await,
+        (true, Some(dht)) => crate::dht::device_list::current(dht, &ipk_bytes, device.device_id).await,
         (true, None) => relay.store.device_list(&ipk_bytes),
     };
     // Only the identity key signs a list, so a newer one here is main's after a restore.

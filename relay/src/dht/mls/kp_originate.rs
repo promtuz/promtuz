@@ -1,5 +1,6 @@
 //! The originating side of the KeyPackage RPCs. A fetch consumes a one-shot KeyPackage at every
-//! home it reaches, so it tries the homes one at a time and stops at the first `Found`.
+//! home it reaches, so it tries the homes one at a time, until each listed device has one: a home
+//! can miss a device whose publish reached the others.
 
 use std::sync::Arc;
 
@@ -77,7 +78,8 @@ pub(crate) async fn originate_fetch(
         timestamp: now_ms,
     });
 
-    let mut unavailable = false;
+    let listed = crate::dht::device_list::fetch(dht.clone(), target_ipk).await;
+    let mut found = KpFetchResult { unavailable: false, records: Vec::new(), remaining: 0 };
     // `None` is this relay, asked first through its own dispatcher.
     for home in is_home.then_some(None).into_iter().chain(peers.iter().map(Some)) {
         let reply = match home {
@@ -88,17 +90,25 @@ pub(crate) async fn originate_fetch(
             Some(DhtResponse::KeyPackageFetch(KeyPackageFetchResp {
                 outcome: KeyPackageFetchOutcome::Found(f),
             })) => {
-                return KpFetchResult {
-                    unavailable: false,
-                    records: f.records,
-                    remaining: f.remaining,
-                };
+                found.remaining = f.remaining;
+                let held = |records: &[KeyPackageRecord], id| records.iter().any(|r| r.device.device_id == id);
+                for record in f.records {
+                    if !held(&found.records, record.device.device_id)
+                        && listed.as_ref().is_none_or(|l| l.lists(&record.device))
+                    {
+                        found.records.push(record);
+                    }
+                }
+                if listed.as_ref().is_none_or(|l| l.devices.iter().all(|d| held(&found.records, d.device_id))) {
+                    break;
+                }
             },
             Some(DhtResponse::KeyPackageFetch(KeyPackageFetchResp {
                 outcome: KeyPackageFetchOutcome::NoStash | KeyPackageFetchOutcome::NotOwner,
             })) => {},
-            _ => unavailable = true,
+            _ => found.unavailable = true,
         }
     }
-    KpFetchResult { unavailable, records: Vec::new(), remaining: 0 }
+    found.unavailable &= found.records.is_empty();
+    found
 }

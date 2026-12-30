@@ -63,8 +63,8 @@ pub async fn bootstrap(
     let mut pending: Vec<InsertOutcome> = Vec::new();
     {
         let mut routing = dht.routing.write();
-        for desc in to_insert {
-            match routing.insert(desc) {
+        for desc in &to_insert {
+            match routing.insert(desc.clone()) {
                 InsertOutcome::Inserted => inserted += 1,
                 InsertOutcome::Refreshed => refreshed += 1,
                 InsertOutcome::Discarded => deferred += 1,
@@ -91,8 +91,16 @@ pub async fn bootstrap(
         rtt_near.len()
     );
 
-    // Each peer the walk dials adds this relay to its table, which seeding alone cannot do, and
-    // joins this one. A failed walk only logs.
+    // A peer learns of this relay only when dialed, and the walk stops at the closest few. One left
+    // out would pick other homes for the users this relay is a home of.
+    let mut greetings = tokio::task::JoinSet::new();
+    for desc in to_insert.into_iter().filter(|desc| desc.id != dht.node_id) {
+        let dht = dht.clone();
+        greetings.spawn(async move { crate::dht::lookup::probe_peer(&dht, &desc).await });
+    }
+    greetings.join_all().await;
+
+    // A failed walk only logs.
     match crate::dht::lookup::lookup_node(dht.clone(), dht.node_id).await {
         Ok(peers) => crate::dht_log!("DHT bootstrap: self-FindNode converged on {} peer(s)", peers.len()),
         Err(e) => crate::dht_log!("DHT bootstrap: self-FindNode walk failed: {e}; proceeding with seeded routing"),

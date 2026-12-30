@@ -28,7 +28,7 @@ impl Assist {
     /// The device cert alone outlives a removal, so the account's current list must still name it.
     async fn listed(&self, (ipk, device): Party) -> bool {
         let list = match &self.relay.dht {
-            Some(dht) => crate::dht::device_list::current(dht, &ipk).await,
+            Some(dht) => crate::dht::device_list::current(dht, &ipk, device).await,
             None => self.relay.store.device_list(&ipk),
         };
         list.is_none_or(|l| l.entry(device).is_some())

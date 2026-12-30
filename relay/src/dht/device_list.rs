@@ -163,23 +163,20 @@ async fn fetch_inner(dht: Arc<Dht>, ipk: [u8; 32]) -> Option<DeviceList> {
     best
 }
 
-/// A holder missing the list asks the others, so a lost publish cannot leave it open to removed
-/// devices. Call only after the request's signature checks out.
-pub(crate) async fn ensure_held(dht: &Arc<Dht>, ipk: &[u8; 32]) {
-    if dht.store.device_list(ipk).is_none() {
-        fetch(dht.clone(), *ipk).await;
-    }
-}
-
-/// Whether `auth` is listed, judged by a holder's copy: this relay's when it holds one, the
-/// homes' otherwise. No list anywhere means an identity that never published one.
+/// Whether `auth`, its signature already checked, is listed. No list anywhere means an identity
+/// that never published one.
 pub(crate) async fn listed(dht: &Arc<Dht>, auth: &common::proto::device::DeviceAuth) -> bool {
-    current(dht, &auth.ipk.0).await.is_none_or(|l| l.lists(auth))
+    current(dht, &auth.ipk.0, auth.device_id).await.is_none_or(|l| l.lists(auth))
 }
 
-pub(crate) async fn current(dht: &Arc<Dht>, ipk: &[u8; 32]) -> Option<DeviceList> {
+/// The list to judge `device` by: this relay's when it holds one that names it, the homes'
+/// otherwise. A holder that missed a publish must neither admit a removed device nor turn a new
+/// one away.
+pub(crate) async fn current(
+    dht: &Arc<Dht>, ipk: &[u8; 32], device: common::proto::device::DeviceId,
+) -> Option<DeviceList> {
     match dht.store.device_list(ipk) {
-        Some(list) if holds_for(dht, ipk) => Some(list),
+        Some(list) if holds_for(dht, ipk) && list.entry(device).is_some() => Some(list),
         _ => fetch(dht.clone(), *ipk).await,
     }
 }

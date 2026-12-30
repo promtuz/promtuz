@@ -1,5 +1,7 @@
 //! KeyPackage stash RPCs at a home relay: publish and the one-shot fetch.
 
+use std::sync::Arc;
+
 use common::proto::device::DeviceAuth;
 use common::proto::mls_wire::KeyPackageFetchFound;
 use common::proto::mls_wire::KeyPackageFetchOutcome;
@@ -142,7 +144,7 @@ fn pop_selector(requester: &NodeId, target_ipk: &[u8; 32]) -> [u8; 32] {
 /// substituted body. Defense in depth only: the client verifies `owner_sig`, which covers the body.
 /// Replaces the stash. `Stored` is a durable promise, so it waits for the persist barrier.
 pub(crate) async fn handle_keypackage_publish(
-    dht: &Dht, device: &DeviceAuth, records: &[KeyPackageRecord], timestamp: u64, sig: &[u8; 64],
+    dht: &Arc<Dht>, device: &DeviceAuth, records: &[KeyPackageRecord], timestamp: u64, sig: &[u8; 64],
     now_ms: u64,
 ) -> KeyPackagePublishOutcome {
     use KeyPackagePublishOutcome as Outcome;
@@ -152,7 +154,7 @@ pub(crate) async fn handle_keypackage_publish(
         return Outcome::TooMany;
     }
     if !verify_outer_sig(device, sig, records, timestamp, now_ms)
-        || !crate::storage::listed_here(&dht.store, device)
+        || !crate::dht::device_list::listed(dht, device).await
     {
         return Outcome::BadSig;
     }
@@ -240,7 +242,7 @@ mod tests {
     const HOUR: u64 = 3_600_000;
 
     async fn publish(
-        dht: &Dht, owner: &SigningKey, records: &[KeyPackageRecord], signed_at: u64, now: u64,
+        dht: &Arc<Dht>, owner: &SigningKey, records: &[KeyPackageRecord], signed_at: u64, now: u64,
     ) -> KeyPackagePublishOutcome {
         let sig = kp_sig(owner, records, signed_at);
         handle_keypackage_publish(dht, &crate::test_support::device(owner), records, signed_at, &sig, now).await

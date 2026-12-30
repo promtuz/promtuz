@@ -1,5 +1,7 @@
 //! MLS Welcome queue at a home relay: publish, fetch and ack over the `dht_welcome` keyspace.
 
+use std::sync::Arc;
+
 use common::proto::mls_wire::MAX_WELCOME_ACK_IDS;
 use common::proto::mls_wire::MAX_WELCOME_BYTES;
 use common::proto::mls_wire::MAX_WELCOMES_PER_RECIPIENT;
@@ -243,8 +245,8 @@ pub(crate) async fn handle_welcome_publish(
     WelcomePublishOutcome::Stored
 }
 
-pub(crate) fn handle_welcome_fetch(
-    dht: &Dht, req: WelcomeFetchReq, peer: NodeId, now_ms: u64,
+pub(crate) async fn handle_welcome_fetch(
+    dht: &Arc<Dht>, req: WelcomeFetchReq, peer: NodeId, now_ms: u64,
 ) -> WelcomeFetchOutcome {
     let admit = || dht.welcome_limiters.check(&peer).is_ok();
     let stash = stash_prefix(&req.user_ipk.0);
@@ -263,7 +265,7 @@ pub(crate) fn handle_welcome_fetch(
         req.timestamp,
     );
     if req.device.verify_for(&req.user_ipk.0, &msg, &req.user_sig.0).is_err()
-        || !crate::storage::listed_here(&dht.store, &req.device)
+        || !crate::dht::device_list::listed(dht, &req.device).await
     {
         return WelcomeFetchOutcome::BadSig;
     }
@@ -295,8 +297,8 @@ pub(crate) fn handle_welcome_fetch(
     WelcomeFetchOutcome::Found(WelcomeFetchFound { welcomes })
 }
 
-pub(crate) fn handle_welcome_ack(
-    dht: &Dht, req: WelcomeAckReq, peer: NodeId, now_ms: u64,
+pub(crate) async fn handle_welcome_ack(
+    dht: &Arc<Dht>, req: WelcomeAckReq, peer: NodeId, now_ms: u64,
 ) -> WelcomeAckResp {
     let admit = || dht.welcome_limiters.check(&peer).is_ok();
     let stash = stash_prefix(&req.user_ipk.0);
@@ -316,7 +318,7 @@ pub(crate) fn handle_welcome_ack(
         req.timestamp,
     );
     if req.device.verify_for(&req.user_ipk.0, &msg, &req.user_sig.0).is_err()
-        || !crate::storage::listed_here(&dht.store, &req.device)
+        || !crate::dht::device_list::listed(dht, &req.device).await
     {
         return WelcomeAckResp { ok: false };
     }
@@ -368,7 +370,7 @@ mod tests {
         let publish = |envelope, timestamp| {
             handle_welcome_publish(&dht, WelcomePublishReq { envelope, timestamp }, relay, now)
         };
-        let fetch = |peer| {
+        let fetch = async |peer| {
             let msg = welcome_fetch_signing_input(MLS_WIRE_VERSION, &recipient_ipk, &relay, now);
             let req = WelcomeFetchReq {
                 user_ipk: recipient_ipk.into(),
@@ -377,14 +379,14 @@ mod tests {
                 timestamp: now,
                 user_sig: recipient.sign(&msg).to_bytes().into(),
             };
-            match handle_welcome_fetch(&dht, req, peer, now) {
+            match handle_welcome_fetch(&dht, req, peer, now).await {
                 WelcomeFetchOutcome::Found(found) => {
                     Ok(found.welcomes.iter().map(|w| w.welcome_id.0).collect())
                 },
                 refused => Err(refused),
             }
         };
-        let ack = |ids: Vec<[u8; WELCOME_ID_LEN]>, peer| {
+        let ack = async |ids: Vec<[u8; WELCOME_ID_LEN]>, peer| {
             let msg =
                 welcome_ack_signing_input(MLS_WIRE_VERSION, &recipient_ipk, &relay, &ids, now);
             let req = WelcomeAckReq {
@@ -395,7 +397,7 @@ mod tests {
                 timestamp: now,
                 user_sig: recipient.sign(&msg).to_bytes().into(),
             };
-            handle_welcome_ack(&dht, req, peer, now).ok
+            handle_welcome_ack(&dht, req, peer, now).await.ok
         };
 
         let (first, second) =
@@ -408,7 +410,7 @@ mod tests {
             publish(first.clone(), now - 120_000).await,
             WelcomePublishOutcome::StaleTimestamp
         );
-        assert_eq!(fetch(relay).map(|ids: Vec<_>| ids.len()), Ok(0));
+        assert_eq!(fetch(relay).await.map(|ids: Vec<_>| ids.len()), Ok(0));
         assert_eq!(publish(first.clone(), now).await, WelcomePublishOutcome::Stored);
         assert_eq!(publish(second, now).await, WelcomePublishOutcome::Stored);
         assert_eq!(
@@ -416,26 +418,28 @@ mod tests {
             WelcomePublishOutcome::Stored,
             "a republish reuses its row"
         );
-        let mut served: Vec<_> = fetch(relay).unwrap();
+        let mut served: Vec<_> = fetch(relay).await.unwrap();
         served.sort();
         let mut expected = ids.to_vec();
         expected.sort();
         assert_eq!(served, expected);
 
         assert_eq!(
-            fetch(replayer),
+            fetch(replayer).await,
             Err(WelcomeFetchOutcome::BadSig),
             "another relay replays the fetch"
         );
-        assert!(!ack(vec![ids[0]], replayer), "another relay replays the ack");
-        assert!(!ack(vec![ids[0]; MAX_WELCOME_ACK_IDS + 1], relay));
-        assert_eq!(fetch(relay).map(|ids: Vec<_>| ids.len()), Ok(2));
-        assert!(ack(vec![ids[0]], relay));
-        assert_eq!(fetch(relay), Ok(vec![ids[1]]));
+        assert!(!ack(vec![ids[0]], replayer).await, "another relay replays the ack");
+        assert!(!ack(vec![ids[0]; MAX_WELCOME_ACK_IDS + 1], relay).await);
+        assert_eq!(fetch(relay).await.map(|ids: Vec<_>| ids.len()), Ok(2));
+        assert!(ack(vec![ids[0]], relay).await);
+        assert_eq!(fetch(relay).await, Ok(vec![ids[1]]));
 
         // The limiter clock stands still in tests, so the hourly budget cannot refill mid-burst.
-        let refused = (0..=MAX_WELCOME_RPC_PER_HOUR).map(|_| fetch(relay)).find(Result::is_err);
-        assert_eq!(refused, Some(Err(WelcomeFetchOutcome::RateLimited)));
+        for _ in 0..MAX_WELCOME_RPC_PER_HOUR {
+            let _ = fetch(relay).await;
+        }
+        assert_eq!(fetch(relay).await, Err(WelcomeFetchOutcome::RateLimited));
     }
 
     /// Racing publishes from one inviter still fill only that inviter's share of the queue.
