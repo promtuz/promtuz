@@ -38,8 +38,8 @@ use webrtc_util::Conn;
 use super::audio::AudioPath;
 use super::audio::FRAME_SAMPLES;
 use super::audio::SAMPLE_RATE;
-
-use crate::state::core;
+use super::above;
+use net::net;
 
 /// Fixed media ids, so both ends agree without SDP.
 const AUDIO_MID: &str = "0";
@@ -126,7 +126,7 @@ pub fn spawn(
     events: mpsc::UnboundedSender<Event>,
 ) -> mpsc::UnboundedSender<Cmd> {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    core().spawn(async move {
+    net().spawn(async move {
         if let Err(e) = run(role, cert, relay, video, audio, events.clone(), cmd_rx).await {
             let _ = events.send(Event::Failed(format!("{e:#}")));
         }
@@ -161,15 +161,15 @@ impl Drop for TurnClient {
     fn drop(&mut self) {
         let (client, conn) = (self.client.clone(), self.conn.take());
         // Tracked but not cancellable, so a shutdown still closes the reader.
-        let core = core();
-        core.tasks.spawn_on(
+        let net = net();
+        net.tasks.spawn_on(
             async move {
                 if let Some(conn) = conn {
                     let _ = conn.close().await;
                 }
                 let _ = client.close().await;
             },
-            &core.runtime,
+            &net.runtime,
         );
     }
 }
@@ -255,7 +255,7 @@ async fn gather(relay: &Option<Relay>, rtc: &mut Rtc) -> Result<(Transport, Vec<
     let port = socket.local_addr()?.port();
 
     // The call socket is v4, so only v4 hosts. Without any, none of our addresses is offered.
-    let hosts = if crate::people::consent::relay_only() { vec![] } else { crate::net::p2p::candidate::local_candidates(port) };
+    let hosts = if (above().relay_only)() { vec![] } else { net::p2p::candidate::local_candidates(port) };
     let hosts: Vec<SocketAddr> = hosts.into_iter().filter(|a| a.is_ipv4()).collect();
     // A v6-only carrier behind 464XLAT has no v4 host; the call then rides the relay alone.
     let base = hosts.first().copied().unwrap_or(socket.local_addr()?);
@@ -647,11 +647,12 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::ScopedCore;
+    use crate::audio::tests::tone_packets;
+    use crate::tests::scope;
 
     #[tokio::test(start_paused = true)]
     async fn an_allocation_that_times_out_leaves_no_reader_holding_its_socket() {
-        let _core = ScopedCore::new();
+        scope();
         let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let relay = Relay {
             addr:     silent.local_addr().unwrap(),
@@ -669,8 +670,8 @@ mod tests {
     /// Both ends restart onto new sockets, as after a network change, and media flows again.
     #[tokio::test]
     async fn a_restart_reconnects_and_carries_audio_again() {
-        let _core = ScopedCore::new();
-        if !crate::net::p2p::candidate::local_candidates(0).iter().any(|a| a.is_ipv4()) {
+        scope();
+        if !net::p2p::candidate::local_candidates(0).iter().any(|a| a.is_ipv4()) {
             return; // Offline: no interface to make host candidates on.
         }
         let session = |role| {
@@ -681,7 +682,7 @@ mod tests {
         };
         let (a, mut a_events, _) = session(Role::Caller);
         let (b, mut b_events, b_audio) = session(Role::Callee);
-        let tone = crate::test_support::transfer::tone_packets(25);
+        let tone = tone_packets(25);
         for round in ["setup", "restart"] {
             if round == "restart" {
                 a.send(Cmd::Restart).ok().unwrap();

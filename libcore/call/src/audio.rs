@@ -182,9 +182,25 @@ impl Jitter {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::test_support::transfer::tone_packets;
+
+    /// `n` consecutive 20 ms frames of a 440 Hz tone, encoded as a call sends them.
+    pub(crate) fn tone_packets(n: usize) -> Vec<Vec<u8>> {
+        let path = AudioPath::new().unwrap();
+        let mut phase = 0f32;
+        (0..n)
+            .map(|_| {
+                let pcm: Vec<u8> = (0..FRAME_SAMPLES)
+                    .flat_map(|_| {
+                        phase += 440.0 * std::f32::consts::TAU / SAMPLE_RATE as f32;
+                        ((phase.sin() * 8000.0) as i16).to_le_bytes()
+                    })
+                    .collect();
+                path.encode(&pcm).unwrap()
+            })
+            .collect()
+    }
 
     enum Step {
         Push(u64),

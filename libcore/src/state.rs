@@ -41,7 +41,8 @@ pub struct Core {
     pub(crate) profile_publish: AtomicBool,
     pub(crate) profile_refresh: Mutex<std::collections::BTreeSet<[u8; 32]>>,
     pub(crate) profile_update: tokio::sync::Mutex<()>,
-    pub(crate) calls: crate::call::Calls,
+    #[cfg(test)]
+    calls: &'static call::Calls,
     pub(crate) transfers: crate::transfer::Transfers,
     pub(crate) stickers: crate::stickers::Stickers,
     pub(crate) staging: crate::transfer::staging::Staging,
@@ -85,6 +86,25 @@ impl Core {
             network_changed: || Box::pin(crate::transfer::on_network_changed()),
             send_info: || Box::pin(crate::sync::send_info()),
         });
+        let _ = call::ABOVE.set(call::Above {
+            event: |event| { core().events.get().inspect(|e| e.on_call(event)); },
+            video: |frame, key| { core().events.get().inspect(|e| e.on_call_video(frame, key)); },
+            keyframe: || { core().events.get().inspect(|e| e.on_call_video_keyframe()); },
+            bitrate: |kbps| { core().events.get().inspect(|e| e.on_call_video_bitrate(kbps)); },
+            local_ipk: crate::account::identity::Identity::local_ipk,
+            paired: crate::people::contact::Contact::is_paired,
+            conversation: crate::chats::conversation::Conversation::for_peer,
+            record: |conversation, caller, id, outcome, outgoing| {
+                let (kind, ts) = (store::messages::SYSTEM_CALL, common::utils::now_secs());
+                crate::chats::message::Message::save_system(conversation, caller, id, kind, outcome, ts, outgoing)?;
+                Ok(())
+            },
+            send: |chat, msg, wake| {
+                let payload = common::proto::mls_wire::AppPayload::Call(msg);
+                Box::pin(crate::messaging::send_control_class(chat, payload, wake))
+            },
+            relay_only: crate::people::consent::relay_only,
+        });
         Self {
             db,
             events: OnceLock::new(),
@@ -103,7 +123,8 @@ impl Core {
             profile_publish: AtomicBool::new(true),
             profile_refresh: Mutex::default(),
             profile_update: tokio::sync::Mutex::new(()),
-            calls: Default::default(),
+            #[cfg(test)]
+            calls: Box::leak(Box::default()),
             transfers: Default::default(),
             stickers: Default::default(),
             staging: Default::default(),
@@ -141,6 +162,7 @@ pub(crate) fn owns_stores(db: &Stores) -> bool {
 pub(crate) fn set_scoped(core: Option<&'static Core>) -> Option<&'static Core> {
     store::SCOPED.set(core.map(|c| c.db));
     net::SCOPED.set(core.map(|c| c.net));
+    call::SCOPED.set(core.map(|c| c.calls));
     SCOPED.replace(core)
 }
 
@@ -166,7 +188,7 @@ mod tests {
     use common::utils::now_ms;
     use ed25519_dalek::SigningKey;
 
-    use crate::call::Phase;
+    use call::CallPhase;
     use crate::people::contact::Contact;
     use crate::chats::conversation::Conversation;
     use crate::chats::message::Message;
@@ -225,7 +247,7 @@ mod tests {
         .await
         .expect("the download waits to retry");
         assert!(recorded(|e| matches!(e, Event::SignalingFailed)), "the endpoint is up");
-        assert!(crate::call::current().is_some_and(|c| c.phase == Phase::Connecting));
+        assert!(crate::call::current().is_some_and(|c| c.phase == CallPhase::Connecting));
 
         core.cancel.cancel();
         core.tasks.close();

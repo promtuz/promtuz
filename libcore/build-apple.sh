@@ -28,7 +28,7 @@ cargo run -q -p uniffi-bindgen -- generate --library target/aarch64-apple-darwin
 mkdir -p "$OUT/include" ios/Promtuz/Generated
 # uniffi escapes Swift keywords like `open` in the C header too, which C can't parse.
 : > "$OUT/include/module.modulemap"
-for c in core media; do
+for c in core media call; do
     sed 's/`\([a-z]*\)`/\1/g' "$GEN/${c}FFI.h" > "$OUT/include/${c}FFI.h"
     cat "$GEN/${c}FFI.modulemap" >> "$OUT/include/module.modulemap"
     cp "$GEN/$c.swift" ios/Promtuz/Generated/

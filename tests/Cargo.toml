@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 pz = { package = "core", path = "../libcore", features = ["host-tests"] }
 media = { path = "../libcore/media" }
+call = { path = "../libcore/call" }
 mls = { path = "../libcore/mls" }
 anyhow.workspace = true
 hex.workspace = true

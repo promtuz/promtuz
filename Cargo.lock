@@ -1107,6 +1107,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d74937895e761d5984206f82ca8ff7725d0fd8021921011921894b41ab1b9f7"
 
 [[package]]
+name = "call"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "common",
+ "hex",
+ "log",
+ "net",
+ "opus",
+ "parking_lot 0.13.0",
+ "rand 0.10.5",
+ "str0m",
+ "stun",
+ "tokio",
+ "turn",
+ "uniffi",
+ "webrtc-util",
+]
+
+[[package]]
 name = "calloop"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1620,6 +1640,7 @@ dependencies = [
  "base64 0.23.1",
  "bip39",
  "blake3",
+ "call",
  "chacha20poly1305 0.11.0",
  "ciborium",
  "common",
@@ -1638,7 +1659,6 @@ dependencies = [
  "openmls",
  "openmls_basic_credential",
  "openmls_traits",
- "opus",
  "parking_lot 0.13.0",
  "postcard",
  "promtuz-avif",
@@ -1650,18 +1670,14 @@ dependencies = [
  "serde_bytes",
  "sha2 0.11.3",
  "store",
- "str0m",
- "stun",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "turn",
  "ulid",
  "unicode-normalization",
  "uniffi",
  "uuid",
- "webrtc-util",
  "zeroize",
 ]
 
@@ -8712,6 +8728,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "blake3",
+ "call",
  "chacha20poly1305 0.11.0",
  "core",
  "dirs 7.0.0",
@@ -8868,6 +8885,7 @@ name = "sim"
 version = "0.7.1"
 dependencies = [
  "anyhow",
+ "call",
  "clap",
  "core",
  "hex",
@@ -9437,6 +9455,7 @@ version = "0.7.1"
 dependencies = [
  "anyhow",
  "blake3",
+ "call",
  "core",
  "ed25519-dalek 3.0.0",
  "hex",

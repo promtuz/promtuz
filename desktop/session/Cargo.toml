@@ -18,6 +18,7 @@ rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl
 platform = { path = "../platform" }
 pz = { package = "core", path = "../../libcore" }
 media = { path = "../../libcore/media" }
+call = { path = "../../libcore/call" }
 
 anyhow.workspace = true
 async-channel = "2.5.0"

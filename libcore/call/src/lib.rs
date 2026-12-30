@@ -1,12 +1,15 @@
 //! One call per device, driven by a state machine that owns every timer. Signaling rides MLS as
 //! [`CallMsg`]; when offers cross, the lower identity key's offer wins and the other side answers.
 
-pub(crate) mod audio;
-pub mod ffi;
+mod audio;
 mod rtc;
 
+#[cfg(any(test, feature = "test-support"))]
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::LazyLock;
+use std::sync::OnceLock;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -16,34 +19,26 @@ use anyhow::bail;
 use common::proto::client_rel::CRelayPacket;
 use common::proto::client_rel::SRelayPacket;
 use common::proto::client_rel::Wake;
-use common::proto::mls_wire::AppPayload;
 use common::proto::mls_wire::CallCandidate;
 use common::proto::mls_wire::CallEnd;
 use common::proto::mls_wire::CallMsg;
 use common::proto::pack::Unpacker;
 use common::proto::Sender as _;
 use common::utils::now_ms;
-use common::utils::now_secs;
 use log::debug;
 use log::info;
 use log::warn;
+use net::Boxed;
+use net::net;
 use parking_lot::Mutex;
 use str0m::crypto::dtls::DtlsCert;
 use tokio::sync::mpsc;
 
-use crate::people::contact::Contact;
-use crate::chats::conversation::Conversation;
-use crate::account::identity::Identity;
-use crate::chats::message::Message;
-use store::messages::SYSTEM_CALL;
-use crate::platform::CallEndReason;
-use crate::platform::CallEvent;
-use crate::state::core;
 use audio::AudioPath;
 use rtc::Remote;
 
 /// How long the relay holds a call signal before dropping it unread.
-pub(crate) const SIGNAL_TTL_MS: u64 = 40_000;
+pub const SIGNAL_TTL_MS: u64 = 40_000;
 /// The offer's own expiry, on the caller's clock.
 const OFFER_LIFE: Duration = Duration::from_secs(40);
 const CLOCK_SKEW_MS: u64 = 5_000;
@@ -56,8 +51,8 @@ const TURN_TIMEOUT: Duration = Duration::from_secs(3);
 /// fresh ones this long before. It also absorbs clock skew against the relay's expiry.
 const TURN_RENEW_EARLY: Duration = Duration::from_secs(5 * 60);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Phase {
+#[derive(uniffi::Enum, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CallPhase {
     Offering,
     /// An incoming call rings here.
     Ringing,
@@ -72,7 +67,7 @@ struct Call {
     conversation: [u8; 16],
     outgoing:     bool,
     video:        bool,
-    phase:        Phase,
+    phase:        CallPhase,
     connected_at: Option<Instant>,
     peer_muted:   bool,
     audio:        Arc<AudioPath>,
@@ -85,23 +80,111 @@ struct Call {
     restart_gen:  u32,
 }
 
-pub struct Snapshot {
-    pub id:           [u8; 16],
-    pub peer:         [u8; 32],
-    pub conversation: [u8; 16],
+/// `call` is the 16-byte id every call API takes; `conversation` is where the call row lands.
+#[derive(uniffi::Enum, Debug, Clone)]
+pub enum CallEvent {
+    /// We started a call. Show the outgoing screen and hold the service.
+    Outgoing { call: Vec<u8>, peer: Vec<u8>, conversation: Vec<u8> },
+    /// Someone is calling. Ring, and show the incoming screen.
+    Incoming { call: Vec<u8>, peer: Vec<u8>, conversation: Vec<u8>, video: bool },
+    /// The peer's phone is ringing, so play ringback.
+    Ringing { call: Vec<u8> },
+    /// Our offer crossed the peer's and theirs won: our call `from` is now their call `to`, being
+    /// answered. It comes before any event for `to`. `video` is theirs, not a reason to turn our
+    /// camera on.
+    Switched { from: Vec<u8>, to: Vec<u8>, video: bool },
+    /// Answered on both ends; media is being set up.
+    Connecting { call: Vec<u8> },
+    /// Media flows. Run the audio device from here until `Ended`.
+    Connected { call: Vec<u8> },
+    /// The path dropped and recovery is under way; audio keeps running.
+    Reconnecting { call: Vec<u8> },
+    PeerMuted { call: Vec<u8>, muted: bool },
+    PeerCamera { call: Vec<u8>, on: bool },
+    /// Stop audio and dismiss the screen. `duration_ms` is the connected time, zero if it never
+    /// connected. A `Missed` call that never rang here still reports, for the missed-call notice.
+    Ended {
+        call: Vec<u8>,
+        peer: Vec<u8>,
+        conversation: Vec<u8>,
+        reason: CallEndReason,
+        duration_ms: u64,
+    },
+}
+
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallEndReason {
+    /// Hung up by either side after it connected.
+    Hangup,
+    /// We hung up before the peer answered.
+    Cancelled,
+    /// The callee refused (the peer, or us).
+    Declined,
+    Busy,
+    /// We called and nobody picked up.
+    Unanswered,
+    /// We were called and did not pick up.
+    Missed,
+    /// The media path never came up or never recovered.
+    Failed,
+}
+
+#[derive(uniffi::Record)]
+pub struct CallState {
+    pub call:         Vec<u8>,
+    pub peer:         Vec<u8>,
+    pub conversation: Vec<u8>,
     pub outgoing:     bool,
     pub video:        bool,
-    pub phase:        Phase,
+    pub phase:        CallPhase,
     pub muted:        bool,
     pub peer_muted:   bool,
+    /// Milliseconds since the call connected, zero before it did.
     pub connected_ms: u64,
 }
 
+/// What a call asks of the rest of the client.
+pub struct Above {
+    pub event: fn(CallEvent),
+    pub video: fn(Vec<u8>, bool),
+    pub keyframe: fn(),
+    pub bitrate: fn(u32),
+    pub local_ipk: fn() -> Option<[u8; 32]>,
+    pub paired: fn(&[u8; 32]) -> bool,
+    pub conversation: fn(&[u8; 32]) -> Result<[u8; 16]>,
+    /// Conversation, caller, call id, outcome, whether we called.
+    pub record: fn([u8; 16], [u8; 32], &[u8; 16], &str, bool) -> Result<()>,
+    pub send: fn([u8; 16], CallMsg, Wake) -> Boxed<Result<()>>,
+    pub relay_only: fn() -> bool,
+}
+
+pub static ABOVE: OnceLock<Above> = OnceLock::new();
+
+fn above() -> &'static Above {
+    ABOVE.get().expect("set by Core::new")
+}
+
 #[derive(Default)]
-pub(crate) struct Calls {
+pub struct Calls {
     current: Mutex<Option<Call>>,
     /// Effects in the order their transitions held `current`, and whether a caller runs them.
     effects: Mutex<(VecDeque<Effect>, bool)>,
+}
+
+static CALLS: LazyLock<Calls> = LazyLock::new(Calls::default);
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// A test's own call state, installed along with its core.
+    pub static SCOPED: Cell<Option<&'static Calls>> = const { Cell::new(None) };
+}
+
+fn calls() -> &'static Calls {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(calls) = SCOPED.get() {
+        return calls;
+    }
+    &CALLS
 }
 
 /// A new call's DTLS certificate and audio path.
@@ -109,7 +192,7 @@ type Media = (DtlsCert, Arc<AudioPath>);
 
 /// Everything that moves the call.
 enum Input {
-    /// Our outgoing call, already built in [`Phase::Offering`].
+    /// Our outgoing call, already built in [`CallPhase::Offering`].
     Start(Call),
     /// Refused unless this call is the one ringing.
     Accept([u8; 16]),
@@ -122,7 +205,7 @@ enum Input {
     /// Any signal but an offer.
     Signal(CallMsg),
     /// A timer armed by [`Effect::Arm`] fired.
-    Expired([u8; 16], Phase, Expiry),
+    Expired([u8; 16], CallPhase, Expiry),
     /// A media-session event; `now_ms` dates an offer it completes.
     Session { id: [u8; 16], event: rtc::Event, now_ms: u64 },
     /// Sending this call's offer failed.
@@ -151,7 +234,7 @@ enum Effect {
     Signal([u8; 16], CallMsg),
     Emit(CallEvent),
     /// Feeds [`Input::Expired`] back after the delay.
-    Arm(Duration, [u8; 16], Phase, Expiry),
+    Arm(Duration, [u8; 16], CallPhase, Expiry),
     StartSession([u8; 16], rtc::Role, bool),
     Record { conversation: [u8; 16], peer: [u8; 32], id: [u8; 16], outcome: String, outgoing: bool },
     Video(Vec<u8>, bool),
@@ -170,14 +253,8 @@ enum Expiry {
     Missed,
 }
 
-fn rand_id() -> [u8; 16] {
-    rand::random()
-}
-
-fn emit(event: CallEvent) {
-    if let Some(events) = core().events.get() {
-        events.on_call(event);
-    }
+fn end(call: &Call, reason: CallEnd) -> Effect {
+    Effect::Signal(call.conversation, CallMsg::End { call: call.id, reason })
 }
 
 fn short(id: &[u8]) -> String {
@@ -187,7 +264,7 @@ fn short(id: &[u8]) -> String {
 /// Applies `input`, then runs what it asked for. Effects queue under the state lock and one caller
 /// at a time runs them outside it, so the platform sees events in the order the state changed.
 fn apply(input: Input) -> Result<()> {
-    let calls = &core().calls;
+    let calls = calls();
     {
         let mut current = calls.current.lock();
         let effects = step(&mut current, input)?;
@@ -216,35 +293,26 @@ fn apply(input: Input) -> Result<()> {
 fn run(effect: Effect) {
     match effect {
         Effect::Signal(conversation, msg) => signal(conversation, msg),
-        Effect::Emit(event) => emit(event),
+        Effect::Emit(event) => (above().event)(event),
         Effect::Arm(delay, id, phase, expiry) => {
-            core().spawn(async move {
+            net().spawn(async move {
                 tokio::time::sleep(delay).await;
                 let _ = apply(Input::Expired(id, phase, expiry));
             });
         },
         Effect::StartSession(id, role, video) => {
-            core().spawn(spawn_session(id, role, video));
+            net().spawn(spawn_session(id, role, video));
         },
+        // Keyed by the call id, so the row lands once.
         Effect::Record { conversation, peer, id, outcome, outgoing } => {
-            let caller = if outgoing { Identity::local_ipk().unwrap_or(peer) } else { peer };
-            record(conversation, caller, &id, &outcome, outgoing);
-        },
-        Effect::Video(frame, keyframe) => {
-            if let Some(events) = core().events.get() {
-                events.on_call_video(frame, keyframe);
+            let caller = if outgoing { (above().local_ipk)().unwrap_or(peer) } else { peer };
+            if let Err(e) = (above().record)(conversation, caller, &id, &outcome, outgoing) {
+                warn!("CALL[{}]: could not record the call: {e}", short(&id));
             }
         },
-        Effect::Keyframe => {
-            if let Some(events) = core().events.get() {
-                events.on_call_video_keyframe();
-            }
-        },
-        Effect::Bitrate(kbps) => {
-            if let Some(events) = core().events.get() {
-                events.on_call_video_bitrate(kbps);
-            }
-        },
+        Effect::Video(frame, keyframe) => (above().video)(frame, keyframe),
+        Effect::Keyframe => (above().keyframe)(),
+        Effect::Bitrate(kbps) => (above().bitrate)(kbps),
     }
 }
 
@@ -266,42 +334,39 @@ fn step(state: &mut Option<Call>, input: Input) -> Result<Vec<Effect>> {
                 conversation: conversation.to_vec(),
             }));
             fx.push(Effect::StartSession(id, rtc::Role::Caller, video));
-            fx.push(Effect::Arm(RING_TIMEOUT, id, Phase::Offering, Expiry::Unanswered));
+            fx.push(Effect::Arm(RING_TIMEOUT, id, CallPhase::Offering, Expiry::Unanswered));
         },
         Input::Accept(id) => {
-            let ringing = state.as_mut().filter(|c| c.id == id && c.phase == Phase::Ringing);
+            let ringing = state.as_mut().filter(|c| c.id == id && c.phase == CallPhase::Ringing);
             let call = ringing.ok_or_else(|| anyhow!("nothing to accept"))?;
-            call.phase = Phase::Connecting;
+            call.phase = CallPhase::Connecting;
             let video = call.video;
             info!("CALL[{}]: accepted", short(&id));
             fx.push(Effect::Emit(CallEvent::Connecting { call: id.to_vec() }));
             fx.push(Effect::StartSession(id, rtc::Role::Callee, video));
-            fx.push(Effect::Arm(CONNECT_TIMEOUT, id, Phase::Connecting, Expiry::Failed));
+            fx.push(Effect::Arm(CONNECT_TIMEOUT, id, CallPhase::Connecting, Expiry::Failed));
         },
         Input::Reject(id) => {
-            if let Some(call) = state.as_ref().filter(|c| c.id == id && c.phase == Phase::Ringing) {
-                fx.push(Effect::Signal(call.conversation, CallMsg::End {
-                    call: call.id,
-                    reason: CallEnd::Declined,
-                }));
+            if let Some(call) = state.as_ref().filter(|c| c.id == id && c.phase == CallPhase::Ringing) {
+                fx.push(end(call, CallEnd::Declined));
                 finish(state, CallEndReason::Declined, &mut fx);
             }
         },
         Input::Hangup(id) => {
             if let Some(call) = state.as_ref().filter(|c| c.id == id) {
                 let (wire, reason) = match call.phase {
-                    Phase::Offering => (CallEnd::Hangup, CallEndReason::Cancelled),
-                    Phase::Ringing => (CallEnd::Declined, CallEndReason::Declined),
+                    CallPhase::Offering => (CallEnd::Hangup, CallEndReason::Cancelled),
+                    CallPhase::Ringing => (CallEnd::Declined, CallEndReason::Declined),
                     _ => (CallEnd::Hangup, CallEndReason::Hangup),
                 };
-                fx.push(Effect::Signal(call.conversation, CallMsg::End { call: call.id, reason: wire }));
+                fx.push(end(call, wire));
                 finish(state, reason, &mut fx);
             }
         },
         Input::Muted(muted) => {
             if let Some(call) = state.as_mut() {
                 call.audio.set_muted(muted);
-                if matches!(call.phase, Phase::Connected | Phase::Reconnecting) {
+                if matches!(call.phase, CallPhase::Connected | CallPhase::Reconnecting) {
                     fx.push(Effect::Signal(call.conversation, CallMsg::Media { call: call.id, muted }));
                 }
             }
@@ -309,14 +374,14 @@ fn step(state: &mut Option<Call>, input: Input) -> Result<Vec<Effect>> {
         Input::Camera(on) => {
             if let Some(call) = state.as_ref()
                 && call.video
-                && matches!(call.phase, Phase::Connected | Phase::Reconnecting)
+                && matches!(call.phase, CallPhase::Connected | CallPhase::Reconnecting)
             {
                 fx.push(Effect::Signal(call.conversation, CallMsg::Camera { call: call.id, on }));
             }
         },
         Input::NetworkChanged => {
             if let Some(call) = state.as_mut()
-                && matches!(call.phase, Phase::Connected | Phase::Reconnecting)
+                && matches!(call.phase, CallPhase::Connected | CallPhase::Reconnecting)
             {
                 begin_restart(call, None, &mut fx);
             }
@@ -328,17 +393,11 @@ fn step(state: &mut Option<Call>, input: Input) -> Result<Vec<Effect>> {
                 let reason = match expiry {
                     Expiry::Unanswered => {
                         info!("CALL[{}]: no answer", short(&call.id));
-                        fx.push(Effect::Signal(call.conversation, CallMsg::End {
-                            call: call.id,
-                            reason: CallEnd::Unanswered,
-                        }));
+                        fx.push(end(call, CallEnd::Unanswered));
                         CallEndReason::Unanswered
                     },
                     Expiry::Failed => {
-                        fx.push(Effect::Signal(call.conversation, CallMsg::End {
-                            call: call.id,
-                            reason: CallEnd::Failed,
-                        }));
+                        fx.push(end(call, CallEnd::Failed));
                         CallEndReason::Failed
                     },
                     Expiry::Missed => CallEndReason::Missed,
@@ -357,13 +416,13 @@ fn step(state: &mut Option<Call>, input: Input) -> Result<Vec<Effect>> {
 }
 
 pub fn start(peer: [u8; 32], video: bool) -> Result<[u8; 16]> {
-    if !Contact::is_paired(&peer) {
+    if !(above().paired)(&peer) {
         bail!("not a paired contact");
     }
-    let conversation = Conversation::for_peer(&peer)?;
+    let conversation = (above().conversation)(&peer)?;
     let cert = new_cert()?;
-    let id = rand_id();
-    if core().calls.current.lock().is_some() {
+    let id = rand::random();
+    if calls().current.lock().is_some() {
         bail!("already in a call");
     }
     let call = Call {
@@ -372,7 +431,7 @@ pub fn start(peer: [u8; 32], video: bool) -> Result<[u8; 16]> {
         conversation,
         outgoing: true,
         video,
-        phase: Phase::Offering,
+        phase: CallPhase::Offering,
         connected_at: None,
         peer_muted: false,
         audio: Arc::new(AudioPath::new()?),
@@ -406,11 +465,11 @@ pub fn network_changed() {
     let _ = apply(Input::NetworkChanged);
 }
 
-pub fn current() -> Option<Snapshot> {
-    core().calls.current.lock().as_ref().map(|c| Snapshot {
-        id:           c.id,
-        peer:         c.peer,
-        conversation: c.conversation,
+pub fn current() -> Option<CallState> {
+    calls().current.lock().as_ref().map(|c| CallState {
+        call:         c.id.to_vec(),
+        peer:         c.peer.to_vec(),
+        conversation: c.conversation.to_vec(),
         outgoing:     c.outgoing,
         video:        c.video,
         phase:        c.phase,
@@ -426,7 +485,7 @@ pub fn set_camera(on: bool) {
 
 /// str0m derives keyframes from the NAL types, so the flag goes unused.
 pub fn video_capture(frame: Vec<u8>, _keyframe: bool) {
-    let session = core().calls.current.lock().as_ref().and_then(|c| c.session.clone());
+    let session = calls().current.lock().as_ref().and_then(|c| c.session.clone());
     if let Some(session) = session {
         let _ = session.send(rtc::Cmd::Video(frame));
     }
@@ -434,7 +493,7 @@ pub fn video_capture(frame: Vec<u8>, _keyframe: bool) {
 
 pub fn audio_capture(pcm: &[u8]) {
     let target = {
-        let current = core().calls.current.lock();
+        let current = calls().current.lock();
         current.as_ref().and_then(|c| Some((c.audio.clone(), c.session.clone()?)))
     };
     if let Some((audio, session)) = target
@@ -445,17 +504,14 @@ pub fn audio_capture(pcm: &[u8]) {
 }
 
 pub fn audio_playback(frames: usize) -> Vec<u8> {
-    let audio = core().calls.current.lock().as_ref().map(|c| c.audio.clone());
-    match audio {
-        Some(audio) => audio.playback(frames),
-        None => vec![0u8; frames * audio::FRAME_SAMPLES * 2],
-    }
+    let audio = calls().current.lock().as_ref().map(|c| c.audio.clone());
+    audio.map_or_else(|| vec![0; frames * audio::FRAME_SAMPLES * 2], |audio| audio.playback(frames))
 }
 
-pub(crate) fn on_signal(from: [u8; 32], conversation: [u8; 16], msg: CallMsg) {
+pub fn on_signal(from: [u8; 32], conversation: [u8; 16], msg: CallMsg) {
     let input = match msg {
         CallMsg::Offer { call, expires_at_ms, video, ufrag, pwd, fingerprint, ssrc, video_ssrc, candidates } => {
-            let paired = Contact::is_paired(&from);
+            let paired = (above().paired)(&from);
             Input::Offer(Offer {
                 from,
                 conversation,
@@ -464,7 +520,7 @@ pub(crate) fn on_signal(from: [u8; 32], conversation: [u8; 16], msg: CallMsg) {
                 video,
                 remote: Remote { ufrag, pwd, fingerprint, ssrc, video_ssrc, candidates },
                 paired,
-                me: if paired { Identity::local_ipk().unwrap_or([0xff; 32]) } else { [0xff; 32] },
+                me: if paired { (above().local_ipk)().unwrap_or([0xff; 32]) } else { [0xff; 32] },
                 now_ms: now_ms(),
                 media: fresh_media,
             })
@@ -487,7 +543,7 @@ fn on_signal_step(state: &mut Option<Call>, msg: CallMsg, fx: &mut Vec<Effect>) 
         CallMsg::Ringing { call } => {
             if let Some(c) = state.as_ref()
                 && c.id == call
-                && c.phase == Phase::Offering
+                && c.phase == CallPhase::Offering
             {
                 fx.push(Effect::Emit(CallEvent::Ringing { call: call.to_vec() }));
             }
@@ -495,15 +551,15 @@ fn on_signal_step(state: &mut Option<Call>, msg: CallMsg, fx: &mut Vec<Effect>) 
         CallMsg::Answer { call, ufrag, pwd, fingerprint, ssrc, video_ssrc, candidates } => {
             if let Some(c) = state.as_mut()
                 && c.id == call
-                && c.phase == Phase::Offering
+                && c.phase == CallPhase::Offering
             {
                 info!("CALL[{}]: answered", short(&call));
-                c.phase = Phase::Connecting;
+                c.phase = CallPhase::Connecting;
                 let remote = Remote { ufrag, pwd, fingerprint, ssrc, video_ssrc, candidates };
                 offer_remote(c, remote);
                 fx.push(Effect::Emit(CallEvent::Connecting { call: call.to_vec() }));
             }
-            fx.push(Effect::Arm(CONNECT_TIMEOUT, call, Phase::Connecting, Expiry::Failed));
+            fx.push(Effect::Arm(CONNECT_TIMEOUT, call, CallPhase::Connecting, Expiry::Failed));
         },
         CallMsg::Candidate { call, candidate } => {
             if let Some(c) = state.as_mut()
@@ -533,7 +589,7 @@ fn on_signal_step(state: &mut Option<Call>, msg: CallMsg, fx: &mut Vec<Effect>) 
         CallMsg::Restart { call, generation, ufrag, pwd, candidates } => {
             if let Some(c) = state.as_mut()
                 && c.id == call
-                && matches!(c.phase, Phase::Connected | Phase::Reconnecting)
+                && matches!(c.phase, CallPhase::Connected | CallPhase::Reconnecting)
             {
                 let fingerprint = c.remote.as_ref().map(|r| r.fingerprint).unwrap_or_default();
                 let ssrc = c.remote.as_ref().map(|r| r.ssrc).unwrap_or_default();
@@ -556,9 +612,9 @@ fn on_signal_step(state: &mut Option<Call>, msg: CallMsg, fx: &mut Vec<Effect>) 
                 (CallEnd::Declined, _) => CallEndReason::Declined,
                 (CallEnd::Failed, _) => CallEndReason::Failed,
                 // Before we picked up, their hangup or timeout is our miss.
-                (CallEnd::Hangup | CallEnd::Unanswered, Phase::Ringing) => CallEndReason::Missed,
+                (CallEnd::Hangup | CallEnd::Unanswered, CallPhase::Ringing) => CallEndReason::Missed,
                 (CallEnd::Unanswered, _) => CallEndReason::Unanswered,
-                (CallEnd::Hangup, Phase::Offering | Phase::Connecting) => CallEndReason::Cancelled,
+                (CallEnd::Hangup, CallPhase::Offering | CallPhase::Connecting) => CallEndReason::Cancelled,
                 (CallEnd::Hangup, _) => CallEndReason::Hangup,
             };
             info!("CALL[{}]: ended by peer: {ours:?}", short(&call));
@@ -613,22 +669,18 @@ fn on_offer(state: &mut Option<Call>, offer: Offer, fx: &mut Vec<Effect>) {
         None => {},
         Some(c) if c.id == call => return,
         // Crossed offers: the lower key's offer is the call, and the other side answers it.
-        Some(c) if c.phase == Phase::Offering && c.peer == from => {
+        Some(c) if c.phase == CallPhase::Offering && c.peer == from => {
             if from < me {
                 info!("CALL[{}]: crossed offers, taking theirs", short(&call));
                 let (ours, audio, cert) = (c.id, c.audio.clone(), c.cert.clone());
                 if let Some(s) = c.session.take() {
                     let _ = s.send(rtc::Cmd::Stop);
                 }
-                *c = incoming(Phase::Connecting, audio, cert);
-                fx.push(Effect::Emit(CallEvent::Switched {
-                    from: ours.to_vec(),
-                    to: call.to_vec(),
-                    video,
-                }));
+                *c = incoming(CallPhase::Connecting, audio, cert);
+                fx.push(Effect::Emit(CallEvent::Switched { from: ours.to_vec(), to: call.to_vec(), video }));
                 fx.push(Effect::Emit(CallEvent::Connecting { call: call.to_vec() }));
                 fx.push(Effect::StartSession(call, rtc::Role::Callee, video));
-                fx.push(Effect::Arm(CONNECT_TIMEOUT, call, Phase::Connecting, Expiry::Failed));
+                fx.push(Effect::Arm(CONNECT_TIMEOUT, call, CallPhase::Connecting, Expiry::Failed));
             }
             return;
         },
@@ -639,7 +691,7 @@ fn on_offer(state: &mut Option<Call>, offer: Offer, fx: &mut Vec<Effect>) {
         },
     }
     let Some((cert, audio)) = media() else { return };
-    *state = Some(incoming(Phase::Ringing, audio, cert));
+    *state = Some(incoming(CallPhase::Ringing, audio, cert));
     info!("CALL[{}]: ringing, from {}", short(&call), short(&from));
     fx.push(Effect::Signal(conversation, CallMsg::Ringing { call }));
     fx.push(Effect::Emit(CallEvent::Incoming {
@@ -651,7 +703,7 @@ fn on_offer(state: &mut Option<Call>, offer: Offer, fx: &mut Vec<Effect>) {
     let left = Duration::from_millis(
         expires_at_ms.saturating_sub(now_ms).min(RING_TIMEOUT.as_millis() as u64),
     );
-    fx.push(Effect::Arm(left, call, Phase::Ringing, Expiry::Missed));
+    fx.push(Effect::Arm(left, call, CallPhase::Ringing, Expiry::Missed));
 }
 
 fn new_cert() -> Result<DtlsCert> {
@@ -676,10 +728,10 @@ fn offer_remote(call: &mut Call, remote: Remote) {
 
 /// `theirs` is the peer's restart when they moved first.
 fn begin_restart(call: &mut Call, theirs: Option<Remote>, fx: &mut Vec<Effect>) {
-    if call.phase == Phase::Connected {
-        call.phase = Phase::Reconnecting;
+    if call.phase == CallPhase::Connected {
+        call.phase = CallPhase::Reconnecting;
         fx.push(Effect::Emit(CallEvent::Reconnecting { call: call.id.to_vec() }));
-        fx.push(Effect::Arm(RECONNECT_TIMEOUT, call.id, Phase::Reconnecting, Expiry::Failed));
+        fx.push(Effect::Arm(RECONNECT_TIMEOUT, call.id, CallPhase::Reconnecting, Expiry::Failed));
     }
     call.early.clear();
     if let Some(s) = &call.session {
@@ -701,7 +753,7 @@ async fn spawn_session(id: [u8; 16], role: rtc::Role, video: bool) {
     let relay = turn_credentials().await;
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
     {
-        let mut current = core().calls.current.lock();
+        let mut current = calls().current.lock();
         let Some(call) = current.as_mut().filter(|c| c.id == id) else { return };
         let session = rtc::spawn(role, call.cert.clone(), relay, video, call.audio.clone(), ev_tx);
         call.session = Some(session);
@@ -722,7 +774,7 @@ fn on_session_event(
     match ev {
         rtc::Event::Local { params, candidates } => {
             let msg = match call.phase {
-                Phase::Offering => CallMsg::Offer {
+                CallPhase::Offering => CallMsg::Offer {
                     call: id,
                     expires_at_ms: now_ms + OFFER_LIFE.as_millis() as u64,
                     video: call.video,
@@ -733,7 +785,7 @@ fn on_session_event(
                     video_ssrc: params.video_ssrc,
                     candidates,
                 },
-                Phase::Connecting if !call.outgoing => CallMsg::Answer {
+                CallPhase::Connecting if !call.outgoing => CallMsg::Answer {
                     call: id,
                     ufrag: params.ufrag,
                     pwd: params.pwd,
@@ -742,7 +794,7 @@ fn on_session_event(
                     video_ssrc: params.video_ssrc,
                     candidates,
                 },
-                Phase::Reconnecting | Phase::Connected => CallMsg::Restart {
+                CallPhase::Reconnecting | CallPhase::Connected => CallMsg::Restart {
                     call: id,
                     generation: call.restart_gen,
                     ufrag: params.ufrag,
@@ -754,21 +806,21 @@ fn on_session_event(
             fx.push(Effect::Signal(call.conversation, msg));
         },
         rtc::Event::Connected => {
-            if matches!(call.phase, Phase::Connecting | Phase::Reconnecting) {
+            if matches!(call.phase, CallPhase::Connecting | CallPhase::Reconnecting) {
                 info!("CALL[{}]: connected", short(&id));
-                call.phase = Phase::Connected;
+                call.phase = CallPhase::Connected;
                 call.connected_at.get_or_insert_with(Instant::now);
                 fx.push(Effect::Emit(CallEvent::Connected { call: id.to_vec() }));
             }
         },
         rtc::Event::Disconnected => {
-            if call.phase == Phase::Connected {
+            if call.phase == CallPhase::Connected {
                 warn!("CALL[{}]: path lost, restarting", short(&id));
                 begin_restart(call, None, fx);
             }
         },
         rtc::Event::Expiring => {
-            if matches!(call.phase, Phase::Connected | Phase::Reconnecting) {
+            if matches!(call.phase, CallPhase::Connected | CallPhase::Reconnecting) {
                 info!("CALL[{}]: TURN credentials expiring, restarting", short(&id));
                 begin_restart(call, None, fx);
             }
@@ -819,14 +871,6 @@ fn finish(state: &mut Option<Call>, reason: CallEndReason, fx: &mut Vec<Effect>)
     }));
 }
 
-/// Keyed by the call id, so the row lands once.
-fn record(conversation: [u8; 16], caller: [u8; 32], id: &[u8; 16], outcome: &str, outgoing: bool) {
-    let ts = now_secs();
-    if let Err(e) = Message::save_system(conversation, caller, id, SYSTEM_CALL, outcome, ts, outgoing) {
-        warn!("CALL[{}]: could not record the call: {e}", short(id));
-    }
-}
-
 fn signal(conversation: [u8; 16], msg: CallMsg) {
     let wake = if matches!(msg, CallMsg::Offer { .. }) { Wake::Call } else { Wake::No };
     let is_offer = wake == Wake::Call;
@@ -840,8 +884,8 @@ fn signal(conversation: [u8; 16], msg: CallMsg) {
         | CallMsg::Restart { call, .. }
         | CallMsg::End { call, .. } => *call,
     };
-    core().spawn(async move {
-        if let Err(e) = crate::messaging::send_control_class(conversation, AppPayload::Call(msg), wake).await {
+    net().spawn(async move {
+        if let Err(e) = (above().send)(conversation, msg, wake).await {
             warn!("CALL[{}]: signal not sent: {e:#}", short(&id));
             if is_offer {
                 let _ = apply(Input::OfferLost(id));
@@ -867,7 +911,7 @@ async fn turn_credentials() -> Option<rtc::Relay> {
 
 async fn relay_turn() -> Result<Option<rtc::Relay>> {
     let (host, port, conn) = {
-        let Some(session) = core().session() else { return Ok(None) };
+        let Some(session) = net().session() else { return Ok(None) };
         let Some(port) = session.turn_port else { return Ok(None) };
         (session.relay.host.to_string(), port, session.conn.clone())
     };
@@ -891,8 +935,10 @@ async fn relay_turn() -> Result<Option<rtc::Relay>> {
     }
 }
 
+uniffi::setup_scaffolding!();
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const ME: [u8; 32] = [5; 32];
@@ -913,17 +959,17 @@ mod tests {
         }
     }
 
-    fn call(id: u8, peer: [u8; 32], phase: Phase) -> Call {
+    fn call(id: u8, peer: [u8; 32], phase: CallPhase) -> Call {
         let (cert, audio) = fresh_media().unwrap();
-        let answered = matches!(phase, Phase::Connecting | Phase::Connected | Phase::Reconnecting);
+        let answered = matches!(phase, CallPhase::Connecting | CallPhase::Connected | CallPhase::Reconnecting);
         Call {
             id: [id; 16],
             peer,
             conversation: [9; 16],
-            outgoing: phase == Phase::Offering,
+            outgoing: phase == CallPhase::Offering,
             video: false,
             phase,
-            connected_at: (phase == Phase::Connected).then(Instant::now),
+            connected_at: (phase == CallPhase::Connected).then(Instant::now),
             peer_muted: false,
             audio,
             cert,
@@ -947,6 +993,16 @@ mod tests {
             now_ms: NOW,
             media: fresh_media,
         })
+    }
+
+    pub(crate) fn scope() {
+        let _ = ABOVE.set(Above {
+            event: |_| {}, video: |_, _| {}, keyframe: || {}, bitrate: |_| {},
+            local_ipk: || None, paired: |_| false, conversation: |_| bail!("no chats"),
+            record: |_, _, _, _, _| Ok(()), send: |_, _, _| Box::pin(async { Ok(()) }),
+            relay_only: || false,
+        });
+        net::SCOPED.set(Some(net::test_support::leaked()));
     }
 
     /// Where the call stands after `input`, then every effect it asked for, in order.
@@ -1020,7 +1076,7 @@ mod tests {
                 "Connecting 1: emit Connecting, start callee, arm 20s Connecting Failed",
             ),
             (Input::Accept([1; 16]), "Connecting 1: error: nothing to accept"),
-            (Input::Expired([1; 16], Phase::Ringing, Expiry::Missed), "Connecting 1: "),
+            (Input::Expired([1; 16], CallPhase::Ringing, Expiry::Missed), "Connecting 1: "),
         ] {
             assert_eq!(check(&mut state, input), expected);
         }
@@ -1028,7 +1084,7 @@ mod tests {
 
     #[test]
     fn crossed_offers_go_to_the_lower_identity_on_both_sides() {
-        let (mut state, mut session) = with_session(call(1, LOWER, Phase::Offering));
+        let (mut state, mut session) = with_session(call(1, LOWER, CallPhase::Offering));
         assert_eq!(
             check(&mut state, offer(LOWER, 2, NOW + 30_000, true)),
             "Connecting 2: emit Switched, emit Connecting, start callee, arm 20s Connecting Failed",
@@ -1036,7 +1092,7 @@ mod tests {
         );
         assert_eq!(commands(&mut session), "stop");
         for stale in [
-            Input::Expired([1; 16], Phase::Offering, Expiry::Unanswered),
+            Input::Expired([1; 16], CallPhase::Offering, Expiry::Unanswered),
             Input::OfferLost([1; 16]),
             Input::Signal(CallMsg::End { call: [1; 16], reason: CallEnd::Hangup }),
             Input::Hangup([1; 16]),
@@ -1044,7 +1100,7 @@ mod tests {
         ] {
             assert_eq!(check(&mut state, stale), "Connecting 2: ", "the abandoned id ends nothing");
         }
-        let mut state = Some(call(1, HIGHER, Phase::Offering));
+        let mut state = Some(call(1, HIGHER, CallPhase::Offering));
         assert_eq!(
             check(&mut state, offer(HIGHER, 2, NOW + 30_000, true)),
             "Offering 1: ",
@@ -1054,11 +1110,10 @@ mod tests {
 
     /// A hang-up taken while another caller is still running the switch's effects reaches the
     /// platform after them.
-    #[tokio::test]
-    async fn effects_reach_the_platform_in_the_order_the_state_changed() {
-        let scope = crate::test_support::ScopedCore::new();
-        let calls = &scope.core.calls;
-        *calls.current.lock() = Some(call(1, LOWER, Phase::Offering));
+    #[test]
+    fn effects_reach_the_platform_in_the_order_the_state_changed() {
+        let calls = calls();
+        *calls.current.lock() = Some(call(1, LOWER, CallPhase::Offering));
         calls.effects.lock().1 = true;
         apply(offer(LOWER, 2, NOW + 30_000, true)).unwrap();
         apply(Input::Hangup([2; 16])).unwrap();
@@ -1072,45 +1127,45 @@ mod tests {
 
     #[test]
     fn timers_and_peer_hangups_end_a_call_by_where_it_stood() {
-        let unanswered = Input::Expired([1; 16], Phase::Offering, Expiry::Unanswered);
-        let missed = Input::Expired([1; 16], Phase::Ringing, Expiry::Missed);
+        let unanswered = Input::Expired([1; 16], CallPhase::Offering, Expiry::Unanswered);
+        let missed = Input::Expired([1; 16], CallPhase::Ringing, Expiry::Missed);
         let end = |reason| Input::Signal(CallMsg::End { call: [1; 16], reason });
         for (phase, input, expected) in [
             (
-                Phase::Offering,
-                Input::Expired([2; 16], Phase::Offering, Expiry::Unanswered),
+                CallPhase::Offering,
+                Input::Expired([2; 16], CallPhase::Offering, Expiry::Unanswered),
                 "Offering 1: ",
             ),
             (
-                Phase::Offering,
+                CallPhase::Offering,
                 unanswered,
                 "idle: send End Unanswered, record unanswered, emit Ended Unanswered",
             ),
-            (Phase::Ringing, missed, "idle: record missed, emit Ended Missed"),
+            (CallPhase::Ringing, missed, "idle: record missed, emit Ended Missed"),
             (
-                Phase::Connected,
-                Input::Expired([1; 16], Phase::Connecting, Expiry::Failed),
+                CallPhase::Connected,
+                Input::Expired([1; 16], CallPhase::Connecting, Expiry::Failed),
                 "Connected 1: ",
             ),
             (
-                Phase::Offering,
+                CallPhase::Offering,
                 Input::Hangup([1; 16]),
                 "idle: send End Hangup, record cancelled, emit Ended Cancelled",
             ),
             (
-                Phase::Ringing,
+                CallPhase::Ringing,
                 Input::Hangup([1; 16]),
                 "idle: send End Declined, record declined, emit Ended Declined",
             ),
             (
-                Phase::Connected,
+                CallPhase::Connected,
                 Input::Hangup([1; 16]),
                 "idle: send End Hangup, record answered:0, emit Ended Hangup",
             ),
-            (Phase::Ringing, end(CallEnd::Hangup), "idle: record missed, emit Ended Missed"),
-            (Phase::Offering, end(CallEnd::Hangup), "idle: record cancelled, emit Ended Cancelled"),
-            (Phase::Offering, end(CallEnd::Busy), "idle: record busy, emit Ended Busy"),
-            (Phase::Connected, end(CallEnd::Hangup), "idle: record answered:0, emit Ended Hangup"),
+            (CallPhase::Ringing, end(CallEnd::Hangup), "idle: record missed, emit Ended Missed"),
+            (CallPhase::Offering, end(CallEnd::Hangup), "idle: record cancelled, emit Ended Cancelled"),
+            (CallPhase::Offering, end(CallEnd::Busy), "idle: record busy, emit Ended Busy"),
+            (CallPhase::Connected, end(CallEnd::Hangup), "idle: record answered:0, emit Ended Hangup"),
         ] {
             let mut state = Some(call(1, LOWER, phase));
             assert_eq!(check(&mut state, input), expected, "{phase:?}");
@@ -1119,7 +1174,7 @@ mod tests {
 
     #[test]
     fn a_restart_hands_the_peers_new_parameters_to_the_restarted_session() {
-        let (mut state, mut session) = with_session(call(1, LOWER, Phase::Connected));
+        let (mut state, mut session) = with_session(call(1, LOWER, CallPhase::Connected));
         let restart = |generation, ufrag: &str| {
             let (ufrag, pwd) = (ufrag.into(), "p".into());
             Input::Signal(CallMsg::Restart {

@@ -32,7 +32,7 @@ use pz::api::link;
 use pz::api::messaging;
 use pz::sync::app_prefs;
 pub use pz::events::connection::ConnectionState;
-use pz::platform::CallEvent;
+use call::CallEvent;
 use pz::platform::CoreError;
 use pz::platform::CoreEvents;
 use media::MediaAlert;

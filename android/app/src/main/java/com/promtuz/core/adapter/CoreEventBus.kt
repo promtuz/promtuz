@@ -97,10 +97,10 @@ object CoreEventBus : CoreEvents {
         _dbChanged.tryEmit(REACTIONS)
     }
 
-    override fun onCall(event: uniffi.core.CallEvent) = guard {
+    override fun onCall(event: uniffi.call.CallEvent) = guard {
         // A call writes a message row when it ends.
         com.promtuz.core.call.CallController.onEvent(event)
-        if (event is uniffi.core.CallEvent.Ended) _dbChanged.tryEmit(MESSAGES)
+        if (event is uniffi.call.CallEvent.Ended) _dbChanged.tryEmit(MESSAGES)
     }
 
     override fun onCallVideo(frame: ByteArray, keyframe: Boolean) = guard {

@@ -1,6 +1,7 @@
 //! Contracts the host client implements for core: key custody and event delivery. They live
 //! outside `api` because the engine must not depend on the FFI layer.
 
+use call::CallEvent;
 use media::MediaAlert;
 use crate::events::connection::ConnectionState;
 use crate::events::messaging::MessageEv;
@@ -52,55 +53,6 @@ pub trait CoreEvents: Send + Sync {
     fn on_call_video_bitrate(&self, kbps: u32);
     /// A completed media job used a valid lower rung. The host may show this once.
     fn on_media_alert(&self, alert: MediaAlert);
-}
-
-/// `call` is the 16-byte id every call API takes; `conversation` is where the call row lands.
-#[derive(uniffi::Enum, Debug, Clone)]
-pub enum CallEvent {
-    /// We started a call. Show the outgoing screen and hold the service.
-    Outgoing { call: Vec<u8>, peer: Vec<u8>, conversation: Vec<u8> },
-    /// Someone is calling. Ring, and show the incoming screen.
-    Incoming { call: Vec<u8>, peer: Vec<u8>, conversation: Vec<u8>, video: bool },
-    /// The peer's phone is ringing, so play ringback.
-    Ringing { call: Vec<u8> },
-    /// Our offer crossed the peer's and theirs won: our call `from` is now their call `to`, being
-    /// answered. It comes before any event for `to`. `video` is theirs, not a reason to turn our
-    /// camera on.
-    Switched { from: Vec<u8>, to: Vec<u8>, video: bool },
-    /// Answered on both ends; media is being set up.
-    Connecting { call: Vec<u8> },
-    /// Media flows. Run the audio device from here until `Ended`.
-    Connected { call: Vec<u8> },
-    /// The path dropped and recovery is under way; audio keeps running.
-    Reconnecting { call: Vec<u8> },
-    PeerMuted { call: Vec<u8>, muted: bool },
-    PeerCamera { call: Vec<u8>, on: bool },
-    /// Stop audio and dismiss the screen. `duration_ms` is the connected time, zero if it never
-    /// connected. A `Missed` call that never rang here still reports, for the missed-call notice.
-    Ended {
-        call: Vec<u8>,
-        peer: Vec<u8>,
-        conversation: Vec<u8>,
-        reason: CallEndReason,
-        duration_ms: u64,
-    },
-}
-
-#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallEndReason {
-    /// Hung up by either side after it connected.
-    Hangup,
-    /// We hung up before the peer answered.
-    Cancelled,
-    /// The callee refused (the peer, or us).
-    Declined,
-    Busy,
-    /// We called and nobody picked up.
-    Unanswered,
-    /// We were called and did not pick up.
-    Missed,
-    /// The media path never came up or never recovered.
-    Failed,
 }
 
 /// The single error type crossing the FFI boundary.

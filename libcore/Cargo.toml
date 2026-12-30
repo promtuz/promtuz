@@ -21,6 +21,7 @@ host-tests = ["net/host-tests"]
 [dependencies]
 # Workspace Crates
 common = { path = "../common", features = ["crypto", "proto"] }
+call = { path = "call" }
 store = { path = "store" }
 media = { path = "media" }
 mls = { path = "mls" }
@@ -81,20 +82,11 @@ sha2 = "0.11.3"
 blake3 = "1.8.9"
 uniffi = { version = "0.33.0", default-features = false, features = ["tokio", "macro-scaffolding"] }
 
-# Calls (CALLS.md): the WebRTC stack (ICE, DTLS-SRTP, RTP, SCTP) on the
-# aws-lc-rs crypto the tree already builds; Opus through libopus; the TURN
-# client and the STUN helpers behind the relayed and reflexive candidates.
-# `webrtc-util` only names the socket trait the TURN client hands back.
-str0m = { version = "0.26.0", default-features = false, features = ["aws-lc-rs"] }
-opus = "0.4"
-turn = "0.17.4"
-stun = "0.17.4"
-webrtc-util = "0.17.4"
-
 [dev-dependencies]
 store = { path = "store", features = ["test-support"] }
 mls = { path = "mls", features = ["test-support"] }
 net = { path = "net", features = ["test-support"] }
+call = { path = "call", features = ["test-support"] }
 tokio = { workspace = true, features = ["full", "test-util"] }
 expect-test = "1.5.1"
 tempfile = "3.27.0"

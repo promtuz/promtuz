@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use crate::events::connection::ConnectionState;
-use crate::platform::CallEvent;
+use call::CallEvent;
 use crate::platform::CoreError;
 use crate::platform::CoreEvents;
 use media::MediaAlert;

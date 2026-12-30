@@ -1,5 +1,6 @@
 //! FFI translation layer. The engine never depends on it.
 
+pub mod calls;
 pub mod identity;
 pub mod init;
 pub mod link;

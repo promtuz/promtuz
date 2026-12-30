@@ -10,8 +10,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import timber.log.Timber
-import uniffi.core.CallEndReason
-import uniffi.core.CallEvent
+import uniffi.call.CallEndReason
+import uniffi.call.CallEvent
 
 /** One call at a time, as in core: its events become [state], and the service and notifications follow. */
 object CallController {

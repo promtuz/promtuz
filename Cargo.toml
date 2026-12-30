@@ -9,6 +9,7 @@ members = [
     "libcore/media",
     "libcore/mls",
     "libcore/net",
+    "libcore/call",
     "desktop/app",
     "desktop/features/backup",
     "desktop/features/chats",
