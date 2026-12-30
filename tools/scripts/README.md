@@ -223,6 +223,7 @@ Its publication does not send Android update notifications.
 release on its tag, the newest `v*` tag by default. It downloads the
 release-channel APKs and checks them against their signed manifests, attaches
 the daemon `.deb`s from `target/` only when they match what the apt repo serves,
+adds the desktop files built into `target/` for that version,
 and signs `SHA256SUMS` with your git signing key. The notes are the app's signed
 release notes plus a downloads section; `--extra FILE` adds operator notes after
 them. Review the draft on GitHub, then publish it with

@@ -28,9 +28,11 @@ Usage: draft-github-release.zsh [TAG] [--extra FILE]
 Creates a draft GitHub release on TAG (default: the newest v* tag) from what is
 already published: the release-channel APKs on the update host and the daemon
 .debs in target/ that the apt repo serves. Every file must match its published
-copy. SHA256SUMS is signed with your git signing key.
+copy. Desktop files built into target/ for the same version go along; they are
+published nowhere else. SHA256SUMS is signed with your git signing key.
 
-  --extra FILE   Markdown placed after the app's notes, such as operator notes
+  --extra FILE   Markdown placed after the app's notes, such as operator notes.
+                 A line "<!-- app notes -->" in it says where they go instead
   -h, --help     Show this help
 
 PZ_UPDATE_URL and PZ_APT_CHANNEL (default edge) override defaults.
@@ -166,6 +168,16 @@ fi
 
 (( ${#codes} || ${#debs} )) || _die "nothing for $VERSION is published"
 
+# ── Desktop ──────────────────────────────────────────────────────────────
+_step "Desktop"
+desktop=( target/Promtuz-"$VERSION"-*(.N) target/Promtuz-Setup-"$VERSION".exe(.N) )
+if (( ${#desktop} )); then
+    cp $desktop "$OUT/"
+    for file in $desktop; do _ok "${file:t}"; done
+else
+    _info "no $VERSION desktop files in target"
+fi
+
 # ── Checksums and notes ──────────────────────────────────────────────────
 _step "Checksums"
 (cd "$OUT" && shasum -a 256 -- *(.) > "$SCRATCH/SHA256SUMS") && mv "$SCRATCH/SHA256SUMS" "$OUT/"
@@ -179,12 +191,25 @@ fpr="$(gpg --status-fd 1 --verify "$OUT/SHA256SUMS.asc" "$OUT/SHA256SUMS" 2>/dev
 _ok "SHA256SUMS signed by $fpr"
 
 {
-    if [[ -s "$SCRATCH/app-notes.md" ]]; then cat "$SCRATCH/app-notes.md"; print; fi
-    if [[ -n "$EXTRA" ]]; then cat "$EXTRA"; print; fi
+    touch "$SCRATCH/app-notes.md"
+    if [[ -n "$EXTRA" ]] && grep -qx '<!-- app notes -->' "$EXTRA"; then
+        sed -e "/^<!-- app notes -->\$/r $SCRATCH/app-notes.md" -e '/^<!-- app notes -->$/d' "$EXTRA"; print
+    else
+        if [[ -s "$SCRATCH/app-notes.md" ]]; then cat "$SCRATCH/app-notes.md"; print; fi
+        if [[ -n "$EXTRA" ]]; then cat "$EXTRA"; print; fi
+    fi
     print -r -- "### Downloads"
     if [[ -n "$APK_SIGNER" ]]; then
         print -r -- "- \`promtuz-$VERSION-arm64-v8a.apk\` is for phones. \`promtuz-$VERSION-x86_64.apk\` is for emulators and x86 Chromebooks. Once installed, Promtuz updates itself."
     fi
+    for file in $desktop; do
+        case "${file:t}" in
+            *-macOS-arm64.dmg) print -r -- "- \`${file:t}\` is for Macs with Apple silicon, macOS 12 or later." ;;
+            *-linux-*)         print -r -- "- \`${file:t}\` is for x86-64 Linux with glibc 2.31 or later. Unpack it and start \`promtuz/bin/promtuz\`." ;;
+            *-Setup-*)         print -r -- "- \`${file:t}\` is the installer for 64-bit Windows." ;;
+            *-windows-*)       print -r -- "- \`${file:t}\` is the same Windows app without an installer." ;;
+        esac
+    done
     if (( ${#debs} )); then
         print -r -- "- The \`.deb\` packages are for amd64 Debian 10+ and Ubuntu 18.04+, the same files ${BASE_URL#https://} serves."
     fi
