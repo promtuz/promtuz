@@ -714,6 +714,7 @@ mod tests {
         download_with_policy(c, file, DownloadTrigger::Reconnect).await.unwrap();
         let held = store::partial_get_tx(&c.db.transfers().lock(), &file).unwrap();
         assert_eq!((held.state, held.origin), (store::HELD, crate::transfer::downloads::ORIGIN_FILES));
+        assert!(!crate::transfer::automatic_allowed(c, &file));
         // A manual tap turns it into a requested download that policy no longer pauses.
         let result = download_with_policy(c, file, DownloadTrigger::Requested).await;
         assert!(result.is_err(), "without an offer, a manual request reaches the offer check");

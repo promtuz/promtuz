@@ -13,6 +13,7 @@ use pz::api::media::FollowingRecord;
 use pz::api::media::MediaRecord;
 use pz::api::media::estimated_video_size;
 use pz::api::stickers::StickerRecord;
+use pz::transfer::is_paused;
 use pz::transfer::store;
 use session::outbox;
 use session::outbox::Source;
@@ -90,12 +91,14 @@ impl Media {
             _ => return None,
         };
         let out = it.file_id.is_none().then(|| outbox::get(&it.dispatch_id)).flatten();
+        let file = it.file_id.as_deref().and_then(|id| id.try_into().ok());
         let state = match it.transfer_state {
             _ if it.kind != 2 => State::Here,
             _ if it.file_id.is_none() => State::Preparing(out.as_ref().map_or(0., |out| out.part)),
             store::DONE if private || it.local_path.is_some() => State::Here,
             store::ACTIVE => State::Coming(it.transfer_have as f32 / it.transfer_total.max(1) as f32),
             store::FAILED => State::Failed,
+            store::HELD if file.as_ref().is_some_and(is_paused) => State::Away,
             store::HELD => State::Held,
             store::CONNECTING => State::Connecting,
             _ => State::Away,
@@ -105,7 +108,7 @@ impl Media {
         let side = |it: u32| if it == 0 { 1200. } else { it.min(20_000) as f32 };
         Some(Self {
             item: it.dispatch_id,
-            file: it.file_id.and_then(|id| id.try_into().ok()),
+            file,
             sort,
             name: file_name(&it.name).into(),
             mime: it.mime,

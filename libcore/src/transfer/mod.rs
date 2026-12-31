@@ -299,6 +299,11 @@ pub(crate) fn automatic_allowed(c: &Core, file_id: &[u8; 32]) -> bool {
     origin_allowed(c, partial.origin, partial.total)
 }
 
+/// It started by itself, and our own settings or network hold it back, not its sender.
+pub fn is_paused(file_id: &[u8; 32]) -> bool {
+    !automatic_allowed(core(), file_id)
+}
+
 /// Resumes auto-started partials after an unmetered network arrives or the policy is relaxed.
 pub(crate) fn resume_automatic_downloads() {
     let files = store::incomplete_file_ids_tx(&core().db.transfers().lock());
