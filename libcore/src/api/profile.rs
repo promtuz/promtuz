@@ -1,6 +1,8 @@
 //! Own profile, and the pictures others told us. Pictures cross the FFI as AVIF bytes both ways,
 //! so the platform decodes them like an inline image.
 
+pub use crate::people::compare::KeyDot;
+pub use crate::people::compare::KeyPicture;
 pub use crate::people::profile_sync::store::ProfileField;
 pub use crate::people::profile_sync::store::ProfileSharing;
 pub use crate::people::profile_sync::store::profile_sharing;
@@ -67,6 +69,8 @@ pub struct PersonProfile {
     pub bio: String,
     pub nickname: String,
     pub can_share: bool,
+    /// We compared keys and they matched.
+    pub checked: bool,
 }
 
 #[uniffi::export]
@@ -84,6 +88,7 @@ pub fn person_profile(ipk: Vec<u8>) -> Result<PersonProfile, CoreError> {
         can_share: profile.as_ref().is_some_and(|p| !p.card.is_empty()),
         bio: profile.map(|p| p.bio).unwrap_or_default(),
         nickname: crate::sync::app_prefs::get(&format!("nickname:{}", hex::encode(who))).unwrap_or_default(),
+        checked: crate::sync::app_prefs::get(&format!("checked:{}", hex::encode(who))).is_some(),
     })
 }
 
@@ -104,6 +109,22 @@ pub fn set_contact_nickname(ipk: Vec<u8>, nickname: String) -> Result<(), CoreEr
     if !crate::people::contact::Contact::exists(&who) { return Err(anyhow::anyhow!("contact not found").into()); }
     if nickname.chars().count() > 32 { return Err(anyhow::anyhow!("Nickname is limited to 32 characters").into()); }
     crate::sync::app_prefs::set(&format!("nickname:{}", hex::encode(who)), nickname.trim())?;
+    crate::people::profile::notify_changed();
+    Ok(())
+}
+
+/// Takes some milliseconds.
+#[uniffi::export]
+pub fn compare_keys(ipk: Vec<u8>) -> Result<KeyPicture, CoreError> {
+    Ok(crate::people::compare::picture(&Identity::require_ipk()?, &fixed::<32>(&ipk, "ipk")?))
+}
+
+#[uniffi::export]
+pub fn set_contact_checked(ipk: Vec<u8>, checked: bool) -> Result<(), CoreError> {
+    let who = fixed::<32>(&ipk, "ipk")?;
+    if !crate::people::contact::Contact::exists(&who) { return Err(anyhow::anyhow!("contact not found").into()); }
+    let key = format!("checked:{}", hex::encode(who));
+    if checked { crate::sync::app_prefs::set(&key, "1")? } else { crate::sync::app_prefs::remove(&key)? }
     crate::people::profile::notify_changed();
     Ok(())
 }

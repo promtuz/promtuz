@@ -153,6 +153,7 @@ icons! {
         }
         outlined {
             HIDDEN_CHAT = "oi_hidden_chat",
+            KEY_PICTURE = "oi_key_picture",
             LOCK = "oi_lock",
         }
     }

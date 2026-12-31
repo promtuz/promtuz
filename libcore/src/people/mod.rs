@@ -1,5 +1,6 @@
 pub mod avatar;
 pub mod card;
+pub mod compare;
 pub(crate) mod consent;
 pub mod contact;
 pub mod disclosure;

@@ -69,7 +69,7 @@ const NETWORK_ROWS: &[(&str, &str)] = &[
     ("presence_interest", "peer=?1"),
     ("profile_publication", "owner=?1"),
 ];
-const PEER_PREFS: &str = "key IN ('nickname:' || ?1, 'blocked:' || ?1) \
+const PEER_PREFS: &str = "key IN ('nickname:' || ?1, 'blocked:' || ?1, 'checked:' || ?1) \
     OR key LIKE 'profile-peer:' || ?1 || ':%' OR key LIKE 'profile-sent:' || ?1 || ':%'";
 
 #[derive(Serialize, Deserialize)]
@@ -447,7 +447,7 @@ fn marker_peer(marker: &[u8]) -> Option<[u8; 32]> {
         let conn = core().db.messages().lock();
         let keys = store::all(
             &conn,
-            "SELECT key FROM app_prefs WHERE key LIKE 'nickname:%' OR key LIKE 'blocked:%' \
+            "SELECT key FROM app_prefs WHERE key LIKE 'nickname:%' OR key LIKE 'blocked:%' OR key LIKE 'checked:%' \
                 OR key LIKE 'profile-peer:%' OR key LIKE 'profile-sent:%'",
             [],
             |r| r.get::<_, String>(0),
@@ -1012,6 +1012,7 @@ mod tests {
             let peer_hex = hex::encode(peer);
             crate::sync::app_prefs::set_tx(&conn, &format!("nickname:{peer_hex}"), "Lenny").unwrap();
             crate::sync::app_prefs::set_tx(&conn, &format!("blocked:{peer_hex}"), "Lennox").unwrap();
+            crate::sync::app_prefs::set_tx(&conn, &format!("checked:{peer_hex}"), "1").unwrap();
             crate::sync::app_prefs::set_tx(&conn, &format!("profile-peer:{peer_hex}:0"), "key").unwrap();
             crate::sync::app_prefs::set_tx(&conn, &format!("profile-sent:{peer_hex}:0"), "tag").unwrap();
             crate::sync::app_prefs::set_tx(&conn, "profile-sharing:0", &format!("excluded:{peer_hex}")).unwrap();
@@ -1061,6 +1062,7 @@ mod tests {
         assert!(peer_prefs(&scope, &peer));
         assert_eq!(crate::sync::app_prefs::get(&format!("nickname:{}", hex::encode(peer))), Some("Lenny".into()));
         assert_eq!(crate::sync::app_prefs::get(&format!("blocked:{}", hex::encode(peer))), Some("Lennox".into()));
+        assert!(crate::api::profile::person_profile(peer.to_vec()).unwrap().checked);
         assert_eq!(
             crate::sync::app_prefs::get("profile-sharing:0"),
             Some(format!("excluded:{}", hex::encode(peer)))

@@ -47,6 +47,8 @@ struct About {
     nickname: String,
     bio:      String,
     contact:  bool,
+    /// We compared keys with them.
+    checked:  bool,
     blocked:  bool,
     /// Whether photos or files were sent in the chat it is beside.
     shared:   bool,
@@ -74,7 +76,7 @@ fn read(who: Id, beside: Option<Id>) -> Option<About> {
     let it = profile::person_profile(who.clone()).ok()?;
     let contact = messaging::get_contacts().iter().any(|contact| contact.ipk == who);
     let blocked = blocked_people().iter().any(|person| person.ipk == who);
-    Some(About { own: it.name, nickname: it.nickname, bio: it.bio, contact, blocked, shared: beside.is_some_and(|chat| has_shared(&chat)) })
+    Some(About { own: it.name, nickname: it.nickname, bio: it.bio, checked: it.checked, contact, blocked, shared: beside.is_some_and(|chat| has_shared(&chat)) })
 }
 
 impl Person {
@@ -172,6 +174,21 @@ impl Person {
                     .child(div().relative().flex_1().child(label))
                     .child(kit::symbol(icon::actions::outlined::EDIT, 16., theme.muted))
                     .on_click(ask)
+                    .into_any_element(),
+            );
+        }
+        if about.contact && !shut {
+            let (name, checked) = (self.name(), about.checked);
+            let (label, path, color) = match checked {
+                true => ("Keys compared", icon::actions::outlined::CHECK, theme.success),
+                false => ("Compare keys", icon::privacy::outlined::KEY_PICTURE, theme.muted),
+            };
+            let compare = self.act(move |screen, who, window, cx| screen.compare(who, name.clone(), checked, window, cx));
+            said.push(
+                line(label, theme.text, theme, window, cx)
+                    .child(div().relative().flex_1().child(label))
+                    .child(kit::symbol(path, 16., color))
+                    .on_click(compare)
                     .into_any_element(),
             );
         }

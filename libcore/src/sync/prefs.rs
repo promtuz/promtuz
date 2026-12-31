@@ -1,4 +1,4 @@
-//! Prefs that belong to the account: nicknames and blocks (`contacts`), and account settings.
+//! Prefs that belong to the account: nicknames, compared keys and blocks (`contacts`), and account settings.
 
 use anyhow::Result;
 use common::proto::sync::{Collection, Entry};
@@ -12,7 +12,7 @@ pub(super) const SETTINGS: [&str; 5] = [
 ];
 
 pub(crate) fn collection(key: &str) -> Option<Collection> {
-    if key.starts_with("nickname:") || key.starts_with("blocked:")
+    if key.starts_with("nickname:") || key.starts_with("blocked:") || key.starts_with("checked:")
         || key.starts_with("profile-peer:")
         || key.starts_with("profile-sent:") {
         Some(Collection::Contacts)
@@ -42,6 +42,7 @@ fn peer(key: &[u8]) -> Option<[u8; 32]> {
     let hex = key
         .strip_prefix(b"nickname:")
         .or_else(|| key.strip_prefix(b"blocked:"))
+        .or_else(|| key.strip_prefix(b"checked:"))
         .or_else(|| key.strip_prefix(super::contacts::PREFIX.as_bytes()))?;
     hex::decode(hex).ok()?.try_into().ok()
 }
@@ -97,6 +98,15 @@ pub(super) fn apply(conn: &Connection, e: &Entry) -> Result<()> {
     match (e.deleted, std::str::from_utf8(&e.value)) {
         (false, Ok(value)) => app_prefs::set_tx(conn, key, value),
         _ => app_prefs::remove_tx(conn, key),
+    }
+}
+
+/// For one that came while this app was too old to know it.
+pub(super) fn ensure(e: &Entry) {
+    if !private_key(&e.key)
+        && let Err(err) = apply(&crate::state::core().db.messages().lock(), e)
+    {
+        log::warn!("SYNC: pref not applied: {err}");
     }
 }
 

@@ -4,6 +4,7 @@ mod actions;
 mod add;
 mod chat;
 mod commands;
+mod compare;
 mod crop;
 mod drafts;
 mod forward;

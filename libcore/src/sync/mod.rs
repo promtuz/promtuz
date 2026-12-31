@@ -305,7 +305,7 @@ fn reapply() -> Result<()> {
             chat_state::apply(&tx, e)?;
         }
         let mut rest = entries(&tx, Collection::Contacts)?;
-        rest.retain(|e| contacts::is_contact_key(&e.key));
+        rest.retain(|e| contacts::is_contact_key(&e.key) || e.key.starts_with(b"checked:"));
         rest.extend(entries(&tx, Collection::Invites)?);
         rest.extend(entries(&tx, Collection::Stickers)?);
         rest.extend(entries(&tx, Collection::Private)?);
@@ -321,6 +321,7 @@ fn reapply() -> Result<()> {
                     warn!("SYNC: private chat state not applied: {err}");
                 }
             },
+            _ if e.key.starts_with(b"checked:") => prefs::ensure(e),
             _ => contacts::ensure(e),
         }
     }

@@ -336,3 +336,13 @@ async fn a_read_mark_reads_through_its_message_in_arrival_order() {
     save(5, 500_000);
     assert_eq!([read(3), read(4), read(5)], [(true, None), (true, None), (true, None)]);
 }
+
+#[tokio::test]
+async fn a_mark_that_came_before_an_update_shows_after_it() {
+    let _scope = crate::test_support::ScopedCore::new();
+    let key = format!("checked:{}", hex::encode([5; 32]));
+    store(&core().db.messages().lock(), &e(Collection::Contacts, &key, b"1", false, 1, 1)).unwrap();
+    assert_eq!(app_prefs::get(&key), None);
+    super::reapply().unwrap();
+    assert_eq!(app_prefs::get(&key).as_deref(), Some("1"));
+}
