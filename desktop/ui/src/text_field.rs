@@ -278,6 +278,15 @@ impl TextField {
         self.replace(self.selection(), text, cx);
     }
 
+    pub fn write_over(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.replace(range, text, cx);
+    }
+
+    /// Where writing goes on, unless some of it is selected or still composed.
+    pub fn caret(&self) -> Option<usize> {
+        (!self.has_selection() && self.marked.is_none()).then_some(self.head)
+    }
+
     pub fn deselect(&mut self, cx: &mut Context<Self>) {
         self.anchor = self.head;
         cx.notify();

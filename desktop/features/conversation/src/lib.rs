@@ -22,6 +22,7 @@ mod shared;
 mod stage;
 mod sticker_pack;
 mod stickers;
+mod suggest;
 mod swipe;
 mod tiles;
 mod transfer;

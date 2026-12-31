@@ -90,6 +90,29 @@ fn is_called(emoji: &Emoji, query: &str) -> bool {
     words(query).all(|word| names().any(|name| name.to_lowercase().starts_with(word)))
 }
 
+/// Windows has no flags of countries.
+fn is_drawn(emoji: &&'static Emoji) -> bool {
+    emoji.unicode_version() <= NEWEST && !(cfg!(windows) && emoji.name().starts_with("flag: "))
+}
+
+pub fn emoji_named(code: &str) -> Option<&'static str> {
+    emojis::get_by_shortcode(code).filter(is_drawn).map(Emoji::as_str)
+}
+
+/// How each is written between colons and the emoji, the closest first.
+pub fn emoji_called(query: &str) -> Vec<(&'static str, &'static str)> {
+    let mut found: Vec<_> = emojis::iter()
+        .filter(is_drawn)
+        .filter(|it| is_called(it, query))
+        .filter_map(|it| {
+            let code = it.shortcodes().min_by_key(|code| (!code.starts_with(query), code.len()))?;
+            Some((code, it.as_str()))
+        })
+        .collect();
+    found.sort_by_key(|(code, _)| (!code.starts_with(query), code.len()));
+    found
+}
+
 impl EmojiPicker {
     /// `recent` has the last one first.
     pub fn new<'a>(recent: impl Iterator<Item = &'a str>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -122,9 +145,7 @@ impl EmojiPicker {
             return;
         }
         (self.shown, self.lines, self.at) = (vec![], vec![], 0);
-        // Windows has no flags of countries.
-        let drawn = |it: &&Emoji| it.unicode_version() <= NEWEST && !(cfg!(windows) && it.name().starts_with("flag: "));
-        let all = || emojis::iter().filter(drawn);
+        let all = || emojis::iter().filter(is_drawn);
         if query.is_empty() {
             self.add("Recent", self.recent.clone());
             for (group, title, _) in GROUPS {
@@ -313,6 +334,7 @@ mod tests {
         assert!(found("t-shirt").contains(&"👕"));
         assert!(found(":heart_eyes:").contains(&"😍"));
         assert!(found("humb").is_empty());
+        assert_eq!(emoji_called("fire")[0], ("fire", "🔥"));
         assert!(found("blood").contains(&"🅰️"));
     }
 }

@@ -27,6 +27,7 @@ use crate::bubble::line as stroke;
 use crate::bubble::row_height;
 use crate::message::UNTIL;
 use crate::record::Take;
+use crate::suggest::Suggest;
 
 /// Around the text, and below the box.
 const INSET: (f32, f32) = (14., 10.);
@@ -89,6 +90,9 @@ pub struct Composer {
     /// The voice message that is recorded, and 1 while it is.
     pub take:   Option<Take>,
     pub taking: Motion,
+    pub suggest: Option<Suggest>,
+    /// Where the `:` is that Escape closed it at.
+    pub shut:   Option<usize>,
 }
 
 impl Composer {
@@ -107,6 +111,7 @@ impl Composer {
                 this.selected = None;
             }
             let text = field.read(cx).text().clone();
+            this.suggest(&this.composer.text.clone(), window, cx);
             if this.composer.text != text {
                 this.composer.text = text;
                 this.composer.failed = false;
@@ -163,6 +168,8 @@ impl Composer {
             launch: Motion::smooth(1., 0.55),
             take: None,
             taking: Motion::smooth(0., 0.3),
+            suggest: None,
+            shut: None,
         }
     }
 
@@ -442,6 +449,7 @@ impl Conversation {
                     .overflow_hidden()
                     .when(composer.text.is_empty(), |field| field.child(hint))
                     .child(composer.field.clone());
+                let field = self.suggest_keys(field, cx);
                 bar.cursor_text()
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                         this.selected = None;
@@ -482,6 +490,7 @@ impl Conversation {
             .child(floor.bg(theme.wallpaper))
             .child(bar)
             .children(why)
+            .children(self.suggested(theme, cx).filter(|_| self.closed.is_none()))
             .children((self.down.get() > 0.01).then(|| self.down_button(theme, cx)))
     }
 

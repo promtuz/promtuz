@@ -126,7 +126,7 @@ impl Grid {
         cx.notify();
     }
 
-    fn pick(&mut self, at: (usize, usize), cx: &mut Context<Self>) {
+    pub fn pick(&mut self, at: (usize, usize), cx: &mut Context<Self>) {
         let Some(pack) = self.packs.get(at.0) else { return };
         if let Some(sticker) = pack.all.get(at.1).and_then(|it| it.sticker.clone()) {
             let cell = pack.cell(at.1);
@@ -449,7 +449,7 @@ impl Render for Panel {
 
 impl Conversation {
     /// It flies out of the panel.
-    fn send_sticker(&mut self, sticker: StickerRecord, place: Bounds<Pixels>, window: &mut Frame, cx: &mut Context<Self>) {
+    pub(crate) fn send_sticker(&mut self, sticker: StickerRecord, place: Bounds<Pixels>, window: &mut Frame, cx: &mut Context<Self>) {
         let editing = self.composer.about.as_ref().is_some_and(|about| about.edit);
         let to = self.composer.about.take_if(|_| !editing);
         let bounds = (place - self.origin(window)).inset(px((CELL - SIDE) / 2.));
