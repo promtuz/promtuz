@@ -69,6 +69,8 @@ pub struct Media {
     pub fresh: bool,
     /// Ours, before core has it.
     pub local: Option<Source>,
+    /// What a link in the message shows.
+    pub link:  bool,
 }
 
 /// Around the pictures in a bubble, and between those of an album.
@@ -129,6 +131,7 @@ impl Media {
             state,
             fresh: false,
             local: out.map(|out| out.source),
+            link: false,
         })
     }
 

@@ -20,7 +20,9 @@ use pz::chats::conversation::KIND_DIRECT;
 use pz::chats::conversation::KIND_GROUP;
 use pz::chats::conversation::KIND_SELF;
 use pz::devices;
+use common::proto::mls_wire::LinkPreviewP;
 use pz::chats::message::Message as Stored;
+use pz::chats::preview;
 use pz::chats::message::STATUS_DELIVERED;
 use pz::chats::message::STATUS_FAILED;
 use pz::chats::message::STATUS_READ;
@@ -40,6 +42,7 @@ use pz::rows::SYSTEM_RULES;
 use pz::rows::SYSTEM_TITLED;
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::embed::Link;
 use crate::long;
 use crate::media::Media;
 use crate::media::Sort;
@@ -133,6 +136,9 @@ pub struct Message {
     pub given:    Vec<Reaction>,
     /// The invite or the contact it is all about, shown instead of the text.
     pub card:     Option<Invite>,
+    /// The card is all it says.
+    pub alone:    bool,
+    pub link:     Option<Link>,
 }
 
 /// Sorts after every message.
@@ -158,12 +164,14 @@ impl Message {
             media: vec![],
             given: vec![],
             card: None,
+            alone: false,
+            link: None,
         }
     }
 
     /// An edit must fit in a single message.
     pub fn editable(&self) -> bool {
-        self.ours && self.origin.is_none() && self.card.is_none() && self.says_something() && self.items.len() < 2 && self.text.chars().count() <= long::LIMIT
+        self.ours && self.origin.is_none() && !self.alone && self.says_something() && self.items.len() < 2 && self.text.chars().count() <= long::LIMIT
     }
 
     /// Whether there are words to copy.
@@ -173,7 +181,7 @@ impl Message {
 
     /// Its words, or what it holds.
     pub fn said(&self) -> SharedString {
-        if let Some(card) = &self.card {
+        if let Some(card) = self.card.as_ref().filter(|_| self.alone) {
             return named(card).into();
         }
         match &self.media[..] {
@@ -357,6 +365,10 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
         let found = media::media_between(chat.clone(), &first.id, &last.id).unwrap_or_default();
         held.extend(found.into_iter().map(|it| (it.dispatch_id.clone(), it)));
     }
+    let mut shown: HashMap<Id, LinkPreviewP> = HashMap::new();
+    if let (Some(first), Some(last), Ok(chat), Ok(me)) = (rows.first(), rows.last(), chat.as_slice().try_into(), profile::profile_identity().as_slice().try_into()) {
+        shown.extend(preview::between(chat, me, &first.id, &last.id));
+    }
     let unplayed = pz::chats::media::unplayed(chat).unwrap_or_default();
     let following = media::following_preparing();
     let me = profile::profile_identity();
@@ -445,9 +457,16 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
             _ if quote.is_none() && origin.is_none() && is_emoji(&text) => Kind::Emoji,
             _ => Kind::Text,
         };
+        let (card, alone) = card(&text).filter(|_| kind == Kind::Text).map_or((None, false), |(card, alone)| (Some(card), alone));
+        let links = if matches!(kind, Kind::Text | Kind::Media) { links(&text) } else { vec![] };
+        // It may have been edited since.
+        let link = shown.remove(&row.dispatch_id).filter(|it| kind == Kind::Text && links.iter().any(|(_, link)| *link == it.url));
+        let link = link.and_then(|it| Link::of(it, [&row.dispatch_id[..], row.sender_ipk.as_ref().unwrap_or(&me)].concat()));
         Some(Message {
-            card: card(&text).filter(|_| kind == Kind::Text),
-            links: if matches!(kind, Kind::Text | Kind::Media) { links(&text) } else { vec![] },
+            card,
+            alone,
+            links,
+            link,
             text: text.into(),
             kind,
             ours: row.outgoing,
@@ -479,7 +498,7 @@ pub fn words(row: &MessageRecord) -> String {
         return "Call".into();
     }
     if !row.content.is_empty() {
-        return card(&row.content).map_or_else(|| row.content.clone(), |card| named(&card));
+        return card(&row.content).filter(|it| it.1).map_or_else(|| row.content.clone(), |it| named(&it.0));
     }
     let held = media::media_between(row.conversation_id.clone(), &row.id, &row.id).unwrap_or_default();
     held.first().map_or("Message".into(), said)
@@ -599,7 +618,7 @@ fn is_emoji(text: &str) -> bool {
 
 /// The web addresses in a text. Nothing else opens from a message, nor does an address that may
 /// look like another one.
-fn links(text: &str) -> Vec<(Range<usize>, String)> {
+pub fn links(text: &str) -> Vec<(Range<usize>, String)> {
     let word = |word: &str| {
         let start = word.as_ptr() as usize - text.as_ptr() as usize;
         let from = ["http://", "https://", "www."].iter().filter_map(|start| word.find(start)).min()?;
@@ -619,14 +638,14 @@ fn links(text: &str) -> Vec<(Range<usize>, String)> {
     text.split_whitespace().filter_map(word).collect()
 }
 
-/// What a text is, when it has nothing but a link of ours below the name it carries.
-fn card(text: &str) -> Option<Invite> {
-    let links = links(text);
-    let [(at, link)] = &links[..] else { return None };
-    let card = is_app_link(link).then(|| invites::read(link.clone()).ok())??;
+/// What the first link of ours in it leads to, and whether there is nothing else but the name it carries.
+fn card(text: &str) -> Option<(Invite, bool)> {
+    let (at, link) = links(text).into_iter().find(|(_, link)| is_app_link(link))?;
+    let card = invites::read(link).ok()?;
     let rest = [&text[..at.start], &text[at.end..]].concat();
     let rest = rest.split_whitespace().collect::<Vec<_>>().join(" ");
-    (rest.is_empty() || rest == *card.name).then_some(card)
+    let alone = rest.is_empty() || rest == *card.name;
+    Some((card, alone))
 }
 
 fn named(card: &Invite) -> String {

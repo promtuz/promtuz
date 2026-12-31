@@ -182,6 +182,7 @@ fn store_lock(conv: &[u8; 16], spec: &LockSpec<'_>) -> Result<()> {
         )?;
     }
     tx.execute("DELETE FROM reactions WHERE conversation_id=?1", [conv])?;
+    tx.execute("DELETE FROM link_previews WHERE conversation_id=?1", [conv])?;
     tx.execute("UPDATE conversations SET pinned=0 WHERE id=?1", [conv])?;
     tx.commit()?;
     crate::locked::files::cleanup_plaintext_tx(&conn)?;

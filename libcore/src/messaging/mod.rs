@@ -296,7 +296,7 @@ pub(crate) fn queue_control(
     let ours = matches!(
         payload,
         AppPayload::Revise { .. } | AppPayload::Delete { .. } | AppPayload::React { .. }
-            | AppPayload::System(_) | AppPayload::GroupPicture { .. }
+            | AppPayload::System(_) | AppPayload::GroupPicture { .. } | AppPayload::LinkPreview { .. }
     );
     let own_group =
         Conversation::get(&conversation).is_some_and(|c| c.kind == crate::chats::conversation::KIND_SELF);

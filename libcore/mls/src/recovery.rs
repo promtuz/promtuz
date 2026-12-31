@@ -84,7 +84,8 @@ pub fn discard_message_replay(
         for (id, payload) in rows {
             let payload = crate::sealing::open_payload(tx, gid, &payload)?;
             let related = match AppPayload::deser(&payload) {
-                Ok(AppPayload::Revise { target: t, .. } | AppPayload::React { target: t, .. }) => {
+                Ok(AppPayload::Revise { target: t, .. } | AppPayload::React { target: t, .. }
+                    | AppPayload::LinkPreview { target: t, .. }) => {
                     t == *target
                 },
                 Ok(AppPayload::Media(MediaUpdate::Preparing(pending))) => pending.target == *target,

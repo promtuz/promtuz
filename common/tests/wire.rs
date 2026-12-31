@@ -560,6 +560,10 @@ fn encodings_match_what_deployed_peers_expect() {
         P::LeaseBeat { term: 1 },
         P::Sync(common::proto::sync::SyncMsg::SnapshotAck { from: 1, to: 2, generation: 4, seq: 3, merged: true }),
         P::ProfileKeys(vec![ProfileKeyP { field: common::proto::profile::Field::Name, key: Some(ipk) }]),
+        P::LinkPreview {
+            target: [9; 16],
+            preview: common::proto::mls_wire::LinkPreviewP { url: s(), video: true, title: s(), text: s(), image: vec![1, 2], width: 1, height: 2, secs: 3, large: true, color: Some(4) },
+        },
     ] {
         let bytes = payload.ser().unwrap();
         assert_eq!(P::deser(&bytes).unwrap(), payload);

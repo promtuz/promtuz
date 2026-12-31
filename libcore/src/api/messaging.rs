@@ -1,5 +1,6 @@
 //! Messaging exports: sends and typed read paths.
 
+use crate::chats::preview::Look;
 use common::types::bytes::fixed;
 
 use crate::people::contact::Contact;
@@ -194,6 +195,13 @@ pub fn send_message(
 pub fn send_message_parts(
     conversation_id: Vec<u8>, parts: Vec<String>, reply_to: Option<Vec<u8>>,
 ) -> Result<(), CoreError> {
+    send_parts(conversation_id, parts, reply_to, None)
+}
+
+/// The preview belongs to the first part with its link.
+pub fn send_parts(
+    conversation_id: Vec<u8>, parts: Vec<String>, reply_to: Option<Vec<u8>>, look: Option<Look>,
+) -> Result<(), CoreError> {
     let conv = fixed::<16>(&conversation_id, "conversation id")?;
     let _access = crate::locked::require_access(&conv)?;
     let mut reply = reply_to.as_deref().map(|b| fixed::<16>(b, "dispatch_id")).transpose()?;
@@ -204,9 +212,25 @@ pub fn send_message_parts(
     for text in parts {
         rows.push(Message::save_outgoing_tx(&tx, conv, &text, reply.take(), me)?);
     }
+    let url = look.as_ref().map(|look| match look {
+        Look::Found(preview) => preview.url.clone(),
+        Look::Later(url) => url.clone(),
+    });
+    let of = url.and_then(|url| rows.iter().find(|row| row.inner.content.contains(url.trim_start_matches("https://"))));
+    let of = of.and_then(|row| fixed::<16>(&row.inner.dispatch_id, "dispatch_id").ok()).zip(me);
+    if let (Some(Look::Found(preview)), Some((id, me))) = (&look, of) {
+        crate::chats::preview::save_tx(&tx, &conv, &id, &me, preview)?;
+    }
     tx.commit().map_err(anyhow::Error::from)?;
     drop(db);
     dispatch_text(conv, rows);
+    if let (Some(Look::Later(url)), Some((id, me))) = (look, of) {
+        core().spawn(async move {
+            if let Err(e) = crate::chats::preview::follow(conv, id, me, url).await {
+                log::warn!("MESSAGE: link preview not sent: {e}");
+            }
+        });
+    }
     Ok(())
 }
 
@@ -283,7 +307,8 @@ fn forward(
                 who => crate::people::name::named(&who).map(|n| n.0).unwrap_or_default(),
             },
         };
-        items.push((content, media, origin, file));
+        let preview = crate::chats::preview::of(&source, &did, &msg.inner.sender(&me));
+        items.push((content, media, origin, file, preview));
     }
     ensure!(!items.is_empty() && !targets.is_empty(), "Nothing to forward");
     let mut target_access = Vec::new();
@@ -294,14 +319,19 @@ fn forward(
     crate::transfer::staging::each_chat(&targets, |to, _| {
         let mut saved = Vec::new();
         let mut albums = std::collections::HashMap::new();
-        for (content, media, origin, _) in &items {
+        for (content, media, origin, _, preview) in &items {
             let mut media = media.clone();
             if let Some(m) = &mut media
                 && let Some(g) = m.group_id.take()
             {
                 m.group_id = Some(albums.entry(g).or_insert_with(|| crate::chats::message::next_dispatch_id().to_vec()).clone());
             }
-            saved.push(crate::chats::media::save_outgoing_full(&to, content, None, media.as_ref(), Some(origin))?);
+            let msg = crate::chats::media::save_outgoing_full(&to, content, None, media.as_ref(), Some(origin))?;
+            if let Some(preview) = preview {
+                let id = fixed::<16>(&msg.inner.dispatch_id, "dispatch_id")?;
+                crate::chats::preview::save_tx(&core().db.messages().lock(), &to, &id, &me, preview)?;
+            }
+            saved.push(msg);
         }
         if !comment.trim().is_empty() {
             saved.push(Message::save_outgoing(to, comment.trim(), None)?);

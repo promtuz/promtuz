@@ -95,6 +95,7 @@ impl Media {
             state: State::Here,
             fresh: false,
             local: Some(item.source.clone()),
+            link: false,
         }
     }
 }
@@ -106,6 +107,7 @@ impl Conversation {
             let media = Media::chosen(&item);
             self.composer.attached.push(Attached { item, media, come: Motion::bouncy(0., 0.3), gone: false });
         }
+        self.look_up(cx);
         cx.notify();
     }
 
@@ -359,6 +361,7 @@ impl Conversation {
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.composer.attached.iter_mut().filter(|it| it.media.item == id).for_each(|it| it.gone = true);
+                this.look_up(cx);
                 cx.notify();
             }));
         let back = theme.card_high;

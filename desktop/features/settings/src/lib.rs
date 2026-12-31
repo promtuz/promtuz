@@ -186,6 +186,7 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("Last seen and online", Others, "activity presence status"),
     ("Typing indicators", Others, "activity typing"),
     ("Read receipts", Others, "activity read"),
+    ("Link previews", Others, "websites embeds url address"),
     #[cfg(not(target_os = "linux"))]
     ("Limit screen capture", Others, "screenshots screen sharing recording"),
     ("Encryption", Encryption, "quantum safe keys x-wing mls security"),

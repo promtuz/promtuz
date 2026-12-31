@@ -17,6 +17,7 @@ use gpui::Task;
 use gpui::WeakEntity;
 use gpui::Window;
 use image::RgbaImage;
+use pz::chats::preview;
 use pz::api::media::AvifDecoder;
 use pz::api::media::get_message_media;
 use pz::api::stickers::StickerRecord;
@@ -46,6 +47,7 @@ const AGAIN: Duration = Duration::from_secs(20);
 enum Source {
     /// In the database, by chat.
     Message(Id),
+    Link(Id),
     File(Id, [u8; 32]),
     Thumb(Arc<[u8]>),
     Local(outbox::Source),
@@ -175,6 +177,7 @@ impl Pictures {
             cx.drop_image(old, None);
         }
         let source = match (media.sort, media.file) {
+            _ if media.link => media.thumb.clone().map_or_else(|| Source::Link(chat.clone()), Source::Thumb),
             (Sort::File | Sort::Voice, _) => return moving,
             (Sort::Sticker, _) => match &media.sticker {
                 Some(sticker) => Source::Sticker(sticker.clone()),
@@ -332,6 +335,10 @@ async fn draw(item: &Id, want: &Want, reel: Option<Reel>, still: bool) -> Result
         // Others can send anything, and this takes no large ones.
         (_, Source::Sticker(sticker)) => return Ok((cut(decode_avatar(&sticker_image(sticker.clone()).await?)?, want)?, None, None)),
         (_, Source::Message(chat)) => get_message_media(chat.clone(), item.clone())?.and_then(|it| it.blob).context("no picture")?,
+        (_, Source::Link(chat)) => {
+            let (message, author) = item.split_at_checked(16).context("no message")?;
+            preview::of(chat.as_slice().try_into()?, message.try_into()?, author.try_into()?).context("no picture")?.image
+        },
         (_, Source::File(chat, file)) => {
             let mut bytes = Small(vec![]);
             crate::saving::export(chat, *file, &mut bytes)?;

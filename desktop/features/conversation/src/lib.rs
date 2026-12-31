@@ -4,6 +4,7 @@ mod actions;
 mod attach;
 mod bubble;
 mod card;
+mod embed;
 mod calendar;
 mod composer;
 mod dots;
@@ -86,6 +87,7 @@ use pz::api::stickers::send_sticker;
 use pz::api::messaging;
 use invite::invites::Invite;
 use pz::api::portable::is_app_link;
+use pz::chats::preview;
 use ::media::voice::Note;
 use ::media::voice::Recorder;
 use session::Change;
@@ -212,7 +214,7 @@ type Unheard = Rc<RefCell<Vec<(Option<About>, Arc<Mutex<Recorder>>)>>>;
 enum Job {
     Show(Ask),
     /// From where it flies. An edit doesn't.
-    Send(Draft, Option<From>),
+    Send(Draft, Option<From>, Option<preview::Look>),
     Sticker(StickerRecord, Option<About>, From),
     /// With what it was recorded by, to have it back.
     Voice(Note, Option<About>, From, Arc<Mutex<Recorder>>),
@@ -480,7 +482,7 @@ impl Conversation {
                         }
                         (Ask::Again, sent.ok().map(|()| from))
                     },
-                    Job::Send((text, about, items), from) => {
+                    Job::Send((text, about, items), from, look) => {
                         let (chat, words) = (chat.clone(), text.trim().to_string());
                         let to = about.as_ref().map(|about| about.dispatch.clone());
                         let all = items.len();
@@ -488,12 +490,12 @@ impl Conversation {
                             match (from.is_some(), to) {
                                 (_, to) if all > 0 => outbox::send(&chat, items, &words, to),
                                 (false, Some(id)) => messaging::edit_message(chat, id, words).map_err(|_| vec![]),
-                                (_, to) if words.chars().count() > long::LIMIT => {
-                                    let parts = long::split(&words).ok_or_else(Vec::new)?;
+                                (_, to) => {
+                                    let long = words.chars().count() > long::LIMIT;
+                                    let parts = if long { long::split(&words).ok_or_else(Vec::new)? } else { vec![&*words] };
                                     let parts = parts.into_iter().map(str::to_owned).collect();
-                                    messaging::send_message_parts(chat, parts, to).map_err(|_| vec![])
-                                }
-                                (_, to) => messaging::send_message(chat, words, to).map_err(|_| vec![]),
+                                    messaging::send_parts(chat, parts, to, look).map_err(|_| vec![])
+                                },
                             }
                         });
                         let sent = sent.await;
@@ -752,7 +754,7 @@ impl Conversation {
         if let Some(id) = row.message.quote.as_ref().filter(|_| laid.quote().is_some_and(|it| it.contains(&at))) {
             return Some(id.id.clone().map_or(Hit::Bubble, Hit::Quote));
         }
-        if matches!(row.message.kind, Kind::Event | Kind::Typing) || laid.card.is_some() {
+        if matches!(row.message.kind, Kind::Event | Kind::Typing) || row.message.alone {
             return Some(Hit::Bubble);
         }
         if let Some(i) = laid.tiles.iter().position(|tile| tile.bounds.contains(&at)) {
@@ -1006,6 +1008,7 @@ impl Conversation {
             )
             .children(self.tiles(row, cx))
             .children(self.card(row, cx))
+            .children(self.embed(row, settled, cx))
             .child(
                 div().absolute().size_full().opacity(inside.max(0.) * settled).child(
                     canvas(|_, _, _| (), move |bounds, _, window, cx| time.paint_time(bounds, window, cx)).size_full(),

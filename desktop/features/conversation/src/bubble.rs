@@ -29,6 +29,7 @@ use ui::clear;
 use ui::mix;
 
 use crate::card;
+use crate::embed;
 use crate::find::found;
 use crate::media::EDGE;
 use crate::media::FILE;
@@ -77,6 +78,7 @@ pub struct Laid {
     pub tiles:   Vec<Tile>,
     /// Where its card is.
     pub card:    Option<Bounds<Pixels>>,
+    pub link:    Option<embed::Place>,
     /// The time lies on the last picture.
     over:        bool,
     kind:        Kind,
@@ -102,6 +104,12 @@ fn run(len: usize, color: Rgba, weight: FontWeight, window: &Window) -> TextRun 
 fn words(text: SharedString, font: f32, color: Rgba, weight: FontWeight, window: &Window) -> Paragraph {
     let run = run(text.len(), color, weight, window);
     Paragraph::new(text, px(font), px(16.), &[run], None, window)
+}
+
+/// How many rows it takes in this width.
+pub fn rows(text: &SharedString, font: f32, weight: FontWeight, width: f32, window: &Window) -> usize {
+    let run = run(text.len(), rgb(0), weight, window);
+    if text.is_empty() { 0 } else { Paragraph::new(text.clone(), px(font), px(16.), &[run], Some(px(width)), window).rows() }
 }
 
 impl Laid {
@@ -147,7 +155,7 @@ impl Laid {
         let weight = if matches!(kind, Kind::File | Kind::Call) { FontWeight::MEDIUM } else { FontWeight::NORMAL };
         let plain = |len| run(len, ink, weight, window);
         let (mut runs, mut from) = (vec![], 0);
-        let (said, links) = if message.card.is_some() { (SharedString::default(), &[][..]) } else { (message.text.clone(), &message.links[..]) };
+        let (said, links) = if message.alone { (SharedString::default(), &[][..]) } else { (message.text.clone(), &message.links[..]) };
         for (link, _) in links {
             runs.push(plain(link.start - from));
             let line = UnderlineStyle { thickness: px(1.), color: None, wavy: false };
@@ -172,14 +180,14 @@ impl Laid {
             text = Paragraph::new(prefix.to_owned().into(), px(font), px(row), &runs, Some(px(most)), window);
         }
         let (mut wide, mut tall) = (f32::from(text.size().width), f32::from(text.size().height));
-        if let Some(card) = &message.card {
+        if let Some(card) = message.card.as_ref().filter(|_| message.alone) {
             (wide, tall) = card::room(card);
             wide = wide.min(most);
         }
 
         let mut this = Self {
             within, named, theme, fold_at: None, left: 0., size: (0., 0.), text, at: point(px(PAD.0), px(PAD.1)), name: None, origin: None, quote: None,
-            time: None, chips: vec![], tiles: vec![], card: None, over: false, kind, ours: message.ours,
+            time: None, chips: vec![], tiles: vec![], card: None, link: None, over: false, kind, ours: message.ours,
         };
         if kind == Kind::Event {
             this.size = (wide + 2. * PAD.0, tall + 8.);
@@ -219,9 +227,11 @@ impl Laid {
         }
         let mut end = f32::from(this.text.end()) + 10. + meta;
         let mut bottom = top + tall;
-        if message.card.is_some() {
-            this.card = Some(Bounds::new(point(px(PAD.0), px(top + 3.)), size(px(wide), px(tall - 3.))));
-            end = f32::INFINITY;
+        if message.alone {
+            top += 2.;
+            bottom = top + tall + 2.;
+            this.card = Some(Bounds::new(point(px(PAD.0), px(top)), size(px(inner), px(tall))));
+            end = 0.;
         }
         if !media.is_empty() {
             let bare = top == PAD.1;
@@ -249,6 +259,20 @@ impl Laid {
             inner = inner.max(80.);
             end = 86. + meta;
         }
+        if let Some(card) = message.card.as_ref().filter(|_| !message.alone) {
+            inner = inner.max(embed::WIDE.min(most));
+            let (_, tall) = card::room(card);
+            let at = point(px(PAD.0 - 3. + embed::LEFT), px(bottom + 6. + embed::SIDE));
+            this.card = Some(Bounds::new(at, size(px(inner + 6. - embed::LEFT - embed::SIDE), px(tall))));
+            bottom += 6. + tall + 2. * embed::SIDE;
+            end = 0.;
+        }
+        if let Some(link) = &message.link {
+            inner = inner.max(embed::WIDE.min(most));
+            let place = embed::Place::new(link, (PAD.0 - 3., bottom + 6.), inner + 6., if message.given.is_empty() { meta } else { 0. }, window);
+            bottom = f32::from(place.all.bottom());
+            (this.link, end) = (Some(place), 0.);
+        }
         if !message.given.is_empty() {
             let mut x = 0.;
             bottom += 6.;
@@ -274,6 +298,18 @@ impl Laid {
         this.at.y = px(top);
         this.size = (inner + 2. * PAD.0, bottom + PAD.1);
         this.time = Some((time(faint), point(px(PAD.0 + inner - meta), px(bottom - 14.))));
+        let inside = match (&this.link, &message.card, &this.card) {
+            _ if !message.given.is_empty() => None,
+            (Some(link), ..) => Some(link.all.bottom_right() - point(px(embed::SIDE), px(embed::SIDE + 15.))),
+            (None, Some(card), Some(at)) => {
+                let (right, down) = card::time(card, f32::from(at.size.width));
+                Some(at.origin + point(px(right), px(down)))
+            },
+            _ => None,
+        };
+        if let Some(at) = inside {
+            this.time = Some((time(faint), at - point(px(meta), px(0.))));
+        }
         this.left = if message.ours { within - this.size.0 } else { indent };
         this
     }
@@ -379,12 +415,11 @@ impl Look {
                     back.origin += origin;
                     let tint = if laid.ours { theme.on_bubble_out } else { theme.accent };
                     Squircle::new(back, px(9.)).fill(Rgba { a: 0.1, ..tint }, window);
-                    let bar = Bounds::new(back.origin + point(px(6.), px(8.)), size(px(2.5), px(QUOTE - 16.)));
-                    window.paint_quad(fill(bar, tint).corner_radii(px(1.25)));
+                    embed::edge(back, 9., tint, window);
                     let mask = ContentMask { bounds: back.inset(px(2.)) };
                     window.with_content_mask(Some(mask), |window| {
-                        name.paint(back.origin + point(px(15.), px(5.)), window, cx);
-                        line.paint(back.origin + point(px(15.), px(21.)), window, cx);
+                        name.paint(back.origin + point(px(12.), px(5.)), window, cx);
+                        line.paint(back.origin + point(px(12.), px(21.)), window, cx);
                     });
                 }
             });

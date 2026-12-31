@@ -150,6 +150,29 @@ pub enum AppPayload {
     Sync(crate::proto::sync::SyncMsg),
     /// The sender's profile field keys for us; `None` means we may no longer read that field.
     ProfileKeys(Vec<ProfileKeyP>),
+    /// What a link in the author's own post shows, read by them so that nobody else has to ask the
+    /// site. It may arrive before the post.
+    LinkPreview {
+        target:  [u8; 16],
+        preview: LinkPreviewP,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LinkPreviewP {
+    pub url:    String,
+    pub video:  bool,
+    pub title:  String,
+    pub text:   String,
+    /// AVIF.
+    pub image:  Vec<u8>,
+    pub width:  u32,
+    pub height: u32,
+    /// How long a video is, where that is known.
+    pub secs:   u32,
+    /// How the site wants to be shown: with a large picture, and in its color.
+    pub large:  bool,
+    pub color:  Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -230,6 +230,10 @@ pub(super) async fn send_payload<C: DhtClient>(
         };
         if let Err(e) = crate::devices::channel::send_message(payload_bytes, id).await {
             info!("MESSAGE: Saved Messages post left pending: {e}");
+        } else if let Some(preview) = crate::chats::preview::to_send(&conversation, &id, &our_ipk)
+            && let Err(e) = crate::devices::channel::send(preview, Wake::No, 0).await
+        {
+            warn!("MESSAGE: link preview not sent: {e}");
         }
         return Ok(());
     }
@@ -368,6 +372,22 @@ pub(super) async fn send_payload<C: DhtClient>(
             Message::mark_failed(&msg_id);
         }
         copies.extend(queued?);
+        if let Some(payload) = crate::chats::preview::to_send(&conversation, &id, &our_ipk) {
+            let preview = Outbound {
+                id: crate::chats::message::next_dispatch_id(),
+                payload,
+                recipients: &with_ours,
+                signer: &ipk_signer,
+                kind: OpType::Control,
+                wake: Wake::No,
+                ttl_ms: 0,
+                durable: true,
+            };
+            match queue_application(core().db.outbox(), ctx.provider, gid, preview) {
+                Ok(queued) => copies.extend(queued),
+                Err(e) => warn!("MESSAGE: link preview not sent: {e}"),
+            }
+        }
         copies
     };
     for (to, dispatch, op, bytes) in copies {

@@ -554,6 +554,7 @@ impl Conversation {
             "read_state",
             "member_read_state",
             "message_media",
+            "link_previews",
             "attachment_sharing",
             "receipt_peers",
         ] {

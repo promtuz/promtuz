@@ -189,6 +189,9 @@ pub const VIDEO_HD: VideoProfile = VideoProfile {
 pub const POSTER: ImageProfile =
     ImageProfile { max_edge: 320, max_bytes: 32 * 1024, emergency_edge: 160 };
 
+pub const LINK_IMAGE: ImageProfile =
+    ImageProfile { max_edge: 720, max_bytes: 56 * 1024, emergency_edge: 240 };
+
 /// Encoded image import limit; video sources stay in the streaming adapter.
 pub const MAX_SOURCE_BYTES: u64 = 100 * 1024 * 1024;
 pub const MAX_SOURCE_PIXELS: u64 = 32_000_000;

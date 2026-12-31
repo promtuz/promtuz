@@ -25,6 +25,7 @@ use crate::bubble::PAD;
 use crate::bubble::font_size;
 use crate::bubble::line as stroke;
 use crate::bubble::row_height;
+use crate::embed::Link;
 use crate::message::UNTIL;
 use crate::record::Take;
 use crate::suggest::Suggest;
@@ -91,6 +92,13 @@ pub struct Composer {
     pub take:   Option<Take>,
     pub taking: Motion,
     pub suggest: Option<Suggest>,
+    /// The link that is written, what is known of links here, and the search for this one.
+    pub link:   Option<String>,
+    pub links:  HashMap<String, Option<Link>>,
+    pub search: Option<Task<()>>,
+    /// The one that is shown, also while it goes.
+    pub linked: Option<Link>,
+    pub link_open: Motion,
     /// Where the `:` is that Escape closed it at.
     pub shut:   Option<usize>,
 }
@@ -112,6 +120,7 @@ impl Composer {
             }
             let text = field.read(cx).text().clone();
             this.suggest(&this.composer.text.clone(), window, cx);
+            this.look_up(cx);
             if this.composer.text != text {
                 this.composer.text = text;
                 this.composer.failed = false;
@@ -169,6 +178,11 @@ impl Composer {
             take: None,
             taking: Motion::smooth(0., 0.3),
             suggest: None,
+            link: None,
+            links: HashMap::new(),
+            search: None,
+            linked: None,
+            link_open: Motion::smooth(0., 0.3),
             shut: None,
         }
     }
@@ -190,7 +204,7 @@ impl Composer {
 
     /// The height of what is above the text.
     fn lift(&self) -> f32 {
-        self.open.get() * BANNER + self.strip.get() * STRIP
+        self.open.get() * BANNER + self.strip.get() * STRIP + self.link_open.get() * BANNER
     }
 
     pub fn step(&mut self, column: f32, closed: bool, request: bool, dt: f32, window: &Frame, cx: &Context<Conversation>) -> bool {
@@ -201,6 +215,9 @@ impl Composer {
         moving |= self.full.step((self.has_items() || !self.text.trim().is_empty()) as u8 as f32, dt);
         moving |= self.strip.step(self.has_items() as u8 as f32, dt);
         moving |= self.launch.step(1., dt);
+        let link = self.link.as_ref().and_then(|link| self.links.get(link)?.clone());
+        moving |= self.link_open.step(link.is_some() as u8 as f32, dt);
+        self.linked = link.or(self.linked.take()).filter(|_| self.link_open.get() > 0.01 || moving);
         if closed && let Some(take) = &mut self.take {
             take.rest();
         }
@@ -215,6 +232,28 @@ impl Composer {
         moving |= self.why.step(self.failed as u8 as f32, dt);
         moving | self.shake.step(0., dt)
     }
+}
+
+/// The button that takes away what is above the text.
+pub fn cross(id: &'static str, label: &'static str, theme: Theme) -> gpui::Stateful<Div> {
+    let close = canvas(|_, _, _| (), move |bounds, _, window, _| {
+        let at = bounds.center() - point(px(5.), px(5.));
+        stroke(&[(0.5, 0.5), (9.5, 9.5)], 1., at, theme.muted, window);
+        stroke(&[(9.5, 0.5), (0.5, 9.5)], 1., at, theme.muted, window);
+    });
+    let high = theme.card_high;
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .relative()
+        .flex_none()
+        .size(px(28.))
+        .cursor_pointer()
+        .hover(|style| style)
+        .child(surface(10., move |over, _| (if over { high } else { clear(high) }, clear(high))))
+        .child(close.absolute().size_full())
+        .on_mouse_down(MouseButton::Left, stay)
 }
 
 impl Conversation {
@@ -289,7 +328,7 @@ impl Conversation {
         let about = self.composer.about.clone();
         if let Some(edited) = about.as_ref().filter(|about| about.edit) {
             if text.trim() != edited.text.trim() && !text.trim().is_empty() {
-                self.jobs.try_send(Job::Send((text, about.clone(), vec![]), None)).ok();
+                self.jobs.try_send(Job::Send((text, about.clone(), vec![]), None, None)).ok();
             }
             self.stop_typing(cx);
             return self.end_about(cx);
@@ -301,8 +340,9 @@ impl Conversation {
         self.lift_off();
         self.composer.fly();
         let items = self.composer.items();
+        let look = self.composer.take_link();
         self.composer.attached.clear();
-        self.jobs.try_send(Job::Send((text, about, items), Some(From { bounds: place, field: true, turn: self.turn }))).ok();
+        self.jobs.try_send(Job::Send((text, about, items), Some(From { bounds: place, field: true, turn: self.turn }), look)).ok();
         self.stop_typing(cx);
         self.put(SharedString::default(), cx);
         self.composer.about = None;
@@ -459,6 +499,7 @@ impl Conversation {
                     }))
                     .children(self.banner(theme, cx))
                     .children(self.strip(theme, cx))
+                    .children(self.link_strip(theme, cx))
                     .when(written > 0., |bar| {
                         let all = div().absolute().size_full().opacity(written).child(field).child(self.clip_button(theme, cx));
                         bar.child(all.children(self.quality_button(theme, cx)).child(self.smile_button(theme, cx)))
@@ -527,28 +568,10 @@ impl Conversation {
         let id = about.id.clone();
         let title = if about.edit { "Edit message".into() } else { SharedString::from(format!("Reply to {}", about.name)) };
         let line = |text: SharedString| div().w_full().truncate().line_height(px(16.)).text_size(px(12.5)).child(text);
-        let close = canvas(|_, _, _| (), move |bounds, _, window, _| {
-            let at = bounds.center() - point(px(5.), px(5.));
-            stroke(&[(0.5, 0.5), (9.5, 9.5)], 1., at, theme.muted, window);
-            stroke(&[(9.5, 0.5), (0.5, 9.5)], 1., at, theme.muted, window);
-        });
-        let high = theme.card_high;
-        let close = div()
-            .id("end")
-            .role(Role::Button)
-            .aria_label("Cancel")
-            .relative()
-            .flex_none()
-            .size(px(28.))
-            .cursor_pointer()
-            .hover(|style| style)
-            .child(surface(10., move |over, _| (if over { high } else { clear(high) }, clear(high))))
-            .child(close.absolute().size_full())
-            .on_mouse_down(MouseButton::Left, stay)
-            .on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.end_about(cx);
-            }));
+        let close = cross("end", "Cancel", theme).on_click(cx.listener(|this, _, _, cx| {
+            cx.stop_propagation();
+            this.end_about(cx);
+        }));
         let words = div()
             .flex_1()
             .min_w_0()

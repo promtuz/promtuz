@@ -234,6 +234,13 @@ pub fn prepare_image_path(path: &Path, request: MediaRequest) -> Result<Prepared
     prepare(Input::File(path), request)
 }
 
+/// The picture of a website, small enough to go along with a message.
+pub fn prepare_link_image(bytes: &[u8]) -> Result<PreparedImage> {
+    let input = Input::Bytes(bytes);
+    let kind = input.kind()?;
+    prepare_still(input, kind, crate::policy::LINK_IMAGE, None)
+}
+
 fn prepare(input: Input, request: MediaRequest) -> Result<PreparedImage> {
     let kind = input.kind()?;
     let animation = request.animation_profile();

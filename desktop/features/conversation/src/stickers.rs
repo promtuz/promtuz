@@ -97,6 +97,7 @@ fn media(sticker: StickerRecord) -> Media {
         state: State::Here,
         fresh: false,
         local: None,
+        link: false,
     }
 }
 

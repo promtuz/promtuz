@@ -11,22 +11,45 @@ use gpui::Role;
 use gpui::div;
 use gpui::prelude::*;
 use gpui::px;
+use gpui::svg;
 use invite::invites::Invite;
+use pz::api::portable::is_app_link;
 use ui::avatar;
 use ui::clear;
+use ui::icon;
+use ui::mix;
 use ui::surface;
 
 use crate::Conversation;
 use crate::Event;
 use crate::composer;
+use crate::embed;
 use crate::stage::Row;
 
-const PICTURE: f32 = 44.;
-const BUTTON: f32 = 34.;
+const PICTURE: f32 = 42.;
+const BUTTON: f32 = 36.;
+const GAP: f32 = 10.;
+/// What an invite has left, below the rest.
+const LINE: f32 = 9.;
+/// How long an invite works from the start.
+const LIFE: f32 = 600.;
 
-/// The room it takes in a bubble. There is nothing to do with our own.
+fn acts(card: &Invite) -> bool {
+    !card.is_ours() && (card.known || !card.is_over())
+}
+
+fn runs(card: &Invite) -> bool {
+    !card.card && !card.known && !card.is_over()
+}
+
+/// The room it takes in a bubble.
 pub fn room(card: &Invite) -> (f32, f32) {
-    (240., 3. + PICTURE + if card.is_ours() { 0. } else { 10. + BUTTON })
+    (264., PICTURE + if runs(card) { LINE } else { 0. })
+}
+
+/// Where the time goes: beside the note, before the button.
+pub fn time(card: &Invite, wide: f32) -> (f32, f32) {
+    (wide - if acts(card) { BUTTON + GAP } else { 0. }, 22.)
 }
 
 impl Conversation {
@@ -48,48 +71,54 @@ impl Conversation {
     pub(crate) fn card(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (laid, message) = (row.laid.as_ref()?, row.message.clone());
         let (card, place) = (message.card.clone()?, laid.card?);
+        let who = (card.name.clone(), card.key.clone());
         let there = if row.leaving { (row.come.get() * 3. - 2.).max(0.) } else { 1. };
         let ink = if message.ours { laid.theme.on_bubble_out } else { laid.theme.text };
         let tint = if message.ours { ink } else { laid.theme.accent };
-        let (over, ours) = (card.is_over() && !card.known, card.is_ours());
-        let note = match card.left().as_secs().div_ceil(60) {
-            _ if card.card => if ours { "Your contact" } else { "Contact" }.into(),
-            _ if over => "This invite has ended".into(),
-            _ if card.is_over() => "Invite".into(),
-            1 => "Invite, works for 1 more minute".into(),
-            left => format!("Invite, works for {left} more minutes"),
-        };
         let faint = Rgba { a: 0.6, ..ink };
-        let name = div().truncate().font_weight(FontWeight::SEMIBOLD).text_color(ink).child(card.name.clone());
-        let note = div().truncate().text_size(px(12.)).line_height(px(16.)).text_color(faint).child(note);
-        let who = div().flex().items_center().gap(px(10.)).child(avatar(&card.name, &card.key, px(PICTURE)));
-        let who = who.child(div().flex_1().min_w_0().child(name).child(note));
-        let label = match () {
-            _ if ours => None,
-            _ if over => Some("Ask for a new one"),
-            _ if card.card || card.known => Some("Message"),
-            _ => Some("Add"),
+        let (acts, runs) = (acts(&card), runs(&card));
+        let left = card.left();
+        let note = match left.as_secs().div_ceil(60) {
+            _ if card.card || card.known => "Contact".into(),
+            0 => "Invite ended".into(),
+            left => format!("Invite, {left} min left"),
         };
-        let button = label.map(|label| {
-            let line = div().mt(px(10.)).h(px(BUTTON)).w_full().flex().items_center().justify_center().text_size(px(13.));
-            if over {
-                return line.text_color(faint).child(label).into_any_element();
-            }
-            let busy = row.leaving || self.picks.on();
-            let line = line.id("card").role(Role::Button).aria_label(format!("{label}: {}", card.name)).relative().hover(|style| style);
-            let line = line.font_weight(FontWeight::SEMIBOLD).text_color(tint).child(surface(11., move |hovered, _| {
-                (Rgba { a: if hovered { 0.2 } else { 0.12 }, ..tint }, clear(tint))
-            }));
-            let line = line.child(div().relative().child(label));
-            let link = message.links.first().map(|(_, link)| link.clone()).unwrap_or_default();
-            line.when(!busy, |line| {
-                line.cursor_pointer().on_mouse_down(MouseButton::Left, composer::stay).on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(if card.card || card.known { Event::Meet(card.clone()) } else { Event::Link(link.clone()) });
-                }))
-            })
-            .into_any_element()
+        let name = div().truncate().line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(if card.is_over() && !acts { faint } else { ink });
+        let note = div().line_height(px(16.)).truncate().text_size(px(12.)).text_color(faint).child(note);
+        let words = div().flex_1().min_w_0().child(name.child(card.name.clone())).child(note);
+        let add = !card.card && !card.known;
+        let icon = if add { icon::people::outlined::USER_ADD } else { icon::chat::outlined::MESSAGE_TEXT };
+        let blue = laid.theme.accent_fill;
+        let busy = row.leaving || self.picks.on();
+        let button = acts.then(|| {
+            let link = message.links.iter().find(|(_, link)| is_app_link(link)).map(|(_, link)| link.clone()).unwrap_or_default();
+            div()
+                .id("card")
+                .role(Role::Button)
+                .aria_label(format!("{}: {}", if add { "Add" } else { "Message" }, card.name))
+                .relative()
+                .flex_none()
+                .size(px(BUTTON))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|style| style)
+                .child(surface(BUTTON / 2.6, move |over, _| (if over && !busy { mix(blue, gpui::rgb(0xFFFFFF), 0.12) } else { blue }, clear(blue))))
+                .child(svg().relative().path(icon).size(px(19.)).text_color(gpui::rgb(0xFFFFFF)))
+                .when(!busy, |button| {
+                    button.cursor_pointer().on_mouse_down(MouseButton::Left, composer::stay).on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(if add { Event::Link(link.clone()) } else { Event::Meet(card.clone()) });
+                    }))
+                })
         });
+        let line = runs.then(|| {
+            let part = (left.as_secs_f32() / LIFE).min(1.);
+            let track = div().absolute().left_0().right_0().bottom_0().h(px(3.)).rounded(px(1.5)).bg(Rgba { a: 0.12, ..ink });
+            track.child(div().h_full().w(gpui::relative(part)).rounded(px(1.5)).bg(laid.theme.accent))
+        });
+        let who = div().h(px(PICTURE)).flex().items_center().gap(px(GAP)).child(avatar(&who.0, &who.1, px(PICTURE))).child(words).children(button);
         let all = div().absolute().left(place.left()).top(place.top()).w(place.size.width).h(place.size.height).opacity(there);
-        Some(all.child(who).children(button).into_any_element())
+        let back = (!message.alone).then(|| embed::back(tint, tint, false).left(px(-embed::LEFT)).top(px(-embed::SIDE)).right(px(-embed::SIDE)).bottom(px(-embed::SIDE)));
+        Some(all.children(back).child(who).children(line).into_any_element())
     }
 }

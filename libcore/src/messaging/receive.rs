@@ -727,7 +727,7 @@ fn receive_content(
             payload,
             Ok(AppPayload::Post { .. } | AppPayload::Forward { .. } | AppPayload::Revise { .. }
                 | AppPayload::Delete { .. } | AppPayload::Media(_) | AppPayload::React { .. }
-                | AppPayload::P2pOffer { .. })
+                | AppPayload::LinkPreview { .. } | AppPayload::P2pOffer { .. })
         );
     if !saved && Conversation::get(&conv).is_some_and(|c| c.kind == crate::chats::conversation::KIND_SELF) {
         match payload {
@@ -777,7 +777,7 @@ fn receive_content(
             },
             Ok(AppPayload::React { .. } | AppPayload::System(_) | AppPayload::GroupPicture { .. }
                 | AppPayload::GroupRequest(_) | AppPayload::GroupInvitation { .. }
-                | AppPayload::P2pOffer { .. }) => {},
+                | AppPayload::LinkPreview { .. } | AppPayload::P2pOffer { .. }) => {},
             _ => return Ok(()),
         }
     }
@@ -873,6 +873,9 @@ fn receive_content(
                     return Err(e.context("save failed"));
                 },
             }
+        },
+        Ok(AppPayload::LinkPreview { target, preview }) => {
+            crate::chats::preview::save_tx(&core().db.messages().lock(), &conv, &target, &author, &preview)?;
         },
         Ok(AppPayload::AttachmentSharing(offer)) => {
             if let Err(e) = crate::transfer::sharing::receive(conv, author, offer) {

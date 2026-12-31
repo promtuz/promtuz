@@ -8,6 +8,7 @@ pub use pz::transfer::downloads::download_policy;
 pub use pz::transfer::downloads::set_download_policy;
 pub use pz::chats::retention::sent_file_retention_days;
 pub use pz::chats::retention::set_sent_file_retention_days;
+pub use pz::chats::preview::set_enabled as set_link_previews;
 pub use pz::people::disclosure::presence_visible;
 pub use pz::people::disclosure::read_receipts;
 pub use pz::people::disclosure::set_presence_visible;
@@ -78,6 +79,8 @@ pub struct Facts {
     pub last_seen:   bool,
     pub typing:      bool,
     pub receipts:    bool,
+    /// Whether the links we send are looked up.
+    pub previews:    bool,
     pub downloads:   DownloadPolicy,
     pub keep_sent_days: u32,
     pub quality:     Quality,
@@ -167,6 +170,7 @@ impl Facts {
             last_seen: presence_visible(),
             typing: typing_visible(),
             receipts: read_receipts(),
+            previews: pz::chats::preview::enabled(),
             downloads: download_policy(),
             keep_sent_days: sent_file_retention_days(),
             quality: Quality::preferred(),

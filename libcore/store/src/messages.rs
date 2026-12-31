@@ -140,7 +140,7 @@ pub struct MemberRow {
 
 from_row!(MemberRow { conversation_id, member_ipk, role, joined_at, active });
 
-pub(super) const VERSION: i64 = 53;
+pub(super) const VERSION: i64 = 54;
 const SCHEMA: &str = r#"--sql
 CREATE TABLE conversations (
     id BLOB PRIMARY KEY CHECK(length(id) = 16),
@@ -474,6 +474,35 @@ CREATE TABLE voices_unplayed (
     PRIMARY KEY (conversation_id, dispatch_id),
     FOREIGN KEY (conversation_id, dispatch_id) REFERENCES messages(conversation_id, dispatch_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
+-- What the links in messages show. The post may still be on its way.
+CREATE TABLE link_previews (
+    conversation_id BLOB NOT NULL,
+    dispatch_id BLOB NOT NULL,
+    author BLOB NOT NULL,
+    url TEXT NOT NULL,
+    video INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    secs INTEGER NOT NULL,
+    large INTEGER NOT NULL,
+    color INTEGER,
+    image BLOB NOT NULL,
+    PRIMARY KEY (conversation_id, dispatch_id, author)
+);
+CREATE TRIGGER link_preview_tombstone AFTER UPDATE OF deleted ON messages WHEN NEW.deleted=1
+BEGIN
+    DELETE FROM link_previews WHERE conversation_id=NEW.conversation_id AND dispatch_id=NEW.dispatch_id;
+END;
+CREATE TRIGGER link_preview_gone AFTER DELETE ON messages
+BEGIN
+    DELETE FROM link_previews WHERE conversation_id=OLD.conversation_id AND dispatch_id=OLD.dispatch_id;
+END;
+CREATE TRIGGER link_preview_deletion AFTER INSERT ON message_deletions
+BEGIN
+    DELETE FROM link_previews WHERE conversation_id=NEW.conversation_id AND dispatch_id=NEW.dispatch_id AND author=NEW.sender_ipk;
+END;
 "#;
 
 /// The tables whose commits the client watches.
@@ -488,6 +517,7 @@ pub(super) const WATCHED: &[&str] = &[
     "message_media_renditions",
     "message_media_preparations",
     "voices_unplayed",
+    "link_previews",
     "conversations",
     "conversation_members",
     "peer_names",
@@ -510,6 +540,34 @@ const UPGRADES: &[&str] = &[
         PRIMARY KEY (conversation_id, dispatch_id),
         FOREIGN KEY (conversation_id, dispatch_id) REFERENCES messages(conversation_id, dispatch_id) ON DELETE CASCADE
     ) WITHOUT ROWID;",
+    "CREATE TABLE link_previews (
+        conversation_id BLOB NOT NULL,
+        dispatch_id BLOB NOT NULL,
+        author BLOB NOT NULL,
+        url TEXT NOT NULL,
+        video INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        text TEXT NOT NULL,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL,
+        secs INTEGER NOT NULL,
+        large INTEGER NOT NULL,
+        color INTEGER,
+        image BLOB NOT NULL,
+        PRIMARY KEY (conversation_id, dispatch_id, author)
+    );
+    CREATE TRIGGER link_preview_tombstone AFTER UPDATE OF deleted ON messages WHEN NEW.deleted=1
+    BEGIN
+        DELETE FROM link_previews WHERE conversation_id=NEW.conversation_id AND dispatch_id=NEW.dispatch_id;
+    END;
+    CREATE TRIGGER link_preview_gone AFTER DELETE ON messages
+    BEGIN
+        DELETE FROM link_previews WHERE conversation_id=OLD.conversation_id AND dispatch_id=OLD.dispatch_id;
+    END;
+    CREATE TRIGGER link_preview_deletion AFTER INSERT ON message_deletions
+    BEGIN
+        DELETE FROM link_previews WHERE conversation_id=NEW.conversation_id AND dispatch_id=NEW.dispatch_id AND author=NEW.sender_ipk;
+    END;",
 ];
 
 pub fn migrate(conn: &mut Connection) {

@@ -488,7 +488,7 @@ impl MlsGroupHandle {
         let state = meta.effective();
         match payload {
             AppPayload::Post { .. } | AppPayload::Forward { .. } | AppPayload::Revise { .. }
-            | AppPayload::Media(_) => state.may_send(author),
+            | AppPayload::Media(_) | AppPayload::LinkPreview { .. } => state.may_send(author),
             AppPayload::GroupPicture { .. } | AppPayload::System(SystemEvent::Titled { .. }) => {
                 state.may_edit(author)
             },

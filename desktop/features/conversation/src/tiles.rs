@@ -31,6 +31,7 @@ use ui::surface;
 use crate::Ask;
 use crate::Conversation;
 use crate::attach;
+use crate::embed;
 use crate::bubble::SHADE;
 use crate::message::Id;
 use crate::media::Media;
@@ -60,6 +61,15 @@ impl Conversation {
     pub(crate) fn see(&mut self, dt: f32, window: &mut Frame, cx: &mut Context<Self>) -> bool {
         let (scale, this, mut moving) = (window.scale_factor(), cx.weak_entity(), false);
         self.pictures.begin();
+        for i in 0..self.stage.placed.len() {
+            let row = &self.stage.rows[self.stage.placed[i].0];
+            if let (Some(link), Some(place)) = (row.message.link.as_ref().filter(|_| !row.leaving), row.laid.as_ref().and_then(|laid| laid.link)) {
+                moving |= embed::see(&mut self.pictures, &self.chat, link, &place, scale, dt, this.clone(), cx);
+            }
+        }
+        if let Some(link) = self.composer.linked.clone().filter(|_| self.composer.link_open.get() > 0.01) {
+            moving |= embed::see(&mut self.pictures, &self.chat, &link, &embed::SMALL, scale, dt, this.clone(), cx);
+        }
         for (i, y) in &self.stage.placed {
             let row = &self.stage.rows[*i];
             // One that leaves keeps the picture it has.

@@ -43,6 +43,7 @@ use session::settings::update_profile_sharing;
 use session::settings::set_relay_only;
 use session::settings::set_presence_visible;
 use session::settings::set_read_receipts;
+use session::settings::set_link_previews;
 use session::settings::set_typing_visible;
 use session::settings::unblock;
 use session::update::Update;
@@ -591,6 +592,11 @@ impl Settings {
                 .on_click(cx.listener(|this, _, window, cx| {
                     let on = !this.facts.as_ref().is_some_and(|facts| facts.receipts);
                     this.change(|facts| facts.receipts = on, async move { set_read_receipts(on) }, window, cx);
+                })).into_any_element(),
+            switch("Link previews", "Links you send show their title and picture. This computer looks them up, so the website sees your internet address.", facts.previews, theme, window, cx)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let on = !this.facts.as_ref().is_some_and(|facts| facts.previews);
+                    this.change(|facts| facts.previews = on, async move { set_link_previews(on) }, window, cx);
                 })).into_any_element(),
         ];
         parts.push(section("Activity", activity, "", theme).into_any_element());
