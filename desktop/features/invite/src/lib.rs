@@ -78,6 +78,8 @@ pub struct AddSomeone {
     step:    Step,
     field:   Entity<TextField>,
     link:    String,
+    /// It opened with a link from somewhere else.
+    came:    bool,
     /// Why the link in the field leads nowhere.
     wrong:   &'static str,
     /// Our code in blocks, once people can use it.
@@ -103,12 +105,14 @@ impl EventEmitter<Chat> for AddSomeone {}
 
 impl Focusable for AddSomeone {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.field.focus_handle(cx)
+        // Enter was meant for what they were typing when the link came.
+        if self.came { self.focus[2].clone() } else { self.field.focus_handle(cx) }
     }
 }
 
 impl AddSomeone {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `link` is one they followed here.
+    pub fn new(link: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| TextField::new("Paste their link", LINK_CHARS, window, cx));
         cx.observe_in(&field, window, |this, _, window, cx| this.read(window, cx)).detach();
         cx.subscribe_in(&field, window, |this, field, event, window, cx| match event {
@@ -123,10 +127,15 @@ impl AddSomeone {
             }
         })
         .detach();
+        let came = link.is_some();
+        if let Some(link) = link.filter(|link| link.len() <= LINK_CHARS) {
+            field.update(cx, |field, cx| field.set_text(link.into(), cx));
+        }
         Self {
             step: Step::Ours,
             field,
             link: String::new(),
+            came,
             wrong: "",
             code: None,
             copied: false,
@@ -265,6 +274,20 @@ impl AddSomeone {
     fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.step.clone() {
             Step::Theirs(invite) if invite.known => self.open(invite.key, cx),
+            Step::Theirs(invite) if invite.card => {
+                let key = invite.key.clone();
+                let met = cx.background_spawn(async move { invites::meet(invite) });
+                self.adding = cx.spawn(async move |this, cx| {
+                    let met = met.await;
+                    this.update(cx, |this, cx| if met {
+                        this.open(key, cx)
+                    } else {
+                        this.wrong = "That didn't work. Try again in a moment.";
+                        this.set(Step::Ours, cx)
+                    })
+                    .ok();
+                });
+            },
             Step::Theirs(invite) | Step::Unreachable(invite) if !invite.is_over() => self.add(invite, window, cx),
             Step::Added { key, .. } => self.open(key, cx),
             // It may have expired since it was drawn, which takes the button away.
@@ -338,6 +361,7 @@ impl AddSomeone {
             Step::Ours => plain("Add someone".into(), "Let them scan this, or send them a link."),
             Step::Theirs(it) if it.known => plain(it.name.to_string(), "You already have a chat."),
             Step::Theirs(it) | Step::Unreachable(it) if it.is_over() => (it.name.clone(), "This invite has expired. Ask for a new one.".into(), true),
+            Step::Theirs(it) if it.card => plain(it.name.to_string(), "They choose whether to answer."),
             Step::Theirs(it) => plain(it.name.to_string(), "Add them to start a chat."),
             Step::Connecting(it) => plain(format!("Connecting to {}", it.name), "This can take a few seconds."),
             Step::Unreachable(it) if !online(cx) => (it.name.clone(), "You're offline. Try again once you're connected.".into(), true),
@@ -407,7 +431,7 @@ impl AddSomeone {
             },
             Step::Theirs(it) if it.known => row.child(left("Back").on_click(back)).child(right("Open chat").on_click(on)),
             Step::Theirs(it) | Step::Unreachable(it) if it.is_over() => row.child(left("Back").on_click(back)),
-            Step::Theirs(_) => row.child(left("Not now").on_click(back)).child(right("Add").on_click(on)),
+            Step::Theirs(it) => row.child(left("Not now").on_click(back)).child(right(if it.card { "Message" } else { "Add" }).on_click(on)),
             Step::Connecting(_) => row.child(left("Back").on_click(back)),
             Step::Unreachable(_) => row.child(left("Back").on_click(back)).child(right("Try again").on_click(on)),
             Step::Added { .. } => row.child(right("Open chat").on_click(on)),

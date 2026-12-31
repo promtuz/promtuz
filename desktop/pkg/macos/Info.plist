@@ -16,6 +16,17 @@
     <string>Promtuz</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.promtuz.Desktop</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>promtuz</string>
+            </array>
+        </dict>
+    </array>
     <key>CFBundleShortVersionString</key>
     <string>@VERSION@</string>
     <key>CFBundleVersion</key>

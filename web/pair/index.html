@@ -8,6 +8,7 @@
 </head>
 <body>
   <p id="msg">Opening Promtuz&hellip;</p>
+  <a id="open" hidden>Open Promtuz</a>
   <script>
     // Invite rides the URL fragment (never sent to the server); ?i= is a fallback.
     var code = (location.hash ? location.hash.slice(1) : "") ||
@@ -26,7 +27,10 @@
         msg.textContent = "Open this link on the device where Promtuz is installed.";
       }, 1500);
     } else {
-      msg.textContent = "Open this invite on Android to connect.";
+      msg.textContent = "Open this invite in Promtuz to connect.";
+      var open = document.getElementById("open");
+      open.href = "promtuz://pair#" + encodeURIComponent(code);
+      open.hidden = false;
     }
   </script>
 </body>

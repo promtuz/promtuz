@@ -10,6 +10,7 @@ use pz::api::identity;
 use pz::api::messaging;
 use pz::api::portable;
 use pz::api::profile;
+use pz::people::card;
 use pz::people::contact::PAIR_STATUS_PAIRED;
 
 /// Core saves someone once they could be reached. A try can still make it after this.
@@ -20,6 +21,8 @@ pub struct Invite {
     pub name:  SharedString,
     pub key:   Vec<u8>,
     pub known: bool,
+    /// It only names someone. They decide once we write.
+    pub card:  bool,
     ends:      u64,
     bytes:     Vec<u8>,
 }
@@ -46,12 +49,24 @@ pub fn link(invite: Vec<u8>) -> String {
 pub fn read(link: String) -> Result<Invite, &'static str> {
     const NOT_ONE: &str = "That isn't a Promtuz invite.";
     let bytes = portable::invite_from_link(link).ok_or(NOT_ONE)?;
+    if let Ok(card) = card::preview_contact_card(bytes.clone()) {
+        if card.ipk == profile::profile_identity() {
+            return Err("That's your own contact link.");
+        }
+        let (name, known) = (tidy(&card.name).into(), card.already_contact);
+        return Ok(Invite { name, key: card.ipk, known, card: true, ends: u64::MAX, bytes });
+    }
     let invite = identity::preview_invite(bytes.clone()).map_err(|_| NOT_ONE)?;
     if invite.ipk == profile::profile_identity() {
         return Err("That's your own invite.");
     }
     let known = people().contains(&invite.ipk);
-    Ok(Invite { name: tidy(&invite.name).into(), key: invite.ipk, known, ends: invite.expiry_ms, bytes })
+    Ok(Invite { name: tidy(&invite.name).into(), key: invite.ipk, known, card: false, ends: invite.expiry_ms, bytes })
+}
+
+/// Remembers what they're called. Nothing is sent.
+pub fn meet(invite: Invite) -> bool {
+    card::chat_from_card(invite.bytes).is_ok()
 }
 
 pub fn people() -> Vec<Vec<u8>> {

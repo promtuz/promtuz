@@ -21,5 +21,6 @@ session = { path = "../session" }
 ui = { path = "../ui" }
 
 anyhow.workspace = true
+async-channel = "2.5.0"
 gpui.workspace = true
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }

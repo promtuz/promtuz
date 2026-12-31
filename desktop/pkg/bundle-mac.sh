@@ -55,6 +55,7 @@ cp "$work/Assets.car" "$work/Promtuz.icns" "$app/Contents/Resources/"
 sed "s/@VERSION@/$version/" pkg/macos/Info.plist > "$app/Contents/Info.plist"
 if [ "$profile" = debug ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleName $name" -c "Set :CFBundleDisplayName $name" \
+        -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 promtuz-dev" \
         -c "Set :CFBundleIdentifier com.promtuz.Desktop.dev" "$app/Contents/Info.plist"
 fi
 cp "../target/$profile/promtuz" "$app/Contents/MacOS/"

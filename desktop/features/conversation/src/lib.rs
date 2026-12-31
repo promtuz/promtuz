@@ -80,6 +80,7 @@ use pz::api::stickers::StickerPackRecord;
 use pz::api::stickers::StickerRecord;
 use pz::api::stickers::send_sticker;
 use pz::api::messaging;
+use pz::api::portable::is_app_link;
 use ::media::voice::Note;
 use ::media::voice::Recorder;
 use session::Change;
@@ -160,6 +161,8 @@ pub enum Event {
     Forward(Vec<Id>, SharedString),
     /// Who wrote a message, and their name.
     Person(Vec<u8>, SharedString),
+    /// An invite or a contact link in a message.
+    Link(String),
     /// To make a pack of stickers, or to add to one.
     MakePack(Option<StickerPackRecord>),
 }
@@ -788,7 +791,7 @@ impl Conversation {
         if let (Some(pressed), Some(Hit::Text { link: Some(link), .. }), true) = (self.pressed.take(), self.hit(event.position, window), still)
             && pressed == link
         {
-            cx.open_url(&link);
+            if is_app_link(&link) { cx.emit(Event::Link(link)) } else { cx.open_url(&link) }
         }
     }
 

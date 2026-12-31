@@ -549,6 +549,7 @@ impl ChatsScreen {
                     this.close_chat(cx);
                 },
                 Event::Open(popup) => this.open(popup.clone(), cx),
+                Event::Link(link) => this.open_link(link.clone(), window, cx),
                 Event::Answer(answer) => this.answer(chat.read(cx).chat.clone(), *answer, window, cx),
                 Event::Forward(items, subject) => this.forward(items.clone(), subject.clone(), window, cx),
                 Event::Person(who, name) => this.see_person(who.clone(), name.clone(), window, cx),
@@ -578,6 +579,11 @@ impl ChatsScreen {
     /// The chat that can be seen.
     pub fn open_chat(&self, cx: &App) -> Option<&Id> {
         self.list.selected.as_ref().filter(|_| self.settings.as_ref().is_none_or(|it| !it.read(cx).covers() && it.read(cx).is_closing()))
+    }
+
+    /// Nothing is open above the chats.
+    pub fn is_free(&self) -> bool {
+        self.popups.is_empty()
     }
 
     pub fn go_to(&mut self, id: Id, cx: &mut Context<Self>) {

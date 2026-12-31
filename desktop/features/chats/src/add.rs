@@ -14,9 +14,18 @@ const SIDE: f32 = 48.;
 
 impl ChatsScreen {
     pub(crate) fn add_someone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_from(None, window, cx);
+    }
+
+    /// An invite or a contact link, from another app or a message.
+    pub fn open_link(&mut self, link: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_from(Some(link), window, cx);
+    }
+
+    fn add_from(&mut self, link: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popup(window, cx);
         self.settle(window, cx);
-        let adding = cx.new(|cx| AddSomeone::new(window, cx));
+        let adding = cx.new(|cx| AddSomeone::new(link, window, cx));
         cx.subscribe_in(&adding, window, |this, _, chat: &invite::Chat, window, cx| this.write_to(chat.0.clone(), window, cx)).detach();
         let popup = cx.new(|cx| Popup::view(None, adding, window, cx));
         self.open(popup, cx);

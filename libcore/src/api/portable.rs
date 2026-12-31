@@ -33,6 +33,12 @@ pub fn invite_from_link(url: String) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(code).ok()
 }
 
+/// An invite or a contact, as a web link or one straight to the app.
+pub fn is_app_link(url: &str) -> bool {
+    let rest = url.strip_prefix("https://promtuz.dev/").or_else(|| url.strip_prefix("promtuz://"));
+    rest.and_then(|rest| rest.split(['#', '?', '/']).next()).is_some_and(|page| page == "pair" || page == "contact")
+}
+
 /// Bucketing is shared; each platform formats a bucket with its own locale-aware formatter.
 #[derive(uniffi::Enum, Debug, PartialEq, Eq)]
 pub enum TimeBucket {
@@ -122,6 +128,16 @@ pub fn update_is_required(installed: String, offered: String) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_our_own_links_stay_in_the_app() {
+        for url in ["https://promtuz.dev/pair#a", "https://promtuz.dev/pair?i=a", "promtuz://contact#a", "promtuz://pair/?i=a"] {
+            assert!(is_app_link(url), "{url}");
+        }
+        for url in ["https://promtuz.dev/", "https://promtuz.dev/pairs#a", "https://promtuz.dev.evil.com/pair#a", "http://x.y/pair#a"] {
+            assert!(!is_app_link(url), "{url}");
+        }
+    }
 
     #[test]
     fn a_manifest_must_name_the_file_it_claims() {

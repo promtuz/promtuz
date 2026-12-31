@@ -30,6 +30,7 @@ use ui::FocusPrevious;
 use ui::shortcut;
 
 use crate::faces;
+use crate::root::Followed;
 use crate::root::Root;
 
 const NAME: &str = "Promtuz";
@@ -40,6 +41,8 @@ pub fn run(dir: PathBuf) {
     let app = gpui_platform::application().with_assets(Assets);
     // macOS keeps the app running without a window; its Dock icon brings one back.
     app.on_reopen(open_window);
+    let (follow, links) = async_channel::unbounded();
+    app.on_open_urls(move |urls| drop(urls.into_iter().last().map(|url| follow.try_send(url))));
     app.run(|cx| {
         ui::init(cx);
         settings::start(&dir, cx);
@@ -54,6 +57,16 @@ pub fn run(dir: PathBuf) {
             if notices.read(cx).clicked.is_some() {
                 open_window(cx);
                 cx.activate(true);
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            while let Ok(link) = links.recv().await {
+                cx.update(|cx| {
+                    cx.set_global(Followed(Some(link)));
+                    open_window(cx);
+                    cx.activate(true);
+                });
             }
         })
         .detach();

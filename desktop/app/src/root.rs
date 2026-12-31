@@ -5,6 +5,7 @@ use std::time::Duration;
 use chats::ChatsScreen;
 use gpui::Context;
 use gpui::Entity;
+use gpui::Global;
 use gpui::Render;
 use gpui::Task;
 use gpui::Window;
@@ -27,6 +28,10 @@ const AWAY: Duration = Duration::from_secs(60);
 const UNTOUCHED: Duration = Duration::from_secs(120);
 const BACK: Duration = Duration::from_secs(2);
 
+/// A link that opened the app. It waits until there are chats to open it in.
+pub struct Followed(pub Option<String>);
+
+impl Global for Followed {}
 
 pub struct Root {
     link:  Option<Entity<LinkScreen>>,
@@ -52,6 +57,7 @@ impl Root {
         })
         .detach();
         cx.observe_in(&Notices::get(cx).clone(), window, |root, _, window, cx| root.go(window, cx)).detach();
+        cx.observe_global_in::<Followed>(window, Self::go).detach();
         cx.on_release(|_, cx| {
             Notices::get(cx).clone().update(cx, |notices, _| notices.look(false, None));
             Session::in_use(false, cx);
@@ -115,6 +121,7 @@ impl Root {
                 if let Some(chats) = root.chats.as_ref().filter(|_| event.phrase) {
                     chats.update(cx, |chats, cx| chats.open_phrase(true, window, cx));
                 }
+                root.go(window, cx);
             })
             .detach();
             self.link = Some(link);
@@ -124,7 +131,11 @@ impl Root {
 
     fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(chats) = &self.chats {
-            cx.observe_in(chats, window, |root, _, window, cx| root.look(window, cx)).detach();
+            cx.observe_in(chats, window, |root, _, window, cx| {
+                root.look(window, cx);
+                root.go(window, cx);
+            })
+            .detach();
         }
         self.go(window, cx);
     }
@@ -162,12 +173,21 @@ impl Root {
         Notices::get(cx).clone().update(cx, |notices, cx| notices.look(window.is_window_active() && !Left::is(cx), open));
     }
 
-    /// To the chat of the notice that was clicked.
+    /// To the chat of the notice that was clicked, or the link that was.
     fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chats) = &self.chats else { return };
         if let Some(id) = Notices::get(cx).clone().update(cx, |notices, _| notices.clicked.take()) {
             window.activate_window();
             chats.update(cx, |chats, cx| chats.go_to(id, cx));
+        }
+        // Someone may be in the middle of something, such as a recovery phrase.
+        if self.link.is_none()
+            && chats.read(cx).is_free()
+            && cx.try_global::<Followed>().is_some_and(|it| it.0.is_some())
+            && let Some(link) = cx.global_mut::<Followed>().0.take()
+        {
+            window.activate_window();
+            chats.update(cx, |chats, cx| chats.open_link(link, window, cx));
         }
     }
 }
