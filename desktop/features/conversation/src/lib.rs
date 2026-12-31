@@ -166,6 +166,8 @@ pub enum Event {
     Person(Vec<u8>, SharedString),
     /// An invite or a contact link in a message.
     Link(String),
+    /// To send someone's contact here.
+    Contact,
     /// To make a pack of stickers, or to add to one.
     MakePack(Option<StickerPackRecord>),
 }
@@ -1229,7 +1231,7 @@ impl Render for Conversation {
                 this.dropping = this.closed.is_none() && !this.under && event.bounds.contains(&event.event.position);
                 cx.notify();
             }))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.attach_paths(paths.paths(), window, cx)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.attach_paths(paths.paths(), false, window, cx)))
             .child(messages)
             .child(self.write_bar(theme, cx))
             .child(flying)

@@ -11,6 +11,9 @@ use conversation::preview;
 use gpui::SharedString;
 use pz::api::messaging;
 use pz::api::profile;
+use pz::api::profile::profile_identity;
+use pz::api::profile::profile_name;
+use pz::people::card::contact_card;
 use pz::people::contact::PAIR_STATUS_PAIRED;
 use pz::people::contact::PAIR_STATUS_PENDING;
 use pz::people::contact::PAIR_STATUS_REJECTED;
@@ -151,6 +154,14 @@ pub fn everyone() -> Vec<Chat> {
     let own = messaging::saved_messages_id()
         .map(|id| Chat { key: id.clone(), id, name: "Saved Messages".into(), saved: true, ..Chat::default() });
     own.into_iter().chain(contacts()).collect()
+}
+
+/// Who can be told about in a chat with `peer`: us first, then those who gave us their card.
+pub fn cards(peer: &[u8]) -> Vec<Chat> {
+    let me = profile_identity();
+    let own = Chat { id: me.clone(), key: me, name: profile_name().into(), line: "Your contact".into(), ..Chat::default() };
+    let cards = |it: &Chat| it.key != peer && contact_card(it.key.clone()).is_ok();
+    std::iter::once(own).chain(contacts()).filter(cards).collect()
 }
 
 /// Every chat that can be written in, for picking one. Saved Messages first.

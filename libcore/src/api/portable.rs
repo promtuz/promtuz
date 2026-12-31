@@ -33,6 +33,11 @@ pub fn invite_from_link(url: String) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(code).ok()
 }
 
+/// To the owner of a contact card.
+pub fn contact_link(card: Vec<u8>) -> String {
+    format!("https://promtuz.dev/contact#{}", URL_SAFE_NO_PAD.encode(card))
+}
+
 /// An invite or a contact, as a web link or one straight to the app.
 pub fn is_app_link(url: &str) -> bool {
     let rest = url.strip_prefix("https://promtuz.dev/").or_else(|| url.strip_prefix("promtuz://"));

@@ -149,13 +149,13 @@ impl Conversation {
         viewer::between(Bounds::new(from.origin - bubble, from.size), to, row.come.get())
     }
 
-    pub(crate) fn attach_paths(&mut self, paths: &[PathBuf], window: &mut Frame, cx: &mut Context<Self>) {
+    pub(crate) fn attach_paths(&mut self, paths: &[PathBuf], whole: bool, window: &mut Frame, cx: &mut Context<Self>) {
         let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        self.attach(paths.iter().map(|path| (Source::Path(path.clone()), name(path))).collect(), window, cx);
+        self.attach(paths.iter().map(|path| (Source::Path(path.clone()), name(path))).collect(), whole, window, cx);
     }
 
-    /// They come in one after the other, as they were looked at.
-    fn attach(&mut self, sources: Vec<(Source, String)>, window: &mut Frame, cx: &mut Context<Self>) {
+    /// They come in one after the other, as they were looked at. Photos go as files when they stay `whole`.
+    fn attach(&mut self, sources: Vec<(Source, String)>, whole: bool, window: &mut Frame, cx: &mut Context<Self>) {
         self.dropping = false;
         if self.closed.is_some() || self.left || self.records() {
             return;
@@ -172,13 +172,13 @@ impl Conversation {
             for (source, name) in sources {
                 let looked = cx.background_spawn(async move { Item::new(source, name) }).await;
                 match looked {
-                    Ok(item) => late.push(item),
+                    Ok(item) => late.push(Item { quality: if whole && item.size.is_some() { Quality::File } else { item.quality }, ..item }),
                     Err(error) => failed = failed.or(Some(error)),
                 }
                 this.update(cx, |this, cx| {
                     if !this.left {
                         // The first goes as Settings says, the others like it.
-                        let picked = this.composer.attached.iter().any(|it| !it.gone).then_some(this.composer.quality);
+                        let picked = this.composer.has_photos().then_some(this.composer.quality);
                         this.put_items(late.drain(..).map(|it| Item { quality: picked.unwrap_or(it.quality), ..it }).collect(), cx);
                     }
                 })
@@ -205,7 +205,7 @@ impl Conversation {
     pub(crate) fn paste(&mut self, item: &ClipboardItem, window: &mut Frame, cx: &mut Context<Self>) {
         for entry in item.entries() {
             match entry {
-                ClipboardEntry::ExternalPaths(paths) => self.attach_paths(paths.paths(), window, cx),
+                ClipboardEntry::ExternalPaths(paths) => self.attach_paths(paths.paths(), false, window, cx),
                 ClipboardEntry::Image(image) => {
                     let end = match image.format {
                         ImageFormat::Jpeg => "jpg",
@@ -216,20 +216,20 @@ impl Conversation {
                         ImageFormat::Tiff => "tiff",
                         _ => "png",
                     };
-                    self.attach(vec![(Source::Bytes(image.bytes.clone().into()), format!("Pasted.{end}"))], window, cx);
+                    self.attach(vec![(Source::Bytes(image.bytes.clone().into()), format!("Pasted.{end}"))], false, window, cx);
                 },
                 ClipboardEntry::String(_) => {},
             }
         }
     }
 
-    pub fn choose_files(&mut self, window: &mut Frame, cx: &mut Context<Self>) {
+    pub fn choose_files(&mut self, whole: bool, window: &mut Frame, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
         let chosen = crate::saving::choosing(chosen, cx);
         cx.spawn_in(window, async move |this, cx| {
             let chosen = chosen.await;
             this.update_in(cx, |this, window, cx| match chosen {
-                Ok(Ok(Some(paths))) => this.attach_paths(&paths, window, cx),
+                Ok(Ok(Some(paths))) => this.attach_paths(&paths, whole, window, cx),
                 Ok(Err(error)) => this.complain("Couldn’t open your files", &error, window, cx),
                 _ => {},
             })
@@ -238,12 +238,30 @@ impl Conversation {
         .detach();
     }
 
+    fn attach_menu(&mut self, window: &mut Frame, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let files = |whole| {
+            let this = this.clone();
+            move |window: &mut Frame, cx: &mut gpui::App| drop(this.update(cx, |this, cx| this.choose_files(whole, window, cx)))
+        };
+        let (photos, file) = (files(false), files(true));
+        let choices = vec![
+            Choice::new("Photo or video", photos).icon(icon::media::outlined::IMAGE),
+            Choice::new("File", file).icon(icon::media::outlined::FILE),
+            Choice::new("Contact", move |_, cx| drop(this.update(cx, |_, cx| cx.emit(Event::Contact)))).icon(icon::people::outlined::USER),
+        ];
+        // There is no room below, so it opens above this.
+        let at = self.origin(window) + point(px(0.), px(self.size.1 - self.composer.space() + composer::ABOVE - 6.));
+        let menu = cx.new(|cx| Popup::menu(at, choices, window, cx));
+        cx.emit(Event::Open(menu));
+    }
+
     pub(crate) fn clip_button(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let high = theme.card_high;
         div()
             .id("attach")
             .role(Role::Button)
-            .aria_label("Attach photos or files")
+            .aria_label("Attach")
             .absolute()
             .left(px(4.))
             .bottom(px(4.))
@@ -256,7 +274,7 @@ impl Conversation {
             .child(surface(BUTTON / 2.6, move |over, _| (if over { high } else { clear(high) }, clear(high))))
             .child(div().relative().child(svg().path(icon::media::outlined::PAPERCLIP).size(px(19.)).text_color(theme.muted)))
             .on_mouse_down(MouseButton::Left, stay)
-            .on_click(cx.listener(|this, _, window, cx| this.choose_files(window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.attach_menu(window, cx)))
     }
 
     /// What is attached, in a row that scrolls.

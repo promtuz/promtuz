@@ -25,7 +25,10 @@ use gpui::px;
 use gpui::rgb;
 use gpui::svg;
 use pz::api::messaging;
+use pz::api::portable::contact_link;
 use pz::chats::message::Message;
+use pz::people::card::contact_card;
+use pz::people::card::preview_contact_card;
 use pz::platform::CoreError;
 use session::logs;
 use session::outbox;
@@ -49,6 +52,7 @@ use ui::surface;
 use crate::ChatsScreen;
 use crate::chat::Chat;
 use crate::chat::Id;
+use crate::chat::cards;
 use crate::chat::targets;
 use crate::pick::Pick;
 use crate::pick::Picker;
@@ -65,6 +69,8 @@ pub enum What {
     /// Messages of a chat.
     Messages(Id, Vec<Id>),
     Logs,
+    /// People's contacts, into this chat.
+    Contacts(Id),
 }
 
 pub struct Forward {
@@ -93,13 +99,20 @@ impl ChatsScreen {
         self.send_to(What::Messages(from, items), subject, window, cx);
     }
 
+    pub(crate) fn share_contact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.list.selected.clone() else { return };
+        let name = self.list.current().map_or("this chat".into(), |chat| chat.name.clone());
+        self.send_to(What::Contacts(id), format!("To {name}").into(), window, cx);
+    }
+
     pub(crate) fn send_to(&mut self, what: What, subject: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         let (epoch, selected) = (self.private.epoch, self.list.selected.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let (mut chats, what) = cx.background_spawn(async move { (targets(), what.still_there()) }).await;
+            let (mut chats, what) = cx.background_spawn(async move { (what.targets(), what.still_there()) }).await;
             this.update_in(cx, |this, window, cx| {
                 if this.private.epoch != epoch || this.list.selected != selected { return }
                 for chat in &mut chats {
+                    if !chat.line.is_empty() { continue }
                     let status = this.status_of(chat);
                     (chat.line, chat.here) = (status.text, status.here);
                 }
@@ -131,6 +144,12 @@ impl ChatsScreen {
 }
 
 impl What {
+    fn targets(&self) -> Vec<Chat> {
+        let Self::Contacts(chat) = self else { return targets() };
+        let chat = messaging::get_conversation(chat.clone()).ok().flatten();
+        cards(&chat.and_then(|chat| chat.peer).unwrap_or_default())
+    }
+
     /// Leaves out what was deleted meanwhile, unless nothing is left. Core refuses all of them for one.
     fn still_there(self) -> Self {
         let Self::Messages(chat, items) = self else { return self };
@@ -143,6 +162,19 @@ impl What {
     fn send(self, to: Vec<Id>, comment: String) -> Result<Vec<Id>, CoreError> {
         match self {
             Self::Messages(from, items) => messaging::forward_messages(from, items, to, comment),
+            Self::Contacts(chat) => {
+                let send = |who: &Id| {
+                    let card = contact_card(who.clone())?;
+                    // As they call themselves, for apps that show no card.
+                    let name = preview_contact_card(card.clone())?.name;
+                    messaging::send_message(chat.clone(), format!("{name}\n{}", contact_link(card)), None)
+                };
+                let failed: Vec<_> = to.into_iter().filter(|who| send(who).is_err()).collect();
+                if failed.is_empty() && !comment.trim().is_empty() {
+                    messaging::send_message(chat, comment.trim().into(), None)?;
+                }
+                Ok(failed)
+            },
             Self::Logs => {
                 let text: Arc<[u8]> = logs::text(true).into_bytes().into();
                 let item = || Item {
@@ -204,7 +236,7 @@ impl Forward {
         self.set_busy(true, cx);
         self.error = None;
         let what = self.what.clone();
-        let one = to.first().filter(|_| to.len() == 1).cloned();
+        let one = to.first().filter(|_| to.len() == 1 && !matches!(what, What::Contacts(_))).cloned();
         let comment = self.comment.read(cx).text().to_string();
         let sent = cx.background_spawn(async move { what.send(to, comment) });
         let this = cx.entity();
@@ -221,6 +253,7 @@ impl Forward {
                     Ok(failed) => {
                         this.picker.update(cx, |picker, _| picker.picked.retain(|id| failed.contains(id)));
                         match failed.len() {
+                            _ if matches!(this.what, What::Contacts(_)) => "Couldn't send all of them. Try again.".into(),
                             1 => "Couldn't send to one chat. Try again.".into(),
                             n => format!("Couldn't send to {n} chats. Try again.").into(),
                         }
@@ -239,7 +272,11 @@ impl Forward {
     }
 
     fn title(&self) -> &'static str {
-        if matches!(self.what, What::Logs) { "Share with" } else { "Forward to" }
+        match self.what {
+            What::Messages(..) => "Forward to",
+            What::Logs => "Share with",
+            What::Contacts(_) => "Share contact",
+        }
     }
 
     fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {

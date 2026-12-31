@@ -147,7 +147,7 @@ impl ChatsScreen {
             .when(here && writes && !self.group.covers, |page| {
                 page.on_action(cx.listener(|this, _: &Attach, window, cx| {
                     if let Some(chat) = &this.chat {
-                        chat.update(cx, |chat, cx| chat.choose_files(window, cx));
+                        chat.update(cx, |chat, cx| chat.choose_files(false, window, cx));
                     }
                 }))
             })

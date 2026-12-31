@@ -111,6 +111,7 @@ icons! {
             CAMERA = "oi_camera",
             FILE = "oi_file_attachment",
             GALLERY = "oi_gallery",
+            IMAGE = "oi_image",
             MIC = "oi_mic",
             PAPERCLIP = "oi_paperclip",
             SCISSORS = "oi_scissors",
