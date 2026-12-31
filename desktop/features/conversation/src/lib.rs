@@ -215,6 +215,8 @@ pub struct Conversation {
     pub chat:  Id,
     /// Its place on screen. Whoever shows it says so before every frame.
     pub size:  (f32, f32),
+    /// What is open to the right of it takes this much.
+    pub right: f32,
     window:    Window,
     stage:     Stage,
     jobs:      Sender<Job>,
@@ -323,6 +325,7 @@ impl Conversation {
         let mut this = Self {
             chat,
             size: (0., 0.),
+            right: 0.,
             window: kept.window,
             stage: Stage::default(),
             jobs,
@@ -706,10 +709,14 @@ impl Conversation {
         cx.notify();
     }
 
-    /// From the top left of the messages.
-    fn local(&self, at: Point<Pixels>, window: &Frame) -> Point<Pixels> {
+    /// The top left of the messages, in the window.
+    fn origin(&self, window: &Frame) -> Point<Pixels> {
         let view = window.viewport_size();
-        at - point(view.width - px(self.size.0 - self.left()), view.height - px(self.size.1))
+        point(view.width - px(self.right + self.size.0 - self.left()), view.height - px(self.size.1))
+    }
+
+    fn local(&self, at: Point<Pixels>, window: &Frame) -> Point<Pixels> {
+        at - self.origin(window)
     }
 
     /// The message at this height, and its bubble. `None` over the text field too, which covers the

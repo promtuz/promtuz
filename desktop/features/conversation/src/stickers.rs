@@ -452,9 +452,7 @@ impl Conversation {
     fn send_sticker(&mut self, sticker: StickerRecord, place: Bounds<Pixels>, window: &mut Frame, cx: &mut Context<Self>) {
         let editing = self.composer.about.as_ref().is_some_and(|about| about.edit);
         let to = self.composer.about.take_if(|_| !editing);
-        let view = window.viewport_size();
-        let origin = point(view.width - px(self.size.0 - self.left()), view.height - px(self.size.1));
-        let bounds = (place - origin).inset(px((CELL - SIDE) / 2.));
+        let bounds = (place - self.origin(window)).inset(px((CELL - SIDE) / 2.));
         self.turn += 1;
         self.flights.push(Flight { turn: self.turn, item: sticker.id.clone(), from: bounds });
         self.jobs.try_send(Job::Sticker(sticker, to, From { bounds, field: true, turn: self.turn })).ok();

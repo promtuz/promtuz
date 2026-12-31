@@ -14,7 +14,6 @@ use gpui::Size;
 use gpui::Window as Frame;
 use gpui::canvas;
 use gpui::div;
-use gpui::point;
 use gpui::prelude::*;
 use gpui::px;
 use gpui::rgb;
@@ -139,8 +138,7 @@ impl Conversation {
 
     /// Where a picture is in the window.
     pub(crate) fn place_of(&self, item: &Id, window: &Frame) -> Option<Bounds<Pixels>> {
-        let view = window.viewport_size();
-        let origin = point(view.width - px(self.size.0 - self.left()), view.height - px(self.size.1));
+        let origin = self.origin(window);
         self.stage.placed.iter().find_map(|(i, y)| {
             let row = self.stage.rows.get(*i).filter(|row| !row.leaving)?;
             let at = row.message.media.iter().position(|it| it.item == *item)?;

@@ -1175,7 +1175,7 @@ impl ChatsScreen {
         let strip = strip.map(|strip| div().absolute().top(px(top - voice::STRIP)).left_0().right(px(taken)).h(px(voice::STRIP)).child(strip));
         let under = !self.popups.is_empty();
         let mut chat = |chat: &Entity<Conversation>, shown: f32| {
-            chat.update(cx, |chat, _| (chat.size, chat.under) = ((wide, height - top), under));
+            chat.update(cx, |chat, _| (chat.size, chat.right, chat.under) = ((wide, height - top), taken, under));
             div().absolute().top(px(top)).left_0().right(px(taken)).bottom_0().opacity(shown).child(chat.clone())
         };
         let last = self.last.iter().map(|it| (it, gone));
