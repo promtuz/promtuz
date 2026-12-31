@@ -149,6 +149,8 @@ pub struct TextField {
     column:    Option<Pixels>,
     caret:     [Motion; 2],
     drawn:     Option<Instant>,
+    /// What is marked in the list it searches, and the text that was for.
+    option:    Option<(SharedString, SharedString)>,
 }
 
 /// The text and selection to go back to.
@@ -201,6 +203,7 @@ impl TextField {
             column: None,
             caret: [0, 1].map(|_| Motion::smooth(0., 0.15)),
             drawn: None,
+            option: None,
         }
     }
 
@@ -246,6 +249,12 @@ impl TextField {
 
     pub fn text(&self) -> &SharedString {
         &self.text
+    }
+
+    /// For screen readers, which follow the keyboard and that stays here.
+    pub fn tell(&mut self, option: SharedString, cx: &mut Context<Self>) {
+        self.option = Some((self.text.clone(), option));
+        cx.notify();
     }
 
     /// Replaces the text and selects all of it.
@@ -609,6 +618,7 @@ impl EntityInputHandler for TextField {
 
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.option.take_if(|(text, _)| *text != self.text || !self.focus.is_focused(window));
         let field: Entity<Self> = cx.entity();
         div()
             .id("text-field")
@@ -673,6 +683,10 @@ impl Render for TextField {
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(FieldEvent::Cancel)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(Self::wheel))
+            .children(self.option.as_ref().map(|(_, name)| {
+                let option = div().id(name.clone()).role(Role::ListBoxOption).aria_label(name.clone()).aria_selected(true);
+                option.aria_active_descendant().absolute().size_full()
+            }))
             .when(self.is_single() && self.text.is_empty(), |field| {
                 field.child(div().absolute().text_color(Theme::of(window).muted).child(self.label.clone()))
             })

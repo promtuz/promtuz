@@ -162,6 +162,9 @@ impl Picker {
 
     pub fn go(&mut self, by: isize, cx: &mut Context<Self>) {
         if let Some(id) = self.list.go(by) {
+            if let Some(chat) = self.list.chats.iter().find(|chat| chat.id == id) {
+                self.field.update(cx, |field, cx| field.tell(chat.name.clone(), cx));
+            }
             self.list.select(id);
             cx.notify();
         }

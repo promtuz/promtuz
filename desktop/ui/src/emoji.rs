@@ -164,6 +164,7 @@ impl EmojiPicker {
     fn point_at(&mut self, at: usize, cx: &mut Context<Self>) {
         if at != self.at {
             self.at = at;
+            self.field.update(cx, |field, cx| field.tell(self.shown[at].name().into(), cx));
             cx.notify();
         }
     }

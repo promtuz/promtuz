@@ -225,6 +225,8 @@ struct Arrival {
 
 /// Where everything is in this frame.
 struct Frame {
+    /// The list has the keyboard, not a field.
+    reads: bool,
     theme: Theme,
     side:  f32,
     /// 1 when the sidebar is only the strip.
@@ -715,6 +717,9 @@ impl ChatsScreen {
             _ => return,
         };
         if let Some(id) = self.list.go(by) {
+            if let Some(chat) = self.list.chats.iter().find(|chat| chat.id == id) {
+                self.field.update(cx, |field, cx| field.tell(chat.name.clone(), cx));
+            }
             self.select(id, window, cx);
         }
         cx.stop_propagation();
@@ -855,7 +860,7 @@ impl ChatsScreen {
         if want == STRIP && shut >= 1. && (!self.query.is_empty() || self.field.focus_handle(cx).is_focused(window)) {
             cx.defer_in(window, Self::end_search);
         }
-        Frame { theme: Theme::of(window), side, shut, clock, top, lower }
+        Frame { theme: Theme::of(window), reads: self.focus.is_focused(window), side, shut, clock, top, lower }
     }
 }
 
@@ -863,7 +868,7 @@ impl Render for ChatsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
-        let page = div().absolute().top_0().left_0().size_full().overflow_hidden().text_size(px(14.)).line_height(px(20.));
+        let page = div().id("page").role(Role::Group).absolute().top_0().left_0().size_full().overflow_hidden().text_size(px(14.)).line_height(px(20.));
         if self.private.covered() { return page.bg(Theme::of(window).grouped_page) }
         if self.account.is_none() {
             let left = self.arrival.iter().flat_map(|arrival| arrival.chats.iter().chain([&arrival.account]));

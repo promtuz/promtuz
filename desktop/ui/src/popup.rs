@@ -237,12 +237,13 @@ impl Popup {
     }
 
     /// A row of emoji, if there are any, above the items.
-    fn items(&self, shown: f32, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn items(&self, shown: f32, reads: bool, theme: Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let item = |(i, choice): (usize, &Choice)| {
             let (over, picked) = (theme.card_high, self.picked == Some(i));
             let color = if choice.danger { theme.danger } else { theme.text };
             let item =
                 div().id(choice.label.clone()).role(Role::MenuItem).aria_label(choice.label.clone()).aria_selected(picked).relative();
+            let item = item.when(picked && reads, |item| item.aria_active_descendant());
             let item = match choice.emoji {
                 Some(given) => {
                     let (grown, side) = (choice.grown.get(), px(38.));
@@ -336,6 +337,7 @@ impl Render for Popup {
         let viewport = window.viewport_size();
         let page = div()
             .id("popup")
+            .when(matches!(self.kind, Kind::Menu(_)), |page| page.role(Role::Menu))
             .track_focus(&self.focus)
             .w(viewport.width)
             .h(viewport.height)
@@ -367,12 +369,10 @@ impl Render for Popup {
                 };
                 let inside = match &self.kind {
                     Kind::View(_, view) => vec![view.clone().into_any_element()],
-                    _ => self.items(shown, theme, cx),
+                    _ => self.items(shown, self.focus.is_focused(window), theme, cx),
                 };
-                let menu = matches!(self.kind, Kind::Menu(_));
                 let card = div()
                     .id("menu")
-                    .when(menu, |card| card.role(Role::Menu))
                     .relative()
                     .top(px((1. - shown) * -6.))
                     .opacity(shown)

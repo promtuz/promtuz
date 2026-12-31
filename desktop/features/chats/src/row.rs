@@ -184,6 +184,7 @@ impl ChatsScreen {
             .role(Role::ListBoxOption)
             .aria_label(format!("{}{}, {line}, {time}{unread}", chat.name, if chat.here { ", online" } else { "" }))
             .aria_selected(selected)
+            .when(selected && frame.reads, |row| row.aria_active_descendant())
             .absolute()
             .top(px(row.y))
             .left_0()

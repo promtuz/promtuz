@@ -309,6 +309,7 @@ impl Render for Grid {
                         .role(Role::Button)
                         .aria_label("Sticker")
                         .aria_selected(at)
+                        .when(at && self.focus.is_focused(window), |it| it.aria_active_descendant())
                         .absolute()
                         .left(cell.left())
                         .top(cell.top())
@@ -342,6 +343,9 @@ impl Render for Grid {
         let (place, bar) = (self.place.clone(), scrollbar("sticker bar", &self.scroll, window, cx));
         let all = div().id("stickers").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(div().relative().w_full().h(px(tall)).children(parts));
         div()
+            .id("sticker grid")
+            .role(Role::Group)
+            .aria_label("Stickers")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .relative()
