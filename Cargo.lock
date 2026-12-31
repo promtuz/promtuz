@@ -1612,6 +1612,7 @@ dependencies = [
  "gpui",
  "hex",
  "image",
+ "invite",
  "jiff 1.1.1",
  "media",
  "platform",

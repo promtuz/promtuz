@@ -553,6 +553,7 @@ impl ChatsScreen {
                 },
                 Event::Open(popup) => this.open(popup.clone(), cx),
                 Event::Contact => this.share_contact(window, cx),
+                Event::Meet(invite) => this.meet(invite.clone(), window, cx),
                 Event::Link(link) => this.open_link(link.clone(), window, cx),
                 Event::Answer(answer) => this.answer(chat.read(cx).chat.clone(), *answer, window, cx),
                 Event::Forward(items, subject) => this.forward(items.clone(), subject.clone(), window, cx),

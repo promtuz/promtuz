@@ -3,6 +3,7 @@
 mod actions;
 mod attach;
 mod bubble;
+mod card;
 mod calendar;
 mod composer;
 mod dots;
@@ -83,6 +84,7 @@ use pz::api::stickers::StickerPackRecord;
 use pz::api::stickers::StickerRecord;
 use pz::api::stickers::send_sticker;
 use pz::api::messaging;
+use invite::invites::Invite;
 use pz::api::portable::is_app_link;
 use ::media::voice::Note;
 use ::media::voice::Recorder;
@@ -166,6 +168,8 @@ pub enum Event {
     Person(Vec<u8>, SharedString),
     /// An invite or a contact link in a message.
     Link(String),
+    /// To write to the person on a card.
+    Meet(Invite),
     /// To send someone's contact here.
     Contact,
     /// To make a pack of stickers, or to add to one.
@@ -253,6 +257,8 @@ pub struct Conversation {
     viewing:   Option<(Id, EntityId)>,
     /// Asks again about a video that its sender still prepares.
     follow:    Option<Task<()>>,
+    /// Counts the minutes an invite has left.
+    ticking:   Option<Task<()>>,
     /// Where photos fly from that were just sent.
     flights:   Vec<Flight>,
     /// How often something was sent.
@@ -353,6 +359,7 @@ impl Conversation {
             saving: HashSet::new(),
             viewing: None,
             follow: None,
+            ticking: None,
             flights: vec![],
             turn: 0,
             swipe: Swipe::default(),
@@ -745,7 +752,7 @@ impl Conversation {
         if let Some(id) = row.message.quote.as_ref().filter(|_| laid.quote().is_some_and(|it| it.contains(&at))) {
             return Some(id.id.clone().map_or(Hit::Bubble, Hit::Quote));
         }
-        if matches!(row.message.kind, Kind::Event | Kind::Typing) {
+        if matches!(row.message.kind, Kind::Event | Kind::Typing) || laid.card.is_some() {
             return Some(Hit::Bubble);
         }
         if let Some(i) = laid.tiles.iter().position(|tile| tile.bounds.contains(&at)) {
@@ -904,6 +911,7 @@ impl Conversation {
         let finding = self.covered();
         moving |= self.pull(dt, window, cx) | self.picks.step(dt);
         moving |= self.stage.place((column, self.height()), self.composer.space(), dt, window);
+        self.tick(cx);
         moving |= self.see(dt, window, cx) | self.turn_voices(dt, cx);
         moving |= self.loaded && self.came.step(1., dt);
         moving |= self.drop.step((self.dropping && cx.has_active_drag()) as u8 as f32, dt);
@@ -997,6 +1005,7 @@ impl Conversation {
                 ),
             )
             .children(self.tiles(row, cx))
+            .children(self.card(row, cx))
             .child(
                 div().absolute().size_full().opacity(inside.max(0.) * settled).child(
                     canvas(|_, _, _| (), move |bounds, _, window, cx| time.paint_time(bounds, window, cx)).size_full(),

@@ -13,6 +13,7 @@ session = { path = "../../session" }
 common = { path = "../../../common" }
 platform = { path = "../../platform" }
 pz = { package = "core", path = "../../../libcore" }
+invite = { path = "../invite" }
 media = { path = "../../../libcore/media" }
 ui = { path = "../../ui" }
 

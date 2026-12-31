@@ -1,6 +1,6 @@
 //! Adding someone: our code and link for them, or theirs for us. One plate of blocks shows it all.
 
-mod invites;
+pub mod invites;
 
 use std::time::Duration;
 use std::time::Instant;
@@ -217,6 +217,9 @@ impl AddSomeone {
         let svg = cx.svg_renderer();
         let read = cx.background_spawn(async move {
             let invite = invites::read(link)?;
+            if invite.is_ours() {
+                return Err(if invite.card { "That's your own contact link." } else { "That's your own invite." });
+            }
             let sign = sign(&initials(&invite.name), &svg).or_else(|| sign("", &svg));
             Ok((invite, sign))
         });

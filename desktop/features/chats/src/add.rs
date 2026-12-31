@@ -3,6 +3,8 @@
 use gpui::Stateful;
 use gpui::rgb;
 use invite::AddSomeone;
+use invite::invites;
+use invite::invites::Invite;
 use pz::api::messaging;
 use ui::Tooltip;
 
@@ -29,6 +31,21 @@ impl ChatsScreen {
         cx.subscribe_in(&adding, window, |this, _, chat: &invite::Chat, window, cx| this.write_to(chat.0.clone(), window, cx)).detach();
         let popup = cx.new(|cx| Popup::view(None, adding, window, cx));
         self.open(popup, cx);
+    }
+
+    /// Who is on a card, without asking first: nothing is sent.
+    pub(crate) fn meet(&mut self, invite: Invite, window: &mut Window, cx: &mut Context<Self>) {
+        let person = invite.key.clone();
+        let met = cx.background_spawn(async move { invite.known || invites::meet(invite) });
+        cx.spawn_in(window, async move |this, cx| {
+            let met = met.await;
+            this.update_in(cx, |this, window, cx| match met {
+                true => this.write_to(person, window, cx),
+                false => this.failed("Try again in a moment.".into(), window, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(crate) fn write_to(&mut self, person: Id, window: &mut Window, cx: &mut Context<Self>) {

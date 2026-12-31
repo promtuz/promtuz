@@ -6,11 +6,14 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use gpui::SharedString;
+use invite::invites;
+use invite::invites::Invite;
 use platform::DateStyle;
 use pz::api::media;
 use pz::api::messaging;
 use pz::api::messaging::MessageRecord;
 use pz::api::portable::TimeBucket;
+use pz::api::portable::is_app_link;
 use pz::api::portable::time_bucket;
 use pz::api::profile;
 use pz::chats::conversation::KIND_DIRECT;
@@ -128,6 +131,8 @@ pub struct Message {
     pub failed:   Vec<Id>,
     pub media:    Vec<Media>,
     pub given:    Vec<Reaction>,
+    /// The invite or the contact it is all about, shown instead of the text.
+    pub card:     Option<Invite>,
 }
 
 /// Sorts after every message.
@@ -152,12 +157,13 @@ impl Message {
             failed: vec![],
             media: vec![],
             given: vec![],
+            card: None,
         }
     }
 
     /// An edit must fit in a single message.
     pub fn editable(&self) -> bool {
-        self.ours && self.origin.is_none() && self.says_something() && self.items.len() < 2 && self.text.chars().count() <= long::LIMIT
+        self.ours && self.origin.is_none() && self.card.is_none() && self.says_something() && self.items.len() < 2 && self.text.chars().count() <= long::LIMIT
     }
 
     /// Whether there are words to copy.
@@ -167,6 +173,9 @@ impl Message {
 
     /// Its words, or what it holds.
     pub fn said(&self) -> SharedString {
+        if let Some(card) = &self.card {
+            return named(card).into();
+        }
         match &self.media[..] {
             [one, ..] if self.text.is_empty() => match self.media.iter().filter(|it| it.sort == one.sort).count() {
                 1 => one.word().to_string().into(),
@@ -437,6 +446,7 @@ pub fn load(chat: &Id, mut window: Window, ask: Ask, typing: Option<Id>) -> Load
             _ => Kind::Text,
         };
         Some(Message {
+            card: card(&text).filter(|_| kind == Kind::Text),
             links: if matches!(kind, Kind::Text | Kind::Media) { links(&text) } else { vec![] },
             text: text.into(),
             kind,
@@ -469,7 +479,7 @@ pub fn words(row: &MessageRecord) -> String {
         return "Call".into();
     }
     if !row.content.is_empty() {
-        return row.content.clone();
+        return card(&row.content).map_or_else(|| row.content.clone(), |card| named(&card));
     }
     let held = media::media_between(row.conversation_id.clone(), &row.id, &row.id).unwrap_or_default();
     held.first().map_or("Message".into(), said)
@@ -607,6 +617,20 @@ fn links(text: &str) -> Vec<(Range<usize>, String)> {
         Some((start + from..start + from + link.len(), address))
     };
     text.split_whitespace().filter_map(word).collect()
+}
+
+/// What a text is, when it has nothing but a link of ours below the name it carries.
+fn card(text: &str) -> Option<Invite> {
+    let links = links(text);
+    let [(at, link)] = &links[..] else { return None };
+    let card = is_app_link(link).then(|| invites::read(link.clone()).ok())??;
+    let rest = [&text[..at.start], &text[at.end..]].concat();
+    let rest = rest.split_whitespace().collect::<Vec<_>>().join(" ");
+    (rest.is_empty() || rest == *card.name).then_some(card)
+}
+
+fn named(card: &Invite) -> String {
+    format!("{}: {}", if card.card { "Contact" } else { "Invite" }, card.name)
 }
 
 pub fn now() -> u64 {

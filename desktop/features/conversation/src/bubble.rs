@@ -28,6 +28,7 @@ use ui::avatar_color;
 use ui::clear;
 use ui::mix;
 
+use crate::card;
 use crate::find::found;
 use crate::media::EDGE;
 use crate::media::FILE;
@@ -74,6 +75,8 @@ pub struct Laid {
     pub chips:   Vec<Bounds<Pixels>>,
     /// What it holds, in the order of its media.
     pub tiles:   Vec<Tile>,
+    /// Where its card is.
+    pub card:    Option<Bounds<Pixels>>,
     /// The time lies on the last picture.
     over:        bool,
     kind:        Kind,
@@ -144,15 +147,16 @@ impl Laid {
         let weight = if matches!(kind, Kind::File | Kind::Call) { FontWeight::MEDIUM } else { FontWeight::NORMAL };
         let plain = |len| run(len, ink, weight, window);
         let (mut runs, mut from) = (vec![], 0);
-        for (link, _) in &message.links {
+        let (said, links) = if message.card.is_some() { (SharedString::default(), &[][..]) } else { (message.text.clone(), &message.links[..]) };
+        for (link, _) in links {
             runs.push(plain(link.start - from));
             let line = UnderlineStyle { thickness: px(1.), color: None, wavy: false };
             runs.push(TextRun { underline: Some(line), color: theme.accent.into(), ..plain(link.len()) });
             from = link.end;
         }
-        runs.push(plain(message.text.len() - from));
+        runs.push(plain(said.len() - from));
         runs.retain(|run| run.len > 0);
-        let mut text = Paragraph::new(message.text.clone(), px(font), px(row), &runs, Some(px(most)), window);
+        let mut text = Paragraph::new(said, px(font), px(row), &runs, Some(px(most)), window);
         let fold = matches!(kind, Kind::Text | Kind::Media) && text.rows() > 10;
         if fold && !expanded {
             // Shape just the visible prefix for painting, selection and hit tests.
@@ -167,11 +171,15 @@ impl Laid {
             runs.retain(|it| it.len != 0);
             text = Paragraph::new(prefix.to_owned().into(), px(font), px(row), &runs, Some(px(most)), window);
         }
-        let (wide, tall) = (f32::from(text.size().width), f32::from(text.size().height));
+        let (mut wide, mut tall) = (f32::from(text.size().width), f32::from(text.size().height));
+        if let Some(card) = &message.card {
+            (wide, tall) = card::room(card);
+            wide = wide.min(most);
+        }
 
         let mut this = Self {
             within, named, theme, fold_at: None, left: 0., size: (0., 0.), text, at: point(px(PAD.0), px(PAD.1)), name: None, origin: None, quote: None,
-            time: None, chips: vec![], tiles: vec![], over: false, kind, ours: message.ours,
+            time: None, chips: vec![], tiles: vec![], card: None, over: false, kind, ours: message.ours,
         };
         if kind == Kind::Event {
             this.size = (wide + 2. * PAD.0, tall + 8.);
@@ -211,6 +219,10 @@ impl Laid {
         }
         let mut end = f32::from(this.text.end()) + 10. + meta;
         let mut bottom = top + tall;
+        if message.card.is_some() {
+            this.card = Some(Bounds::new(point(px(PAD.0), px(top + 3.)), size(px(wide), px(tall - 3.))));
+            end = f32::INFINITY;
+        }
         if !media.is_empty() {
             let bare = top == PAD.1;
             let (tiles, wide, below) = place(media, if bare && pictured { EDGE } else if bare { 0. } else { top }, !quiet, files, widest);

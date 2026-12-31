@@ -16,7 +16,7 @@ use pz::people::contact::PAIR_STATUS_PAIRED;
 /// Core saves someone once they could be reached. A try can still make it after this.
 const PATIENCE: Duration = Duration::from_secs(12);
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Invite {
     pub name:  SharedString,
     pub key:   Vec<u8>,
@@ -29,7 +29,16 @@ pub struct Invite {
 
 impl Invite {
     pub fn is_over(&self) -> bool {
-        self.ends < UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64
+        self.left().is_zero()
+    }
+
+    /// How long it still works.
+    pub fn left(&self) -> Duration {
+        Duration::from_millis(self.ends).saturating_sub(UNIX_EPOCH.elapsed().unwrap_or_default())
+    }
+
+    pub fn is_ours(&self) -> bool {
+        self.key == profile::profile_identity()
     }
 }
 
@@ -50,16 +59,10 @@ pub fn read(link: String) -> Result<Invite, &'static str> {
     const NOT_ONE: &str = "That isn't a Promtuz invite.";
     let bytes = portable::invite_from_link(link).ok_or(NOT_ONE)?;
     if let Ok(card) = card::preview_contact_card(bytes.clone()) {
-        if card.ipk == profile::profile_identity() {
-            return Err("That's your own contact link.");
-        }
         let (name, known) = (tidy(&card.name).into(), card.already_contact);
         return Ok(Invite { name, key: card.ipk, known, card: true, ends: u64::MAX, bytes });
     }
     let invite = identity::preview_invite(bytes.clone()).map_err(|_| NOT_ONE)?;
-    if invite.ipk == profile::profile_identity() {
-        return Err("That's your own invite.");
-    }
     let known = people().contains(&invite.ipk);
     Ok(Invite { name: tidy(&invite.name).into(), key: invite.ipk, known, card: false, ends: invite.expiry_ms, bytes })
 }
