@@ -14,6 +14,7 @@ use pz::api::media::MediaRecord;
 use pz::api::media::estimated_video_size;
 use pz::api::stickers::StickerRecord;
 use pz::transfer::is_paused;
+use pz::transfer::is_wanted;
 use pz::transfer::store;
 use session::outbox;
 use session::outbox::Source;
@@ -37,6 +38,8 @@ pub enum State {
     /// Its sender is still getting it ready, and it can be had as that goes on.
     Growing,
     Away,
+    /// By us or by our own network, with how much of it is here.
+    Paused(f32),
     Connecting,
     /// Until its sender is online.
     Held,
@@ -92,16 +95,22 @@ impl Media {
         };
         let out = it.file_id.is_none().then(|| outbox::get(&it.dispatch_id)).flatten();
         let file = it.file_id.as_deref().and_then(|id| id.try_into().ok());
+        let have = it.transfer_have as f32 / it.transfer_total.max(1) as f32;
         let state = match it.transfer_state {
             _ if it.kind != 2 => State::Here,
             _ if it.file_id.is_none() => State::Preparing(out.as_ref().map_or(0., |out| out.part)),
             store::DONE if private || it.local_path.is_some() => State::Here,
-            store::ACTIVE => State::Coming(it.transfer_have as f32 / it.transfer_total.max(1) as f32),
+            store::ACTIVE => State::Coming(have),
             store::FAILED => State::Failed,
             store::HELD if file.as_ref().is_some_and(is_paused) => State::Away,
             store::HELD => State::Held,
             store::CONNECTING => State::Connecting,
+            _ if file.as_ref().is_some_and(is_wanted) => State::Connecting,
             _ => State::Away,
+        };
+        let state = match state {
+            State::Away if it.transfer_have > 0 => State::Paused(have),
+            state => state,
         };
         // Anyone can send any numbers.
         let (wide, tall) = it.sticker.as_ref().map_or((it.width, it.height), |it| (it.width, it.height));
@@ -168,6 +177,7 @@ impl Media {
             State::Held => "Waiting for the sender".into(),
             State::Failed => "Couldn’t download".into(),
             State::Coming(part) | State::Preparing(part) => format!("{} of {all}", amount((self.bytes as f64 * part as f64) as u64)),
+            State::Paused(part) => format!("Paused at {:.0}%", part * 100.),
             State::Away | State::Here => all,
         }
     }

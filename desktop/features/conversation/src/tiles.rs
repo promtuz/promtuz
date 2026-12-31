@@ -123,13 +123,13 @@ impl Conversation {
                     base.flex().items_center().gap(px(10.)).child(file_box(media, state, picture, tint, self.clock)).child(words)
                 },
             };
-            let wait = matches!(state, State::Held | State::Failed | State::Preparing(_) | State::Growing) && media.is_picture();
+            let wait = matches!(state, State::Paused(_) | State::Held | State::Failed | State::Preparing(_) | State::Growing) && media.is_picture();
             let base = base.when(wait, |base| {
                 let why: SharedString = media.note(state).into();
                 base.tooltip(move |_, cx| cx.new(|_| Tooltip(why.clone())).into())
             });
             let (media, busy) = (media.clone(), row.leaving || self.picks.on());
-            let base = base.when(!busy && !matches!(state, State::Preparing(_) | State::Connecting | State::Coming(_)), |base| {
+            let base = base.when(!busy && (media.file.is_some() || !matches!(state, State::Preparing(_) | State::Connecting | State::Coming(_))), |base| {
                 base.on_click(cx.listener(move |this, _, window, cx| this.open_media(&media, window, cx)))
             });
             Some(base.into_any_element())
@@ -150,9 +150,13 @@ impl Conversation {
     }
 
     pub(crate) fn open_media(&mut self, media: &Media, window: &mut Frame, cx: &mut Context<Self>) {
-        match (media.file, media.state) {
-            (Some(file), State::Away | State::Failed | State::Held) => {
+        match (media.file, self.pictures.state(media, cx)) {
+            (Some(_), State::Coming(_) | State::Connecting) => self.view_transfer(media, window, cx),
+            (Some(file), state @ (State::Away | State::Paused(_) | State::Failed | State::Held)) => {
                 self.pictures.ask(&media.item, cx);
+                if state == State::Held {
+                    self.view_transfer(media, window, cx);
+                }
                 cx.background_spawn(async move { download_attachment(file.to_vec()) }).detach_and_log_err(cx);
             },
             (None, State::Growing | State::Held) => {

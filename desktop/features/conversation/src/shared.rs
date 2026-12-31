@@ -126,7 +126,7 @@ impl Shows for Shared {
 }
 
 /// Blocks.
-fn read(chat: &Id, item: &Id, private: bool) -> Option<Media> {
+pub fn read(chat: &Id, item: &Id, private: bool) -> Option<Media> {
     let mut media = Media::of(get_message_media(chat.clone(), item.clone()).ok()??, private)?;
     if media.sort == Sort::Voice {
         media.arrived(&unplayed(chat).unwrap_or_default(), &[]);
@@ -135,7 +135,7 @@ fn read(chat: &Id, item: &Id, private: bool) -> Option<Media> {
 }
 
 /// Blocks.
-fn private(chat: &Id) -> bool {
+pub fn private(chat: &Id) -> bool {
     messaging::get_conversation(chat.clone()).ok().flatten().is_some_and(|it| it.locked)
 }
 

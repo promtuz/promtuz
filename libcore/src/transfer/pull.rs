@@ -63,6 +63,26 @@ pub(super) async fn download_with_policy(
     schedule_download(c, file_id, trigger, |trigger| download_episode(c, file_id, trigger)).await
 }
 
+/// Stops it until it is asked for again, and keeps the parts that are here.
+pub fn pause(file_id: [u8; 32]) -> anyhow::Result<()> {
+    let c = crate::state::core();
+    c.spawn(pause_in(c, file_id)?);
+    Ok(())
+}
+
+pub(super) fn pause_in(
+    c: &'static Core, file_id: [u8; 32],
+) -> anyhow::Result<impl std::future::Future<Output = ()>> {
+    store::set_origin_tx(&c.db.transfers().lock(), &file_id, crate::transfer::downloads::ORIGIN_PAUSED)?;
+    if let Some(job) = c.transfers.downloading.lock().get_mut(&file_id) { job.pending = None; }
+    // The next episode finds that it may not run, and leaves the file held.
+    Ok(async move {
+        if let Err(e) = download_with_policy(c, file_id, DownloadTrigger::NetworkChange).await {
+            log::warn!("transfer: pause failed: {e}");
+        }
+    })
+}
+
 async fn schedule_download<F, Fut>(
     c: &'static Core, file_id: [u8; 32], trigger: DownloadTrigger, mut episode: F,
 ) -> anyhow::Result<()>
@@ -647,6 +667,37 @@ mod tests {
         assert!(rx.recv().await == Some(DownloadTrigger::NetworkChange));
         assert!(rx.recv().await.is_none());
         assert!(c.transfers.downloading.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_paused_download_stops_at_once_and_only_goes_on_when_asked() {
+        let scope = crate::test_support::ScopedCore::new();
+        let c = scope.core;
+        let (file, peer) = ([23; 32], [24; 32]);
+        let lease = store::receiver_lease(c, file);
+        set_state(c, &file, peer, store::ACTIVE, &lease).unwrap();
+        drop(lease);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(schedule_download(c, file, DownloadTrigger::Reconnect, move |trigger| {
+            tx.send(trigger).unwrap();
+            async move {
+                if trigger == DownloadTrigger::Reconnect { std::future::pending::<()>().await; }
+                download_episode(c, file, trigger).await
+            }
+        }));
+        assert!(rx.recv().await == Some(DownloadTrigger::Reconnect));
+        download_with_policy(c, file, DownloadTrigger::Requested).await.unwrap();
+        pause_in(c, file).unwrap().await;
+        task.await.unwrap().unwrap();
+        let is = || store::partial_get_tx(&c.db.transfers().lock(), &file).map(|p| (p.state, p.origin)).unwrap();
+        let paused = (store::HELD, crate::transfer::downloads::ORIGIN_PAUSED);
+        assert!(is() == paused);
+        for trigger in [DownloadTrigger::PeerOnline, DownloadTrigger::NetworkChange, DownloadTrigger::Reconnect,
+            DownloadTrigger::Automatic(crate::transfer::downloads::ORIGIN_FILES)] {
+            download_with_policy(c, file, trigger).await.unwrap();
+            assert!(is() == paused);
+        }
+        assert!(download_with_policy(c, file, DownloadTrigger::Requested).await.is_err(), "it goes on, and nobody offers it here");
     }
 
     #[tokio::test]

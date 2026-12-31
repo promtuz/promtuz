@@ -11,6 +11,8 @@ const LIMITS: [u32; 2] = [5, 50];
 pub(crate) const ORIGIN_MANUAL: u8 = 0;
 pub(crate) const ORIGIN_FILES: u8 = 1;
 pub(crate) const ORIGIN_SAVED: u8 = 2;
+/// Paused by hand, until it is asked for again.
+pub(crate) const ORIGIN_PAUSED: u8 = 3;
 
 #[derive(Clone, Copy, uniffi::Record)]
 pub struct DownloadPolicy {
@@ -44,11 +46,12 @@ pub fn within_limit(size: u64) -> bool {
     limit == 0 || size <= u64::from(limit) * 1024 * 1024
 }
 
-/// Manual downloads are never blocked; automatic ones follow the current limits and network.
+/// Manual downloads run until they are paused; automatic ones follow the current limits and network.
 pub(crate) fn allowed(origin: u8, size: u64, unmetered: bool) -> bool {
     match origin {
         ORIGIN_FILES => auto_enabled() && unmetered && within_limit(size),
         ORIGIN_SAVED => saved_enabled() && unmetered,
+        ORIGIN_PAUSED => false,
         _ => true,
     }
 }

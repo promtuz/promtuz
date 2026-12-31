@@ -136,7 +136,7 @@ fn partial_put_locked(conn: &Connection, p: &Partial) -> rusqlite::Result<()> {
          ON CONFLICT(file_id) DO UPDATE SET source_ipk=excluded.source_ipk,
            total=excluded.total, chunk_size=excluded.chunk_size, manifest=excluded.manifest,
            have=excluded.have, state=excluded.state, path=excluded.path, updated_at=excluded.updated_at,
-           origin=excluded.origin",
+           origin=CASE origin WHEN 3 THEN 3 ELSE excluded.origin END",
         params![
             p.file_id, p.source_ipk, p.total, p.chunk_size, p.manifest, p.have, p.state, p.path,
             p.updated_at, p.origin
@@ -338,13 +338,13 @@ pub(crate) fn defer_retry_tx(conn: &Connection, file_id: &[u8; 32], until: u64) 
     Ok(())
 }
 
-/// Never selects `DONE`: that `.part` is the delivered attachment the user keeps.
+/// Never selects `DONE`: that `.part` is the delivered attachment the user keeps. One paused by hand waits as long as it takes.
 pub(crate) fn gc_dead_partials_tx(
     conn: &Connection, receivers: &Receivers, older_than: u64,
 ) -> Vec<String> {
     let mut stmt = conn
         .prepare(
-            "SELECT file_id, path FROM partials WHERE state IN (?1, ?2, ?3) AND updated_at < ?4",
+            "SELECT file_id, path FROM partials WHERE state IN (?1, ?2, ?3) AND updated_at < ?4 AND origin != 3",
         )
         .expect("gc_dead_partials prepare");
     let rows: Vec<([u8; 32], String)> = stmt
@@ -503,10 +503,15 @@ mod tests {
         partial_put_locked(&db, &row([0xd1; 32], FAILED, &dead, 100)).unwrap();
         partial_put_locked(&db, &row([0xd2; 32], DONE, &done, 100)).unwrap();
         partial_put_locked(&db, &row([0xd3; 32], FAILED, &fresh, 5000)).unwrap();
+        let paused = file("paused");
+        partial_put_locked(&db, &row([0xd4; 32], ACTIVE, &paused, 100)).unwrap();
+        set_origin_tx(&db, &[0xd4; 32], crate::transfer::downloads::ORIGIN_PAUSED).unwrap();
+        partial_put_locked(&db, &row([0xd4; 32], HELD, &paused, 100)).unwrap();
         assert_eq!(gc_dead_partials_tx(&db, &Receivers::default(), 1000), vec![dead.clone()]);
         assert!(partial_get_tx(&db, &[0xd1; 32]).is_none() && !Path::new(&dead).exists());
         assert!(partial_get_tx(&db, &[0xd2; 32]).unwrap().is_complete(), "a delivered file stays");
         assert!(partial_get_tx(&db, &[0xd3; 32]).is_some() && Path::new(&fresh).exists());
+        assert!(partial_get_tx(&db, &[0xd4; 32]).is_some() && Path::new(&paused).exists(), "a write that was on its way keeps the pause");
 
         retention_put_tx(&db, &[0xd2; 32], &sent, 5, 5, &[], u64::MAX).unwrap();
         forget_row_tx(&db, "partials", &[0xd2; 32], None);

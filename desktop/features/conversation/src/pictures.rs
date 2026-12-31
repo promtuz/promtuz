@@ -100,7 +100,7 @@ impl Pictures {
     pub fn state(&self, media: &Media, cx: &App) -> State {
         let asked = self.all.get(&media.item).and_then(|it| it.asked);
         let waits = asked.is_some_and(|at| cx.background_executor().now() - at < ASKED);
-        if waits && matches!(media.state, State::Away | State::Failed | State::Held | State::Growing) { State::Connecting } else { media.state }
+        if waits && matches!(media.state, State::Away | State::Paused(_) | State::Failed | State::Held | State::Growing) { State::Connecting } else { media.state }
     }
 
     /// What was shown as `from` is now shown as `to`, until that was read itself.
@@ -119,6 +119,13 @@ impl Pictures {
         }
     }
 
+    /// It was paused, and that is the answer to what was asked before.
+    pub fn unask(&mut self, item: &Id) {
+        if let Some(picture) = self.all.get_mut(item) {
+            picture.asked = None;
+        }
+    }
+
     /// Before those in view are shown with `show`, and `end` after.
     pub fn begin(&mut self) {
         self.turn += 1;
@@ -128,7 +135,7 @@ impl Pictures {
     /// Returns whether something still moves.
     pub fn show<T: Shows>(&mut self, chat: &Id, media: &Media, (size, radii): ((u32, u32), [f32; 4]), dt: f32, this: WeakEntity<T>, cx: &mut App) -> bool {
         let state = self.state(media, cx);
-        let part = if let State::Coming(part) | State::Preparing(part) = state { part } else { (state == State::Here) as u8 as f32 };
+        let part = if let State::Coming(part) | State::Paused(part) | State::Preparing(part) = state { part } else { (state == State::Here) as u8 as f32 };
         let away = match state {
             State::Here => false,
             State::Preparing(part) => part > 0. && matches!(media.sort, Sort::File | Sort::Video),

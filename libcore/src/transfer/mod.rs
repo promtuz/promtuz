@@ -15,6 +15,7 @@ use tokio::time::timeout;
 
 use pull::DownloadTrigger;
 use pull::download_with_policy;
+pub use pull::pause;
 use serve::offered_to;
 use serve::serve_streams;
 
@@ -299,7 +300,12 @@ pub(crate) fn automatic_allowed(c: &Core, file_id: &[u8; 32]) -> bool {
     origin_allowed(c, partial.origin, partial.total)
 }
 
-/// It started by itself, and our own settings or network hold it back, not its sender.
+/// It was asked for, and others may be before it.
+pub fn is_wanted(file_id: &[u8; 32]) -> bool {
+    core().transfers.downloading.lock().contains_key(file_id)
+}
+
+/// We paused it, or our own settings or network hold it back, not its sender.
 pub fn is_paused(file_id: &[u8; 32]) -> bool {
     !automatic_allowed(core(), file_id)
 }

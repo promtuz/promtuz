@@ -21,7 +21,7 @@ pub use media::video::VideoProbeRecord;
 pub use crate::transfer::stream::FollowingRecord;
 use media::AvifInfoRecord;
 use media::ImageCropRecord;
-use crate::transfer::progress::TransferChunkGroupRecord;
+pub use crate::transfer::progress::TransferChunkGroupRecord;
 
 /// The host keeps URI, browser-file, or platform bookmark details on its side.
 /// Core owns the lease lifetime and requests bounded reads or platform frames.
