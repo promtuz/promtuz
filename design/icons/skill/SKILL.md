@@ -5,7 +5,7 @@ description: "Create and adapt app icons in the user's rounded stroke style from
 
 # Rounded Stroke Icons
 
-Create clear, compact, rounded icons for the user's app. The primary output is a real, editable SVG made of stroked centerlines, with its appearance controlled by one stroke-width value. Apply the saved defaults without asking the user to reconfirm them. An explicit user override takes precedence; change the saved defaults only when the user asks to update the skill.
+Create clear, compact, rounded icons for the user's app. The primary output is a real, editable SVG made of stroked centerlines, with the appearance of its base controlled by one stroke-width value. A corner mark has its own, see [Corner marks](#corner-marks). Apply the saved defaults without asking the user to reconfirm them. An explicit user override takes precedence; change the saved defaults only when the user asks to update the skill.
 
 ## Locked visual contract
 
@@ -56,13 +56,32 @@ For state variants such as pin/unpin or sound on/off, keep the same base coordin
 
 Draw inner and outer waves as concentric circular arcs with a common center and consistent radial spacing, like parts of a ring. Keep the speaker body identical across sound states. The default muted version retains both waves and adds the slash with the clearance above. If a cross variant is explicitly requested, replace both waves with the cross; give it enough separation and size to remain readable.
 
+## Corner marks
+
+A small icon added in a corner (a plus on a person, a lock on a camera, a clip on a page) is a drawing of its own, not a shrunken piece of the base. The locked contract above holds for the base only. A mark drawn with the base's 1.75 stroke and 3-unit corners has no room left for detail and looks like a stub.
+
+| Property | Base | Mark |
+| --- | --- | --- |
+| Stroke | 1.75 | **1.2 to 1.5**, 1.35 to start with. One value inside a mark |
+| Corners | nominal 3 | **0.8 to 1.6**, whatever its shape needs |
+| Spacing inside | | openings of **1 unit** or more, so it stays open at 16 px |
+| Margin | 1.5 | down to **1** at its two outer edges |
+| Fills | none | allowed for small details: a keyhole, a dot, a knocked-out sign |
+
+- **Room:** give it about 9 to 10.5 units on each side, more than a leftover corner. Lower right unless its meaning belongs elsewhere, as an "A" beside a flash does.
+- **Detail:** use the finer line to say more. A shield can hold a check, a lock can have a keyhole, a clip can show both of its loops. Add only what helps the meaning.
+- **Gap:** 1.2 to 1.6 units of visible space all around it. Trim the base along the shape of the mark, a round mark by a round cut, with round ends. No background-colored paint.
+- **Base first:** the base keeps the coordinates it has without a mark, so a family lines up when marks change.
+- **Families:** marks of the same kind (add, remove, block) share size, center, stroke and enclosure.
+- **Balance:** at 20 px the mark reads second and the base first. If it looks faint next to the base, raise its stroke towards 1.5 before making it larger. If it closes up at 16 px, take detail away.
+
 ## Interpret the input
 
 - **Words:** Infer a familiar silhouette from the requested concept and context. A short phrase such as "download", "settings", or "saved cloud" is enough to begin. Ask only if the meaning is materially ambiguous.
 - **Reference image:** Inspect the image. Extract the identifying silhouette, openings, orientation, and distinguishing details, then redraw those as clean centerlines. Simplify detail that cannot survive at 24 px. The image guides the design; it does not become a bitmap embedded in the SVG.
 - **Reference SVG:** Read and render it. Preserve its identity while reconstructing the stroke skeleton. For a filled outline or compound path, do not merely replace its fill with a stroke: that outlines both borders and creates doubled contours. Source dimensions, clipping, padding, and thickness do not override this family's defaults.
 - **Several icons:** Follow whether the user requested separate icons, a set, or one combined symbol. Do not merge a set unless requested.
-- **Unique combination:** Identify the role of each concept and integrate them into one readable silhouette. Prefer shared structure, a replaced meaningful feature, or a merged contour. A badge is appropriate when it communicates the requested relationship, but arbitrary overlapping or stacking is not a substitute for a designed combination. Use one shared canvas, weight, and outer margin.
+- **Unique combination:** Identify the role of each concept and integrate them into one readable silhouette. Prefer shared structure, a replaced meaningful feature, or a merged contour. A badge is appropriate when it communicates the requested relationship, but arbitrary overlapping or stacking is not a substitute for a designed combination. Use one shared canvas and outer margin. Parts of one silhouette share a weight; a small addition in a corner follows [Corner marks](#corner-marks) instead.
 - **Slight variation:** Preserve the original identity and proportions as far as the requested change permits. Change the specified characteristic rather than redesigning unrelated features.
 
 Use the supplied references and local design work. Internet reference hunting or a raster-generation workflow is unnecessary for an ordinary SVG request. Paths, circles, arcs, and simple shapes are all suitable; do not constrain every icon to straight segments.
@@ -73,9 +92,9 @@ Use [assets/open-in-new.svg](assets/open-in-new.svg) and [assets/settings.svg](a
 
 1. Construct the simplest geometry that clearly communicates the requested icon. Favor generous openings, restrained detail, and rounded contours consistent with the references.
 2. Fit and round the geometry under the locked contract. In a set, compare optical weight and apparent size across the icons. Avoid duplicate coincident strokes, doubled outlines, and dense intersections that produce dark knots.
-3. Write a standalone SVG. Prefer direct paths and basic SVG geometry, one shared stroke style, and concise stable coordinates. Keep it free of external resources, embedded raster images, filters, font dependencies, or unnecessary transforms. Use enough coordinate precision to preserve symmetry and margins; do not over-optimize before checking the shape.
+3. Write a standalone SVG. Prefer direct paths and basic SVG geometry, one stroke style for the base and one for a corner mark, and concise stable coordinates. Keep it free of external resources, embedded raster images, filters, font dependencies, or unnecessary transforms. Use enough coordinate precision to preserve symmetry and margins; do not over-optimize before checking the shape.
 4. Parse the SVG and render it. Inspect **24, 20, and 16 px actual-size renders** as well as an enlarged view; check legibility, inner corners, gaps, clipping, and joins. Check on light and dark backgrounds. Slash gaps and secondary details must remain distinct at the small sizes; an enlarged preview alone is insufficient. A local SVG renderer such as Sharp is appropriate for inspection; rendering to PNG does not change the SVG deliverable. Use available workspace runtimes rather than hardcoded machine-specific paths.
-5. Verify `viewBox`, final stroke width, visible margins, slash clearance where applicable, and clean geometry after the last change. Fix defects before presenting the icon. For a combination, make sure both intended concepts remain recognizable at actual size.
+5. Verify `viewBox`, final stroke widths, visible margins, slash clearance where applicable, and clean geometry after the last change. Fix defects before presenting the icon. For a combination, make sure both intended concepts remain recognizable at actual size.
 
 No morph is required by default. When the user asks for animation or Kotlin glyph data, group compatible geometries and supply that additional representation. Do not force an unrelated gear or curved icon into the original three-line morph family. Preserve the SVG and shared stroke style.
 
