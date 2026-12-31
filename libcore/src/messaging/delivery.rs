@@ -276,6 +276,7 @@ async fn reconcile_in(outbox: &Mutex<Connection>, session: &Session) {
                 continue;
             }
             mark_dead_tx(&outbox.lock(), &row.id, target).ok();
+            note_result(&row.id, target.as_ref(), STATUS_FAILED, row.attempts);
             continue;
         }
         let Ok(_slot) = session.dispatch_slots.acquire().await else { return };
@@ -334,6 +335,7 @@ async fn reconcile_in(outbox: &Mutex<Connection>, session: &Session) {
                         warn!("MESSAGE: outcome persistence failed, retaining outbox: {e}");
                         continue;
                     }
+                    note_result(&row.id, target.as_ref(), status, row.attempts);
                 }
                 retire_tx(&outbox.lock(), &row.id, target).ok();
             },
@@ -346,10 +348,13 @@ async fn reconcile_in(outbox: &Mutex<Connection>, session: &Session) {
                     continue;
                 }
                 mark_dead_tx(&outbox.lock(), &row.id, target).ok();
+                if op == OpType::Message {
+                    note_result(&row.id, target.as_ref(), STATUS_FAILED, row.attempts);
+                }
             },
             Next::KeepRetrying => {
                 if matches!(op, OpType::Message) {
-                    debug!("MESSAGE: {} still pending — {outcome:?} (attempt {})", hex::encode(&row.id[..row.id.len().min(4)]), row.attempts);
+                    debug!("MESSAGE: {} still pending — {outcome:?} (attempt {})", tail(&row.id), row.attempts);
                 }
                 record_attempt_tx(
                     &outbox.lock(),
@@ -478,6 +483,22 @@ pub(crate) async fn dispatch_to_member(
     dispatch_queued(core().session().as_deref(), to_id, id, op, &copies[0].3).await
 }
 
+/// An id begins with its time, alike for all of the same minute.
+fn tail(id: &[u8]) -> String {
+    hex::encode(&id[id.len().saturating_sub(4)..])
+}
+
+fn note_result(id: &[u8], to: Option<&[u8; 32]>, status: u8, attempts: u32) {
+    let id = tail(id);
+    let to = to.map_or("a group".into(), |to| hex::encode(&to[..4]));
+    let after = if attempts > 0 { format!(", tried {} times", attempts + 1) } else { String::new() };
+    if status == crate::chats::message::STATUS_FAILED {
+        warn!("MESSAGE: {id} not sent to {to}{after}");
+    } else {
+        info!("MESSAGE: {id} sent to {to}{after}");
+    }
+}
+
 /// A group publication has one outbox row, but acceptance applies to its fixed audience.
 fn record_send_result(
     id: &[u8], target: Option<[u8; 32]>, frame: &[u8], status: u8, at: Option<u64>,
@@ -503,11 +524,11 @@ pub(crate) async fn dispatch_queued(
     let Ok(_slot) = session.dispatch_slots.acquire().await else { return LastOutcome::Silence };
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(15), async {
         let Ok((mut send, mut recv)) = session.conn.open_bi().await else {
-            debug!("MESSAGE: {} send stream failed to open; left in outbox", hex::encode(&to[..4]));
+            info!("MESSAGE: to {}: send stream failed to open; left in outbox", hex::encode(&to[..4]));
             return LastOutcome::Silence;
         };
         if send.write_all(bytes).await.is_err() || send.finish().is_err() {
-            debug!("MESSAGE: {} interrupted mid-send; left in outbox", hex::encode(&to[..4]));
+            info!("MESSAGE: to {}: interrupted mid-send; left in outbox", hex::encode(&to[..4]));
             return LastOutcome::Silence;
         }
         match SRelayPacket::unpack(&mut recv).await {
@@ -528,22 +549,23 @@ pub(crate) async fn dispatch_queued(
                             warn!("MESSAGE: receipt persistence failed, retaining outbox: {e}");
                             return LastOutcome::Silence;
                         }
+                        note_result(id, Some(to), status, 0);
                     }
                     retire(id, Some(*to));
                 } else {
-                    debug!("MESSAGE: {} not taken ({outcome:?}); left in outbox", hex::encode(&to[..4]));
+                    info!("MESSAGE: to {}: not taken ({outcome:?}); left in outbox", hex::encode(&to[..4]));
                 }
                 outcome
             },
             other => {
-                debug!("MESSAGE: {} got no ack ({:?}); left in outbox", hex::encode(&to[..4]), other.err());
+                info!("MESSAGE: to {}: got no ack ({:?}); left in outbox", hex::encode(&to[..4]), other.err());
                 LastOutcome::Silence
             },
         }
     })
     .await;
     if outcome.is_err() {
-        debug!("MESSAGE: {} timed out; left in outbox", hex::encode(&to[..4]));
+        info!("MESSAGE: to {}: timed out; left in outbox", hex::encode(&to[..4]));
     }
     outcome.unwrap_or(LastOutcome::Silence)
 }

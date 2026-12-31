@@ -214,7 +214,7 @@ pub fn fail(conversation: [u8; 16], dispatch_id: [u8; 16], reason: &str) {
         tell(conversation, AppPayload::Delete { target: dispatch_id });
     }
     if failed > 0 {
-        log::warn!("PREPARING: {} failed: {reason}", hex::encode(&dispatch_id[..4]));
+        log::warn!("PREPARING: {} failed: {reason}", hex::encode(&dispatch_id[12..]));
         use crate::events::Emittable;
         if let Ok(Some(id)) = id_of(&conversation, &dispatch_id) {
             crate::events::messaging::MessageEv::Failed { id, conversation, reason: reason.into() }.emit();

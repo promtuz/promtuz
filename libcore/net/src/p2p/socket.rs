@@ -322,7 +322,7 @@ impl PunchSocket {
         match self.io.try_send_to(bytes, on_v6(to)) {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(e),
             Err(e) => {
-                log::debug!("P2P: nothing sent to {}: {e}", addr_short(to));
+                log::trace!("P2P: nothing sent to {}: {e}", addr_short(to));
                 Ok(())
             },
             Ok(_) => Ok(()),

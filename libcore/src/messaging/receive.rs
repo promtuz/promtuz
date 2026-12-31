@@ -970,7 +970,7 @@ fn receive_content(
             disco_key,
         }) => {
             // Routed to the waiting P2P session, never stored.
-            info!(
+            debug!(
                 "P2P[{}]: received offer — {} cands",
                 hex::encode(&author[..4]),
                 candidates.len()
@@ -997,7 +997,7 @@ fn receive_content(
         Ok(AppPayload::FileWant { file_id }) => {
             // Reverse wake, never stored: the push already revived us, so bring the P2P listener up
             // for the receiver's retry dial.
-            info!("P2P: FileWant received from {}", hex::encode(&author[..4]));
+            debug!("P2P: FileWant received from {}", hex::encode(&author[..4]));
             crate::transfer::on_file_want(author, file_id);
         },
         Ok(AppPayload::Call(signal)) => {

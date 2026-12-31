@@ -144,7 +144,7 @@ impl What {
         match self {
             Self::Messages(from, items) => messaging::forward_messages(from, items, to, comment),
             Self::Logs => {
-                let text: Arc<[u8]> = logs::text().into_bytes().into();
+                let text: Arc<[u8]> = logs::text(true).into_bytes().into();
                 let item = || Item {
                     bytes: text.len() as u64,
                     source: Source::Bytes(text.clone()),

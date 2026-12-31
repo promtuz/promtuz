@@ -47,7 +47,7 @@ pub(crate) fn listen(peer: super::Peer) -> (mpsc::UnboundedReceiver<Offer>, supe
     net().p2p.offer_listeners.lock().insert(peer, tx.clone());
     if let Some(buffered) = net().p2p.early_offers.lock().remove(&peer) {
         if buffered.is_fresh(now_ms()) {
-            log::info!("P2P[{}]: draining buffered offer", hex::encode(&peer.0[..4]));
+            log::debug!("P2P[{}]: draining buffered offer", hex::encode(&peer.0[..4]));
             let _ = tx.send(buffered);
         } else {
             log::debug!("P2P[{}]: buffered offer expired, dropped", hex::encode(&peer.0[..4]));
@@ -83,7 +83,7 @@ pub fn deliver(from: super::Peer, to: Option<common::proto::device::DeviceId>, m
             } else {
                 crate::p2p::Disclosure::Direct
             };
-            log::info!(
+            log::debug!(
                 "P2P[{}]: offer arrived with no waiting session ({} cands) — answering {}",
                 hex::encode(&from.0[..4]),
                 offer.candidates.len(),
@@ -102,7 +102,7 @@ pub fn deliver(from: super::Peer, to: Option<common::proto::device::DeviceId>, m
 }
 
 pub(crate) async fn send_offer(peer: super::Peer, offer: &Offer) -> Result<()> {
-    log::info!(
+    log::debug!(
         "P2P[{}]: sending offer — {} cands [{}], relay {}{}",
         hex::encode(&peer.0[..4]),
         offer.candidates.len(),

@@ -252,11 +252,7 @@ impl CoreEvents for Events {
     fn on_connection(&self, state: ConnectionState) {
         self.0.try_send(Event::Connection(state)).ok();
     }
-    fn on_message(&self, event: MessageEvent) {
-        if let MessageEvent::Failed { reason, .. } = event {
-            logs::note(format!("a message failed: {reason}"));
-        }
-    }
+    fn on_message(&self, _: MessageEvent) {}
     fn on_activity(&self, chat: Vec<u8>, person: Vec<u8>, bits: u16) {
         self.0.try_send(Event::Change(Change::Activity { chat, person, bits })).ok();
     }

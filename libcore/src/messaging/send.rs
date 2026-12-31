@@ -304,6 +304,7 @@ pub(super) async fn send_payload<C: DhtClient>(
                 crate::chats::message::STATUS_FAILED,
                 None,
             )?;
+            log::warn!("MESSAGE: not sent to {}, who isn't in the chat", hex::encode(&to[..4]));
         }
         let gid = group.group_id();
         drop(group); // Do not retain plaintext ratchet state across network awaits.

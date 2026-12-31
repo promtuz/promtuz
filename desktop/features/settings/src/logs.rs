@@ -1,5 +1,6 @@
 //! What the app did lately, to look through, copy, save or share.
 
+use std::collections::HashMap;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -42,6 +43,7 @@ pub struct Share;
 
 pub struct Logs {
     all:      Vec<Entry>,
+    trouble:  Vec<Entry>,
     seen:     Option<usize>,
     problems: bool,
     shown:    usize,
@@ -66,11 +68,17 @@ impl Focusable for Logs {
 
 impl Logs {
     pub fn new(why: Option<SharedString>, _: &mut Window, cx: &mut Context<Self>) -> Self {
+        let account = why.is_none();
         cx.spawn(async move |this, cx| {
             while let Ok(seen) = this.read_with(cx, |this, _| this.seen) {
                 let count = logs::count();
                 if seen != Some(count) {
-                    let all = cx.background_spawn(async { logs::read() }).await;
+                    let all = cx.background_spawn(async move {
+                        let names = if account { logs::names() } else { HashMap::new() };
+                        let mut all = logs::read();
+                        all.iter_mut().for_each(|it| it.text = named(&it.text, &names));
+                        all
+                    }).await;
                     this.update(cx, |this, cx| this.show(all, count, cx)).ok();
                 }
                 cx.background_executor().timer(AGAIN).await;
@@ -79,6 +87,7 @@ impl Logs {
         .detach();
         Self {
             all: vec![],
+            trouble: vec![],
             seen: None,
             problems: false,
             shown: SOME,
@@ -93,6 +102,7 @@ impl Logs {
 
     pub fn show(&mut self, all: Vec<Entry>, count: usize, cx: &mut Context<Self>) {
         let last = self.listed().next().map(|it| (it.since, it.text.clone()));
+        self.trouble = trouble(&all);
         self.all = all;
         if self.seen.replace(count).is_some() {
             let new = self.listed().position(|it| last.as_ref().is_some_and(|last| *last == (it.since, it.text.clone())));
@@ -104,7 +114,7 @@ impl Logs {
     }
 
     fn listed(&self) -> impl Iterator<Item = &Entry> {
-        self.all.iter().filter(|it| !self.problems || it.level <= log::Level::Warn)
+        if self.problems { &self.trouble } else { &self.all }.iter()
     }
 
     fn say(&mut self, what: &'static str, cx: &mut Context<Self>) {
@@ -121,8 +131,9 @@ impl Logs {
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
+        let account = self.why.is_none();
         cx.spawn(async move |this, cx| {
-            let text = cx.background_spawn(async { logs::text() }).await;
+            let text = cx.background_spawn(async move { logs::text(account) }).await;
             this.update(cx, |this, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 this.say("Copied", cx);
@@ -132,6 +143,7 @@ impl Logs {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        let account = self.why.is_none();
         let asked = cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), Some(NAME));
         cx.spawn(async move |this, cx| {
             let path = match asked.await {
@@ -139,7 +151,7 @@ impl Logs {
                 Ok(Ok(None)) => return,
                 _ => return drop(this.update(cx, |this, cx| this.say("Not saved", cx))),
             };
-            let saved = cx.background_spawn(async move { std::fs::write(path, logs::text()) }).await;
+            let saved = cx.background_spawn(async move { std::fs::write(path, logs::text(account)) }).await;
             this.update(cx, |this, cx| this.say(if saved.is_ok() { "Saved" } else { "Not saved" }, cx)).ok();
         })
         .detach();
@@ -222,6 +234,27 @@ impl Logs {
 /// What a file of them is called.
 pub const NAME: &str = "Promtuz logs.txt";
 
+/// Each problem once, where it last happened.
+fn trouble(all: &[Entry]) -> Vec<Entry> {
+    let mut found: Vec<Entry> = vec![];
+    for entry in all.iter().filter(|it| it.level <= log::Level::Warn) {
+        match found.iter_mut().find(|it| it.text == entry.text) {
+            Some(same) => (same.since, same.times) = (entry.since, same.times + entry.times),
+            None => found.push(entry.clone()),
+        }
+    }
+    found
+}
+
+/// With people and chats for the short keys that stand for them.
+fn named(text: &str, names: &HashMap<String, String>) -> String {
+    let parts = text.split_inclusive(|it: char| !it.is_ascii_alphanumeric()).map(|part| {
+        let word = part.trim_end_matches(|it: char| !it.is_ascii_alphanumeric());
+        names.get(word).map_or(part.into(), |name| format!("{name}{}", &part[word.len()..]))
+    });
+    parts.collect()
+}
+
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_secs())
 }
@@ -281,5 +314,20 @@ impl Render for Logs {
             .child(head)
             .child(div().relative().flex_1().min_h_0().child(list).child(div().absolute().top_0().left_0().right_0().bottom_0().child(scrolls)))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn people_are_named_and_problems_told_once() {
+        let names = HashMap::from([("0a1b2c3d".to_string(), "Mia".to_string())]);
+        assert_eq!(named("P2P[0a1b2c3d]: got 0a1b2c3d9 from 0a1b2c3d", &names), "P2P[Mia]: got 0a1b2c3d9 from Mia");
+        let entry = |at, level, text: &str| Entry { at, since: at, level, text: text.into(), times: 1 };
+        let all = [entry(9, log::Level::Warn, "lost"), entry(8, log::Level::Info, "up"), entry(7, log::Level::Warn, "lost"), entry(6, log::Level::Error, "gone")];
+        let told: Vec<_> = trouble(&all).into_iter().map(|it| (it.at, it.since, it.text, it.times)).collect();
+        assert_eq!(told, [(9, 7, "lost".into(), 2), (6, 6, "gone".into(), 1)]);
     }
 }

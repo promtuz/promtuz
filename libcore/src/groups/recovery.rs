@@ -616,6 +616,7 @@ pub async fn reconcile(conversation: [u8; 16]) -> Result<()> {
                 if let Some(message) =
                     crate::chats::message::Message::get_by_dispatch(&conversation, &replay.id)
                 {
+                    warn!("GROUP: a message in {} can't be sent any more", hex::encode(&conversation[..4]));
                     crate::chats::message::Message::mark_failed(&message.inner.id);
                 }
                 None

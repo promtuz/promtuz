@@ -270,7 +270,7 @@ pub async fn connect_to_any_seed(seeds: &[ResolverSeed]) -> Result<Connection, D
             },
         };
 
-        log::info!("connecting to resolver {} ({})", seed.addr, addr);
+        log::debug!("connecting to resolver {} ({})", seed.addr, addr);
 
         match connect(addr, &seed.key.to_string()).await {
             Ok(conn) => {

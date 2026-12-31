@@ -428,13 +428,13 @@ pub fn on_file_want(peer: [u8; 32], file_id: [u8; 32]) {
         return;
     }
     log::info!(
-        "transfer: FileWant from {} for {}",
+        "transfer: {} asks for {}",
         hex::encode(&peer[..4]),
         hex::encode(&file_id[..4]),
     );
     core().spawn(async move {
         if let Err(e) = crate::net::p2p::link(peer).await {
-            log::debug!("transfer: dial back to {} failed: {e}", hex::encode(&peer[..4]));
+            log::info!("transfer: dial back to {} failed: {e}", hex::encode(&peer[..4]));
         }
     });
 }

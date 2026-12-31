@@ -313,7 +313,7 @@ fn forward(
                     crate::messaging::send_prepared(to, &msg, payload).await
                 };
                 if let Err(e) = sent.await {
-                    log::debug!("FORWARD: message remains pending: {e}");
+                    log::warn!("FORWARD: {e}");
                 }
             }
         });

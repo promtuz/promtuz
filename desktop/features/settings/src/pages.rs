@@ -143,7 +143,7 @@ impl Settings {
             Notifications => "What Promtuz tells you about while you do something else.",
             Appearance => "Only on this computer.",
             Storage => "What your chats keep on this computer.",
-            Logs => "What Promtuz did lately, to find out what went wrong. No messages, names or internet addresses are in it.",
+            Logs => "What Promtuz did lately, to find out what went wrong. Names only show here: what you copy, save or share has no messages, names or internet addresses.",
             About => "Free, open and without anyone in the middle.",
         };
         let title = div().text_size(px(22.)).line_height(px(30.)).font_weight(FontWeight::MEDIUM).text_color(theme.text).child(page.look().1);

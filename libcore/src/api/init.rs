@@ -342,7 +342,7 @@ async fn relay_loop(seeds: Vec<ResolverSeed>, cancel: CancellationToken) -> Resu
         if let Some(result) = connected {
             match result {
                 Ok(handle) => match handle.await {
-                    Ok(conn_err) => error!("relay {short} connection closed: {conn_err}"),
+                    Ok(_) => {},
                     Err(join_err) => error!("relay {short} handle join failed: {join_err}"),
                 },
                 Err(RelayConnError::Continue) => {},

@@ -27,7 +27,6 @@ use common::utils::now_ms;
 use ed25519_dalek::Signer as _;
 use ed25519_dalek::VerifyingKey;
 use log::debug;
-use log::error;
 use log::info;
 use log::warn;
 use net::addr_short;
@@ -145,7 +144,7 @@ pub(crate) async fn connect(
     let ip = IpAddr::from_str(&relay.host).map_err(|e| RelayConnError::Error(e.into()))?;
     let addr = SocketAddr::new(ip, relay.port);
 
-    info!("connecting to relay {} ({})", node_short(&relay.id), addr_short(addr));
+    debug!("connecting to relay {} ({})", node_short(&relay.id), addr_short(addr));
     ConnectionState::Connecting.emit();
 
     // Wait before dialing: the relay's authentication deadline starts when it accepts the
@@ -163,7 +162,7 @@ pub(crate) async fn connect(
                 );
                 _ = relay.record_terminal_failure();
             } else {
-                error!(
+                warn!(
                     "relay {} ({}) connect failed: {err}",
                     node_short(&relay.id),
                     addr_short(addr)
@@ -234,6 +233,7 @@ pub(crate) async fn connect(
     let handle = session.spawn({
         let session = session.clone();
         async move {
+            let since = std::time::Instant::now();
             let error = handle(&session, ipk).await;
             if !session.connected.load(Ordering::SeqCst) && !matches!(error, ConnectionError::LocallyClosed) {
                 _ = session.relay.record_failure();
@@ -241,7 +241,7 @@ pub(crate) async fn connect(
             if core.retire(&session) {
                 ConnectionState::Disconnected.emit();
             }
-            error!("relay {} connection lost: {error}", node_short(&session.relay.id));
+            info!("relay {} connection lost after {} s: {error}", node_short(&session.relay.id), since.elapsed().as_secs());
             error
         }
     });

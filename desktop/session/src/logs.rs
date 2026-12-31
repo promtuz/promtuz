@@ -1,5 +1,6 @@
 //! The log file in the data folder, with core's lines and our own. Times are UTC.
 
+use std::collections::HashMap;
 use std::fmt::Display;
 use std::fs;
 use std::fs::File;
@@ -16,11 +17,17 @@ use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use pz::api::link;
+use pz::api::messaging;
+use pz::devices;
+
 const LIMIT: u64 = 5 * 1024 * 1024;
 
 /// The most that is read again or shared.
 const SHARED: usize = 1024 * 1024;
 const LONGEST: usize = 240;
+/// What is finer than this only helps whoever gets the file.
+const SHOWN: log::Level = log::Level::Info;
 
 static SINK: Mutex<Option<Sink>> = Mutex::new(None);
 static COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -74,7 +81,7 @@ struct Logger;
 
 impl log::Log for Logger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        pz::api::init::is_ours(metadata.target()) && metadata.level() <= log::Level::Info
+        pz::api::init::is_ours(metadata.target()) && metadata.level() <= log::Level::Debug
     }
 
     fn log(&self, record: &log::Record) {
@@ -95,7 +102,7 @@ pub(crate) fn init() {
         Err(_) => note("there is no log file"),
     }
     if log::set_logger(&Logger).is_ok() {
-        log::set_max_level(log::LevelFilter::Info);
+        log::set_max_level(log::LevelFilter::Debug);
     }
     // Neither a panic payload nor an absolute source path belongs in a log.
     let previous = std::panic::take_hook();
@@ -201,9 +208,34 @@ pub fn read() -> Vec<Entry> {
     entries(&folder().map(|dir| latest(&dir)).unwrap_or_default())
 }
 
-/// For someone who looks into what went wrong.
-pub fn text() -> String {
-    format!("{}, times are UTC\n{}", about(), folder().map(|dir| latest(&dir)).unwrap_or_default())
+/// For someone who looks into what went wrong. There is more to say once core runs with an account.
+pub fn text(account: bool) -> String {
+    let state = if account { state() } else { "No account yet".into() };
+    format!("{}\n{state}\nTimes are UTC\n\n{}", about(), folder().map(|dir| latest(&dir)).unwrap_or_default())
+}
+
+fn state() -> String {
+    let waiting: u32 = messaging::list_contacts_diag().iter().map(|it| it.pending_ops).sum();
+    let device = if devices::is_main() { "Main device" } else { "Linked device" };
+    let (devices, chats) = (link::own_devices().len(), messaging::list_conversations().len());
+    format!("{device}, {devices} in all, {chats} chats, {waiting} things not sent yet")
+}
+
+/// Who the short keys in the lines are. Only whoever has an open chat, so nobody is named for what a hidden one does.
+pub fn names() -> HashMap<String, String> {
+    let mut names = HashMap::new();
+    for chat in messaging::list_conversations().into_iter().filter(|chat| !chat.locked && !chat.hidden && !chat.display_name.trim().is_empty()) {
+        for key in chat.peer.iter().chain([&chat.id]) {
+            // Chats made within a minute begin alike.
+            names.entry(short(key)).and_modify(String::clear).or_insert(chat.display_name.clone());
+        }
+    }
+    names.retain(|_, name| !name.is_empty());
+    names
+}
+
+fn short(key: &[u8]) -> String {
+    key.iter().take(4).map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn latest(dir: &Path) -> String {
@@ -216,7 +248,7 @@ fn latest(dir: &Path) -> String {
 
 fn entries(text: &str) -> Vec<Entry> {
     let mut all: Vec<Entry> = vec![];
-    for (at, level, text) in text.lines().filter_map(parse) {
+    for (at, level, text) in text.lines().filter_map(parse).filter(|(_, level, _)| *level <= SHOWN) {
         match all.last_mut().filter(|last| last.text == text && last.level == level) {
             Some(last) => (last.at, last.times) = (at, last.times + 1),
             None => all.push(Entry { at, since: at, level, text: text.into(), times: 1 }),
@@ -246,7 +278,9 @@ fn line(level: log::Level, target: &str, text: impl Display) {
     if let Some(sink) = SINK.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
         sink.write(&line);
     }
-    COUNT.fetch_add(1, Ordering::Relaxed);
+    if level <= SHOWN {
+        COUNT.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 fn stamp(millis: u64) -> String {

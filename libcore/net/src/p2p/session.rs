@@ -319,7 +319,7 @@ impl Session {
         let dialer = me < peer;
 
         if dialer && let Some(tr) = our_relay {
-            log::info!("P2P[{}]: dialer, connecting via relay bridge", self.short());
+            log::debug!("P2P[{}]: dialer, connecting via relay bridge", self.short());
             let (synth, guards) = open_turn_route(ep.clone(), my_token, tr, peer);
             let key = DiscoKey::new(&my_disco_key, self.chan);
             let Session { poke_rx, poke_guard, offer_guard, mut offers, id, answering, .. } = self;
@@ -355,7 +355,7 @@ impl Session {
                     if direct { diagnostics::record(Event::MissingCandidates); }
                     return;
                 }
-                log::info!(
+                log::debug!(
                     "P2P[{short}]: peer offers [{}], punching in background",
                     addrs_short(&offer.candidates)
                 );
@@ -371,7 +371,7 @@ impl Session {
             diagnostics::record(Event::SignalingFailed);
             anyhow!("timed out waiting for peer candidates")
         })?;
-        log::info!(
+        log::debug!(
             "P2P[{}]: {}, peer offers [{}]",
             self.short(),
             if dialer { "dialer (no relay)" } else { "acceptor" },
@@ -397,7 +397,7 @@ impl Session {
                     diagnostics::record(Event::PunchTimeout);
                     anyhow!("no relay and no direct path")
                 })?;
-            log::info!("P2P[{}]: hole punched, dialing {}", self.short(), addr_short(addr));
+            log::debug!("P2P[{}]: hole punched, dialing {}", self.short(), addr_short(addr));
             let conn = dial(&ep, addr, "direct").await?;
             diagnostics::record(Event::DirectReady);
             hold_route_while_open(ep.clone(), conn.clone(), vec![], vec![]);
@@ -437,7 +437,7 @@ impl Session {
                 punch_upgrade(upgrade_ep, poke_rx, key, peer_cands, token, peer.0).await;
             }
         }));
-        log::info!("P2P[{short}]: acceptor waiting for inbound");
+        log::debug!("P2P[{short}]: acceptor waiting for inbound");
         let deadline = tokio::time::Instant::now() + ACCEPT_TIMEOUT;
         let incoming = loop {
             tokio::select! {
@@ -458,7 +458,7 @@ impl Session {
                         routes.push(guards);
                         ep.inbound.lock().claim(&[synth], inbound_guard.tx.clone());
                         inbound_guard.addrs.push(synth);
-                        log::info!("P2P[{short}]: dialer retried, bridging its new token too");
+                        log::debug!("P2P[{short}]: dialer retried, bridging its new token too");
                     }
                 },
                 _ = tokio::time::sleep_until(deadline) => {

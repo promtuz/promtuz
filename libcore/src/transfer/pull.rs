@@ -377,7 +377,7 @@ where
                 return Err(e.into());
             },
             Err(e) => {
-                log::debug!("transfer: transient failure, attempt {}: {e}", attempt + 1);
+                log::info!("transfer: transient failure, attempt {}: {e}", attempt + 1);
                 set_state(c, &file_id, peer, store::HELD, lease)?;
                 if let Some(delay) = retry_delays.get(attempt) {
                     diagnostics::record(Event::TransportRetry);
