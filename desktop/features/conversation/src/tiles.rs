@@ -47,6 +47,7 @@ use crate::voice::Voice;
 
 /// The button on a picture, and the box beside a file's name.
 const BUTTON: f32 = 44.;
+const ICON: f32 = 21.;
 
 impl Shows for Conversation {
     fn pictures(&mut self) -> &mut Pictures {
@@ -114,12 +115,12 @@ impl Conversation {
                 .opacity(if self.viewing.as_ref().is_some_and(|(item, _)| *item == media.item) { 0. } else { there });
             let base = match media.is_picture() {
                 false if media.sort == Sort::Voice => base.child(voice::message(media, self.voices.get(&media.item).map_or(0., Motion::get), ink, tint, laid.theme.accent_fill, cx)),
-                true => base.children(crate::tiles::picture(media, state, tile.radii, tile.bounds.size, picture, tint, self.clock)),
+                true => base.children(crate::tiles::picture(media, state, tile.radii, tile.bounds.size, picture, tint)),
                 false => {
                     let name = div().text_ellipsis_middle().overflow_hidden().whitespace_nowrap().font_weight(FontWeight::MEDIUM).text_color(ink);
                     let note = div().text_size(px(12.)).line_height(px(16.)).whitespace_nowrap().text_color(Rgba { a: 0.6, ..ink }).child(note);
                     let words = div().flex_1().min_w_0().child(name.child(self.marked(message, &media.name, laid.theme))).child(note);
-                    base.flex().items_center().gap(px(10.)).child(file_box(media, state, picture, tint, self.clock)).child(words)
+                    base.flex().items_center().gap(px(10.)).child(file_box(media, state, picture, tint)).child(words)
                 },
             };
             let wait = matches!(state, State::Paused(_) | State::Held | State::Failed | State::Preparing(_) | State::Growing) && media.is_picture();
@@ -186,7 +187,7 @@ impl Conversation {
 }
 
 /// `radii` are clockwise from the top right.
-pub fn picture(media: &Media, state: State, radii: [f32; 4], size: Size<Pixels>, picture: &Picture, tint: Rgba, clock: f32) -> Vec<AnyElement> {
+pub fn picture(media: &Media, state: State, radii: [f32; 4], size: Size<Pixels>, picture: &Picture, tint: Rgba) -> Vec<AnyElement> {
     let shown = picture.shown.get().clamp(0., 1.);
     let mut parts = vec![];
     if shown < 1. && picture.old.is_none() {
@@ -207,7 +208,7 @@ pub fn picture(media: &Media, state: State, radii: [f32; 4], size: Size<Pixels>,
     }
     let away = picture.away.get().clamp(0., 1.2);
     if away > 0.01 {
-        let button = badge(state, picture, rgb(0xFFFFFF), SHADE, clock);
+        let button = badge(state, picture, rgb(0xFFFFFF), SHADE);
         parts.push(div().absolute().size_full().flex().items_center().justify_center().opacity(away.min(1.)).child(button).into_any_element());
     }
     if media.sort == Sort::Video && state == State::Here && away <= 0.01 {
@@ -232,7 +233,7 @@ pub fn picture(media: &Media, state: State, radii: [f32; 4], size: Size<Pixels>,
 }
 
 /// What it is, or what has to happen first.
-pub fn file_box(media: &Media, state: State, picture: &Picture, tint: Rgba, clock: f32) -> Div {
+pub fn file_box(media: &Media, state: State, picture: &Picture, tint: Rgba) -> Div {
     let away = picture.away.get().clamp(0., 1.);
     let kind = media.name.rsplit_once('.').map(|(_, end)| end.to_uppercase()).filter(|it| (1..=4).contains(&it.chars().count()));
     let what = match kind {
@@ -240,20 +241,25 @@ pub fn file_box(media: &Media, state: State, picture: &Picture, tint: Rgba, cloc
         None => div().relative().child(svg().path(icon::media::outlined::FILE).size(px(20.)).text_color(tint)),
     };
     let what = div().absolute().size_full().flex().items_center().justify_center().opacity(1. - away).child(what);
-    badge(state, picture, Rgba { a: tint.a * away, ..tint }, Rgba { a: 0.13, ..tint }, clock).child(what)
+    badge(state, picture, Rgba { a: tint.a * away, ..tint }, Rgba { a: 0.13, ..tint }).child(what)
 }
 
-/// How much is here goes around it. The arrow falls while there is no answer yet.
-fn badge(state: State, picture: &Picture, ink: Rgba, back: Rgba, clock: f32) -> Div {
+/// How much is here goes around it.
+fn badge(state: State, picture: &Picture, ink: Rgba, back: Rgba) -> Div {
     let far = picture.far.get().clamp(0., 1.);
-    let path = match state {
-        State::Held => icon::chat::outlined::CLOCK,
-        State::Preparing(_) => icon::actions::outlined::EXPORT,
-        _ => icon::actions::outlined::DOWNLOAD,
+    let part = |path| svg().absolute().left_0().size(px(ICON)).path(path).text_color(ink);
+    let mark = div().relative().size(px(ICON));
+    let mark = match state {
+        State::Held => mark.child(part(icon::chat::outlined::CLOCK)),
+        State::Preparing(_) => mark.child(part(icon::actions::outlined::EXPORT)),
+        _ => {
+            // It speeds up on its way into the tray, the next one slows down on its way in.
+            let (into, from) = ((picture.dive / 0.4).min(1.), ((picture.dive - 0.4) / 0.4).clamp(0., 1.));
+            let at = if into < 1. { into.powi(2) * 0.8 } else { -0.7 * (1. - from).powi(3) };
+            let shaft = div().absolute().top_0().left_0().w_full().h(px(ICON * 0.83)).overflow_hidden();
+            mark.child(shaft.child(part(icon::actions::outlined::DOWNLOAD_ARROW).top(px(at * ICON)))).child(part(icon::actions::outlined::DOWNLOAD_TRAY).top_0())
+        },
     };
-    let fall = if state == State::Connecting { (clock * 1.1).fract() } else { 0.5 };
-    let ease = ((fall - 0.5) * 2.).powi(3);
-    let arrow = svg().path(path).size(px(21.)).text_color(Rgba { a: ink.a * (1. - ease.abs()), ..ink });
     let ring = canvas(|_, _, _| (), move |bounds, _, window, _| {
         Squircle::new(bounds.inset(px(2.)), px(BUTTON / 2.875 - 2.)).trace(px(2.5), far, ink, window);
     });
@@ -266,6 +272,6 @@ fn badge(state: State, picture: &Picture, ink: Rgba, back: Rgba, clock: f32) -> 
         .justify_center()
         .overflow_hidden()
         .child(surface(BUTTON / 2.875, move |_, _| (back, clear(back))))
-        .child(div().relative().top(px(ease * 16.)).child(arrow))
+        .child(mark)
         .child(ring.absolute().top_0().left_0().size_full())
 }

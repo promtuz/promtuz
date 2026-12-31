@@ -70,6 +70,8 @@ pub struct Picture {
     pub far:   Motion,
     /// Whether it still has to be asked for.
     pub away:  Motion,
+    /// How far the arrow is into the tray, and back in from above.
+    pub dive:  f32,
     asked:     Option<Instant>,
     seen:      u64,
     /// When its image came, and whether more follow.
@@ -149,6 +151,7 @@ impl Pictures {
             shown: Motion::smooth(0., 0.55),
             far: Motion::smooth(part, 0.65),
             away: Motion::bouncy(away, 0.3),
+            dive: 0.,
             asked: None,
             seen: 0,
             came: 0,
@@ -157,7 +160,13 @@ impl Pictures {
             work: None,
         });
         picture.seen = self.turn;
-        let mut moving = picture.far.step(part, dt) | (state == State::Connecting && !cx.reduce_motion());
+        let mut moving = picture.far.step(part, dt);
+        let waits = matches!(state, State::Connecting | State::Coming(_)) && !cx.reduce_motion();
+        if waits || picture.dive > 0. {
+            let next = picture.dive + dt / 1.2;
+            picture.dive = if next < 1. { next } else if waits { next.fract() } else { 0. };
+            moving = true;
+        }
         // The ring closes before it goes.
         let goes = away == 0. && part >= 1. && picture.far.get() < 0.97;
         moving |= goes | picture.away.step(if goes { picture.away.get() } else { away }, dt);

@@ -335,7 +335,7 @@ impl Conversation {
                 let name = div().text_ellipsis_middle().overflow_hidden().whitespace_nowrap().text_size(px(12.5)).line_height(px(17.)).child(media.name.clone());
                 let size = div().text_size(px(11.5)).line_height(px(15.)).text_color(theme.muted).child(amount(media.bytes));
                 let words = div().flex_1().min_w_0().pr(px(18.)).child(name).child(size);
-                div().flex().items_center().gap(px(8.)).pl(px(8.)).child(file_box(media, State::Here, picture, theme.accent, 0.)).child(words)
+                div().flex().items_center().gap(px(8.)).pl(px(8.)).child(file_box(media, State::Here, picture, theme.accent)).child(words)
             },
         };
         let cross = canvas(|_, _, _| (), move |bounds, _, window, _| {

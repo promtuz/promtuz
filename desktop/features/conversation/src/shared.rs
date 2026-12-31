@@ -113,7 +113,6 @@ pub struct Shared {
     pub(crate) viewing: Option<(Id, EntityId)>,
     scroll:   gpui::ScrollHandle,
     pub size: (f32, f32),
-    clock:    f32,
     drawn:    Option<Instant>,
 }
 
@@ -187,7 +186,6 @@ impl Shared {
             viewing: None,
             scroll: gpui::ScrollHandle::new(),
             size: (0., 0.),
-            clock: 0.,
             drawn: None,
         };
         this.list(cx);
@@ -444,8 +442,8 @@ impl Shared {
         let why = SharedString::from(media.note(state));
         // Without a picture it lies there as the file it is.
         let look = match media.is_picture() {
-            true => div().absolute().inset(px(0.)).children(crate::tiles::picture(media, state, [ROUND; 4], gpui::size(side, side), picture, theme.accent, self.clock)),
-            false => div().absolute().inset(px(0.)).flex().items_center().justify_center().child(file_box(media, state, picture, theme.accent, self.clock)),
+            true => div().absolute().inset(px(0.)).children(crate::tiles::picture(media, state, [ROUND; 4], gpui::size(side, side), picture, theme.accent)),
+            false => div().absolute().inset(px(0.)).flex().items_center().justify_center().child(file_box(media, state, picture, theme.accent)),
         };
         base.opacity(if away { 0. } else { 1. })
             .child(look)
@@ -479,7 +477,7 @@ impl Shared {
         let title = StyledText::new(name.clone()).with_highlights(found(&name, &query, 0).map(|part| (part, mark)));
         let title = div().text_ellipsis_middle().overflow_hidden().whitespace_nowrap().font_weight(gpui::FontWeight::MEDIUM).child(title);
         let words = div().flex_1().min_w_0().child(title).child(small(format!("{note} · {from}")));
-        let icon = media.zip(state).zip(self.pictures.get(item)).map(|((media, state), picture)| file_box(media, state, picture, theme.accent, self.clock));
+        let icon = media.zip(state).zip(self.pictures.get(item)).map(|((media, state), picture)| file_box(media, state, picture, theme.accent));
         self.base(shown, format!("{name}, {note}, {from}"), bounds, theme, window, cx)
             .child(div().absolute().inset(px(0.)).px(px(8.)).flex().items_center().gap(px(10.)).child(icon.unwrap_or_else(|| div().size(px(44.)))).child(words))
             .into_any_element()
@@ -518,7 +516,6 @@ impl Render for Shared {
             }
         }
         self.pictures.end(window);
-        self.clock += if dt.is_finite() { dt } else { 0. };
         self.drawn = moving.then(|| cx.background_executor().now());
         if moving {
             window.request_animation_frame();

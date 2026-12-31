@@ -49,6 +49,8 @@ icons! {
             COMPOSE = "oi_compose",
             COPY = "oi_copy",
             DOWNLOAD = "oi_download",
+            DOWNLOAD_ARROW = "oi_download_arrow",
+            DOWNLOAD_TRAY = "oi_download_tray",
             EDIT = "oi_edit",
             EXPAND = "oi_expand",
             EXPORT = "oi_export",
