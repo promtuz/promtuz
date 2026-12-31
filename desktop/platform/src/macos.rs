@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 use std::time::UNIX_EPOCH;
 
 use crate::Denied;
@@ -37,6 +38,8 @@ unsafe extern "C" {
     fn computer_name(out: *mut u8, capacity: usize) -> isize;
     fn system_version(out: *mut u8, capacity: usize) -> isize;
     fn reduces_motion() -> bool;
+    #[link_name = "CGEventSourceSecondsSinceLastEventType"]
+    fn seconds_since_input(state: i32, kind: u32) -> f64;
     fn format_date(seconds: i64, template: *const u8, len: usize, out: *mut u8, capacity: usize) -> isize;
     fn utc_offset(seconds: i64) -> i32;
     fn week_start() -> i32;
@@ -155,6 +158,13 @@ pub fn watch_network(on_change: extern "C" fn(bool)) {
 
 pub fn watches_network() -> bool {
     true
+}
+
+/// Since the last key or movement, in any app.
+pub fn untouched() -> Duration {
+    // The state of the whole session, and every kind of event.
+    // SAFETY: only reads the window server's clock.
+    Duration::try_from_secs_f64(unsafe { seconds_since_input(0, u32::MAX) }).unwrap_or_default()
 }
 
 pub fn reduce_motion() -> bool {

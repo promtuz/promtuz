@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use anyhow::Result;
 use gpui::App;
@@ -46,6 +47,11 @@ pub fn system() -> String {
     let mut supplies = std::fs::read_dir("/sys/class/power_supply").into_iter().flatten().flatten();
     let laptop = supplies.any(|it| it.file_name().to_string_lossy().starts_with("BAT"));
     if laptop { "Linux, laptop" } else { "Linux" }.into()
+}
+
+// ponytail: someone who walks away stays online. GNOME, KDE and plain Wayland each say it their own way.
+pub fn untouched() -> Duration {
+    Duration::ZERO
 }
 
 /// GNOME's setting, which others follow too.

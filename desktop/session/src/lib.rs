@@ -80,6 +80,23 @@ struct Shared(Entity<Session>);
 
 impl Global for Shared {}
 
+/// The window is in front, but nobody has touched the computer for a while.
+pub struct Left(bool);
+
+impl Global for Left {}
+
+impl Left {
+    pub fn is(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|left| left.0)
+    }
+
+    pub fn set(left: bool, cx: &mut App) {
+        if Self::is(cx) != left {
+            cx.set_global(Self(left));
+        }
+    }
+}
+
 impl Session {
     pub fn start(dir: PathBuf, cx: &mut App) {
         let session = cx.new(|_| Self::Starting);

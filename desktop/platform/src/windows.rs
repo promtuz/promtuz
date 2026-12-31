@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::Result;
 use gpui::App;
@@ -22,9 +23,12 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Security::Cryptography::*;
 use windows::Win32::System::Power::GetSystemPowerStatus;
 use windows::Win32::System::Power::SYSTEM_POWER_STATUS;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetLastInputInfo;
+use windows::Win32::UI::Input::KeyboardAndMouse::LASTINPUTINFO;
 use windows::Win32::UI::WindowsAndMessaging::EnumThreadWindows;
 use windows::Win32::UI::WindowsAndMessaging::SPI_GETCLIENTAREAANIMATION;
 use windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS;
@@ -124,6 +128,16 @@ pub fn system() -> String {
     let read = unsafe { GetSystemPowerStatus(&mut power) };
     // Unknown and "no battery" both have the highest bit.
     if read.is_ok() && power.BatteryFlag < 128 { "Windows, laptop" } else { "Windows" }.into()
+}
+
+/// Since the last key or movement, in any app.
+pub fn untouched() -> Duration {
+    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    // SAFETY: writes the struct, whose size it is told.
+    let read = unsafe { GetLastInputInfo(&mut last) }.as_bool();
+    // SAFETY: only reads a clock, which starts over after 49 days.
+    let since = unsafe { GetTickCount() }.wrapping_sub(last.dwTime);
+    Duration::from_millis(if read { since.into() } else { 0 })
 }
 
 pub fn reduce_motion() -> bool {

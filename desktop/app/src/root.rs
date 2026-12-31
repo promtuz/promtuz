@@ -17,11 +17,16 @@ use link::Look;
 use link::Removed;
 use notices::Notices;
 use session::ConnectionState;
+use session::Left;
 use session::Session;
 use ui::Theme;
 
 /// Looking something up in another window isn't leaving.
 const AWAY: Duration = Duration::from_secs(60);
+/// Nor is reading something long.
+const UNTOUCHED: Duration = Duration::from_secs(120);
+const BACK: Duration = Duration::from_secs(2);
+
 
 pub struct Root {
     link:  Option<Entity<LinkScreen>>,
@@ -30,7 +35,7 @@ pub struct Root {
     gone:  Option<Entity<Removed>>,
     /// The chats are looked at although this computer is off the account.
     past:  bool,
-    /// Until we count as away.
+    /// Until we count as away, or are back.
     away:  Option<Task<()>>,
     /// The color of the title bar.
     #[cfg(windows)]
@@ -125,20 +130,36 @@ impl Root {
     }
 
     fn used(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.away = (!window.is_window_active()).then(|| {
-            cx.spawn(async move |_, cx| {
+        if !window.is_window_active() {
+            self.away = Some(cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(AWAY).await;
                 cx.update(|cx| Session::in_use(false, cx));
-            })
-        });
-        if self.away.is_none() {
-            Session::in_use(true, cx);
+            }));
+            return;
         }
+        let left = platform::untouched() >= UNTOUCHED;
+        Left::set(left, cx);
+        Session::in_use(!left, cx);
+        self.away = Some(cx.spawn_in(window, async move |root, cx| {
+            loop {
+                let still = platform::untouched();
+                let left = still >= UNTOUCHED;
+                let told = root.update_in(cx, |root, window, cx| {
+                    if Left::is(cx) != left {
+                        Left::set(left, cx);
+                        Session::in_use(!left, cx);
+                        root.look(window, cx);
+                    }
+                });
+                if told.is_err() { return }
+                cx.background_executor().timer(if left { BACK } else { UNTOUCHED - still }).await;
+            }
+        }));
     }
 
     fn look(&self, window: &Window, cx: &mut Context<Self>) {
         let open = self.chats.as_ref().filter(|_| self.gone.is_none()).and_then(|chats| chats.read(cx).open_chat(cx).cloned());
-        Notices::get(cx).clone().update(cx, |notices, _| notices.look(window.is_window_active(), open));
+        Notices::get(cx).clone().update(cx, |notices, cx| notices.look(window.is_window_active() && !Left::is(cx), open));
     }
 
     /// To the chat of the notice that was clicked.

@@ -83,6 +83,7 @@ use pz::api::messaging;
 use ::media::voice::Note;
 use ::media::voice::Recorder;
 use session::Change;
+use session::Left;
 use session::Session;
 use session::outbox;
 use session::outbox::Item;
@@ -309,15 +310,8 @@ impl Conversation {
             Change::Activity { .. } | Change::Presence { .. } => {},
         })
         .detach();
-        cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                this.window.fresh = None;
-                this.stop_typing(cx);
-            }
-            this.ask(Ask::Again);
-            cx.notify();
-        })
-        .detach();
+        cx.observe_window_activation(window, Self::watched).detach();
+        cx.observe_global_in::<Left>(window, Self::watched).detach();
         let voice = voice::Voice::get(cx);
         cx.observe(&voice, |_, _, cx| cx.notify()).detach();
         cx.on_release(|this, cx| this.pictures.clear(cx)).detach();
@@ -846,6 +840,17 @@ impl Conversation {
         }
     }
 
+    fn watched(&mut self, window: &mut Frame, cx: &mut Context<Self>) {
+        // Nothing is drawn while the screen is off.
+        self.composer.active = window.is_window_active() && !Left::is(cx);
+        if !self.composer.active {
+            self.window.fresh = None;
+            self.stop_typing(cx);
+        }
+        self.ask(Ask::Again);
+        cx.notify();
+    }
+
     /// Asks for more messages near the ends, and tells core what was seen.
     fn follow(&mut self, window: &Frame, cx: &mut Context<Self>) {
         if !self.paging && self.loaded {
@@ -859,7 +864,7 @@ impl Conversation {
                 self.ask(ask);
             }
         }
-        if !window.is_window_active() || self.left || self.covered {
+        if !window.is_window_active() || Left::is(cx) || self.left || self.covered {
             return;
         }
         // Core goes by when they arrived, and one that took long isn't the lowest. At the end all are seen.
@@ -1131,7 +1136,7 @@ impl Conversation {
 
 impl Render for Conversation {
     fn render(&mut self, window: &mut Frame, cx: &mut Context<Self>) -> impl IntoElement {
-        self.composer.active = window.is_window_active();
+        self.composer.active = window.is_window_active() && !Left::is(cx);
         self.mind_take(cx);
         if (self.closed.is_some() || self.records()) && self.composer.field.focus_handle(cx).is_focused(window) {
             cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));
