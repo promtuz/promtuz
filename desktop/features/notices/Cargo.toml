@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 conversation = { path = "../conversation" }
 pz = { package = "core", path = "../../../libcore" }
+platform = { path = "../../platform" }
 session = { path = "../../session" }
 
 async-channel = "2.5.0"

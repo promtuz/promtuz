@@ -43,6 +43,9 @@ pub fn was_opened_at_login() -> bool {
     false
 }
 
+// ponytail: Windows can draw one over its taskbar button; on Linux only some desktops can.
+pub fn badge(_: u32) {}
+
 /// No platform watcher here yet; automatic downloads stay off.
 pub fn watch_network(_: extern "C" fn(bool)) {}
 

@@ -190,6 +190,11 @@ public func setHidden(_ hidden: Bool) {
     }
 }
 
+@_cdecl("set_badge")
+public func setBadge(_ count: UInt32) {
+    MainActor.assumeIsolated { NSApplication.shared.dockTile.badgeLabel = count == 0 ? nil : String(count) }
+}
+
 /// 1 while the system opens this at login, 0 while it doesn't, and -1 where it can't: before macOS 13,
 /// or outside of a real app.
 @_cdecl("at_login")

@@ -150,6 +150,7 @@ impl Notices {
         self.read.clear();
         self.clicked = None;
         self.sealed = 0;
+        platform::badge(0);
         for tag in self.shown.take().unwrap_or_default().keys() {
             cx.dismiss_system_notification(tag).detach();
         }
@@ -180,13 +181,14 @@ impl Notices {
                     };
                 }
                 let arrivals = if app_prefs::get("notif_enabled").as_deref() == Some("false") { 0 } else { privacy::locked_arrivals() };
-                (compare(was, active, open, had_previews), arrivals)
+                (compare(was, active, open, had_previews), arrivals, unread())
             };
-            let ((new, gone, mut shown, previews, told), arrivals) = cx.background_spawn(look).await;
+            let ((new, gone, mut shown, previews, told), arrivals, unread) = cx.background_spawn(look).await;
             this.update(cx, |this, cx| {
                 if revision != this.revision || matches!(Session::get(cx).read(cx), Session::Running(ConnectionState::Removed)) {
                     return;
                 }
+                platform::badge(unread);
                 if arrivals > this.sealed {
                     cx.show_system_notification(notice(PRIVATE.into(), "Promtuz".into(), "New message".into(), vec![]));
                     shown.insert(PRIVATE.into(), None);
@@ -210,6 +212,15 @@ impl Notices {
             .ok();
         }))
     }
+}
+
+/// Messages the app's icon counts.
+fn unread() -> u32 {
+    let counts = messaging::unread_counts();
+    if counts.is_empty() { return 0 }
+    let chats = messaging::list_conversations();
+    let loud = |id: &Id| chats.iter().any(|it| it.id == *id && !(it.muted || it.locked || it.hidden || it.request));
+    counts.iter().filter(|it| loud(&it.conversation_id)).map(|it| it.count).sum()
 }
 
 /// What to show, which to take away, and what is there after that.

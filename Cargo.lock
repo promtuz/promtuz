@@ -6140,6 +6140,7 @@ dependencies = [
  "core",
  "gpui",
  "hex",
+ "platform",
  "session",
 ]
 

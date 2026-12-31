@@ -47,6 +47,7 @@ unsafe extern "C" {
     fn stop_asking(question: *mut c_void);
     fn set_hidden(hidden: bool);
     fn at_login() -> i32;
+    fn set_badge(count: u32);
     fn watch_path(changed: extern "C" fn(bool));
     fn set_at_login(on: bool);
     fn opened_at_login() -> bool;
@@ -158,6 +159,12 @@ pub fn watch_network(on_change: extern "C" fn(bool)) {
 
 pub fn watches_network() -> bool {
     true
+}
+
+/// Unread messages on the app's icon. Only from the main thread.
+pub fn badge(count: u32) {
+    // SAFETY: the Swift side keeps nothing.
+    unsafe { set_badge(count) };
 }
 
 /// Since the last key or movement, in any app.
