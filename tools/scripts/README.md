@@ -211,6 +211,24 @@ bullets. Two unrelated commits about transfers turned out to be one thing from t
 outside, Downloads, and lost the wording that only means something to whoever
 wrote them. Nothing gained a heading it did not need.
 
+## Desktop updates
+
+The Mac app updates itself from our own server, not from GitHub. Raise `version` in `Cargo.toml`, commit, then:
+
+```bash
+# Build, sign and upload. Only people who chose "Get new versions early" get it.
+tools/scripts/push-desktop.zsh
+
+# The same build, for everyone.
+tools/scripts/push-desktop.zsh --everyone
+
+# Build and sign into target/push, and upload nothing.
+tools/scripts/push-desktop.zsh --no-publish
+```
+
+It signs with the vault's update key. The app looks every half hour, and the next start brings the new version. One
+that dies in its first minute is taken back, and that version isn't tried again: fix it under a higher number.
+
 ## Server packages
 
 `publish-apt.zsh` builds and publishes the relay, resolver, and gateway Debian

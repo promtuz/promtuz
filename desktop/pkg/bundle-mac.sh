@@ -6,13 +6,13 @@ cd "$(dirname "$0")/.."
 
 mode=${1:-}
 usage() {
-    echo "usage: bundle-mac.sh [--release | --dmg]" >&2
+    echo "usage: bundle-mac.sh [--release | --dmg | --update]" >&2
     exit 1
 }
 [ "$#" -le 1 ] || usage
 case "$mode" in
-    --dmg)
-        command -v uvx >/dev/null || { echo "Install uv to build the macOS disk image." >&2; exit 1; }
+    --dmg | --update)
+        [ "$mode" = --update ] || command -v uvx >/dev/null || { echo "Install uv to build the macOS disk image." >&2; exit 1; }
         profile=release
         # Keep the builder's home path out of Rust diagnostics in shared builds.
         home=$(printf '%s' "$HOME" | sed 's/[\\"]/\\&/g')
@@ -44,7 +44,7 @@ xcrun actool "$work/Promtuz.icon" --compile "$work" --app-icon Promtuz --platfor
 
 name=Promtuz
 [ "$profile" = release ] || name="Promtuz Dev"
-if [ "$mode" = --dmg ]; then
+if [ "$mode" = --dmg ] || [ "$mode" = --update ]; then
     app=$work/$name.app
 else
     app=../target/$name.app
@@ -61,13 +61,21 @@ fi
 cp "../target/$profile/promtuz" "$app/Contents/MacOS/"
 [ "$profile" = debug ] || cp ../target/licenses-mac.txt "$app/Contents/Resources/licenses.txt"
 codesign --force --options runtime --entitlements pkg/macos/entitlements.plist --sign "${SIGN_IDENTITY:--}" "$app"
-if [ "$mode" != --dmg ]; then
+if [ "$mode" != --dmg ] && [ "$mode" != --update ]; then
     echo "target/$name.app"
     exit 0
 fi
 
 codesign --verify --strict "$app"
 arch=$(lipo -archs "$app/Contents/MacOS/promtuz")
+if [ "$mode" = --update ]; then
+    # What the app replaces itself with. Whoever built it stays out of it.
+    archive="Promtuz-$version-macos-$(uname -m | sed s/arm64/aarch64/).tar.xz"
+    COPYFILE_DISABLE=1 tar --no-xattrs --uid 0 --gid 0 --uname root --gname wheel --options xz:compression-level=9 \
+        -cJf "../target/$archive" -C "$work" "$name.app"
+    echo "target/$archive"
+    exit 0
+fi
 image="Promtuz-$version-macOS-$arch.dmg"
 xcrun swift pkg/macos/Installer.swift "$work"
 uvx --python 3.13 dmgbuild@2.0.0 -s pkg/macos/dmg.py \

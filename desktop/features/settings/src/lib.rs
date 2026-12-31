@@ -344,6 +344,7 @@ impl Settings {
         .detach();
         cx.observe(&Session::get(cx).clone(), |this, _, cx| this.read(cx)).detach();
         cx.observe(&Backups::get(cx).clone(), |_, _, cx| cx.notify()).detach();
+        cx.observe(&session::update::Update::get(cx).clone(), |_, _, cx| cx.notify()).detach();
         cx.spawn(async move |this, cx| {
             while this.update(cx, Self::read).is_ok() {
                 cx.background_executor().timer(AGAIN).await;

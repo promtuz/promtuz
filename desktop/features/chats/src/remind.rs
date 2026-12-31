@@ -9,7 +9,6 @@ use gpui::Stateful;
 use pz::api::messaging;
 use recovery::Phrase;
 use session::backup::Backups;
-use session::update::DOWNLOADS;
 use session::update::Update;
 use ui::Choice;
 
@@ -25,7 +24,8 @@ pub(crate) enum Need {
     Phrase,
     Backup,
     Fix,
-    Update,
+    /// Whether it is here already.
+    Update(bool),
 }
 
 impl Need {
@@ -35,7 +35,8 @@ impl Need {
             Self::Phrase => ("Save your recovery phrase", "Without it, this account can be lost."),
             Self::Backup => ("Back up your chats", "They're only on this computer."),
             Self::Fix => ("Your chats aren't being backed up", "See what's wrong."),
-            Self::Update => ("A new version is out", "Download it from GitHub."),
+            Self::Update(true) => ("A new version is ready", "Restart to use it."),
+            Self::Update(false) => ("A new version is out", "Download it."),
         };
         (title, text.into())
     }
@@ -87,8 +88,7 @@ impl ChatsScreen {
             _ if backups.is_failing() => Some(Need::Fix),
             // A linked computer's chats are on the phone too.
             account if account.main && backups.is_missing() => Some(Need::Backup),
-            _ if Update::get(cx).read(cx).0.is_some() => Some(Need::Update),
-            _ => None,
+            _ => Some(Update::get(cx).read(cx)).filter(|it| it.version.is_some()).map(|it| Need::Update(it.page.is_none())),
         }
     }
 
@@ -142,7 +142,8 @@ impl ChatsScreen {
         let click = cx.listener(move |this, _, window, cx| match need {
             Need::Clock(_) => platform::open_clock_settings(cx),
             Need::Phrase => this.open_phrase(false, window, cx),
-            Need::Update => cx.open_url(DOWNLOADS),
+            Need::Update(true) => cx.restart(),
+            Need::Update(false) => Update::open_page(cx),
             _ => this.open_backup(window, cx),
         });
         self.card((title, text), arrow, &self.reminder, (self.remind.get(), 0.), frame, click)

@@ -13,7 +13,10 @@ fn main() -> anyhow::Result<()> {
         unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
     }
     match session::claim()? {
-        Some(dir) => app::run(dir),
+        Some(dir) => {
+            session::update::install();
+            app::run(dir)
+        },
         None => eprintln!("Promtuz is already running"),
     }
     Ok(())

@@ -42,6 +42,7 @@ unsafe extern "C" {
     fn seconds_since_input(state: i32, kind: u32) -> f64;
     fn format_date(seconds: i64, template: *const u8, len: usize, out: *mut u8, capacity: usize) -> isize;
     fn utc_offset(seconds: i64) -> i32;
+    fn renamex_np(from: *const std::ffi::c_char, to: *const std::ffi::c_char, flags: u32) -> i32;
     fn week_start() -> i32;
     fn ask_owner(reason: *const u8, len: usize, context: *mut c_void, done: extern "C" fn(*mut c_void, i32)) -> *mut c_void;
     fn stop_asking(question: *mut c_void);
@@ -118,6 +119,15 @@ pub fn hardware_seal(plain: &[u8]) -> Result<Option<Vec<u8>>> {
 
 pub fn hardware_open(sealed: &[u8]) -> Result<Option<Vec<u8>>> {
     call(enclave_open, sealed)
+}
+
+/// Two paths on one disk trade places, with no moment in between.
+pub fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+    const SWAP: u32 = 2;
+    let [a, b] = [a, b].map(|it| std::ffi::CString::new(it.as_os_str().as_encoded_bytes()));
+    let (a, b) = (a?, b?);
+    // SAFETY: both end in a zero and live until it returns.
+    if unsafe { renamex_np(a.as_ptr(), b.as_ptr(), SWAP) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 /// The folder here that Apple keeps on its servers too.

@@ -45,6 +45,7 @@ use session::settings::set_presence_visible;
 use session::settings::set_read_receipts;
 use session::settings::set_typing_visible;
 use session::settings::unblock;
+use session::update::Update;
 use ui::Answer;
 use ui::Ask;
 use ui::Choice;
@@ -849,10 +850,22 @@ impl Settings {
         };
         let source = link("Source code", "Everything that runs here can be read and checked.", "Open", SOURCE.into());
         let license = link("License", "AGPL-3.0. Anyone can use it, change it and pass it on.", "Read", format!("{SOURCE}/blob/main/LICENSE"));
-        let version = concat!("Version ", env!("CARGO_PKG_VERSION"), ". Asks GitHub once a day if there's a newer one.");
-        let newer = session::update::Update::get(cx).read(cx).0.clone().map(|newer| {
-            let get = small("Download the new version", "Download", false, theme, window, cx).on_click(|_, _, cx: &mut App| cx.open_url(session::update::DOWNLOADS));
-            row(format!("Version {newer} is out"), "Your chats stay when you install it.", theme).child(get).into_any_element()
+        let version = concat!("Version ", env!("CARGO_PKG_VERSION"), ". Looks for a newer one every half hour.");
+        let update = Update::get(cx).read(cx);
+        let (newer, ready, early) = (update.version.clone(), update.page.is_none(), update.early);
+        let newer = newer.map(|newer| match ready {
+            true => {
+                let restart = small("Restart to use the new version", "Restart", false, theme, window, cx).on_click(|_, _, cx: &mut App| cx.restart());
+                row(format!("Version {newer} is ready"), "It also starts by itself the next time you open Promtuz.", theme).child(restart).into_any_element()
+            },
+            false => {
+                let get = small("Download the new version", "Download", false, theme, window, cx).on_click(|_, _, cx: &mut App| Update::open_page(cx));
+                row(format!("Version {newer} is out"), "Your chats stay when you install it.", theme).child(get).into_any_element()
+            },
+        });
+        let early = cfg!(target_os = "macos").then(|| {
+            let line = switch("Get new versions early", "Before everyone else, to try them out. They can have more bugs.", early, theme, window, cx);
+            line.on_click(move |_, _, cx| Update::set_early(!early, cx)).into_any_element()
         });
         let others = session::update::licenses().map(|file| {
             let read = small("Read: Open source licenses", "Read", false, theme, window, cx).on_click(move |_, _, cx: &mut App| cx.open_with_system(&file));
@@ -860,7 +873,7 @@ impl Settings {
         });
         let head = div().py(px(16.)).flex().items_center().gap(px(16.)).child(gpui::img(ui::LOGO).w(px(40.)).h(px(42.)));
         let head = head.child(row("Promtuz", version, theme).flex_1());
-        vec![section("", [Some(head.into_any_element()), newer, Some(source), Some(license), others].into_iter().flatten().collect(), "", theme).into_any_element()]
+        vec![section("", [Some(head.into_any_element()), newer, early, Some(source), Some(license), others].into_iter().flatten().collect(), "", theme).into_any_element()]
     }
 }
 
