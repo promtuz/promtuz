@@ -35,6 +35,7 @@ use session::kept::NAME_ONLY;
 use session::kept::SEND_WITH;
 use session::kept::SOUND;
 use session::kept::SOUND_OPEN;
+use session::kept::RECENT_PACKS;
 use session::kept::START_HIDDEN;
 use session::kept::SUGGEST_EMOJI;
 use session::kept::Setting;
@@ -42,12 +43,15 @@ use session::kept::WHEN_CLOSED;
 use session::kept::quick_reactions;
 use session::kept::set_quick_reaction;
 use session::outbox::Quality;
+use session::settings::BlockedPerson;
 use session::settings::Facts;
 use session::settings::OwnDevice;
 use session::settings::ProfileField;
 use session::settings::ProfileSharing;
 use session::settings::RelayCircuit;
 use session::settings::RelayStat;
+use session::settings::block_message_request;
+use session::settings::forget_recent_stickers;
 use session::settings::forget_relay;
 use session::settings::prefer_relay;
 use session::settings::retry_relay;
@@ -59,6 +63,7 @@ use session::settings::set_automatic_backup;
 use session::settings::set_message_requests_enabled;
 use session::settings::set_notice;
 use session::settings::update_profile_sharing;
+use session::settings::set_contact_checked;
 use session::settings::set_conversation_muted;
 use session::settings::set_relay_only;
 use session::settings::set_presence_visible;
@@ -204,6 +209,7 @@ impl Settings {
             Privacy => "Who can reach you, what they see, and what stays closed.",
             Visible => "Each one can be different, and you can leave people out.",
             Blocked => "They aren't told that you blocked them.",
+            Compared => "You saw for yourself that nobody is in between.",
             Encryption => "Only you and the people in a chat can read it.",
             Notifications => "What Promtuz tells you about while you do something else.",
             Muted => "They don't notify you, and their number stays grey.",
@@ -228,6 +234,7 @@ impl Settings {
             Privacy => self.privacy(facts, wide, theme, window, cx),
             Visible => self.visible(facts, wide, theme, window, cx),
             Blocked => self.blocked(facts, theme, window, cx),
+            Compared => self.compared(facts, theme, window, cx),
             Encryption => self.encryption(wide, theme),
             Notifications => self.notifications(facts, wide, theme, window, cx),
             Muted => self.muted(facts, theme, window, cx),
@@ -272,7 +279,10 @@ impl Settings {
             // "Linux, laptop" is for the picture.
             let system = device.system.trim_end_matches(", laptop");
             let system = if system.is_empty() { device.platform.as_str() } else { system };
-            let note = if system.is_empty() { seen } else { format!("{seen} · {system}") };
+            let mut note = if system.is_empty() { seen } else { format!("{seen} · {system}") };
+            if !(device.main || device.added_at_ms == 0) {
+                note += &format!(" · Linked {}", session::ago(device.added_at_ms, seconds(SystemTime::now()) * 1000));
+            }
             let (id, name) = (device.id, device.name.clone());
             let words = row(device.name.clone(), note, theme).min_h(px(57.));
             let picture = div().size_full().flex().items_center().gap(px(14.)).child(symbol(device_icon(device), 24., theme.text));
@@ -505,7 +515,7 @@ impl Settings {
         let seen = two("Last seen and online", "", ["My contacts", "Nobody"], facts.last_seen, |this, on, window, cx| {
             this.change(|facts| facts.last_seen = on, async move { set_presence_visible(on) }, window, cx);
         });
-        if !facts.blocked.is_empty() {
+        if !(facts.blocked.is_empty() && facts.blockable.is_empty()) {
             let blocked = way("Blocked people", "", facts.blocked.len().to_string(), theme, window, cx);
             reach.push(blocked.on_click(cx.listener(|this, _, window, cx| this.enter(Blocked, window, cx))).into_any_element());
         }
@@ -540,12 +550,17 @@ impl Settings {
         }
         let how = way("How your chats are protected", "", "Quantum-safe", theme, window, cx)
             .on_click(cx.listener(|this, _, window, cx| this.enter(Encryption, window, cx)));
+        let mut encryption = vec![how.into_any_element()];
+        if !facts.compared.is_empty() {
+            let compared = way("Compared keys", "", facts.compared.len().to_string(), theme, window, cx);
+            encryption.push(compared.on_click(cx.listener(|this, _, window, cx| this.enter(Compared, window, cx))).into_any_element());
+        }
         vec![
             part(Privacy, "Who can reach you", reach, theme),
             part(Privacy, "What others see", others, theme),
             part(Privacy, "Locks", locks, theme),
             part(Privacy, "Messages", vec![], theme),
-            part(Privacy, "Encryption", vec![how.into_any_element()], theme),
+            part(Privacy, "Encryption", encryption, theme),
         ]
     }
 
@@ -561,7 +576,62 @@ impl Settings {
         });
         let blocked: Vec<_> = blocked.collect();
         let rows = if blocked.is_empty() { vec![row("Nobody is blocked", "", theme).into_any_element()] } else { blocked };
-        vec![section("", rows, "", theme).into_any_element()]
+        let more = (!facts.blockable.is_empty()).then(|| {
+            let pick = small("Block someone", "Choose…", false, theme, window, cx).on_click(cx.listener(|this, _, window, cx| this.pick_to_block(window, cx)));
+            section("", vec![row("Block someone", "One of your contacts.", theme).child(pick).into_any_element()], "", theme).into_any_element()
+        });
+        std::iter::once(section("", rows, "", theme).into_any_element()).chain(more).collect()
+    }
+
+    fn pick_to_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(facts) = &self.facts else { return };
+        let people = facts.blockable.clone();
+        let view = cx.new(|cx| Except::new("Who to block", "Block…", people.clone(), &[], cx));
+        cx.subscribe_in(&view, window, move |this, _, Out(keys), window, cx| {
+            let picked: Vec<_> = people.iter().filter(|person| keys.contains(&person.key)).cloned().collect();
+            let (title, who) = match &picked[..] {
+                [] => return,
+                [one] => ("Block this person?", one.name.to_string()),
+                more => ("Block these people?", format!("{} people", more.len())),
+            };
+            let (verb, chats) = if picked.len() == 1 { ("leaves", "chat with them is") } else { ("leave", "chats with them are") };
+            let text = format!("{who} {verb} your contacts and your {chats} deleted from this device. They can't write to you or ask to. Groups you share aren't affected.");
+            let weak = cx.weak_entity();
+            let block = Choice::new("Block", move |window, cx| {
+                weak.update(cx, |this, cx| {
+                    let gone = picked.clone();
+                    let act = async move {
+                        for person in picked {
+                            block_message_request(person.key).await?;
+                        }
+                        Ok(())
+                    };
+                    this.change(move |facts| {
+                        facts.blockable.retain(|it| !gone.iter().any(|one| one.key == it.key));
+                        facts.blocked.extend(gone.into_iter().map(|it| BlockedPerson { ipk: it.key, name: it.name.into() }));
+                    }, act, window, cx);
+                })
+                .ok();
+            })
+            .danger();
+            this.dialog(title, text, vec![Choice::new("Cancel", |_, _| ()), block], window, cx);
+        })
+        .detach();
+        self.view(view, window, cx);
+    }
+
+    fn compared(&self, facts: &Facts, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let compared = facts.compared.iter().enumerate().map(|(i, person)| {
+            let key = person.key.clone();
+            let forget = small(format!("Forget {} {i}", person.name), "Forget", false, theme, window, cx).on_click(cx.listener(move |this, _, window, cx| {
+                let (gone, key) = (key.clone(), key.clone());
+                this.change(|facts| facts.compared.retain(|it| it.key != gone), async move { set_contact_checked(key, false) }, window, cx);
+            }));
+            named(person.name.clone(), &person.key, theme).child(forget).into_any_element()
+        });
+        let compared: Vec<_> = compared.collect();
+        let rows = if compared.is_empty() { vec![row("Nobody yet", "", theme).into_any_element()] } else { compared };
+        vec![section("", rows, "Forget one to compare again. Their page shows the keys.", theme).into_any_element()]
     }
 
     fn visible(&self, facts: &Facts, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -608,7 +678,7 @@ impl Settings {
     fn leave_out(&mut self, which: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(facts) = &self.facts else { return };
         let (people, out) = (facts.contacts.clone(), &facts.sharing[which].excluded);
-        let view = cx.new(|cx| Except::new(LEFT_OUT[which], people, out, cx));
+        let view = cx.new(|cx| Except::new(LEFT_OUT[which], "Save", people, out, cx));
         let original = out.clone();
         cx.subscribe_in(&view, window, move |this, _, Out(excluded), window, cx| {
             let Some(current) = this.facts.as_ref().map(|facts| &facts.sharing[which]) else { return };
@@ -710,11 +780,18 @@ impl Settings {
             kept_switch("Suggest emoji and stickers", "After a : and a few letters.", SUGGEST_EMOJI, theme, window, cx),
             kept_switch("Turn :) into emoji", "Undo brings back what you typed.", FACES, theme, window, cx),
         ];
+        let forget = small("Clear recently used stickers", "Clear", false, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+            this.change(|_| (), async { forget_recent_stickers() }, window, cx);
+        }));
+        let stickers = vec![
+            kept_switch("Recently used packs first", "", RECENT_PACKS, theme, window, cx),
+            row("Clear recently used stickers", "The packs stay.", theme).child(forget).into_any_element(),
+        ];
         let double = kept_segments("Double click", "Beside a message.", &["Nothing", "Reply", "React"], DOUBLE_CLICK, wide, window, cx);
         vec![
             part(Chats, "Writing", writing, theme),
             part(Chats, "Messages", vec![double, self.reactions(wide, theme, window, cx), previews, quality], theme),
-            part(Chats, "Stickers and emoji", vec![], theme),
+            part(Chats, "Stickers and emoji", stickers, theme),
             part(Chats, "Chat list", vec![], theme),
             part(Chats, "", vec![], theme),
         ]
@@ -807,7 +884,10 @@ impl Settings {
         };
         let this = cx.weak_entity();
         let says = segments("What it shows", &["Message", "Name", "Nothing"], at, 84., window, cx, move |at, window, cx| {
-            NAME_ONLY.set((at == 1) as usize);
+            // Left as it is under Nothing, or the words would show until that is written.
+            if at < 2 {
+                NAME_ONLY.set(at);
+            }
             Session::changed(cx);
             this.update(cx, |this, cx| this.change(|facts| facts.notices[4] = at < 2, async move { set_notice(4, at < 2) }, window, cx)).ok();
         });

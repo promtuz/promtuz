@@ -597,7 +597,7 @@ impl Render for Viewer {
                 head.child(div().px(px(8.)).text_size(px(12.)).text_color(Rgba { a: 0.6, ..rgb(0xFFFFFF) }).child(count))
             })
             .when(!self.is_film(), |head| head.child(self.tool("Copy", icon::actions::outlined::COPY, Self::copy, cx)))
-            .child(self.tool("Save to Downloads", icon::actions::outlined::DOWNLOAD, Self::save, cx))
+            .child(self.tool("Save", icon::actions::outlined::DOWNLOAD, Self::save, cx))
             .child(self.tool("Close", icon::morph::outlined::CLOSE, Self::close, cx));
         let side = |button: AnyElement| div().absolute().top_0().bottom_0().flex().items_center().child(button);
         let back = (self.at > 0).then(|| side(self.tool("Previous", icon::morph::outlined::CHEVRON_LEFT, |this, _, cx| this.go(-1, cx), cx)).left(px(10.)));

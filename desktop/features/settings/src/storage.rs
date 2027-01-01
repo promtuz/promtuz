@@ -1,13 +1,17 @@
 //! What the chats keep on this computer, and clearing it.
 
 use gpui::AnyElement;
+use gpui::App;
 use gpui::Context;
+use gpui::PathPromptOptions;
 use gpui::Role;
 use gpui::SharedString;
 use gpui::Window;
 use gpui::div;
 use gpui::prelude::*;
 use gpui::px;
+use session::Session;
+use session::kept::SaveTo;
 use session::settings::CoreError;
 use session::settings::DownloadPolicy;
 use session::settings::StorageTarget;
@@ -40,6 +44,7 @@ use crate::kit::small;
 use crate::kit::switch;
 use crate::kit::symbol;
 use crate::kit::tool;
+use crate::kit::way;
 
 const KINDS: [&str; 4] = ["Photos and videos", "Files", "Voice messages", "Sticker cache"];
 /// More chats than this aren't listed.
@@ -92,12 +97,48 @@ impl Settings {
             parts.push(section("", vec![line.into_any_element()], "", theme).into_any_element());
         }
         let mut settings_parts = self.download_parts(wide, theme, window, cx);
+        settings_parts.push(self.saving_part(theme, window, cx));
         settings_parts.extend(self.sent_parts(wide, theme, window, cx));
         for (at, part) in settings_parts.into_iter().enumerate() {
             let at = (at + 1).min(parts.len());
             parts.insert(at, part);
         }
         parts
+    }
+
+    fn saving_part(&self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let to = way("Save files to", "When you save something from a chat.", SaveTo::get().name(), theme, window, cx);
+        let to = to.on_click(cx.listener(|this, event, window, cx| {
+            let weak = cx.weak_entity();
+            let other = Choice::new("Another folder…", move |window, cx| {
+                weak.update(cx, |this, cx| this.pick_folder(window, cx)).ok();
+            });
+            let keep = |place: SaveTo| move |_: &mut Window, cx: &mut App| {
+                place.keep();
+                Session::changed(cx);
+            };
+            let choices = vec![Choice::new("Downloads", keep(SaveTo::Downloads)), other, Choice::new("Ask each time", keep(SaveTo::Ask))];
+            this.menu(event, choices, window, cx);
+        }));
+        section("Saving", vec![to.into_any_element()], "", theme).into_any_element()
+    }
+
+    fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut folders))) = asked.await else { return };
+            let Some(folder) = folders.pop() else { return };
+            this.update_in(cx, |this, window, cx| {
+                if SaveTo::Folder(folder).keep() {
+                    Session::changed(cx);
+                } else {
+                    this.dialog("This folder can't be used", "Its name has characters that can't be kept.", vec![Choice::new("OK", |_, _| ())], window, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn sent_parts(&self, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {

@@ -1,6 +1,7 @@
 //! Choices that stay on this computer: one `name value` a line in a file beside the account.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 
@@ -38,6 +39,48 @@ pub const START_HIDDEN: Setting = Setting("start-hidden", 1);
 /// Keeps running, quits.
 pub const WHEN_CLOSED: Setting = Setting("when-closed", 0);
 pub const MENU_BAR: Setting = Setting("menu-bar", 0);
+pub const RECENT_PACKS: Setting = Setting("recent-packs-first", 0);
+
+const SAVE_TO: &str = "save-to";
+
+/// Where files go that are saved without saying where.
+pub enum SaveTo {
+    Downloads,
+    Folder(PathBuf),
+    Ask,
+}
+
+impl SaveTo {
+    pub fn get() -> Self {
+        match get(SAVE_TO).as_deref() {
+            None | Some("") => Self::Downloads,
+            Some("ask") => Self::Ask,
+            Some(folder) => Self::Folder(folder.into()),
+        }
+    }
+
+    /// `false` where the folder has a name that can't be kept.
+    pub fn keep(&self) -> bool {
+        let value = match self {
+            Self::Downloads => "",
+            Self::Ask => "ask",
+            Self::Folder(path) => match path.to_str().filter(|path| !path.contains(['\n', '\r'])) {
+                Some(path) => path,
+                None => return false,
+            },
+        };
+        set(SAVE_TO, value);
+        true
+    }
+
+    pub fn name(&self) -> String {
+        match self {
+            Self::Downloads => "Downloads".into(),
+            Self::Folder(path) => path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
+            Self::Ask => "Ask each time".into(),
+        }
+    }
+}
 
 const QUICK: &str = "quick-reactions";
 const USUAL: [&str; 6] = ["❤️", "👍", "👎", "😂", "🔥", "😢"];

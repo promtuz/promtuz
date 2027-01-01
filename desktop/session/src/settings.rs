@@ -26,6 +26,7 @@ use pz::api::profile;
 pub use pz::api::profile::ProfileField;
 pub use pz::api::profile::ProfileSharing;
 pub use pz::api::profile::clear_profile_picture;
+pub use pz::api::profile::set_contact_checked;
 pub use pz::api::profile::set_profile_details;
 pub use pz::api::profile::update_profile_sharing;
 use pz::api::relays;
@@ -34,6 +35,7 @@ pub use pz::api::relays::RelayStat;
 pub use pz::api::relays::forget_relay;
 pub use pz::api::relays::retry_relay;
 pub use pz::api::stickers::clear_sticker_cache;
+pub use pz::api::stickers::forget_recent_stickers;
 pub use pz::api::stickers::sticker_cache_bytes;
 pub use pz::api::relays::prefer_relay;
 pub use pz::api::messaging::set_conversation_muted;
@@ -49,6 +51,7 @@ pub use pz::devices::link::OwnDevice;
 pub use pz::platform::CoreError;
 use pz::people::requests;
 pub use pz::people::requests::BlockedPerson;
+pub use pz::people::requests::block_message_request;
 pub use pz::people::requests::set_message_requests_enabled;
 pub use pz::people::requests::unblock;
 
@@ -75,6 +78,10 @@ pub struct Facts {
     /// Of the name, the picture and what we say about ourselves.
     pub sharing:    [ProfileSharing; 3],
     pub contacts:   Vec<Person>,
+    /// Not those whose chat is locked or hidden: blocking deletes it, and this page asks for no code.
+    pub blockable:  Vec<Person>,
+    /// Those whose keys we compared.
+    pub compared:   Vec<Person>,
     pub notices:    [bool; 5],
     /// The chats that stay quiet, by their ids.
     pub muted:      Vec<Person>,
@@ -153,6 +160,13 @@ impl Facts {
             .map(|contact| Person { key: contact.ipk, name: contact.name.into() })
             .collect();
         contacts.sort_by_key(|person| person.name.to_lowercase());
+        let checked = app_prefs::with_prefix("checked:");
+        let compared = contacts.iter().filter(|person| checked.iter().any(|(key, _)| key[8..] == person.key.iter().map(|byte| format!("{byte:02x}")).collect::<String>()));
+        let chats = messaging::list_conversations();
+        let open = |person: &&Person| {
+            let locked = chats.iter().any(|chat| chat.locked && chat.peer.as_ref() == Some(&person.key));
+            !locked && !requests::has_hidden_chat(&person.key)
+        };
         let sharing = [ProfileField::Name, ProfileField::Avatar, ProfileField::Bio];
         Self {
             name: profile::profile_name().into(),
@@ -167,9 +181,11 @@ impl Facts {
             strangers: requests::message_requests_enabled(),
             blocked: requests::blocked_people(),
             sharing: sharing.map(|field| profile::profile_sharing(field).unwrap_or(ProfileSharing { accepted_contacts: true, excluded: vec![] })),
+            blockable: contacts.iter().filter(open).cloned().collect(),
+            compared: compared.cloned().collect(),
             contacts,
             notices: NOTICES.map(|key| app_prefs::get(key).is_none_or(|value| value != "false")),
-            muted: messaging::list_conversations()
+            muted: chats
                 .into_iter()
                 .filter(|chat| chat.muted && !(chat.locked || chat.hidden || chat.request))
                 .map(|chat| Person { key: chat.id, name: chat.display_name.into() })

@@ -138,6 +138,10 @@ pub fn blocked_people() -> Vec<BlockedPerson> {
         .collect()
 }
 
+pub fn has_hidden_chat(ipk: &[u8]) -> bool {
+    ipk.try_into().is_ok_and(|peer| crate::locked::hidden::chat_with(peer).is_some())
+}
+
 fn ensure_request(peer: &[u8; 32]) -> Result<()> {
     ensure!(is_request(peer), "This request is no longer available");
     Ok(())

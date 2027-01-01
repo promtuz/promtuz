@@ -18,6 +18,7 @@ use pz::api::stickers::recent_stickers;
 use pz::api::stickers::refresh_sticker_packs;
 use pz::api::stickers::sticker_packs;
 use pz::sync::app_prefs;
+use session::kept::RECENT_PACKS;
 use ui::EmojiPicker;
 use ui::clear;
 use ui::frame_time;
@@ -377,8 +378,12 @@ pub fn panel(emoji: Entity<EmojiPicker>, stickers: bool, window: &mut Frame, cx:
     let grid = cx.new(Grid::new);
     refresh_sticker_packs();
     let packs = cx.background_spawn(async {
-        let packs = sticker_packs().into_iter().map(|it| (it.name.into(), it.stickers));
-        std::iter::once((RECENT.into(), recent_stickers(2 * ACROSS as u32))).chain(packs).collect()
+        let (mut packs, mut recent) = (sticker_packs(), recent_stickers(500));
+        if RECENT_PACKS.is_on() {
+            packs.sort_by_key(|pack| recent.iter().position(|it| it.pack == pack.pack).unwrap_or(usize::MAX));
+        }
+        recent.truncate(2 * ACROSS);
+        std::iter::once((RECENT.into(), recent)).chain(packs.into_iter().map(|it| (it.name.into(), it.stickers))).collect()
     });
     let filled = grid.downgrade();
     cx.spawn(async move |_, cx| {

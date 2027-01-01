@@ -101,6 +101,11 @@ pub fn recent_stickers(limit: u32) -> Vec<StickerRecord> {
         .collect()
 }
 
+#[uniffi::export]
+pub fn forget_recent_stickers() -> Result<(), CoreError> {
+    Ok(db::forget_recents()?)
+}
+
 /// The sticker's AVIF bytes, fetched on first use and cached after.
 #[uniffi::export]
 pub async fn sticker_image(sticker: StickerRecord) -> Result<Vec<u8>, CoreError> {

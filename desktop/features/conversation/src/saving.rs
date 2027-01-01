@@ -1,4 +1,4 @@
-//! Files leave the app: into Downloads, to a chosen place, or a picture to the clipboard.
+//! Files leave the app: into Downloads or another folder, to a chosen place, or a picture to the clipboard.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -17,12 +17,14 @@ use gpui::Context;
 use gpui::Global;
 use gpui::Image;
 use gpui::ImageFormat;
+use gpui::PathPromptOptions;
 use gpui::Task;
 use gpui::Window as Frame;
 use gpui::prelude::*;
 use image::DynamicImage;
 use image::RgbaImage;
 use pz::api::media::get_message_media;
+use session::kept::SaveTo;
 use ui::Choice;
 use ui::Popup;
 use ui::icon;
@@ -48,19 +50,21 @@ impl Conversation {
         };
         let here: Vec<_> = all.iter().filter(|it| it.state == State::Here && it.sort != Sort::Sticker).cloned().collect();
         let one = under.or(all.first().filter(|_| all.len() == 1)).filter(|it| it.state == State::Here && it.sort != Sort::Sticker).cloned();
-        let mut choices = vec![];
+        let (mut choices, place) = (vec![], SaveTo::get());
         if let Some(one) = one {
             if one.sort == Sort::Photo {
                 choices.push(Choice::new("Copy photo", act(|this, media, window, cx| this.copy_photo(&media[0], window, cx).detach(), vec![one.clone()])).icon(icon::actions::outlined::COPY));
             }
             match self.saved_at(&one) {
                 Some(_) => choices.push(Choice::new(REVEAL, act(Self::save, vec![one.clone()])).icon(icon::actions::outlined::EXTERNAL_LINK)),
-                None => choices.push(Choice::new("Save to Downloads", act(Self::save, vec![one.clone()])).icon(icon::actions::outlined::DOWNLOAD)),
+                None if matches!(place, SaveTo::Ask) => {},
+                None => choices.push(Choice::new(format!("Save to {}", place.name()), act(Self::save, vec![one.clone()])).icon(icon::actions::outlined::DOWNLOAD)),
             }
             choices.push(Choice::new("Save as…", act(|this, media, window, cx| this.save_as(&media[0], window, cx), vec![one])).icon(icon::actions::outlined::EXPORT));
         }
         if here.len() > 1 {
-            choices.push(Choice::new("Save all to Downloads", act(Self::save, here)).icon(icon::actions::outlined::DOWNLOAD));
+            let all = if matches!(place, SaveTo::Ask) { "Save all…".into() } else { format!("Save all to {}", place.name()) };
+            choices.push(Choice::new(all, act(Self::save, here)).icon(icon::actions::outlined::DOWNLOAD));
         }
         choices
     }
@@ -70,12 +74,22 @@ impl Conversation {
         self.saved.get(&media.item).filter(|path| path.exists())
     }
 
-    /// Into Downloads, where the last one is shown. One that is there already is only shown.
+    /// To where the person wants files, and the last one is shown. One that is there already is only shown.
     pub(crate) fn save(&mut self, media: Vec<Media>, window: &mut Frame, cx: &mut Context<Self>) {
         let (saved, new): (Vec<_>, Vec<_>) = media.into_iter().partition(|it| self.saved_at(it).is_some());
         if let (Some(path), true) = (saved.last().and_then(|it| self.saved_at(it)), new.is_empty()) {
             return cx.reveal_path(path);
         }
+        let folder = match SaveTo::get() {
+            SaveTo::Ask if new.len() == 1 => return self.save_as(&new[0], window, cx),
+            SaveTo::Ask => {
+                let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Save here".into()) };
+                let asked = choosing(cx.prompt_for_paths(options), cx);
+                cx.background_spawn(async move { asked.await.ok()?.ok()??.pop() })
+            },
+            SaveTo::Folder(folder) => Task::ready(Some(folder)),
+            SaveTo::Downloads => Task::ready(dirs::download_dir().or_else(dirs::home_dir)),
+        };
         let new: Vec<_> = new.into_iter().filter(|it| self.saving.insert(it.item.clone())).collect();
         if new.is_empty() {
             return;
@@ -83,7 +97,8 @@ impl Conversation {
         cx.notify();
         let (chat, items) = (self.chat.clone(), new.iter().map(|it| it.item.clone()).collect::<Vec<_>>());
         let work = cx.background_spawn(async move {
-            let folder = dirs::download_dir().or_else(dirs::home_dir).context("There is no Downloads folder")?;
+            let Some(folder) = folder.await else { return Ok((vec![], None)) };
+            ensure!(folder.is_dir(), "The folder that files are saved to isn’t there. Choose another in Settings, Storage and data.");
             let save = |it: &Media| {
                 for _ in 0..5 {
                     let path = free(&folder, &name_of(it))?;

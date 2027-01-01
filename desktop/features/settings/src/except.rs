@@ -39,6 +39,8 @@ pub struct Out(pub Vec<Vec<u8>>);
 
 pub struct Except {
     title:  &'static str,
+    /// What the button says.
+    done:   &'static str,
     people: Vec<Person>,
     out:    HashSet<Vec<u8>>,
     scroll: ScrollHandle,
@@ -55,9 +57,9 @@ impl Focusable for Except {
 }
 
 impl Except {
-    pub fn new(title: &'static str, people: Vec<Person>, out: &[Vec<u8>], cx: &mut Context<Self>) -> Self {
+    pub fn new(title: &'static str, done: &'static str, people: Vec<Person>, out: &[Vec<u8>], cx: &mut Context<Self>) -> Self {
         let focus = [0; 2].map(|_| cx.focus_handle().tab_stop(true));
-        Self { title, people, out: out.iter().cloned().collect(), scroll: ScrollHandle::new(), focus }
+        Self { title, done, people, out: out.iter().cloned().collect(), scroll: ScrollHandle::new(), focus }
     }
 
     // ponytail: every row is built, fine for some hundred contacts; build only the visible ones past that.
@@ -107,9 +109,10 @@ impl Render for Except {
         let rows: Vec<_> = self.people.iter().enumerate().map(|(i, person)| self.row(i, person, theme, window, cx).into_any_element()).collect();
         let [cancel, save] = &self.focus;
         let cancel = button("Cancel", false, cancel, theme).flex_1().on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)));
-        let save = button("Save", true, save, theme).flex_1().on_click(cx.listener(|this, _, _, cx| {
-            cx.emit(Out(this.out.iter().cloned().collect()));
+        let save = button(self.done, true, save, theme).flex_1().on_click(cx.listener(|this, _, _, cx| {
+            // First, as it gives the keyboard back, and the answer may open a question that takes it.
             cx.emit(DismissEvent);
+            cx.emit(Out(this.out.iter().cloned().collect()));
         }));
         let tall = (rows.len() as f32 * 46.).min(f32::from(window.viewport_size().height) - 260.).clamp(46., 368.);
         let list = div().id("left out").size_full().overflow_y_scroll().track_scroll(&self.scroll).children(rows);
@@ -122,8 +125,7 @@ impl Render for Except {
             .on_action(|_: &ui::FocusPrevious, window, cx| window.focus_prev(cx))
             .w(px(320.))
             .p(px(10.))
-            .child(div().px(px(8.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(self.title))
-            .child(div().px(px(8.)).mt(px(4.)).mb(px(10.)).text_color(theme.muted).child("Pick who to leave out."))
+            .child(div().px(px(8.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).mb(px(10.)).child(self.title))
             .child(div().relative().h(px(tall)).child(list).child(div().absolute().top_0().right(px(-4.)).bottom_0().w_full().child(bar)))
             .child(div().mt(px(14.)).flex().gap(px(8.)).child(cancel).child(save))
     }

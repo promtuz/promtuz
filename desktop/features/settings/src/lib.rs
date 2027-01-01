@@ -108,6 +108,7 @@ enum Page {
     /// Who sees what of our profile.
     Visible,
     Blocked,
+    Compared,
     Encryption,
     Notifications,
     Muted,
@@ -224,7 +225,11 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("Backup", Recovery, "copy restore icloud"),
     ("Automatic backups", Recovery, "schedule background"),
     ("Who can write to you", Privacy, "message requests strangers everyone contacts"),
-    ("Blocked people", Blocked, "unblock"),
+    ("Blocked people", Blocked, "unblock block someone"),
+    ("Compared keys", Compared, "verify security code safety number contacts"),
+    ("Save files to", Storage, "folder downloads ask where"),
+    ("Recently used packs first", Chats, "stickers order"),
+    ("Clear recently used stickers", Chats, "forget recent"),
     ("Who sees your name", Visible, "profile privacy"),
     ("Who sees your photo", Visible, "profile privacy picture"),
     ("Who sees what's about you", Visible, "bio profile privacy"),
@@ -291,6 +296,7 @@ impl Page {
             Privacy => (icon::privacy::filled::LOCK, "Privacy and security"),
             Visible => (icon::privacy::filled::EYE, "Who sees your profile"),
             Blocked => (icon::people::filled::USERS, "Blocked people"),
+            Compared => (icon::privacy::filled::KEY, "Compared keys"),
             Encryption => (icon::privacy::filled::ENCRYPTED, "How your chats are protected"),
             Notifications => (icon::settings::filled::BELL, "Notifications"),
             Muted => (icon::settings::filled::BELL, "Muted chats"),
@@ -307,7 +313,7 @@ impl Page {
     /// The page in the list that leads to it. `None` when it is there itself.
     fn parent(self) -> Option<Self> {
         match self {
-            Visible | Blocked | Encryption => Some(Privacy),
+            Visible | Blocked | Compared | Encryption => Some(Privacy),
             Muted => Some(Notifications),
             Logs => Some(About),
             _ => None,
@@ -757,10 +763,13 @@ impl Settings {
             FINDS.iter().copied().filter(has).filter(|(title, _, _)| match *title {
                 "Open at login" => AtLogin::get(cx).is_some(),
                 "Start hidden" => AtLogin::get(cx) == Some(true),
+                "Notification sound" => platform::HAS_SOUNDS,
+                "Number on the app's icon" => platform::HAS_BADGE,
                 "When the window closes" | "Show in the menu bar" => platform::HAS_MENU_BAR,
                 "Permissions" => cx.try_global::<Permits>().is_some_and(|all| !all.0.is_empty()),
                 "Link a device" | "Remove a device" | "Remove all other devices" | "Recovery phrase" => self.facts.as_ref().is_some_and(|facts| facts.main),
-                "Blocked people" => self.facts.as_ref().is_some_and(|facts| !facts.blocked.is_empty()),
+                "Blocked people" => self.facts.as_ref().is_some_and(|facts| !(facts.blocked.is_empty() && facts.blockable.is_empty())),
+                "Compared keys" => self.facts.as_ref().is_some_and(|facts| !facts.compared.is_empty()),
                 "Muted chats" => self.facts.as_ref().is_some_and(|facts| !facts.muted.is_empty()),
                 "Log out" => self.facts.as_ref().is_some_and(|facts| !facts.main),
                 "Automatic backups" => backup,

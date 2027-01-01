@@ -201,6 +201,11 @@ pub fn recents(limit: u32) -> Vec<StickerRow> {
     .unwrap_or_default()
 }
 
+pub fn forget_recents() -> Result<()> {
+    core().db.messages().lock().execute("DELETE FROM sticker_recents", [])?;
+    Ok(())
+}
+
 pub fn cached_store(id: u16) -> Option<String> {
     one(&core().db.network().lock(), "SELECT base_url FROM stores WHERE id = ?1", [id], |r| r.get(0))
         .ok()
