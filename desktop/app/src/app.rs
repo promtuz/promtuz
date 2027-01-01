@@ -1,14 +1,18 @@
 //! Process-wide setup: menus, shortcuts and the main window.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
+use async_channel::Sender;
 use gpui::App;
 use gpui::AppContext as _;
+use gpui::AssetSource as _;
 use gpui::Bounds;
 use gpui::Global;
 use gpui::Menu;
 use gpui::MenuItem;
 use gpui::OsAction;
+use gpui::QuitMode;
 use gpui::TitlebarOptions;
 use gpui::Window;
 use gpui::WindowBounds;
@@ -19,14 +23,22 @@ use gpui::px;
 use gpui::size;
 
 use notices::Notices;
+use session::Change;
 use session::Session;
 use session::backup::Backups;
+use session::kept::CLOCK;
+use session::kept::LESS_MOTION;
+use session::kept::MENU_BAR;
+use session::kept::START_HIDDEN;
+use session::kept::WHEN_CLOSED;
 use session::update::Update;
 use settings::AtLogin;
 use settings::OpenAtLogin;
+use settings::Permits;
 use ui::Assets;
 use ui::FocusNext;
 use ui::FocusPrevious;
+use ui::LOGO;
 use ui::shortcut;
 
 use crate::faces;
@@ -46,9 +58,31 @@ pub fn run(dir: PathBuf) {
     app.run(|cx| {
         ui::init(cx);
         settings::start(&dir, cx);
-        cx.set_reduce_motion(platform::reduce_motion());
         cx.set_app_identity(session::ID, NAME);
         Session::start(dir, cx);
+        let (choose, chosen) = async_channel::unbounded();
+        CHOSEN.set(choose).ok();
+        follow_choices(cx);
+        cx.subscribe(&Session::get(cx).clone(), |_, change, cx| {
+            if matches!(change, Change::Data(tables) if tables.iter().any(|table| table == "choices")) {
+                follow_choices(cx);
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            while let Ok(open) = chosen.recv().await {
+                cx.update(|cx| {
+                    if !open { return cx.quit() }
+                    open_window(cx);
+                    // It may be in the Dock.
+                    for window in cx.windows() {
+                        window.update(cx, |_, window, _| window.activate_window()).ok();
+                    }
+                    cx.activate(true);
+                });
+            }
+        })
+        .detach();
         Backups::start(cx);
         Update::start(cx);
         Notices::start(cx);
@@ -95,11 +129,36 @@ pub fn run(dir: PathBuf) {
         cx.observe_global::<AtLogin>(set_menus).detach();
         AtLogin::ask(None, cx);
         set_menus(cx);
-        if !platform::was_opened_at_login() && !std::env::args().any(|arg| arg == "--background") {
+        if !(platform::was_opened_at_login() && START_HIDDEN.is_on()) && !std::env::args().any(|arg| arg == "--background") {
             open_window(cx);
             cx.activate(true);
         }
     });
+}
+
+/// What was picked in the menu bar: to open the app, or to quit it.
+static CHOSEN: OnceLock<Sender<bool>> = OnceLock::new();
+
+extern "C" fn choose(open: bool) {
+    CHOSEN.get().map(|chosen| chosen.try_send(open));
+}
+
+fn follow_choices(cx: &mut App) {
+    platform::set_hours([0, 12, 24][CLOCK.get().min(2)]);
+    follow_motion(cx);
+    cx.set_quit_mode(if WHEN_CLOSED.is_on() { QuitMode::LastWindowClosed } else { QuitMode::Default });
+    platform::show_in_menu_bar(MENU_BAR.is_on().then(|| Assets.load(LOGO).ok().flatten()).flatten().as_deref(), choose);
+    cx.refresh_windows();
+}
+
+fn follow_motion(cx: &mut App) {
+    // Linux asks another program for it.
+    let still = cx.background_spawn(async { LESS_MOTION.is_on() || platform::reduce_motion() });
+    cx.spawn(async move |cx| {
+        let still = still.await;
+        cx.update(|cx| cx.set_reduce_motion(still))
+    })
+    .detach();
 }
 
 fn set_menus(cx: &mut App) {
@@ -195,13 +254,8 @@ fn open_window(cx: &mut App) {
             cx.new(|cx| {
                 // The person may have been in System Settings.
                 cx.observe_window_activation(window, |_, _, cx| {
-                    // Linux asks another program for it.
-                    let still = cx.background_spawn(async { platform::reduce_motion() });
-                    cx.spawn(async move |_, cx| {
-                        let still = still.await;
-                        cx.update(|cx| cx.set_reduce_motion(still))
-                    })
-                    .detach();
+                    follow_motion(cx);
+                    Permits::ask(cx);
                     set_menus(cx);
                 })
                 .detach();

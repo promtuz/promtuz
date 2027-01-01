@@ -4,6 +4,7 @@
 - Type : and a word, like :lmao, to find an emoji or a sticker.
 - Choose how you send, what a double click does, your quick reactions, and whether :) becomes an emoji. All in Settings, Chats.
 - Notifications make a sound, can show only who wrote, and the Dock icon can count chats instead of messages.
+- Pick a 12 or 24-hour clock, less motion, an icon in the menu bar, and whether closing the window quits.
 - Share a contact from the paperclip, or send a photo as a file.
 - Compare keys with a contact from their page, to be sure it's really them.
 - Pause a download and continue it later.

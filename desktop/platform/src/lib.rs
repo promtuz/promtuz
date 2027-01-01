@@ -18,6 +18,7 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+use std::sync::atomic::AtomicU8;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -102,6 +103,28 @@ pub struct VideoPlan {
 /// Why nothing can be recorded: we may not, or there is no microphone.
 pub struct Denied(pub bool);
 
+static HOURS: AtomicU8 = AtomicU8::new(0);
+
+/// 12 or 24 for every clock from here on, and 0 for what the system does.
+pub fn set_hours(hours: u8) {
+    HOURS.store(hours, Ordering::Relaxed);
+}
+
+/// `None` is the system's.
+fn twelve_hours() -> Option<bool> {
+    Some(HOURS.load(Ordering::Relaxed)).filter(|hours| *hours > 0).map(|hours| hours == 12)
+}
+
+/// Something the person lets this app do, or not.
+#[derive(Clone)]
+pub struct Permission {
+    pub name:    &'static str,
+    /// `None` while nobody has asked.
+    pub allowed: Option<bool>,
+    /// Where the system lets them change it.
+    pub page:    &'static str,
+}
+
 static HOLDERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Asks the system to leave this app's windows out of screenshots and shared screens, until
@@ -117,5 +140,21 @@ pub fn hide_from_capture(hidden: bool) {
 pub fn hide_new_window() {
     if HOLDERS.load(Ordering::Relaxed) > 0 {
         hide_windows(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clock_follows_what_was_picked() {
+        let afternoon = 15 * 3600 + 5 * 60 - offset_at(0) as i64;
+        set_hours(24);
+        assert_eq!(format_time(afternoon, DateStyle::Clock), "15:05");
+        set_hours(12);
+        let twelve = format_time(afternoon, DateStyle::Clock);
+        assert!(twelve.starts_with("3:05") && twelve.len() > 4, "{twelve}");
+        set_hours(0);
     }
 }

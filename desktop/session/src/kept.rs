@@ -31,6 +31,13 @@ pub const SOUND_OPEN: Setting = Setting("notice-sound-open", 0);
 pub const BADGE: Setting = Setting("badge", 1);
 pub const BADGE_MUTED: Setting = Setting("badge-muted", 0);
 pub const NOTICES: [Setting; 5] = [NAME_ONLY, SOUND, SOUND_OPEN, BADGE, BADGE_MUTED];
+/// The system's, 12 hours, 24 hours.
+pub const CLOCK: Setting = Setting("clock", 0);
+pub const LESS_MOTION: Setting = Setting("less-motion", 0);
+pub const START_HIDDEN: Setting = Setting("start-hidden", 1);
+/// Keeps running, quits.
+pub const WHEN_CLOSED: Setting = Setting("when-closed", 0);
+pub const MENU_BAR: Setting = Setting("menu-bar", 0);
 
 const QUICK: &str = "quick-reactions";
 const USUAL: [&str; 6] = ["❤️", "👍", "👎", "😂", "🔥", "😢"];

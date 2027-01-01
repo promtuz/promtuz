@@ -26,14 +26,19 @@ use session::Session;
 use session::backup::Backups;
 use session::kept::BADGE;
 use session::kept::BADGE_MUTED;
+use session::kept::CLOCK;
 use session::kept::DOUBLE_CLICK;
 use session::kept::FACES;
+use session::kept::LESS_MOTION;
+use session::kept::MENU_BAR;
 use session::kept::NAME_ONLY;
 use session::kept::SEND_WITH;
 use session::kept::SOUND;
 use session::kept::SOUND_OPEN;
+use session::kept::START_HIDDEN;
 use session::kept::SUGGEST_EMOJI;
 use session::kept::Setting;
+use session::kept::WHEN_CLOSED;
 use session::kept::quick_reactions;
 use session::kept::set_quick_reaction;
 use session::outbox::Quality;
@@ -83,6 +88,7 @@ use ui::surface;
 use crate::Event;
 use crate::Page;
 use crate::Page::*;
+use crate::Permits;
 use crate::SOON;
 use crate::Settings;
 use crate::art;
@@ -168,7 +174,8 @@ fn kept_segments(
 ) -> AnyElement {
     let theme = Theme::of(window);
     let this = cx.weak_entity();
-    let choices = segments(title, names, setting.get(), 84., window, cx, move |at, _, cx| {
+    let each = if names.iter().any(|name| name.len() > 10) { 104. } else { 84. };
+    let choices = segments(title, names, setting.get(), each, window, cx, move |at, _, cx| {
         setting.set(at);
         Session::changed(cx);
         this.update(cx, |_, cx| cx.notify()).ok();
@@ -228,7 +235,7 @@ impl Settings {
             Appearance => self.appearance(wide, theme, window, cx),
             Storage => self.storage(wide, theme, window, cx),
             Connection => self.connection(facts, wide, theme, window, cx),
-            General => self.general(theme, window, cx),
+            General => self.general(wide, theme, window, cx),
             About => self.about(theme, window, cx),
             Logs => vec![],
         };
@@ -751,15 +758,34 @@ impl Settings {
         beside("Quick reactions", note, all, wide, theme)
     }
 
-    fn general(&self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn general(&self, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = vec![];
         if let Some(on) = crate::AtLogin::get(cx) {
-            let login = switch("Open at login", "In the background, so that messages keep coming.", on, theme, window, cx);
+            let login = switch("Open at login", "So that messages keep coming.", on, theme, window, cx);
             rows.push(login.on_click(|_, window, cx| window.dispatch_action(Box::new(crate::OpenAtLogin), cx)).into_any_element());
+            if on {
+                rows.push(kept_switch("Start hidden", "Without a window when it opens at login.", START_HIDDEN, theme, window, cx));
+            }
+        }
+        if platform::HAS_MENU_BAR {
+            let note = if WHEN_CLOSED.is_on() { "No messages come until you open it again." } else { "Messages keep coming." };
+            rows.push(kept_segments("When the window closes", note, &["Keep running", "Quit"], WHEN_CLOSED, wide, window, cx));
+            rows.push(kept_switch("Show in the menu bar", "", MENU_BAR, theme, window, cx));
         }
         let keys = way("Keyboard shortcuts", "", "", theme, window, cx).on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Shortcuts)));
         rows.push(keys.into_any_element());
-        vec![part(General, "", rows, theme)]
+        let permits = cx.try_global::<Permits>().map_or(vec![], |all| all.0.clone()).into_iter().map(|it| {
+            let (note, value) = match (it.allowed, it.name) {
+                (None, _) => return row(it.name, "Promtuz asks when it needs it.", theme).into_any_element(),
+                (Some(true), _) => ("", "Allowed"),
+                (Some(false), "Microphone") => ("You can't record voice messages.", "Not allowed"),
+                (Some(false), _) => ("You won't see when someone writes.", "Not allowed"),
+            };
+            way(it.name, note, value, theme, window, cx).on_click(move |_, _, cx| cx.open_url(it.page)).into_any_element()
+        });
+        let permits: Vec<_> = permits.collect();
+        let permits = (!permits.is_empty()).then(|| section("Permissions", permits, "The system decides these, and opens its settings when you click one.", theme).into_any_element());
+        std::iter::once(part(General, "", rows, theme)).chain(permits).collect()
     }
 
     fn notifications(&self, facts: &Facts, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -864,6 +890,10 @@ impl Settings {
             section("Theme", vec![themes], "", theme).into_any_element(),
             section("Color", self.colors(wide, theme, window, cx), "", theme).into_any_element(),
             section("Text size in chats", vec![text_size(theme, window, cx)], "", theme).into_any_element(),
+            section("On screen", vec![
+                kept_segments("Clock", "How times are written.", &["System", "12-hour", "24-hour"], CLOCK, wide, window, cx),
+                kept_switch("Less motion", "Things appear instead of moving. The system's own setting counts too.", LESS_MOTION, theme, window, cx),
+            ], "", theme).into_any_element(),
             part(Appearance, "More", vec![], theme),
         ]
     }

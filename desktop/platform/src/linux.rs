@@ -94,7 +94,7 @@ pub fn format_time(seconds: i64, style: DateStyle) -> String {
     // Sets the locale too.
     LazyLock::force(&HABITS);
     let format = match style {
-        DateStyle::Clock if HABITS.twelve_hours => c"%-I:%M %p",
+        DateStyle::Clock if crate::twelve_hours().unwrap_or(HABITS.twelve_hours) => c"%-I:%M %p",
         DateStyle::Clock => c"%H:%M",
         DateStyle::Weekday => c"%a",
         DateStyle::Day if HABITS.month_first => c"%b %-d",

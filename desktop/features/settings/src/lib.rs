@@ -39,6 +39,7 @@ use gpui::Window;
 use gpui::div;
 use gpui::prelude::*;
 use gpui::px;
+use platform::Permission;
 use session::Change;
 use session::Session;
 use session::backup::Backups;
@@ -158,6 +159,26 @@ pub struct AtLogin {
 
 impl Global for AtLogin {}
 
+/// What the system lets this app do, which it may take a while to say.
+#[derive(Default)]
+pub struct Permits(Vec<Permission>);
+
+impl Global for Permits {}
+
+impl Permits {
+    pub fn ask(cx: &mut App) {
+        let answer = cx.background_spawn(async { platform::permissions() });
+        cx.spawn(async move |cx| {
+            let answer = answer.await;
+            cx.update(|cx| {
+                cx.set_global(Self(answer));
+                cx.refresh_windows();
+            })
+        })
+        .detach();
+    }
+}
+
 impl AtLogin {
     pub fn get(cx: &App) -> Option<bool> {
         cx.try_global::<Self>()?.on
@@ -234,6 +255,8 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("Theme", Appearance, "dark light system mode"),
     ("Dark theme", Appearance, "night mode"),
     ("Color", Appearance, "accent colour tint"),
+    ("Clock", Appearance, "time 12 24 hour am pm"),
+    ("Less motion", Appearance, "animations reduce accessibility"),
     ("Text size", Appearance, "font bigger smaller"),
     ("Storage", Storage, "space disk size"),
     ("Download files automatically", Storage, "media auto download unmetered wifi"),
@@ -247,6 +270,10 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("Always go through a relay", Connection, "ip address privacy proxy"),
     ("Relays", Connection, "server latency network ping"),
     ("Open at login", General, "start startup launch"),
+    ("Start hidden", General, "login startup background window"),
+    ("When the window closes", General, "quit keep running background"),
+    ("Show in the menu bar", General, "tray icon status"),
+    ("Permissions", General, "notifications microphone allow access"),
     ("Keyboard shortcuts", General, "keys hotkeys"),
     ("Version", About, "update check"),
     ("What's new", About, "changes release notes version"),
@@ -645,6 +672,9 @@ impl Settings {
                 self.scrolls.swap(0, 1);
             }
             self.page = page;
+            if page == General {
+                Permits::ask(cx);
+            }
             self.behind = (page.parent().unwrap_or(page), Default::default());
             self.scrolls[0].set_offset(Default::default());
             self.clock = 0.;
@@ -726,6 +756,9 @@ impl Settings {
         if self.query.is_empty() { vec![] } else {
             FINDS.iter().copied().filter(has).filter(|(title, _, _)| match *title {
                 "Open at login" => AtLogin::get(cx).is_some(),
+                "Start hidden" => AtLogin::get(cx) == Some(true),
+                "When the window closes" | "Show in the menu bar" => platform::HAS_MENU_BAR,
+                "Permissions" => cx.try_global::<Permits>().is_some_and(|all| !all.0.is_empty()),
                 "Link a device" | "Remove a device" | "Remove all other devices" | "Recovery phrase" => self.facts.as_ref().is_some_and(|facts| facts.main),
                 "Blocked people" => self.facts.as_ref().is_some_and(|facts| !facts.blocked.is_empty()),
                 "Muted chats" => self.facts.as_ref().is_some_and(|facts| !facts.muted.is_empty()),

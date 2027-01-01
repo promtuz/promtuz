@@ -30,6 +30,7 @@ use objc2_core_video::CVPixelBufferGetWidth;
 
 use crate::DateStyle;
 use crate::Owner;
+use crate::Permission;
 
 unsafe extern "C" {
     fn setxattr(path: *const c_char, name: *const c_char, value: *const c_void, size: usize, position: u32, options: i32) -> i32;
@@ -51,6 +52,9 @@ unsafe extern "C" {
     fn set_badge(count: u32);
     fn post_notice(tag: *const c_char, title: *const c_char, body: *const c_char, can_read: bool, sound: bool) -> bool;
     fn play_chime();
+    fn menu_icon(svg: *const u8, len: usize, chosen: extern "C" fn(bool));
+    fn may_notify() -> i32;
+    fn may_record() -> i32;
     fn watch_path(changed: extern "C" fn(bool));
     fn set_at_login(on: bool);
     fn opened_at_login() -> bool;
@@ -196,6 +200,29 @@ pub fn chime() {
     unsafe { play_chime() };
 }
 
+pub const HAS_MENU_BAR: bool = true;
+
+/// Shows the app in the menu bar while there is a picture, of which only the shape counts. `chosen`
+/// hears `true` for opening the app and `false` for quitting it. Only from the main thread.
+pub fn show_in_menu_bar(svg: Option<&[u8]>, chosen: extern "C" fn(bool)) {
+    let svg = svg.unwrap_or_default();
+    // SAFETY: the picture is copied during the call, and `chosen` stays for as long as the app.
+    unsafe { menu_icon(svg.as_ptr(), svg.len(), chosen) };
+}
+
+/// Blocks.
+pub fn permissions() -> Vec<Permission> {
+    // SAFETY: both only read what the person answered.
+    let all = unsafe {
+        [
+            ("Notifications", may_notify(), "x-apple.systempreferences:com.apple.Notifications-Settings.extension"),
+            ("Microphone", may_record(), "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"),
+        ]
+    };
+    let known = all.into_iter().filter(|(_, answer, _)| *answer >= 0);
+    known.map(|(name, answer, page)| Permission { name, allowed: (answer > 0).then_some(answer > 1), page }).collect()
+}
+
 /// Since the last key or movement, in any app.
 pub fn untouched() -> Duration {
     // The state of the whole session, and every kind of event.
@@ -211,7 +238,11 @@ pub fn reduce_motion() -> bool {
 /// A time the way this person's settings write it.
 pub fn format_time(seconds: i64, style: DateStyle) -> String {
     let template = match style {
-        DateStyle::Clock => "jmm",
+        DateStyle::Clock => match crate::twelve_hours() {
+            Some(true) => "hmm",
+            Some(false) => "Hmm",
+            None => "jmm",
+        },
         DateStyle::Weekday => "EEE",
         DateStyle::Day => "MMMd",
         DateStyle::Full => "yMMMd",

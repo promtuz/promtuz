@@ -172,8 +172,16 @@ pub fn format_time(seconds: i64, style: DateStyle) -> String {
         text(|out| unsafe { GetDateFormatEx(PCWSTR::null(), flags, Some(&at), format, Some(out), PCWSTR::null()) })
     };
     match style {
-        // SAFETY: as above.
-        DateStyle::Clock => text(|out| unsafe { GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(&at), PCWSTR::null(), Some(out)) }),
+        DateStyle::Clock => {
+            let format = match crate::twelve_hours() {
+                Some(true) => w!("h:mm tt"),
+                Some(false) => w!("HH:mm"),
+                None => PCWSTR::null(),
+            };
+            let flags = if format.is_null() { TIME_NOSECONDS } else { Default::default() };
+            // SAFETY: as above.
+            text(|out| unsafe { GetTimeFormatEx(PCWSTR::null(), flags, Some(&at), format, Some(out)) })
+        },
         DateStyle::Weekday => date(ENUM_DATE_FORMATS_FLAGS(0), w!("ddd")),
         DateStyle::Day => {
             // SAFETY: as above.

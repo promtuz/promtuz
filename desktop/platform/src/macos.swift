@@ -105,6 +105,8 @@ public func formatDate(
             let formatter = formatters[template] ?? {
                 let new = DateFormatter()
                 new.timeZone = .autoupdatingCurrent
+                // Made from a name, it has none of the person's own changes, such as 24 hours everywhere.
+                if template.lowercased() == "hmm" { new.locale = Locale(identifier: Locale.current.identifier) }
                 new.setLocalizedDateFormatFromTemplate(template)
                 formatters[template] = new
                 return new
@@ -225,6 +227,64 @@ public func postNotice(
 @_cdecl("play_chime")
 public func playChime() {
     MainActor.assumeIsolated { _ = NSSound(named: "Pop")?.play() }
+}
+
+/// 2 allowed, 1 denied, 0 never asked, -1 unknown.
+@_cdecl("may_notify")
+public func mayNotify() -> Int32 {
+    guard Bundle.main.bundleIdentifier != nil else { return -1 }
+    let answered = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var status = UNAuthorizationStatus.notDetermined
+    UNUserNotificationCenter.current().getNotificationSettings {
+        status = $0.authorizationStatus
+        answered.signal()
+    }
+    guard answered.wait(timeout: .now() + 3) == .success else { return -1 }
+    return status == .notDetermined ? 0 : status == .denied ? 1 : 2
+}
+
+@_cdecl("may_record")
+public func mayRecord() -> Int32 {
+    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+    case .authorized: 2
+    case .notDetermined: 0
+    default: 1
+    }
+}
+
+@MainActor private final class MenuIcon: NSObject {
+    static var shown: MenuIcon?
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    let chosen: @convention(c) (Bool) -> Void
+
+    init(_ image: NSImage, _ chosen: @escaping @convention(c) (Bool) -> Void) {
+        self.chosen = chosen
+        super.init()
+        image.isTemplate = true
+        image.size = NSSize(width: 16, height: 17)
+        image.accessibilityDescription = "Promtuz"
+        item.button?.image = image
+        let menu = NSMenu()
+        for (title, action) in [("Open Promtuz", #selector(open)), ("Quit Promtuz", #selector(quit))] {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        item.menu = menu
+    }
+
+    @objc func open() { chosen(true) }
+    @objc func quit() { chosen(false) }
+}
+
+@_cdecl("menu_icon")
+public func menuIcon(_ svg: UnsafePointer<UInt8>, _ len: Int, _ chosen: @escaping @convention(c) (Bool) -> Void) {
+    let image = len > 0 ? NSImage(data: Data(bytes: svg, count: len)) : nil
+    MainActor.assumeIsolated {
+        guard let image else {
+            if let old = MenuIcon.shown { NSStatusBar.system.removeStatusItem(old.item) }
+            return MenuIcon.shown = nil
+        }
+        if MenuIcon.shown == nil { MenuIcon.shown = MenuIcon(image, chosen) }
+    }
 }
 
 /// 1 while the system opens this at login, 0 while it doesn't, and -1 where it can't: before macOS 13,

@@ -107,7 +107,7 @@ pub fn segments(
             .on_click(move |_, window, cx| set(i, window, cx))
     });
     let choices: Vec<_> = choices.collect();
-    div().relative().flex_none().p(px(2.)).flex().child(surface(12., move |_, _| (back, clear(back)))).child(pill).children(choices)
+    div().relative().flex_none().w(px(4. + wide * choices.len() as f32)).p(px(2.)).flex().child(surface(12., move |_, _| (back, clear(back)))).child(pill).children(choices)
 }
 
 /// The switch at the end of a row that turns with it.

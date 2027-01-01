@@ -56,6 +56,16 @@ pub fn notify(_: &str, _: &str, _: &str, _: bool, _: bool) -> bool {
 
 pub fn chime() {}
 
+// ponytail: Windows has its tray, and only some Linux desktops have one.
+pub const HAS_MENU_BAR: bool = false;
+
+pub fn show_in_menu_bar(_: Option<&[u8]>, _: extern "C" fn(bool)) {}
+
+/// Nothing asks for any here.
+pub fn permissions() -> Vec<crate::Permission> {
+    vec![]
+}
+
 /// No platform watcher here yet; automatic downloads stay off.
 pub fn watch_network(_: extern "C" fn(bool)) {}
 
