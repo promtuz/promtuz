@@ -1,4 +1,6 @@
 use std::f32::consts::TAU;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use gpui::App;
@@ -69,12 +71,16 @@ pub fn half(size: f32) -> Pixels {
     px((size * 2.).round() / 2.)
 }
 
+/// Everything that moves takes five times as long, to look at it closely. Until the app quits.
+pub static SLOW: AtomicBool = AtomicBool::new(false);
+
 /// Seconds since the last frame, for `Motion::step`. `None` for one that starts moving now.
 pub fn frame_time(drawn: Option<Instant>, cx: &App) -> f32 {
     if cx.reduce_motion() {
         return f32::INFINITY;
     }
-    drawn.map_or(0., |drawn| (cx.background_executor().now() - drawn).as_secs_f32().min(0.05))
+    let speed = if SLOW.load(Ordering::Relaxed) { 0.2 } else { 1. };
+    drawn.map_or(0., |drawn| (cx.background_executor().now() - drawn).as_secs_f32().min(0.05) * speed)
 }
 
 pub fn mix(from: Rgba, to: Rgba, t: f32) -> Rgba {

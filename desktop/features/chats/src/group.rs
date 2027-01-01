@@ -654,7 +654,7 @@ impl ChatsScreen {
         });
         let rest: Vec<_> = rules.into_iter().chain(leave).collect();
         let rest = (!rest.is_empty()).then(|| div().mt(px(14.)).child(card(theme, rest)));
-        let content = div().px(px(14.)).pb(px(16.)).child(head).child(actions).children(shared).children(members).children(rest);
+        let content = div().px(px(14.)).pb(px(16.)).child(head).child(actions).children(shared).children(members).children(rest).children(kit::known_as("Chat ID", &chat.id, theme, window, cx));
         div()
             .size_full()
             .child(bar.child(shut).children(edit))

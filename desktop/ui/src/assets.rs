@@ -46,6 +46,7 @@ icons! {
             BROOM = "oi_broom",
             CHECK = "oi_check",
             CHECK_CIRCLE = "oi_check_circle",
+            CODE = "oi_code",
             COMPOSE = "oi_compose",
             COPY = "oi_copy",
             DOWNLOAD = "oi_download",
@@ -174,6 +175,7 @@ icons! {
             LOGS = "i_logs",
             PALETTE = "i_palette",
             RELAY = "i_relay",
+            SLIDERS = "i_sliders",
             STORAGE = "i_storage",
         }
         outlined {

@@ -2,6 +2,7 @@
 
 pub mod backup;
 pub mod bring;
+pub mod developer;
 pub mod devices;
 pub mod erase;
 mod folder;

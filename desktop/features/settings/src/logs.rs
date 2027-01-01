@@ -46,6 +46,8 @@ pub struct Logs {
     trouble:  Vec<Entry>,
     seen:     Option<usize>,
     problems: bool,
+    /// Only to copy, save or share.
+    pub plain: bool,
     shown:    usize,
     /// The latest ones, growing in at the top.
     fresh:    (usize, Motion),
@@ -90,6 +92,7 @@ impl Logs {
             trouble: vec![],
             seen: None,
             problems: false,
+            plain: false,
             shown: SOME,
             fresh: (0, Motion::smooth(1., 0.35)),
             why,
@@ -111,6 +114,12 @@ impl Logs {
             }
         }
         cx.notify();
+    }
+
+    /// How often something went wrong since midnight.
+    pub fn today(&self) -> usize {
+        let today = day(now());
+        self.all.iter().take_while(|it| day(it.at) == today).filter(|it| it.level <= log::Level::Warn).map(|it| it.times).sum()
     }
 
     fn listed(&self) -> impl Iterator<Item = &Entry> {
@@ -176,7 +185,7 @@ impl Logs {
             button("Share the logs in a chat", "Share in a chat", window, cx).on_click(cx.listener(|_, _, _, cx| cx.emit(Share)))
         });
         let buttons = div().flex().gap(px(8.)).child(copy).child(save).children(share);
-        div().flex().flex_wrap().items_center().justify_between().gap(px(10.)).child(which).child(buttons)
+        div().flex().flex_wrap().items_center().justify_between().gap(px(10.)).children((!self.plain).then_some(which)).child(buttons)
     }
 
     /// A card for each day.
@@ -267,7 +276,7 @@ fn day(at: u64) -> i64 {
     local(at).div_euclid(DAY)
 }
 
-fn clock(at: u64) -> String {
+pub(crate) fn clock(at: u64) -> String {
     let secs = local(at).rem_euclid(DAY);
     format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
 }
@@ -282,7 +291,7 @@ impl Render for Logs {
         let mut theme = Theme::of(window);
         let Some(why) = self.why.clone() else {
             let bar = div().py(px(9.)).child(self.bar(theme, window, cx)).into_any_element();
-            return div().child(section("", vec![bar], "", theme)).children(self.days(theme, window, cx)).into_any_element();
+            return div().child(section("", vec![bar], "", theme)).when(!self.plain, |it| it.children(self.days(theme, window, cx))).into_any_element();
         };
         let size = window.viewport_size();
         // What lies on a popup is told apart by the page's color.

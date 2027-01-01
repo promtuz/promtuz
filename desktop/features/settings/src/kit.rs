@@ -124,6 +124,19 @@ pub fn small(id: impl Into<SharedString>, label: &'static str, danger: bool, the
     button(id.into(), theme.card_high, theme, window, cx).px(px(13.)).text_color(color).child(div().relative().child(label))
 }
 
+/// What a chat or person is known by, where developer mode shows it. A click copies it.
+pub fn known_as(title: &'static str, id: &[u8], theme: Theme, window: &mut Window, cx: &mut App) -> Option<Stateful<Div>> {
+    let id: String = id.iter().take(16).map(|byte| format!("{byte:02x}")).collect();
+    session::developer::shows_ids().then(|| {
+        let copy = id.clone();
+        button(format!("Copy {title}").into(), clear(theme.card_high), theme, window, cx)
+            .mt(px(8.)).px(px(8.)).w_full().justify_center().gap(px(6.)).text_size(px(11.)).text_color(theme.muted)
+            .child(div().relative().truncate().child(format!("{title} {id}")))
+            .child(symbol(ui::icon::actions::outlined::COPY, 13., theme.muted).relative())
+            .on_click(move |_, _, cx: &mut App| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone())))
+    })
+}
+
 /// Only an icon, quiet until the pointer is on it.
 pub fn tool(id: impl Into<SharedString>, path: &'static str, theme: Theme, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     button(id.into(), clear(theme.card_high), theme, window, cx).w(px(30.)).justify_center().child(symbol(path, 18., theme.muted).relative())

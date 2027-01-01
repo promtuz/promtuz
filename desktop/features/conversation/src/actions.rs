@@ -1,6 +1,7 @@
 //! What can be done with a message: react, answer, copy, edit, delete.
 
 use gpui::Bounds;
+use session::kept::DEVELOPER;
 use session::kept::quick_reactions;
 use ui::Choice;
 use ui::Popup;
@@ -187,6 +188,10 @@ impl Conversation {
         // Saved Messages have no `sent`.
         if message.kind != Kind::Call && message.sent.is_some_and(|sent| !matches!(sent, Sent::Waiting | Sent::Failed)) {
             choices.push(Choice::new("Info", act(Box::new(|this, message, window, cx| this.info(&message, window, cx)))).icon(icon::settings::outlined::INFO));
+        }
+        if DEVELOPER.is_on() {
+            let items = message.items.clone();
+            choices.push(Choice::new("Inspect", act(Box::new(move |_, _, _, cx| cx.emit(Event::Inspect(items))))).icon(icon::actions::outlined::CODE));
         }
         choices.push(Choice::new("Select", act(Box::new(|this, message, window, cx| this.pick(&message, window, cx)))).icon(icon::actions::outlined::CHECK_CIRCLE));
         choices.push(Choice::new("Delete", act(Box::new(|this, message, window, cx| this.ask_delete(vec![message], window, cx)))).icon(icon::actions::outlined::TRASH).danger());

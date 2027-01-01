@@ -177,6 +177,8 @@ pub enum Event {
     Link(String),
     /// To write to the person on a card.
     Meet(Invite),
+    /// What is known about these, sent as one.
+    Inspect(Vec<Id>),
     /// To send someone's contact here.
     Contact,
     /// The page with every pack, at this one.

@@ -40,6 +40,9 @@ pub const START_HIDDEN: Setting = Setting("start-hidden", 1);
 pub const WHEN_CLOSED: Setting = Setting("when-closed", 0);
 pub const MENU_BAR: Setting = Setting("menu-bar", 0);
 pub const RECENT_PACKS: Setting = Setting("recent-packs-first", 0);
+pub const DEVELOPER: Setting = Setting("developer", 0);
+/// Only while developer mode is on.
+pub const SHOW_IDS: Setting = Setting("show-ids", 0);
 
 const SAVE_TO: &str = "save-to";
 
@@ -122,6 +125,13 @@ pub fn set_quick_reaction(at: usize, emoji: &str) {
 
 fn read(kept: &str) -> BTreeMap<String, String> {
     kept.lines().filter_map(|line| line.split_once(' ')).map(|(name, value)| (name.into(), value.into())).collect()
+}
+
+/// All of them are what they were at first, but for what someone else could see and where files are.
+pub fn reset_all() {
+    ALL.lock().unwrap().retain(|name, _| [NAME_ONLY.0, SAVE_TO].contains(&name.as_str()));
+    // Writes the rest.
+    DEVELOPER.reset();
 }
 
 pub(crate) fn get(name: &str) -> Option<String> {

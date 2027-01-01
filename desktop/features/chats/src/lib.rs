@@ -72,6 +72,8 @@ use session::Session;
 use session::backup::Backups;
 use session::update::Update;
 use settings::Settings;
+use settings::inspect::Inspect;
+use settings::inspect::What;
 use ui::FieldEvent;
 use ui::Motion;
 use ui::Popup;
@@ -552,6 +554,12 @@ impl ChatsScreen {
                     this.close_chat(cx);
                 },
                 Event::Open(popup) => this.open(popup.clone(), cx),
+                Event::Inspect(items) => {
+                    let what = What::Messages(chat.read(cx).chat.clone(), items.clone());
+                    let inspect = cx.new(|cx| Inspect::new(what, cx));
+                    let popup = cx.new(|cx| Popup::view(None, inspect, window, cx));
+                    this.open(popup, cx);
+                },
                 Event::Contact => this.share_contact(window, cx),
                 Event::Meet(invite) => this.meet(invite.clone(), window, cx),
                 Event::Link(link) => this.open_link(link.clone(), window, cx),
@@ -869,6 +877,7 @@ impl ChatsScreen {
 
 impl Render for ChatsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let began = Instant::now();
         let viewport = window.viewport_size();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
         let page = div().id("page").role(Role::Group).absolute().top_0().left_0().size_full().overflow_hidden().text_size(px(14.)).line_height(px(20.));
@@ -885,7 +894,7 @@ impl Render for ChatsScreen {
         }
         // Nothing of it can be seen, nor counts as read.
         if settings.as_ref().is_some_and(|settings| settings.read(cx).covers()) {
-            return self.commands(page, cx).children(settings).children(self.popups.clone());
+            return self.commands(page, cx).children(settings).children(self.popups.clone()).children(ui::meter(began, window));
         }
         let (dot, update) = self.update_button(&frame, window, cx);
         let dot = ui::glide("update dot", dot as u8 as f32, Motion::bouncy, 0.4, window, cx).max(0.);
@@ -942,6 +951,7 @@ impl Render for ChatsScreen {
             .children(settings)
             .children(self.popups.clone())
             .child(typed.absolute())
+            .children(ui::meter(began, window))
     }
 }
 

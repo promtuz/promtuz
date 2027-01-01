@@ -256,7 +256,9 @@ impl Render for Person {
             div().mt(px(8.)).text_center().text_size(px(12.)).line_height(px(16.)).text_color(theme.muted).child("Your first message reaches them as a request.")
         });
         let cards = self.about.as_ref().map(|about| self.cards(about, theme, window, cx)).unwrap_or_default();
-        let content = div().px(px(14.)).pb(px(16.)).child(head).child(div().opacity(come.clamp(0., 1.)).children(tiles).children(note).children(cards));
+        let content = div().px(px(14.)).pb(px(16.)).child(head).child(div().opacity(come.clamp(0., 1.)).children(tiles).children(note).children(cards))
+            .children(self.beside.as_ref().and_then(|chat| kit::known_as("Chat ID", chat, theme, window, cx)))
+            .children(kit::known_as("Person ID", &self.who, theme, window, cx));
         div()
             .relative()
             .size_full()

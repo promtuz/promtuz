@@ -188,7 +188,7 @@ fn kept_segments(
     beside(title, note, choices, wide, theme)
 }
 
-fn kept_switch(
+pub(crate) fn kept_switch(
     title: &'static str, note: &'static str, setting: Setting, theme: Theme, window: &mut Window, cx: &mut Context<Settings>,
 ) -> AnyElement {
     let on = setting.is_on();
@@ -219,11 +219,17 @@ impl Settings {
             Connection => "How your messages, files and calls get to people.",
             General => "How Promtuz behaves on this computer.",
             About => "Free, open and without anyone in the middle.",
-            Logs => "What Promtuz did lately, to find out what went wrong. Names only show here: what you copy, save or share has no messages, names or internet addresses.",
+            Report => "Send what Promtuz did lately to whoever helps you. It has no messages, names or internet addresses.",
+            Advanced => "For when something is off, or you want to look inside.",
+            Developer => "What Promtuz is doing, in its own words.",
+            Logs => "What Promtuz did lately. Names only show here: what you copy, save or share has no messages, names or internet addresses.",
+            Queue => "It goes out as soon as there is a connection, and again until it is there.",
+            Sync => "What this device knows about each of them.",
+            Soon => "Decided on, and not built yet.",
         };
         let title = div().text_size(px(22.)).line_height(px(30.)).font_weight(FontWeight::MEDIUM).text_color(theme.text).child(page.look().1);
         let head = div().child(div().px(px(16.)).child(title).child(div().mt(px(3.)).text_color(theme.muted).child(text)));
-        if page == Logs {
+        if matches!(page, Logs | Report) {
             return head.child(self.logs.clone());
         }
         let Some(facts) = &self.facts else { return head };
@@ -244,7 +250,12 @@ impl Settings {
             Connection => self.connection(facts, wide, theme, window, cx),
             General => self.general(wide, theme, window, cx),
             About => self.about(theme, window, cx),
-            Logs => vec![],
+            Advanced => self.advanced(theme, window, cx),
+            Developer => self.developer(facts, theme, window, cx),
+            Queue => self.queue(theme, window, cx),
+            Sync => self.sync(facts, theme, window, cx),
+            Soon => self.soon(theme),
+            Logs | Report => vec![],
         };
         head.children(parts)
     }
@@ -254,7 +265,7 @@ impl Settings {
         art::travel(wide, self.detour.get().clamp(0., 1.), connected(facts).is_some(), self.clock, this, theme).into_any_element()
     }
 
-    fn view<V: gpui::Render + gpui::Focusable + gpui::EventEmitter<gpui::DismissEvent>>(
+    pub(crate) fn view<V: gpui::Render + gpui::Focusable + gpui::EventEmitter<gpui::DismissEvent>>(
         &self, view: gpui::Entity<V>, window: &mut Window, cx: &mut Context<Self>,
     ) {
         let popup = cx.new(|cx| Popup::view(None, view, window, cx));
@@ -1081,7 +1092,7 @@ impl Settings {
             this.view(news, window, cx);
         }));
         let report = way("Report a problem", "What happened lately, without names or messages.", "", theme, window, cx)
-            .on_click(cx.listener(|this, _, window, cx| this.enter(Logs, window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.enter(Report, window, cx)));
         let version = [Some(head.into_any_element()), newer, early, Some(news.into_any_element())].into_iter().flatten().collect();
         vec![
             section("", version, "", theme).into_any_element(),

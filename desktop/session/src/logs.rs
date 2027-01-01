@@ -118,7 +118,7 @@ pub(crate) fn init() {
     line(log::Level::Info, "desktop", about());
 }
 
-fn about() -> String {
+pub(crate) fn about() -> String {
     format!("Promtuz Desktop {}, {}", env!("CARGO_PKG_VERSION"), platform::system())
 }
 
@@ -283,7 +283,7 @@ fn line(level: log::Level, target: &str, text: impl Display) {
     }
 }
 
-fn stamp(millis: u64) -> String {
+pub(crate) fn stamp(millis: u64) -> String {
     let secs = millis / 1000;
     // Howard Hinnant's `civil_from_days`, counting years from March.
     let days = secs / 86_400 + 719_468;

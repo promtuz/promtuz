@@ -1,8 +1,10 @@
 //! Everything that can be set, and how this Promtuz is connected and protected.
 
 mod art;
+mod developer;
 mod devices;
 mod except;
+pub mod inspect;
 pub mod kit;
 pub mod logs;
 mod look;
@@ -119,13 +121,20 @@ enum Page {
     Storage,
     Connection,
     General,
-    About,
+    Advanced,
+    Developer,
     Logs,
+    /// What waits to be sent.
+    Queue,
+    Sync,
+    Soon,
+    About,
+    Report,
 }
 
 use Page::*;
 
-const GROUPS: [&[Page]; 4] = [&[Devices, Recovery], &[Privacy, Notifications, Chats, Appearance], &[Storage, Connection, General], &[About]];
+const GROUPS: [&[Page]; 4] = [&[Devices, Recovery], &[Privacy, Notifications, Chats, Appearance], &[Storage, Connection, General], &[Advanced, About]];
 
 /// Decided on and not built: where its row is, under which title, and what it says. Building one deletes its line.
 const SOON: &[(Page, &str, &str, &str)] = &[
@@ -282,9 +291,21 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("Show in the menu bar", General, "tray icon status"),
     ("Permissions", General, "notifications microphone allow access"),
     ("Keyboard shortcuts", General, "keys hotkeys"),
+    ("Developer mode", Advanced, "debug inspect message id"),
+    ("Reset settings", Advanced, "default factory"),
+    ("Look something up", Developer, "message chat device id inspect debug find"),
+    ("Show IDs in chats", Developer, "debug"),
+    ("Logs", Logs, "debug warnings errors"),
+    ("Waiting to send", Queue, "outbox unsent messages"),
+    ("Connect again", Developer, "reconnect relay"),
+    ("Send everything that is waiting", Developer, "retry outbox"),
+    ("Check the database", Developer, "integrity corrupt"),
+    ("Show frame time", Developer, "fps slow lag drawing"),
+    ("Slow animations down", Developer, "motion drawing"),
+    ("Coming soon", Soon, "planned roadmap"),
     ("Version", About, "update check"),
     ("What's new", About, "changes release notes version"),
-    ("Report a problem", Logs, "logs error debug bug share diagnose what went wrong"),
+    ("Report a problem", Report, "logs error debug bug share diagnose what went wrong"),
     ("Source code", About, "github open"),
     ("License", About, "agpl"),
 ];
@@ -308,7 +329,13 @@ impl Page {
             Connection => (icon::settings::filled::CONNECTIONS, "Connection"),
             General => (icon::settings::filled::GEAR, "General"),
             About => (icon::settings::filled::INFO, "Help and about"),
-            Logs => (icon::settings::filled::LOGS, "Report a problem"),
+            Report => (icon::settings::filled::LOGS, "Report a problem"),
+            Advanced => (icon::settings::filled::SLIDERS, "Advanced"),
+            Developer => (icon::settings::filled::SLIDERS, "Developer tools"),
+            Logs => (icon::settings::filled::LOGS, "Logs"),
+            Queue => (icon::settings::filled::LOGS, "Waiting to send"),
+            Sync => (icon::devices::filled::DEVICES, "Your devices"),
+            Soon => (icon::settings::filled::INFO, "Coming soon"),
         }
     }
 
@@ -317,7 +344,8 @@ impl Page {
         match self {
             Visible | Blocked | Compared | Encryption => Some(Privacy),
             Muted => Some(Notifications),
-            Logs => Some(About),
+            Developer | Logs | Queue | Sync | Soon => Some(Advanced),
+            Report => Some(About),
             _ => None,
         }
     }
@@ -382,6 +410,7 @@ pub struct Settings {
     mark:     [Motion; 2],
     me:       me::Me,
     logs:     Entity<logs::Logs>,
+    tools:    developer::Tools,
     field:    Entity<TextField>,
     query:    SharedString,
     focus:    FocusHandle,
@@ -447,7 +476,9 @@ impl Settings {
         .detach();
         let logs = cx.new(|cx| logs::Logs::new(None, window, cx));
         cx.subscribe(&logs, |_, _, _: &logs::Share, cx| cx.emit(Event::Logs)).detach();
+        let tools = developer::Tools::new(window, cx);
         let mut this = Self {
+            tools,
             logging_out: false,
             linking: devices::Linking::default(),
             facts: None,
@@ -544,6 +575,7 @@ impl Settings {
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
+        self.read_queue(cx);
         if self.reading.is_some() {
             self.again = true;
             return;
@@ -695,6 +727,10 @@ impl Settings {
         if page == General {
             AtLogin::ask(None, cx);
         }
+        if matches!(page, Logs | Report) {
+            self.logs.update(cx, |logs, _| logs.plain = page == Report);
+        }
+        self.read_queue(cx);
         cx.notify();
     }
 
@@ -762,7 +798,7 @@ impl Settings {
         let downloads = platform::watches_network();
         let auto_downloads = self.facts.as_ref().is_some_and(|facts| facts.downloads.auto);
         if self.query.is_empty() { vec![] } else {
-            FINDS.iter().copied().filter(has).filter(|(title, _, _)| match *title {
+            FINDS.iter().copied().filter(has).filter(|(_, page, _)| !page.is_tool() || session::kept::DEVELOPER.is_on()).filter(|(title, _, _)| match *title {
                 "Open at login" => AtLogin::get(cx).is_some(),
                 "Start hidden" => AtLogin::get(cx) == Some(true),
                 "Notification sound" => platform::HAS_SOUNDS,
@@ -1050,7 +1086,7 @@ impl Settings {
         let column = COLUMN.min(wide - if narrow { 24. } else { 48. });
         let mut pages = vec![];
         // A page behind another comes from the right and goes back there.
-        let deep = |page: Page| page.parent().is_some() as i32;
+        let deep = |page: Page| page.parent().is_some() as i32 + (page.is_tool() && page != Developer) as i32;
         let side = self.last.map_or(0, |last| deep(self.page) - deep(last)) as f32;
         let last = self.last.filter(|_| turn < 0.5).map(|page| (page, 1, 1. - turn * 2., 0.));
         for (page, i, shown, down) in last.into_iter().chain([(self.page, 0, ((turn - 0.25) / 0.75).max(0.), (1. - turn) * 14.)]) {

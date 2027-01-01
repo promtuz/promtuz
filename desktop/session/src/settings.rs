@@ -32,6 +32,7 @@ pub use pz::api::profile::update_profile_sharing;
 use pz::api::relays;
 pub use pz::api::relays::RelayCircuit;
 pub use pz::api::relays::RelayStat;
+pub use pz::api::relays::connect_relay;
 pub use pz::api::relays::forget_relay;
 pub use pz::api::relays::retry_relay;
 pub use pz::api::stickers::clear_sticker_cache;
