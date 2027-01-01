@@ -246,7 +246,7 @@ pub async fn process_inbound_envelope<C: DhtClient>(
         MlsEnvelopeP::GroupMemberRequest { .. } | MlsEnvelopeP::PairDecline(_) => {}, /* fixed-size, no cap */
         MlsEnvelopeP::DeviceListUpdate(_) => {}, /* verify() caps it at MAX_DEVICES */
         MlsEnvelopeP::DeviceKem(_) | MlsEnvelopeP::DeviceGrants(_) | MlsEnvelopeP::Device(_) => {}, /* the frame caps them */
-        MlsEnvelopeP::GroupMigrationReady { .. } => {},
+        MlsEnvelopeP::GroupMigrationReady { .. } | MlsEnvelopeP::GroupReturn { .. } => {},
         MlsEnvelopeP::ContactRequest { .. } => {},
     }
 
@@ -265,6 +265,10 @@ pub async fn process_inbound_envelope<C: DhtClient>(
         },
         MlsEnvelopeP::GroupMemberRequest { group, request } => {
             crate::groups::member_requests::received(group.0, request)?;
+            Ok(InboundDecoded::ApplicationBuffered)
+        },
+        MlsEnvelopeP::GroupReturn { group, step } => {
+            crate::groups::member_requests::returning(group.0, sender_ipk, step);
             Ok(InboundDecoded::ApplicationBuffered)
         },
         MlsEnvelopeP::GroupWelcome { welcome, history, signature } => {

@@ -194,3 +194,79 @@ fn a_former_member_is_let_back_in() {
         Ok(())
     });
 }
+
+/// Someone who set their account up again returns to a group as a device it never seated, keeping
+/// their role: as its owner who commits, as another admin and as a member.
+fn a_restored_member_returns(who: usize) {
+    Network::start().unwrap().run(|net| {
+        let mut all = vec![net.device("alice")?, net.device("bob")?, net.device("carol")?];
+        for (device, name) in all.iter_mut().zip(["Alice", "Bob", "Carol"]) {
+            device.enroll(name)?;
+        }
+        let ids = all.iter_mut().map(|d| d.ipk()).collect::<anyhow::Result<Vec<_>>>()?;
+        for friend in 1..3 {
+            let invite = all[friend].invite()?;
+            all[0].pair(&invite)?;
+            let chat = all[0].chat_with(&ids[friend])?;
+            all[0].send(&chat, "hi")?;
+            eventually(WAIT, "paired", || Ok((statuses(&mut all[0], &chat, &["hi".into()])?[0] >= 3).then_some(())))?;
+        }
+        let group = all[0].call(json!({ "cmd": "create_group", "title": "Friends", "members": ids[1..] }))?;
+        let group = group.as_str().unwrap_or_default().to_owned();
+        let gid = all[0].group_of(&group)?.expect("a group");
+        all[0].call(json!({ "cmd": "set_role", "conversation": group, "member": ids[1], "role": 1 }))?;
+        let in_group = |d: &mut Device| -> anyhow::Result<Option<String>> {
+            Ok(d.report()?["chats"].as_array().into_iter().flatten().find(|c| c["group"] == gid.as_str()).and_then(|c| c["id"].as_str().map(str::to_owned)))
+        };
+        let everyone = |all: &mut [Device], from: usize, text: &str| -> anyhow::Result<()> {
+            let chat = eventually(WAIT, "the sender has the group", || in_group(&mut all[from]))?;
+            all[from].send(&chat, text)?;
+            for (i, d) in all.iter_mut().enumerate().filter(|(i, _)| *i != from) {
+                eventually(WAIT, &format!("{i} got {text}"), || {
+                    let Some(chat) = in_group(d)? else { return Ok(None) };
+                    Ok(d.texts(&chat)?.iter().any(|m| m["content"] == text).then_some(()))
+                })?;
+            }
+            Ok(())
+        };
+        everyone(&mut all, 0, "first")?;
+        everyone(&mut all, 2, "second")?;
+
+        let words = all[who].call(json!({ "cmd": "phrase" }))?;
+        let backup = all[who].call(json!({ "cmd": "backup" }))?;
+        all[who].stop()?;
+        let mut again = net.device("again")?;
+        again.call(json!({ "cmd": "restore", "words": words, "name": "Again" }))?;
+        again.call(json!({ "cmd": "restore_backup", "blob": backup }))?;
+        all[who] = again;
+        for from in [who, (who + 1) % 3, (who + 2) % 3] {
+            eventually(WAIT, "back in the group", || Ok(chat_leaves(&mut all[who], &gid)?.filter(|n| *n == 3)))?;
+            everyone(&mut all, from, &format!("after, from {from}"))?;
+        }
+        // Roles hold, so whoever could change the group still can.
+        let admin = if who == 1 { 1 } else { 0 };
+        let chat = in_group(&mut all[admin])?.expect("the group");
+        all[admin].call(json!({ "cmd": "remove_member", "conversation": chat, "member": ids[2] }))?;
+        eventually(WAIT, "the change is carried out", || Ok(chat_leaves(&mut all[1], &gid)?.filter(|n| *n == 2)))?;
+        Ok(())
+    });
+}
+
+fn chat_leaves(d: &mut Device, gid: &str) -> anyhow::Result<Option<u64>> {
+    Ok(d.report()?["chats"].as_array().into_iter().flatten().find(|c| c["group"] == gid).and_then(|c| c["leaves"].as_u64()))
+}
+
+#[test]
+fn a_restored_owner_returns_to_their_group() {
+    a_restored_member_returns(0)
+}
+
+#[test]
+fn a_restored_admin_returns_to_their_group() {
+    a_restored_member_returns(1)
+}
+
+#[test]
+fn a_restored_member_returns_to_their_group() {
+    a_restored_member_returns(2)
+}

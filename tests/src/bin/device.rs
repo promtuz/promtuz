@@ -408,6 +408,7 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
             json!(api::messaging::add_group_members(bytes(cmd, "conversation")?, members).await?)
         },
         "remove_member" => json!(api::messaging::remove_group_member(bytes(cmd, "conversation")?, bytes(cmd, "member")?).await?),
+        "set_role" => json!(api::messaging::set_group_role(bytes(cmd, "conversation")?, bytes(cmd, "member")?, cmd["role"].as_u64().unwrap_or(0) as u8).await?),
         "leave" => {
             api::messaging::leave_group(bytes(cmd, "conversation")?).await?;
             Value::Null

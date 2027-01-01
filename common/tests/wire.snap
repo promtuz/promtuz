@@ -47,7 +47,7 @@ QueryP: PubAddress
 QueryResultP: PubAddress NotFound Error
 PresenceState: Online Idle Offline
 PresenceMode: Active Idle
-MlsEnvelopeP: Application Welcome PairDecline ContactRequest GroupApplication GroupWelcome GroupMemberRequest GroupMigrationReady GroupMigrationWelcome DeviceListUpdate DeviceKem DeviceGrants Device
+MlsEnvelopeP: Application Welcome PairDecline ContactRequest GroupApplication GroupWelcome GroupMemberRequest GroupMigrationReady GroupMigrationWelcome DeviceListUpdate DeviceKem DeviceGrants Device GroupReturn
 Body: Text Image Attachment Sticker Voice
 CallMsg: Offer Ringing Answer Candidate Media Camera Restart End
 CallCandidate: Host ServerReflexive Relayed

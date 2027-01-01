@@ -5,6 +5,7 @@
 - Stickers have a page of their own. Name them, drag them into order or from pack to pack, and bring them in from files, WhatsApp pack files, Signal packs and Discord links.
 - Moving stickers move, in chats and where you choose them.
 - Packs made before December open again when you tap one of their stickers.
+- Setting your account up again brings you back into your groups, once an admin there has this version too.
 - Change a sticker's picture: crop, turn or straighten it, take out the background, write on it, or shorten a moving one.
 - Still WebP pictures can be sent and used as your photo.
 - Choose how you send, what a double click does, your quick reactions, and whether :) becomes an emoji. All in Settings, Chats.

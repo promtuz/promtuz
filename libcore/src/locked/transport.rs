@@ -167,7 +167,8 @@ fn envelope_group(envelope: &common::proto::mls_wire::MlsEnvelopeP) -> Option<[u
         Welcome(e) | GroupWelcome { welcome: e, .. } => Some(e.group_id.0),
         GroupMemberRequest { group, .. }
         | GroupMigrationReady { group, .. }
-        | GroupMigrationWelcome { group, .. } => Some(group.0),
+        | GroupMigrationWelcome { group, .. }
+        | GroupReturn { group, .. } => Some(group.0),
         _ => None,
     }
 }

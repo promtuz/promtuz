@@ -680,6 +680,24 @@ pub enum MlsEnvelopeP {
     DeviceGrants(crate::proto::device_channel::Grants),
     /// To our own account: one message on the sender's device chain.
     Device(crate::proto::device_channel::DeviceEnvelope),
+    /// Not MLS: lets a restored member back in, whose device isn't the one that was seated.
+    GroupReturn { group: Bytes<32>, step: GroupReturn },
+}
+
+/// A refresh swaps the leaf of the device that asks, and a restored one has none. It signs its own
+/// seating instead, which takes the epoch it can't know.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GroupReturn {
+    /// From who will commit it.
+    Place {
+        epoch:  u64,
+        branch: Bytes<32>,
+        /// The asker's devices that are in the group.
+        #[serde(deserialize_with = "crate::proto::pack::bounded_vec::<_, _, 64>")]
+        seated: Vec<crate::proto::device::DeviceId>,
+    },
+    /// The answer: [`GroupChange::Devices`].
+    Swap(SignedChange),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -484,6 +484,9 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
                 GroupChange::Remove { .. } | GroupChange::Leave { .. } | GroupChange::MemberRequest(_)
             );
             ensure!(!names_someone || !removes.is_empty(), "that member is not in this group");
+            // Nobody of theirs is left in the group to pass a Welcome on.
+            let returns = matches!(&signed.change, GroupChange::Devices { list, remove, .. }
+                if devices::present(group, &list.ipk.0).iter().all(|d| remove.contains(d)));
             let recipients = devices::with_siblings(
                 group.roster().into_iter().filter(|r| *r != our_ipk).collect(),
                 our_ipk,
@@ -545,7 +548,7 @@ async fn commit_change(conversation: [u8; 16], signed: SignedChange) -> Result<(
                 0,
             )?;
             if let Some(welcome) = welcome {
-                if signed.by.0 == our_ipk {
+                if signed.by.0 == our_ipk || returns {
                     for (who, _, kp_ref) in &joiners {
                         jobs.push(welcome_job(
                             &welcome,
