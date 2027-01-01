@@ -783,7 +783,9 @@ impl Settings {
         let forget = small("Clear recently used stickers", "Clear", false, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
             this.change(|_| (), async { forget_recent_stickers() }, window, cx);
         }));
+        let edit = small("Your stickers", "Open", false, theme, window, cx).on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Stickers)));
         let stickers = vec![
+            row("Your stickers", "Bring them in from files and other apps, name them and move them between packs.", theme).child(edit).into_any_element(),
             kept_switch("Recently used packs first", "", RECENT_PACKS, theme, window, cx),
             row("Clear recently used stickers", "The packs stay.", theme).child(forget).into_any_element(),
         ];

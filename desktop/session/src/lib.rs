@@ -1,6 +1,7 @@
 //! Starts libcore and carries its events, which arrive on core's threads, to the UI thread.
 
 pub mod backup;
+pub mod bring;
 pub mod devices;
 pub mod erase;
 mod folder;

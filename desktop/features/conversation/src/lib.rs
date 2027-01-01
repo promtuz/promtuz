@@ -21,8 +21,11 @@ mod record;
 mod pictures;
 mod saving;
 mod shared;
+mod shelf;
 mod stage;
+mod sticker_card;
 mod sticker_pack;
+pub mod sticker_page;
 mod stickers;
 mod suggest;
 mod swipe;
@@ -81,7 +84,6 @@ use gpui::point;
 use gpui::prelude::*;
 use gpui::px;
 use pz::api::media::send_voice;
-use pz::api::stickers::StickerPackRecord;
 use pz::api::stickers::StickerRecord;
 use pz::api::stickers::send_sticker;
 use pz::api::messaging;
@@ -125,8 +127,8 @@ pub use crate::saving::choosing;
 pub use crate::shared::Shared;
 pub use crate::shared::Leaves;
 pub use crate::shared::has_shared;
-pub use crate::sticker_pack::Made;
-pub use crate::sticker_pack::PackMaker;
+pub use crate::sticker_page::Said;
+pub use crate::sticker_page::StickerPage;
 pub use crate::saving::is_choosing;
 use crate::message::Kind;
 use crate::message::Loaded;
@@ -176,8 +178,8 @@ pub enum Event {
     Meet(Invite),
     /// To send someone's contact here.
     Contact,
-    /// To make a pack of stickers, or to add to one.
-    MakePack(Option<StickerPackRecord>),
+    /// The page with every pack, at this one.
+    Stickers(Option<Id>),
 }
 
 #[derive(Clone, Copy, PartialEq)]

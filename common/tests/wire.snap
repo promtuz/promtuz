@@ -68,7 +68,7 @@ ForwardOutcome: Delivered Stored NotOwner QueueFull BadSig RateLimited
 GatewayRequest: Register Wake Store
 RegisterResponse: Registered Rejected
 PushProvider: Fcm Apns UnifiedPush
-StoreRequest: PutBlob PutManifest
+StoreRequest: PutBlob PutManifest PutDetails
 StoreReject: BadSignature NotOwner StaleVersion TooLarge QuotaExceeded WrongStore Unavailable PackFull MissingBlob
 StoreResponse: Ok Rejected
 ResolverPacket: Lifetime

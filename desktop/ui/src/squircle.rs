@@ -107,6 +107,10 @@ impl Squircle {
         self.paint(PathBuilder::stroke(width), color, window);
     }
 
+    pub fn dashes(&self, width: Pixels, dash: Pixels, color: Rgba, window: &mut Window) {
+        self.paint(PathBuilder::stroke(width).dash_array(&[dash, dash]), color, window);
+    }
+
     /// The first `part` of its edge, clockwise from the middle of the top.
     pub fn trace(&self, width: Pixels, part: f32, color: Rgba, window: &mut Window) {
         let top = point(self.bounds.center().x, self.bounds.top());

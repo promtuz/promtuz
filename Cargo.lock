@@ -1635,6 +1635,7 @@ dependencies = [
 name = "core"
 version = "0.1.0"
 dependencies = [
+ "aes 0.9.4",
  "android_logger",
  "anyhow",
  "argon2",
@@ -1642,6 +1643,7 @@ dependencies = [
  "bip39",
  "blake3",
  "call",
+ "cbc",
  "chacha20poly1305 0.11.0",
  "ciborium",
  "common",
@@ -1649,6 +1651,7 @@ dependencies = [
  "expect-test",
  "hex",
  "hkdf 0.13.0",
+ "hmac 0.13.0",
  "hpke-rs 0.8.2",
  "hpke-rs-crypto 0.8.1",
  "hpke-rs-libcrux 0.8.2",
@@ -8747,6 +8750,7 @@ dependencies = [
  "blake3",
  "call",
  "chacha20poly1305 0.11.0",
+ "common",
  "core",
  "dirs 7.0.0",
  "gpui",
@@ -8759,7 +8763,9 @@ dependencies = [
  "rand 0.10.5",
  "rqrr",
  "rusqlite",
+ "serde_json",
  "zeroize",
+ "zip",
 ]
 
 [[package]]
@@ -9915,6 +9921,12 @@ name = "twox-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
+
+[[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "typenum"
@@ -11905,6 +11917,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "zip"
+version = "9.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2818a6b0a5ec71ca380f55ac6af397b26bfdb8e3764115e2e628245e096a6611"
+dependencies = [
+ "constant_time_eq",
+ "crc32fast",
+ "flate2",
+ "getrandom 0.4.4",
+ "indexmap 2.15.0",
+ "libc",
+ "memchr",
+ "nix",
+ "typed-path",
+ "windows-sys 0.101.0",
+ "zeroize",
+ "zopfli",
+]
+
+[[package]]
 name = "zlib-rs"
 version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11924,6 +11956,18 @@ checksum = "5c1011bb7a399425406a26c6f596feccb54832e0aa26faec7281561a5c514cc1"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "zopfli"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
+dependencies = [
+ "bumpalo",
+ "crc32fast",
+ "log",
+ "simd-adler32",
 ]
 
 [[package]]

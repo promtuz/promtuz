@@ -11,6 +11,7 @@ use crate::api::messaging::on_runtime;
 use crate::account::identity::Identity;
 use crate::stickers::store as db;
 use crate::stickers::store::StickerRow;
+use crate::stickers::tray;
 use crate::platform::CoreError;
 use crate::state::core;
 use crate::stickers::SourceImage;
@@ -143,6 +144,94 @@ pub async fn install_sticker_pack(sticker: StickerRecord) -> Result<(), CoreErro
 pub fn remove_sticker_pack(pack: Vec<u8>) -> Result<(), CoreError> {
     let pack = fixed::<16>(&pack, "dispatch_id")?;
     crate::stickers::remove(&pack).map_err(Into::into)
+}
+
+/// A sticker with what it is called, by which it is suggested.
+#[derive(uniffi::Record, Clone, PartialEq, Debug)]
+pub struct NamedSticker {
+    pub sticker: StickerRecord,
+    pub name: String,
+    /// One after another, without spaces.
+    pub emoji: String,
+}
+
+/// The stickers of a kept pack, in order.
+#[uniffi::export]
+pub fn named_stickers(pack: Vec<u8>) -> Result<Vec<NamedSticker>, CoreError> {
+    let id = fixed::<16>(&pack, "pack id")?;
+    let Some(pack) = db::get_pack(&id) else { return Ok(vec![]) };
+    let labels = db::labels_of(&id);
+    let named = |row: &StickerRow| {
+        let label = labels.iter().find(|it| it.id == row.sticker_id).map(|it| (it.name.clone(), it.emoji.clone()));
+        let (name, emoji) = label.unwrap_or_default();
+        NamedSticker { sticker: record(row, &pack.token, pack.store_id), name, emoji }
+    };
+    Ok(db::stickers_of(&id).map_err(anyhow::Error::from)?.iter().map(named).collect())
+}
+
+/// Makes a pack of ours hold exactly these, in this order, and publishes it. They may come from
+/// other packs and from the tray. A pack id that isn't known here makes a new pack. `seen` is what
+/// the pack had when it was shown, so that what was added since then stays.
+#[uniffi::export]
+pub async fn edit_sticker_pack(
+    pack: Vec<u8>, name: String, stickers: Vec<NamedSticker>, seen: Vec<Vec<u8>>,
+) -> Result<(), CoreError> {
+    let pack = fixed::<16>(&pack, "pack id")?;
+    let wanted = stickers.into_iter().map(|it| {
+        Ok(crate::stickers::Wanted {
+            from: to_ref(&it.sticker)?,
+            width: it.sticker.width as u16,
+            height: it.sticker.height as u16,
+            name: it.name,
+            emoji: it.emoji,
+        })
+    });
+    let wanted = wanted.collect::<Result<Vec<_>, CoreError>>()?;
+    let seen = seen.iter().map(|it| fixed::<32>(it, "sticker id")).collect::<Result<Vec<_>, _>>()?;
+    on_runtime(async move { crate::stickers::edit(pack, name, wanted, &seen).await.inspect_err(log_publish) })
+        .await
+}
+
+/// What was brought in and is in no pack yet, on this device only.
+#[uniffi::export]
+pub fn sticker_tray() -> Vec<NamedSticker> {
+    tray::all().into_iter().map(|(id, it)| in_tray(id, it)).collect()
+}
+
+fn in_tray(id: [u8; 32], it: tray::Kept) -> NamedSticker {
+    let sticker = StickerRecord {
+        pack: tray::TRAY.to_vec(),
+        id: id.to_vec(),
+        token: vec![0; 32],
+        store: 0,
+        width: it.width as u32,
+        height: it.height as u32,
+    };
+    NamedSticker { sticker, name: it.name, emoji: it.emoji }
+}
+
+#[uniffi::export]
+pub fn add_to_sticker_tray(
+    image: Arc<super::media::StickerArtifact>, name: String, emoji: String,
+) -> Result<NamedSticker, CoreError> {
+    let image = image.take()?;
+    let (width, height) = (image.width as u16, image.height as u16);
+    let kept = tray::Kept { width, height, name, emoji, added: common::utils::now_ms(), avif: image.bytes };
+    Ok(in_tray(tray::add(&kept)?, kept))
+}
+
+/// The pictures behind a link to a Signal pack or a Discord sticker, each with its emoji, and
+/// what the pack is called.
+pub async fn linked_stickers(link: String) -> Result<(String, Vec<(Vec<u8>, String)>), CoreError> {
+    on_runtime(async move { crate::stickers::links::open(&link).await }).await
+}
+
+#[uniffi::export]
+pub fn remove_from_sticker_tray(ids: Vec<Vec<u8>>) -> Result<(), CoreError> {
+    for id in ids {
+        tray::remove(&fixed::<32>(&id, "sticker id")?)?;
+    }
+    Ok(())
 }
 
 fn log_publish(e: &anyhow::Error) {

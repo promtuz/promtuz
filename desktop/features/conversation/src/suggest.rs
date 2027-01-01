@@ -6,6 +6,8 @@ use gpui::ClickEvent;
 use gpui::Div;
 use gpui::Entity;
 use gpui::MouseButton;
+use pz::api::stickers::NamedSticker;
+use pz::api::stickers::named_stickers;
 use pz::api::stickers::sticker_packs;
 use session::kept::FACES;
 use session::kept::SUGGEST_EMOJI;
@@ -14,6 +16,7 @@ use ui::emoji_called;
 
 use super::*;
 use crate::composer::stay;
+use crate::shelf::Query;
 use crate::stickers::ACROSS;
 use crate::stickers::CELL;
 use crate::stickers::Grid;
@@ -24,15 +27,15 @@ const MOST: usize = 6;
 const ROW: f32 = 34.;
 const TITLE: f32 = 26.;
 
-type Packs = Vec<(String, Vec<StickerRecord>)>;
+type Packs = Vec<(String, Vec<NamedSticker>)>;
 
 pub struct Suggest {
     /// The `:` and what follows, in the text.
     range:    Range<usize>,
     /// How each is written, and the emoji.
     emoji:    Vec<(&'static str, &'static str)>,
-    /// How many stickers follow them, and whose they are.
-    stickers: (usize, SharedString),
+    /// The stickers that follow them, and what is said about them.
+    stickers: (Vec<StickerRecord>, SharedString),
     at:       usize,
     grid:     Entity<Grid>,
     packs:    Packs,
@@ -77,18 +80,27 @@ pub(crate) fn face(text: &str) -> Option<(Range<usize>, &'static str)> {
 
 impl Suggest {
     fn count(&self) -> usize {
-        self.emoji.len() + self.stickers.0
+        self.emoji.len() + self.stickers.0.len()
     }
 
     fn fill(&mut self, query: &str, room: usize, cx: &mut Context<Conversation>) {
-        let query = query.to_lowercase();
-        self.emoji = emoji_called(&query).into_iter().take(MOST).collect();
-        let named = |name: &str| name.to_lowercase().split_whitespace().any(|word| word.starts_with(&query));
-        let pack = self.packs.iter().find(|(name, all)| room > 0 && !all.is_empty() && named(name));
-        let (title, all) = pack.map_or_else(Default::default, |(name, all)| (name.clone(), all.iter().take(room).cloned().collect::<Vec<_>>()));
+        self.emoji = emoji_called(&query.to_lowercase()).into_iter().take(MOST).collect();
+        let query = Query::new(query);
+        // Those that are called so, then those with such an emoji, then a pack that is called so.
+        let all = || self.packs.iter().flat_map(|(_, all)| all);
+        let mut found: Vec<_> = all().filter(|it| query.names(&it.name)).chain(all().filter(|it| query.finds(it))).collect();
+        let pack = self.packs.iter().find(|(name, all)| found.is_empty() && !all.is_empty() && query.names(name));
+        found.extend(pack.iter().flat_map(|(_, all)| all));
+        let title = pack.map_or("Stickers".into(), |(name, _)| format!("Stickers from {name}"));
+        let mut all: Vec<StickerRecord> = vec![];
+        for it in found {
+            if all.len() < room && !all.iter().any(|had| had.id == it.sticker.id) {
+                all.push(it.sticker.clone());
+            }
+        }
         self.at = 0;
-        if (self.stickers.0, &*self.stickers.1) != (all.len(), &*title) {
-            self.stickers = (all.len(), title.into());
+        if (&self.stickers.0, &*self.stickers.1) != (&all, &*title) {
+            self.stickers = (all.clone(), title.into());
             self.grid.update(cx, |grid, cx| grid.fill(vec![(SharedString::default(), all)], cx));
         }
         self.point(cx);
@@ -173,7 +185,7 @@ impl Conversation {
             }
         })
         .detach();
-        let packs = cx.background_spawn(async { sticker_packs().into_iter().map(|it| (it.name, it.stickers)).collect::<Packs>() });
+        let packs = cx.background_spawn(async { sticker_packs().into_iter().map(|it| (it.name, named_stickers(it.pack).unwrap_or_default())).collect::<Packs>() });
         cx.spawn(async move |this, cx| {
             let packs = packs.await;
             this.update(cx, |this, cx| {
@@ -275,8 +287,8 @@ impl Conversation {
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.take_suggested(i, cx)))
         });
         let title = div().h(px(TITLE)).px(px(10.)).pt(px(6.)).truncate().text_size(px(12.)).line_height(px(16.)).text_color(theme.muted);
-        let stickers = (suggest.stickers.0 > 0).then(|| {
-            div().child(title.child(format!("Stickers from {}", suggest.stickers.1))).child(div().h(px(CELL)).child(suggest.grid.clone()))
+        let stickers = (!suggest.stickers.0.is_empty()).then(|| {
+            div().child(title.child(suggest.stickers.1.clone())).child(div().h(px(CELL)).child(suggest.grid.clone()))
         });
         let list = div()
             .id("suggested")

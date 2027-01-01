@@ -341,7 +341,7 @@ mod tests {
             (messages::migrate, messages::VERSION,
                 &["ALTER TABLE private_conversations DROP COLUMN wrap_aad;
                    ALTER TABLE private_conversations DROP COLUMN sync_key", "DROP TABLE voices_unplayed",
-                    "DROP TRIGGER link_preview_tombstone; DROP TRIGGER link_preview_gone; DROP TRIGGER link_preview_deletion; DROP TABLE link_previews"]),
+                    "DROP TRIGGER link_preview_tombstone; DROP TRIGGER link_preview_gone; DROP TRIGGER link_preview_deletion; DROP TABLE link_previews", "DROP TABLE sticker_labels"]),
             (mls::migrate, mls::VERSION, &["DROP TABLE mls_early_inbox"]),
             (transfers::migrate, transfers::VERSION, &["ALTER TABLE partials DROP COLUMN origin"]),
         ] {

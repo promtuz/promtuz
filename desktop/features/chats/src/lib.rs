@@ -13,7 +13,6 @@ mod gather;
 mod group;
 mod list;
 mod nickname;
-mod packs;
 mod people;
 mod person;
 mod pick;
@@ -23,6 +22,7 @@ mod remind;
 mod requests;
 mod row;
 mod set;
+mod stickers;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -34,7 +34,7 @@ use common::proto::client_rel::ACTIVITY_TYPING;
 use conversation::Conversation;
 use conversation::Event;
 use conversation::Kept;
-use conversation::PackMaker;
+use conversation::StickerPage;
 use conversation::voice;
 use conversation::voice::Voice;
 use gpui::App;
@@ -200,8 +200,7 @@ pub struct ChatsScreen {
     back:     FocusHandle,
     /// Over everything while it is open.
     settings: Option<Entity<Settings>>,
-    /// What was chosen for a pack of stickers, until it is published.
-    making:   Vec<(Entity<PackMaker>, WeakEntity<Popup>)>,
+    stickers: WeakEntity<StickerPage>,
     /// Our own picture.
     own:      FocusHandle,
     /// Has the chats read again.
@@ -365,7 +364,7 @@ impl ChatsScreen {
             apart: Motion::smooth(0., 0.35),
             back: cx.focus_handle().tab_stop(true),
             settings: None,
-            making: vec![],
+            stickers: WeakEntity::new_invalid(),
             wake: wake.clone(),
             own: cx.focus_handle().tab_stop(true),
             add: [0; 2].map(|_| cx.focus_handle().tab_stop(true)),
@@ -559,7 +558,7 @@ impl ChatsScreen {
                 Event::Answer(answer) => this.answer(chat.read(cx).chat.clone(), *answer, window, cx),
                 Event::Forward(items, subject) => this.forward(items.clone(), subject.clone(), window, cx),
                 Event::Person(who, name) => this.see_person(who.clone(), name.clone(), window, cx),
-                Event::MakePack(into) => this.make_pack(into.clone(), window, cx),
+                Event::Stickers(pack) => this.open_stickers(pack.clone(), window, cx),
             })
             .detach();
             self.chat = Some(chat);

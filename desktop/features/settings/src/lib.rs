@@ -95,6 +95,8 @@ pub enum Event {
     Code,
     ResetLocks,
     Shortcuts,
+    /// The page with every pack.
+    Stickers,
     /// The logs are to go to a chat.
     Logs,
 }
@@ -137,8 +139,7 @@ const SOON: &[(Page, &str, &str, &str)] = &[
     (Notifications, "Tell me about", "Mentions in muted groups", ""),
     (Notifications, "Tell me about", "Unread messages, once a day", ""),
     (Chats, "Messages", "Turn voice messages into text", ""),
-    (Chats, "Stickers and emoji", "Bring stickers in", "From Telegram, Signal, WhatsApp or pictures."),
-    (Chats, "Stickers and emoji", "Order, move and name stickers", "Drag them from pack to pack."),
+    (Chats, "Stickers and emoji", "Telegram packs by link", ""),
     (Chats, "Stickers and emoji", "Emoji skin tone", ""),
     (Chats, "Chat list", "Folders", ""),
     (Chats, "Chat list", "Archive", ""),
@@ -228,6 +229,7 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("Blocked people", Blocked, "unblock block someone"),
     ("Compared keys", Compared, "verify security code safety number contacts"),
     ("Save files to", Storage, "folder downloads ask where"),
+    ("Your stickers", Chats, "packs import add signal whatsapp discord gif move rename name order sort"),
     ("Recently used packs first", Chats, "stickers order"),
     ("Clear recently used stickers", Chats, "forget recent"),
     ("Who sees your name", Visible, "profile privacy"),

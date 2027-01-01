@@ -161,7 +161,7 @@ pub fn get(id: &Id) -> Option<Out> {
 }
 
 impl Source {
-    fn read(&self) -> Result<Arc<[u8]>> {
+    pub(crate) fn read(&self) -> Result<Arc<[u8]>> {
         match self {
             Self::Bytes(bytes) => Ok(bytes.clone()),
             Self::Path(path) => {
@@ -346,8 +346,8 @@ pub fn portrait(photo: &RgbaImage, at: [f32; 2], zoom: f32) -> Result<Vec<u8>> {
 }
 
 /// As core takes it for a pack of stickers. Blocks.
-pub fn sticker(item: &Item) -> Result<Arc<StickerArtifact>> {
-    let source = if item.mime.starts_with("image/") { photo(&item.source)?.context("This picture can’t be used")? } else { item.source.clone() };
+pub fn sticker(source: &Source, image: bool) -> Result<Arc<StickerArtifact>> {
+    let source = if image { photo(source)?.context("This picture can’t be used")? } else { source.clone() };
     let made = || Ok(MediaImport::from_source(Arc::new(Reader::open(&source)?))?.begin_sticker(None)?.prepare()?.artifact);
     catch_unwind(AssertUnwindSafe(made)).unwrap_or_else(|_| bail!("This picture can’t be used"))
 }

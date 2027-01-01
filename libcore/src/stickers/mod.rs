@@ -29,9 +29,12 @@ use common::proto::sticker::MAX_PACKS_PER_CREATOR;
 use common::proto::sticker::Manifest;
 use common::proto::sticker::ManifestEnvelope;
 use common::proto::sticker::ManifestSticker;
+use common::proto::sticker::LABEL_NAME_MAX;
 use common::proto::sticker::PACK_MAX_STICKERS;
 use common::proto::sticker::PACK_NAME_MAX;
+use common::proto::sticker::PackDetails;
 use common::proto::sticker::STICKER_EDGE;
+use common::proto::sticker::StickerLabel;
 use common::proto::sticker::StickerRef;
 use common::proto::sticker::StoreReject;
 use common::proto::sticker::StoreRequest;
@@ -39,6 +42,8 @@ use common::proto::sticker::StoreResponse;
 use common::proto::sticker::blob_key;
 use common::proto::sticker::blob_path;
 use common::proto::sticker::blob_put_signing_input;
+use common::proto::sticker::details_path;
+use common::proto::sticker::details_signing_input;
 use common::proto::sticker::manifest_keys_signing_input;
 use common::proto::sticker::manifest_path;
 use common::proto::sticker::manifest_signing_input;
@@ -56,10 +61,13 @@ use crate::stickers::store::StickerRow;
 use crate::net::dialer::connect_to_any_seed;
 use crate::state::core;
 
+pub mod links;
 pub mod store;
+pub mod tray;
 
 const CACHE_DIR: &str = "stickers";
 const STICKER_AAD: &[u8] = b"promtuz-sticker-v1";
+const DETAILS_AAD: &[u8] = b"promtuz-sticker-details-v1";
 const MANIFEST_AAD: &[u8] = b"promtuz-sticker-manifest-v1";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -119,6 +127,10 @@ fn aad_manifest(pack: &[u8; 16]) -> Vec<u8> {
     [MANIFEST_AAD, pack.as_slice()].concat()
 }
 
+fn aad_details(pack: &[u8; 16]) -> Vec<u8> {
+    [DETAILS_AAD, pack.as_slice()].concat()
+}
+
 /// `nonce ‖ ciphertext` under the pack token.
 fn seal(token: &[u8; 32], aad: &[u8], plain: &[u8]) -> Vec<u8> {
     let nonce = common::crypto::get_nonce::<24>();
@@ -139,6 +151,9 @@ fn open(token: &[u8; 32], aad: &[u8], blob: &[u8]) -> Result<Vec<u8>> {
 }
 
 pub async fn fetch(r: &StickerRef) -> Result<Vec<u8>> {
+    if r.pack == tray::TRAY {
+        return Ok(tray::get(&r.id)?.avif);
+    }
     let path = cache_path(&r.pack, &r.id);
     if let Ok(bytes) = tokio::fs::read(&path).await {
         return Ok(bytes);
@@ -219,6 +234,26 @@ async fn fetch_manifest(pack: [u8; 16], store: u16, token: [u8; 32]) -> Result<M
     Ok(m)
 }
 
+async fn fetch_details(pack: &PackRow) -> Result<PackDetails> {
+    let path = format!("{}?v={}", details_path(&pack.pack_id), now_ms());
+    let blob = get_object(pack.store_id, &path, BLOB_MAX_BYTES).await?;
+    Ok(PackDetails::deser(&open(&pack.token, &aad_details(&pack.pack_id), &blob)?)?)
+}
+
+/// Most packs have none. Names that are here stay when those in the store are older.
+pub(crate) async fn keep_labels(pack: &PackRow) {
+    let got = async {
+        let details = fetch_details(pack).await?;
+        if details.version >= pack.version || db::labels_of(&pack.pack_id).is_empty() {
+            db::set_labels(&pack.pack_id, &details.labels)?;
+        }
+        anyhow::Ok(())
+    };
+    if let Err(e) = got.await {
+        log::debug!("STICKERS: names of {}: {e:#}", hex::encode(&pack.pack_id[..4]));
+    }
+}
+
 fn admissible(m: &Manifest, kept: Option<&PackRow>) -> Result<()> {
     if let Some(k) = kept {
         if k.creator != m.creator {
@@ -269,6 +304,7 @@ pub async fn install(r: &StickerRef) -> Result<()> {
     let view = preview(r).await?;
     db::upsert_pack(&view.pack, &view.stickers)?;
     crate::sync::stickers::installed(&view.pack);
+    keep_labels(&view.pack).await;
     Ok(())
 }
 
@@ -307,7 +343,7 @@ pub async fn refresh_kept() {
             .collect()
     };
     for kept in due {
-        core().stickers.refreshed.lock().insert(kept.pack_id, Instant::now());
+        let first = core().stickers.refreshed.lock().insert(kept.pack_id, Instant::now()).is_none();
         match fetch_manifest(kept.pack_id, kept.store_id, kept.token).await {
             Ok(m) if m.version > kept.version && admissible(&m, Some(&kept)).is_ok() => {
                 let (pack, stickers) = rows_of(&m, kept.token, kept.added_at);
@@ -317,7 +353,10 @@ pub async fn refresh_kept() {
                         hex::encode(&kept.pack_id[..4])
                     );
                 }
+                keep_labels(&pack).await;
             },
+            // A backup brings packs without them.
+            Ok(_) if first => keep_labels(&kept).await,
             Ok(_) => {},
             Err(e) => log::debug!(
                 "STICKERS: refresh of {} failed: {e:#}",
@@ -329,10 +368,7 @@ pub async fn refresh_kept() {
 
 pub async fn create(name: String, images: Vec<SourceImage>) -> Result<[u8; 16]> {
     let _publishing = core().stickers.publishing.lock().await;
-    let name = name.trim().to_string();
-    if name.is_empty() || name.chars().count() > PACK_NAME_MAX {
-        bail!("name must be 1..={PACK_NAME_MAX} characters");
-    }
+    let name = well_named(&name)?;
     if images.is_empty() || images.len() > PACK_MAX_STICKERS {
         bail!("a pack holds 1..={PACK_MAX_STICKERS} stickers");
     }
@@ -365,6 +401,126 @@ pub async fn append(pack: [u8; 16], images: Vec<SourceImage>) -> Result<()> {
         resume_upload(&pending).await?;
     }
     append_images(pack, images).await
+}
+
+/// A sticker as it should be in a pack, and where its picture is now.
+pub struct Wanted {
+    pub from:   StickerRef,
+    pub width:  u16,
+    pub height: u16,
+    pub name:   String,
+    pub emoji:  String,
+}
+
+fn well_named(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > PACK_NAME_MAX {
+        bail!("name must be 1..={PACK_NAME_MAX} characters");
+    }
+    Ok(name.into())
+}
+
+/// Makes a pack of ours hold exactly these, in this order. One that isn't here yet is made.
+/// Whatever it has that isn't in `seen` was added meanwhile, and comes on top.
+pub async fn edit(pack_id: [u8; 16], name: String, wanted: Vec<Wanted>, seen: &[[u8; 32]]) -> Result<()> {
+    let _publishing = core().stickers.publishing.lock().await;
+    let name = well_named(&name)?;
+    if wanted.is_empty() {
+        return Err(Refused("A pack needs at least one sticker.".into()).into());
+    }
+    if let Some(pending) = db::pending_uploads()?.into_iter().find(|p| p.pack.pack_id == pack_id) {
+        resume_upload(&pending).await?;
+    }
+    let creator = Identity::local_ipk().context("no identity")?;
+    let mut pack = match db::get_pack(&pack_id) {
+        Some(kept) => kept,
+        None => PackRow {
+            pack_id,
+            store_id: default_store().await?,
+            token: common::crypto::get_nonce::<32>(),
+            creator,
+            version: 0,
+            name: String::new(),
+            added_at: now_secs(),
+        },
+    };
+    anyhow::ensure!(pack.creator == creator, "only the creator can change a pack");
+    pack.name = name;
+
+    let here = db::stickers_of(&pack_id)?;
+    let mut held: Vec<[u8; 32]> = here.iter().map(|it| it.sticker_id).collect();
+    // Nobody can have taken away names that weren't here yet.
+    let unnamed = !here.is_empty() && db::labels_of(&pack_id).is_empty();
+    if unnamed {
+        keep_labels(&pack).await;
+    }
+    let known = db::labels_of(&pack_id);
+    let label = |id: &[u8; 32]| known.iter().find(|it| it.id == *id).cloned();
+    let (mut rows, mut labels, mut blobs): (Vec<StickerRow>, Vec<StickerLabel>, Vec<_>) = Default::default();
+    for it in wanted {
+        let id = it.from.id;
+        if rows.iter().any(|row| row.sticker_id == id) {
+            continue;
+        }
+        if !held.contains(&id) {
+            let plain = fetch(&it.from).await?;
+            if let Err(e) = write_atomic(&cache_path(&pack_id, &id), &plain).await {
+                log::debug!("STICKERS: cache write: {e:#}");
+            }
+            blobs.push(blob_request(&pack, blob_key(&pack.token, &id), seal(&pack.token, &aad_sticker(&id), &plain))?);
+        }
+        let name: String = it.name.trim().chars().take(LABEL_NAME_MAX).collect();
+        if name.is_empty() && it.emoji.is_empty() {
+            labels.extend(label(&id).filter(|_| unnamed));
+        } else {
+            labels.push(StickerLabel { id, name, emoji: it.emoji.chars().take(LABEL_NAME_MAX).collect() });
+        }
+        rows.push(StickerRow { pack_id, sticker_id: id, position: 0, width: it.width, height: it.height });
+    }
+    for row in here {
+        if !seen.contains(&row.sticker_id) && !rows.iter().any(|it| it.sticker_id == row.sticker_id) {
+            labels.extend(label(&row.sticker_id));
+            rows.push(row);
+        }
+    }
+    for _ in 0..3 {
+        if rows.len() > PACK_MAX_STICKERS {
+            return Err(Refused(format!("A pack can hold up to {PACK_MAX_STICKERS} stickers.")).into());
+        }
+        rows.iter_mut().zip(0..).for_each(|(row, at)| row.position = at);
+        pack.version = pack.version.checked_add(1).context("pack version exhausted")?;
+        let mut requests = blobs.clone();
+        requests.push(manifest_request(&pack, &rows)?);
+        match upload(&requests).await {
+            Ok(()) => {
+                db::upsert_pack(&pack, &rows)?;
+                db::set_labels(&pack_id, &labels)?;
+                // Without them the pack is whole. An older gateway doesn't take any.
+                if !(labels.is_empty() && known.is_empty())
+                    && let Err(e) = upload(&[details_request(&pack, labels)?]).await
+                {
+                    log::warn!("STICKERS: names of {}: {e:#}", hex::encode(&pack_id[..4]));
+                }
+                core().stickers.refreshed.lock().insert(pack_id, Instant::now());
+                crate::sync::stickers::installed(&pack);
+                return Ok(());
+            },
+            Err(e) if e.downcast_ref::<StoreReject>() == Some(&StoreReject::StaleVersion) => {
+                let latest = fetch_manifest(pack_id, pack.store_id, pack.token).await?;
+                admissible(&latest, db::get_pack(&pack_id).as_ref())?;
+                let theirs = rows_of(&latest, pack.token, pack.added_at).1;
+                let more: Vec<_> = theirs.iter().filter(|it| !held.contains(&it.sticker_id) && !rows.iter().any(|row| row.sticker_id == it.sticker_id)).cloned().collect();
+                if let Ok(details) = fetch_details(&pack).await {
+                    labels.extend(details.labels.into_iter().filter(|it| more.iter().any(|row| row.sticker_id == it.id)));
+                }
+                rows.extend(more);
+                held.extend(theirs.iter().map(|it| it.sticker_id));
+                pack.version = latest.version;
+            },
+            Err(e) => return Err(e),
+        }
+    }
+    Err(Refused("The pack changed on another device. Try again.".into()).into())
 }
 
 async fn append_images(pack: [u8; 16], images: Vec<SourceImage>) -> Result<()> {
@@ -472,6 +628,36 @@ fn manifest_request(pack: &PackRow, stickers: &[StickerRow]) -> Result<StoreRequ
     Ok(StoreRequest::PutManifest { env, keys, sig })
 }
 
+fn details_request(pack: &PackRow, labels: Vec<StickerLabel>) -> Result<StoreRequest> {
+    let device = crate::devices::this_for(&pack.creator)?;
+    let details = PackDetails { version: pack.version, labels };
+    let bytes = seal(&pack.token, &aad_details(&pack.pack_id), &details.ser()?);
+    let input = details_signing_input(&pack.pack_id, pack.store_id, pack.version, &bytes);
+    Ok(StoreRequest::PutDetails {
+        pack: pack.pack_id,
+        store: pack.store_id,
+        version: pack.version,
+        creator: Bytes(pack.creator),
+        device: device.auth,
+        bytes,
+        sig: Bytes(ed25519_dalek::Signer::sign(&device, &input).to_bytes()),
+    })
+}
+
+fn blob_request(pack: &PackRow, key: [u8; 32], bytes: Vec<u8>) -> Result<StoreRequest> {
+    let device = crate::devices::this_for(&pack.creator)?;
+    let input = blob_put_signing_input(&pack.pack_id, pack.store_id, &key, &bytes);
+    Ok(StoreRequest::PutBlob {
+        pack: pack.pack_id,
+        store: pack.store_id,
+        key,
+        creator: Bytes(pack.creator),
+        device: device.auth,
+        bytes,
+        sig: Bytes(ed25519_dalek::Signer::sign(&device, &input).to_bytes()),
+    })
+}
+
 fn keys_sig(env: &ManifestEnvelope, keys: &[Bytes<32>]) -> Result<Bytes<64>> {
     let device = crate::devices::this_for(&env.creator.0)?;
     anyhow::ensure!(device.auth == env.device, "this device did not sign the manifest");
@@ -513,35 +699,19 @@ async fn publish(
         return Err(Refused(format!("A pack can hold up to {PACK_MAX_STICKERS} stickers.")).into());
     }
 
-    let creator_ipk = Identity::local_ipk().context("no identity")?;
-    let device = crate::devices::this_for(&creator_ipk)?;
-    let mut requests = Vec::with_capacity(encoded.len() + 1);
-    for (row, blob) in &encoded {
-        let key = blob_key(&token, &row.sticker_id);
-        let sig =
-            ed25519_dalek::Signer::sign(&device, &blob_put_signing_input(&pack, store, &key, blob));
-        requests.push(StoreRequest::PutBlob {
-            pack,
-            store,
-            key,
-            creator: Bytes(creator_ipk),
-            device: device.auth,
-            bytes: blob.clone(),
-            sig: Bytes(sig.to_bytes()),
-        });
-    }
     let all: Vec<StickerRow> =
         existing.into_iter().chain(encoded.iter().map(|(r, _)| r.clone())).collect();
-    let added_at = db::get_pack(&pack).map(|p| p.added_at).unwrap_or_else(now_secs);
     let row = PackRow {
         pack_id: pack,
         store_id: store,
         token,
-        creator: creator_ipk,
+        creator: Identity::local_ipk().context("no identity")?,
         version,
         name,
-        added_at,
+        added_at: db::get_pack(&pack).map(|p| p.added_at).unwrap_or_else(now_secs),
     };
+    let blobs = encoded.into_iter().map(|(it, blob)| blob_request(&row, blob_key(&token, &it.sticker_id), blob));
+    let mut requests = blobs.collect::<Result<Vec<_>>>()?;
     requests.push(manifest_request(&row, &all)?);
     let pending = db::PendingUpload { pack: row, stickers: all, requests };
     db::save_upload(&pending)?;
@@ -592,7 +762,7 @@ async fn upload(requests: &[StoreRequest]) -> Result<()> {
                         StoreReject::QuotaExceeded => {
                             format!("You can publish up to {MAX_PACKS_PER_CREATOR} packs.")
                         },
-                        StoreReject::PackFull => "This pack has reached its sticker limit.".into(),
+                        StoreReject::PackFull => "The sticker store didn’t take this change. It may be too old to remove stickers.".into(),
                         StoreReject::Unavailable => {
                             "The sticker store is unavailable. Try again later.".into()
                         },

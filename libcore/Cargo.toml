@@ -75,6 +75,10 @@ openmls_traits = { version = "0.6.0", features = ["draft-ietf-mls-pq-ciphersuite
 openmls_basic_credential = { version = "0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
 base64.workspace = true
 sha2 = "0.11.3"
+# Packs of stickers from Signal.
+aes = "0.9.4"
+cbc = { version = "0.2.1", features = ["alloc"] }
+hmac = "0.13.0"
 # Phase 4: direct dep so the MLS messaging path's `mint_group_id` and
 # the dispatch_id derivation can hash without indirecting through
 # `common::crypto`. Already in the dep tree transitively via `common`;

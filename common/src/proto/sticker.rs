@@ -12,7 +12,7 @@ pub const STICKER_MAX_BYTES: usize = 256 * 1024;
 /// A stored blob is nonce + ciphertext + tag around the sticker bytes.
 pub const BLOB_MAX_BYTES: usize = STICKER_MAX_BYTES + 64;
 pub const PACK_MAX_STICKERS: usize = 100;
-pub const MAX_PACKS_PER_CREATOR: usize = 5;
+pub const MAX_PACKS_PER_CREATOR: usize = 20;
 /// Longest edge of a sticker, in pixels; the other edge fits inside it.
 pub const STICKER_EDGE: u32 = 512;
 pub const PACK_NAME_MAX: usize = 64;
@@ -21,6 +21,9 @@ pub const MANIFEST_MAX_BYTES: usize = 16 * 1024;
 const MANIFEST_SIG_DOMAIN: &[u8] = b"promtuz-sticker-manifest-v1";
 const MANIFEST_KEYS_SIG_DOMAIN: &[u8] = b"promtuz-sticker-manifest-keys-v1";
 const BLOB_PUT_SIG_DOMAIN: &[u8] = b"promtuz-sticker-blob-v1";
+pub const LABEL_NAME_MAX: usize = 40;
+
+const DETAILS_SIG_DOMAIN: &[u8] = b"promtuz-sticker-details-v1";
 const BLOB_KEY_DOMAIN: &[u8] = b"promtuz-sticker-key-v1";
 
 /// The serialized layout is stored and fixed: pack 0..16, id 16..48, token 48..80.
@@ -50,6 +53,24 @@ pub struct Manifest {
     pub name: String,
     #[serde(deserialize_with = "bounded_vec::<_, _, PACK_MAX_STICKERS>")]
     pub stickers: Vec<ManifestSticker>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerLabel {
+    pub id: [u8; 32],
+    pub name: String,
+    /// One after another, without spaces.
+    pub emoji: String,
+}
+
+/// What a [`Manifest`] can't hold, sealed at `packs/<pack>/details`. Apps before 0.7.3 don't look
+/// for it, and a pack they add to keeps the one of an earlier version.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackDetails {
+    /// Of the manifest it was written for.
+    pub version: u32,
+    #[serde(deserialize_with = "bounded_vec::<_, _, PACK_MAX_STICKERS>")]
+    pub labels: Vec<StickerLabel>,
 }
 
 /// At `packs/<pack>/manifest`. The gateway checks ownership and version without decrypting;
@@ -83,14 +104,26 @@ pub enum StoreRequest {
         /// By `device` over [`blob_put_signing_input`].
         sig: Bytes<64>,
     },
-    /// Publish an append-only roster. It must include every previously
-    /// published object. Unreferenced uploads are eligible for cleanup.
+    /// Publish a roster. What it leaves out stays for messages that show it, and unreferenced
+    /// uploads are eligible for cleanup.
     PutManifest {
         env: ManifestEnvelope,
         #[serde(deserialize_with = "bounded_vec::<_, _, PACK_MAX_STICKERS>")]
         keys: Vec<Bytes<32>>,
         /// By `env.device` over [`manifest_keys_signing_input`].
         #[serde(deserialize_with = "zero_if_absent")]
+        sig: Bytes<64>,
+    },
+    /// After the manifest of that version. A gateway from before 0.7.3 can't read this.
+    PutDetails {
+        pack: [u8; 16],
+        store: u16,
+        version: u32,
+        creator: Bytes<32>,
+        device: crate::proto::device::DeviceAuth,
+        #[serde(deserialize_with = "bounded_vec::<_, _, BLOB_MAX_BYTES>")]
+        bytes: Vec<u8>,
+        /// By `device` over [`details_signing_input`].
         sig: Bytes<64>,
     },
 }
@@ -112,7 +145,7 @@ pub enum StoreReject {
     WrongStore,
     /// The backend refused or was unreachable; retry later.
     Unavailable,
-    /// The pack exceeds its blob limit or omits previously published blobs.
+    /// The pack exceeds its blob limit.
     PackFull,
     MissingBlob,
 }
@@ -135,6 +168,10 @@ pub fn blob_key(token: &[u8; 32], id: &[u8; 32]) -> [u8; 32] {
     h.update(token);
     h.update(id);
     *h.finalize().as_bytes()
+}
+
+pub fn details_path(pack: &[u8; 16]) -> String {
+    format!("packs/{}/details", hex::encode(pack))
 }
 
 pub fn manifest_path(pack: &[u8; 16]) -> String {
@@ -181,6 +218,10 @@ pub fn blob_put_signing_input(
 ) -> Vec<u8> {
     [BLOB_PUT_SIG_DOMAIN, pack_id, &store.to_be_bytes(), key, blake3::hash(bytes).as_bytes()]
         .concat()
+}
+
+pub fn details_signing_input(pack_id: &[u8; 16], store: u16, version: u32, bytes: &[u8]) -> Vec<u8> {
+    [DETAILS_SIG_DOMAIN, pack_id, &store.to_be_bytes(), &version.to_be_bytes(), blake3::hash(bytes).as_bytes()].concat()
 }
 
 #[cfg(feature = "crypto")]
@@ -246,6 +287,15 @@ impl StoreRequest {
         Self::PutManifest { env, keys, sig }
     }
 
+    pub fn signed_details(
+        device: &crate::proto::device::DeviceAuth, key: &ed25519_dalek::SigningKey, pack: [u8; 16],
+        store: u16, version: u32, bytes: Vec<u8>,
+    ) -> Self {
+        use ed25519_dalek::Signer;
+        let sig = key.sign(&details_signing_input(&pack, store, version, &bytes));
+        Self::PutDetails { pack, store, version, creator: device.ipk, device: *device, bytes, sig: Bytes(sig.to_bytes()) }
+    }
+
     /// Checks signatures only; size caps are the caller's.
     pub fn verify(&self) -> bool {
         match self {
@@ -257,26 +307,30 @@ impl StoreRequest {
                 let msg = manifest_keys_signing_input(env, keys);
                 env.verify() && env.device.verify_for(&env.creator.0, &msg, &sig.0).is_ok()
             },
+            Self::PutDetails { pack, store, version, creator, device, bytes, sig } => {
+                let msg = details_signing_input(pack, *store, *version, bytes);
+                device.verify_for(&creator.0, &msg, &sig.0).is_ok()
+            },
         }
     }
 
     pub fn creator(&self) -> [u8; 32] {
         match self {
-            Self::PutBlob { creator, .. } => creator.0,
+            Self::PutBlob { creator, .. } | Self::PutDetails { creator, .. } => creator.0,
             Self::PutManifest { env, .. } => env.creator.0,
         }
     }
 
     pub fn pack(&self) -> [u8; 16] {
         match self {
-            Self::PutBlob { pack, .. } => *pack,
+            Self::PutBlob { pack, .. } | Self::PutDetails { pack, .. } => *pack,
             Self::PutManifest { env, .. } => env.pack_id,
         }
     }
 
     pub fn store(&self) -> u16 {
         match self {
-            Self::PutBlob { store, .. } => *store,
+            Self::PutBlob { store, .. } | Self::PutDetails { store, .. } => *store,
             Self::PutManifest { env, .. } => env.store,
         }
     }

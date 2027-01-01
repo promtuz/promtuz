@@ -140,7 +140,7 @@ pub struct MemberRow {
 
 from_row!(MemberRow { conversation_id, member_ipk, role, joined_at, active });
 
-pub(super) const VERSION: i64 = 54;
+pub(super) const VERSION: i64 = 55;
 const SCHEMA: &str = r#"--sql
 CREATE TABLE conversations (
     id BLOB PRIMARY KEY CHECK(length(id) = 16),
@@ -232,6 +232,13 @@ CREATE TABLE stickers (
     position INTEGER NOT NULL,
     width INTEGER NOT NULL,
     height INTEGER NOT NULL,
+    PRIMARY KEY (pack_id, sticker_id)
+) WITHOUT ROWID;
+CREATE TABLE sticker_labels (
+    pack_id BLOB NOT NULL,
+    sticker_id BLOB NOT NULL CHECK(length(sticker_id) = 32),
+    name TEXT NOT NULL,
+    emoji TEXT NOT NULL,
     PRIMARY KEY (pack_id, sticker_id)
 ) WITHOUT ROWID;
 CREATE TABLE sticker_recents (
@@ -528,6 +535,7 @@ pub(super) const WATCHED: &[&str] = &[
     "sticker_packs",
     "stickers",
     "sticker_recents",
+    "sticker_labels",
 ];
 
 /// From 0.7.0 on, one per version up to [`VERSION`].
@@ -568,6 +576,13 @@ const UPGRADES: &[&str] = &[
     BEGIN
         DELETE FROM link_previews WHERE conversation_id=NEW.conversation_id AND dispatch_id=NEW.dispatch_id AND author=NEW.sender_ipk;
     END;",
+    "CREATE TABLE sticker_labels (
+        pack_id BLOB NOT NULL,
+        sticker_id BLOB NOT NULL CHECK(length(sticker_id) = 32),
+        name TEXT NOT NULL,
+        emoji TEXT NOT NULL,
+        PRIMARY KEY (pack_id, sticker_id)
+    ) WITHOUT ROWID;",
 ];
 
 pub fn migrate(conn: &mut Connection) {

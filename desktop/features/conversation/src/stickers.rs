@@ -52,7 +52,7 @@ pub enum Picked {
     Sticker(StickerRecord, Bounds<Pixels>),
     /// The pack that one is of.
     Pack(StickerRecord),
-    New,
+    Edit,
 }
 
 struct Pack {
@@ -83,7 +83,7 @@ impl Shows for Grid {
     }
 }
 
-fn media(sticker: StickerRecord) -> Media {
+pub fn media(sticker: StickerRecord) -> Media {
     Media {
         item: sticker.id.clone(),
         file: None,
@@ -204,10 +204,10 @@ impl Grid {
                 }))
         });
         let tabs = div().id("packs").flex_1().min_w_0().flex().overflow_x_scroll().children(tabs.collect::<Vec<_>>());
-        let new = div()
-            .id("new pack")
+        let edit = div()
+            .id("edit stickers")
             .role(Role::Button)
-            .aria_label("New sticker pack")
+            .aria_label("Edit stickers")
             .relative()
             .flex_none()
             .w(px(40.))
@@ -218,9 +218,9 @@ impl Grid {
             .cursor_pointer()
             .hover(|style| style)
             .child(surface(11., move |over, _| (if over { theme.card_high } else { clear(theme.card_high) }, clear(theme.card_high))))
-            .child(svg().path(icon::morph::outlined::PLUS).relative().size(px(17.)).text_color(theme.text))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Picked::New)));
-        div().mt(px(6.)).h(px(TABS)).flex().child(tabs).child(new)
+            .child(svg().path(icon::actions::outlined::EDIT).relative().size(px(17.)).text_color(theme.text))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Picked::Edit)));
+        div().mt(px(6.)).h(px(TABS)).flex().child(tabs).child(edit)
     }
 }
 
@@ -412,7 +412,7 @@ pub fn panel(emoji: Entity<EmojiPicker>, stickers: bool, window: &mut Frame, cx:
                 let sticker = sticker.clone();
                 cx.defer_in(window, move |this, window, cx| this.view_pack(sticker, window, cx));
             },
-            Picked::New => cx.emit(Event::MakePack(None)),
+            Picked::Edit => cx.emit(Event::Stickers(None)),
         }
     })
     .detach();

@@ -9,6 +9,10 @@ use rusqlite::Connection;
 use rusqlite::OptionalExtension;
 use rusqlite::params;
 
+/// How many blobs a pack no longer names are kept for the messages that show them.
+pub const RETIRED_MAX: usize = 200;
+
+/// `blobs.named`: 0 uploaded, 1 in the pack, 2 was in the pack.
 pub struct Ledger(Connection);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +72,12 @@ impl Ledger {
         self.count("SELECT count(*) FROM packs WHERE creator = ?1", [creator])
     }
 
+    #[cfg(test)]
+    pub fn retired_count(&self, pack: &[u8; 16]) -> Result<usize> {
+        self.count("SELECT count(*) FROM blobs WHERE pack = ?1 AND named = 2", [pack])
+    }
+
+    #[cfg(test)]
     pub fn named_keys(&self, pack: &[u8; 16]) -> Result<Vec<[u8; 32]>> {
         Ok(self
             .0
@@ -116,7 +126,8 @@ impl Ledger {
         Ok(tx.commit()?)
     }
 
-    /// Record a stored manifest and return unreferenced blobs for deletion.
+    /// Record a stored manifest and return the blobs to delete: unreferenced ones, and the oldest
+    /// of too many retired ones.
     /// Call [`forget`](Self::forget) only after each object is deleted.
     pub fn publish(
         &mut self, pack: &[u8; 16], creator: &[u8; 32], version: u32, keys: &[[u8; 32]], now: u64,
@@ -127,6 +138,7 @@ impl Ledger {
              ON CONFLICT (pack) DO UPDATE SET version = excluded.version",
             params![pack, creator, version, now],
         )?;
+        tx.execute("UPDATE blobs SET named = 2, put_at = ?2 WHERE pack = ?1 AND named = 1", params![pack, now])?;
         for key in keys {
             // The store also verifies objects missing from a recovered ledger.
             tx.execute(
@@ -135,12 +147,15 @@ impl Ledger {
                 params![pack, key, now],
             )?;
         }
-        let unnamed = tx
-            .prepare("SELECT key FROM blobs WHERE pack = ?1 AND named = 0")?
-            .query_map([pack], |r| r.get(0))?
+        let dropped = tx
+            .prepare(
+                "SELECT key FROM blobs WHERE pack = ?1 AND named = 0 UNION ALL SELECT key FROM
+                 (SELECT key FROM blobs WHERE pack = ?1 AND named = 2 ORDER BY put_at DESC LIMIT -1 OFFSET ?2)",
+            )?
+            .query_map(params![pack, RETIRED_MAX as i64], |r| r.get(0))?
             .collect::<Result<Vec<[u8; 32]>, _>>()?;
         tx.commit()?;
-        Ok(unnamed)
+        Ok(dropped)
     }
 
     pub fn forget(&self, pack: &[u8; 16], key: &[u8; 32]) -> Result<()> {

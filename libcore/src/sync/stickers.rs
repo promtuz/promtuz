@@ -66,7 +66,10 @@ pub(super) fn ensure(e: &Entry) {
         match fetched {
             Ok(_) if !live => {},
             Ok(view) => match db::upsert_pack(&view.pack, &view.stickers) {
-                Ok(_) => TRIED.lock().unwrap_or_else(|p| p.into_inner()).retain(|p| *p != pack),
+                Ok(_) => {
+                    TRIED.lock().unwrap_or_else(|p| p.into_inner()).retain(|p| *p != pack);
+                    crate::stickers::keep_labels(&view.pack).await;
+                },
                 Err(err) => warn!("SYNC: sticker pack not saved: {err}"),
             },
             Err(err) => warn!("SYNC: sticker pack not fetched: {err}"),

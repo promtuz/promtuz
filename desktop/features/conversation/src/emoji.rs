@@ -9,7 +9,7 @@ use crate::stickers::panel;
 use crate::stickers::were_last;
 
 /// The last ones used, parted by spaces.
-const RECENT: &str = "emoji_recent";
+pub const RECENT: &str = "emoji_recent";
 
 impl Conversation {
     pub(crate) fn pick_emoji(

@@ -17,6 +17,7 @@ use common::proto::sticker::StoreReject;
 use common::proto::sticker::StoreRequest;
 use common::proto::sticker::StoreResponse;
 use common::proto::sticker::blob_path;
+use common::proto::sticker::details_path;
 use common::proto::sticker::manifest_path;
 use common::utils::now_secs;
 use common::warn;
@@ -58,7 +59,7 @@ impl StickerStore {
         if req.store() != self.id {
             return StoreResponse::Rejected(StoreReject::WrongStore);
         }
-        if let StoreRequest::PutBlob { bytes, .. } = &req
+        if let StoreRequest::PutBlob { bytes, .. } | StoreRequest::PutDetails { bytes, .. } = &req
             && bytes.len() > BLOB_MAX_BYTES
         {
             return StoreResponse::Rejected(StoreReject::TooLarge);
@@ -152,9 +153,7 @@ impl StickerStore {
                         StoreResponse::Rejected(StoreReject::StaleVersion)
                     });
                 }
-                if keys.len() > PACK_MAX_STICKERS
-                    || ledger.named_keys(&pack)?.iter().any(|k| !keys.contains(k))
-                {
+                if keys.len() > PACK_MAX_STICKERS {
                     return Ok(StoreResponse::Rejected(StoreReject::PackFull));
                 }
                 for key in &keys {
@@ -165,9 +164,15 @@ impl StickerStore {
                     }
                 }
                 self.backend.put(&manifest_path(&pack), serialized, false).await?;
-                let unnamed = ledger.publish(&pack, &creator, env.version, &keys, now_secs())?;
-                self.delete_blobs(&mut ledger, unnamed.into_iter().map(|k| (pack, k)).collect())
+                let dropped = ledger.publish(&pack, &creator, env.version, &keys, now_secs())?;
+                self.delete_blobs(&mut ledger, dropped.into_iter().map(|k| (pack, k)).collect())
                     .await;
+            },
+            StoreRequest::PutDetails { version: of, bytes, .. } => {
+                if of != version || version == 0 {
+                    return Ok(StoreResponse::Rejected(StoreReject::StaleVersion));
+                }
+                self.backend.put(&details_path(&pack), bytes, false).await?;
             },
         }
         Ok(StoreResponse::Ok)
@@ -286,6 +291,49 @@ mod tests {
         assert!(stored(dir.path(), pack, [2; 32]));
         let next = manifest(&alice, pack, 2, &[[1; 32], [2; 32]]);
         assert_eq!(s.handle(next).await, StoreResponse::Ok);
+    }
+
+    #[tokio::test]
+    async fn what_a_pack_leaves_out_stays_until_there_is_too_much_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        let alice = SigningKey::from_bytes(&[1; 32]);
+        let pack = [7; 16];
+        for k in [1, 2] {
+            assert_eq!(s.handle(blob(&alice, pack, [k; 32])).await, StoreResponse::Ok);
+        }
+        assert_eq!(s.handle(manifest(&alice, pack, 1, &[[1; 32], [2; 32]])).await, StoreResponse::Ok);
+        assert_eq!(s.handle(manifest(&alice, pack, 2, &[[1; 32]])).await, StoreResponse::Ok);
+        s.sweep_before(now_secs() + 1).await;
+        assert!(stored(dir.path(), pack, [2; 32]), "a sent sticker went with its place in the pack");
+
+        assert_eq!(s.handle(manifest(&alice, pack, 3, &[[2; 32]])).await, StoreResponse::Ok);
+        for i in 0..=ledger::RETIRED_MAX as u32 {
+            let mut key = [3; 32];
+            key[..4].copy_from_slice(&i.to_be_bytes());
+            assert_eq!(s.handle(blob(&alice, pack, key)).await, StoreResponse::Ok);
+            assert_eq!(s.handle(manifest(&alice, pack, 4 + i, &[[2; 32], key])).await, StoreResponse::Ok);
+        }
+        assert_eq!(s.ledger.lock().await.retired_count(&pack).unwrap(), ledger::RETIRED_MAX);
+        assert!(!stored(dir.path(), pack, [1; 32]) && stored(dir.path(), pack, [2; 32]));
+    }
+
+    #[tokio::test]
+    async fn names_follow_the_version_and_the_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        let (alice, bob) = (SigningKey::from_bytes(&[1; 32]), SigningKey::from_bytes(&[2; 32]));
+        let pack = [7; 16];
+        let details = |key: &SigningKey, version, text: &[u8]| StoreRequest::signed_details(&device(key), key, pack, 1, version, text.into());
+        assert_eq!(s.handle(details(&alice, 0, b"early")).await, StoreResponse::Rejected(StaleVersion));
+        for version in [1, 2] {
+            assert_eq!(s.handle(blob(&alice, pack, [1; 32])).await, StoreResponse::Ok);
+            assert_eq!(s.handle(manifest(&alice, pack, version, &[[1; 32]])).await, StoreResponse::Ok);
+            assert_eq!(s.handle(details(&alice, version, &[version as u8])).await, StoreResponse::Ok);
+        }
+        assert_eq!(s.handle(details(&alice, 1, b"old")).await, StoreResponse::Rejected(StaleVersion));
+        assert_eq!(s.handle(details(&bob, 2, b"theirs")).await, StoreResponse::Rejected(NotOwner));
+        assert_eq!(std::fs::read(dir.path().join("objects").join(details_path(&pack))).unwrap(), [2]);
     }
 
     #[tokio::test]

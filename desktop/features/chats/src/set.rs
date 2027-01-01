@@ -35,6 +35,7 @@ impl ChatsScreen {
             settings::Event::Shortcuts => this.toggle_guide(&Shortcuts, window, cx),
             settings::Event::ResetLocks => this.reset_options(None, window, cx),
             settings::Event::Backup => this.open_backup(window, cx),
+            settings::Event::Stickers => this.open_stickers(None, window, cx),
             settings::Event::Logs => this.send_to(What::Logs, "Promtuz logs".into(), window, cx),
         })
         .detach();

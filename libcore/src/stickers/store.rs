@@ -4,6 +4,7 @@
 use anyhow::{Result, ensure};
 use common::proto::client_res::StoreDescriptor;
 use common::proto::pack::{Packer, Unpacker};
+use common::proto::sticker::StickerLabel;
 use rusqlite::Connection;
 use rusqlite::params;
 
@@ -170,11 +171,33 @@ pub fn finish_upload(upload: &PendingUpload) -> Result<()> {
     Ok(())
 }
 
+pub fn labels_of(pack: &[u8; 16]) -> Vec<StickerLabel> {
+    let conn = core().db.messages().lock();
+    all(&conn, "SELECT sticker_id, name, emoji FROM sticker_labels WHERE pack_id = ?1", [pack], |r| {
+        Ok(StickerLabel { id: r.get(0)?, name: r.get(1)?, emoji: r.get(2)? })
+    })
+    .unwrap_or_default()
+}
+
+pub fn set_labels(pack: &[u8; 16], labels: &[StickerLabel]) -> Result<()> {
+    let mut db = core().db.messages().lock();
+    let tx = db.transaction()?;
+    tx.execute("DELETE FROM sticker_labels WHERE pack_id = ?1", [pack])?;
+    for it in labels {
+        tx.execute(
+            "INSERT OR REPLACE INTO sticker_labels (pack_id, sticker_id, name, emoji) VALUES (?1, ?2, ?3, ?4)",
+            params![pack, it.id, it.name, it.emoji],
+        )?;
+    }
+    Ok(tx.commit()?)
+}
+
 pub fn remove_pack(pack: &[u8; 16]) -> Result<()> {
     let mut db = core().db.messages().lock();
     let tx = db.transaction()?;
     tx.execute("DELETE FROM sticker_recents WHERE pack_id = ?1", [pack.as_slice()])?;
     tx.execute("DELETE FROM stickers WHERE pack_id = ?1", [pack.as_slice()])?;
+    tx.execute("DELETE FROM sticker_labels WHERE pack_id = ?1", [pack.as_slice()])?;
     tx.execute("DELETE FROM sticker_packs WHERE pack_id = ?1", [pack.as_slice()])?;
     tx.commit()?;
     Ok(())
