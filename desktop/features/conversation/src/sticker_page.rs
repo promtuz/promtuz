@@ -22,6 +22,7 @@ use pz::api::stickers::named_stickers;
 use pz::api::stickers::refresh_sticker_packs;
 use pz::api::stickers::remove_from_sticker_tray;
 use pz::api::stickers::remove_sticker_pack;
+use pz::api::stickers::sticker_image;
 use pz::platform::CoreError;
 use session::bring;
 use ui::Answer;
@@ -44,12 +45,15 @@ use ui::scrollbar;
 
 use super::*;
 use crate::composer::stay;
+use crate::editor::Editor;
+use crate::editor::Frames;
 use crate::pictures::Shows;
 use crate::shelf;
 use crate::shelf::Key;
 use crate::shelf::Query;
 use crate::shelf::Shelf;
 use crate::shelf::TRAY;
+use crate::sticker_card::EditPicture;
 use crate::sticker_card::StickerCard;
 use crate::stickers::media;
 
@@ -611,7 +615,7 @@ impl StickerPage {
     /// The dialog with its name and emoji.
     fn about(&mut self, key: Key, window: &mut Frame, cx: &mut Context<Self>) {
         let Some(sticker) = self.shelf(&key.0).and_then(|it| it.all.iter().find(|it| it.sticker.id == key.1)).cloned() else { return };
-        let card = cx.new(|cx| StickerCard::new(sticker, window, cx));
+        let (card, of) = (cx.new(|cx| StickerCard::new(sticker, window, cx)), key.clone());
         cx.subscribe_in(&card, window, move |this, _, (name, emoji): &(String, String), window, cx| {
             let Some(mut shelf) = this.shelf(&key.0).cloned() else { return };
             let Some(it) = shelf.all.iter_mut().find(|it| it.sticker.id == key.1) else { return };
@@ -622,8 +626,48 @@ impl StickerPage {
         })
         .detach();
         cx.subscribe(&card, |_, _, popup: &Entity<Popup>, cx| cx.emit(Said::Open(popup.clone()))).detach();
+        let key = of.clone();
+        cx.subscribe_in(&card, window, move |this, _, _: &EditPicture, window, cx| this.edit_picture(key.clone(), window, cx)).detach();
         let popup = cx.new(|cx| Popup::view(None, card, window, cx));
         cx.emit(Said::Open(popup));
+    }
+
+    fn edit_picture(&mut self, key: Key, window: &mut Frame, cx: &mut Context<Self>) {
+        let Some(sticker) = self.shelf(&key.0).and_then(|it| it.all.iter().find(|it| it.sticker.id == key.1)).cloned() else { return };
+        let of = sticker.sticker.clone();
+        let frames = cx.background_spawn(async move { Frames::read(sticker_image(of).await?) });
+        cx.spawn_in(window, async move |this, cx| {
+            let frames = frames.await;
+            this.update_in(cx, |_, window, cx| {
+                let frames = match frames {
+                    Ok(frames) => frames,
+                    Err(error) => {
+                        log::warn!("STICKERS: couldn't open a picture: {error:#}");
+                        return cx.emit(Said::Complain("This picture can’t be changed", "It couldn’t be loaded. Try again later.".into()));
+                    },
+                };
+                let editor = cx.new(|cx| Editor::new(sticker, frames, window, cx));
+                cx.subscribe_in(&editor, window, move |this, _, made: &NamedSticker, window, cx| this.changed(&key, made, window, cx)).detach();
+                let popup = cx.new(|cx| Popup::view(None, editor, window, cx).steady());
+                cx.emit(Said::Open(popup));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The new picture takes the place of the old one.
+    fn changed(&mut self, key: &Key, made: &NamedSticker, window: &mut Frame, cx: &mut Context<Self>) {
+        let id = made.sticker.id.clone();
+        self.seen.insert(id.clone());
+        let Some(mut shelf) = self.shelf(&key.0).cloned() else { return };
+        let (has, Some(it)) = (shelf.has(&id), shelf.all.iter_mut().find(|it| it.sticker.id == key.1)) else { return };
+        if has {
+            return self.tell("This pack has that picture already".into(), false, cx);
+        }
+        // Its name may have changed since.
+        it.sticker = made.sticker.clone();
+        self.change(vec![shelf], Some("Changed the picture".into()), window, cx);
     }
 
     fn lift(&mut self, key: Key, from: Point<Pixels>, cx: &mut Context<Self>) -> Carried {

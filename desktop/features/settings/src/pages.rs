@@ -106,7 +106,7 @@ use crate::kit::pick;
 use crate::kit::row;
 use crate::kit::section;
 use ui::segments;
-use crate::kit::slider;
+use ui::slider;
 use crate::kit::small;
 use crate::kit::tool;
 use crate::kit::switch;

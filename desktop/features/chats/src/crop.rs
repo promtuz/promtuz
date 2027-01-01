@@ -23,11 +23,11 @@ use gpui::rgb;
 use gpui::size;
 use session::outbox;
 use session::outbox::RgbaImage;
-use settings::kit;
 use ui::Choice;
 use ui::Squircle;
 use ui::avatar_radius;
 use ui::next_within;
+use ui::slider;
 
 use super::*;
 
@@ -291,7 +291,7 @@ impl Render for Crop {
             let set = move |t: f32, _: bool, _: &mut Window, cx: &mut App| {
                 this.update(cx, |this, cx| this.aim(this.to.0, most.powf(t), true, cx)).ok();
             };
-            div().mt(px(8.)).px(px(4.)).child(kit::slider("Zoom", self.to.1.ln() / most.ln(), 100., None, window, cx, set))
+            div().mt(px(8.)).px(px(4.)).child(slider("Zoom", self.to.1.ln() / most.ln(), 100., None, window, cx, set))
         });
         let error = self.error.then(|| div().mt(px(8.)).text_center().text_size(px(13.)).text_color(theme.danger).child("This photo can't be used. Try another one."));
         div()

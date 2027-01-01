@@ -117,6 +117,8 @@ pub struct Popup {
     /// Gets the keyboard back.
     before:  Option<FocusHandle>,
     pub closing: bool,
+    /// A click beside it doesn't close it.
+    steady:  bool,
     shown:   Motion,
     drawn:   Option<Instant>,
 }
@@ -126,6 +128,11 @@ impl EventEmitter<DismissEvent> for Popup {}
 impl Popup {
     pub fn menu(at: Point<Pixels>, choices: Vec<Choice>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::new(Kind::Menu(at), choices, window, cx)
+    }
+
+    /// For what would be lost by a click beside it.
+    pub fn steady(self) -> Self {
+        Self { steady: true, ..self }
     }
 
     /// The first choice is the safe one: Enter takes it, and Escape only closes.
@@ -165,7 +172,7 @@ impl Popup {
             Kind::Dialog { focus, .. } if !focus.is_empty() => focus[0].focus(window, cx),
             _ => focus.focus(window, cx),
         }
-        Self { kind, choices, picked: None, focus, before, closing: false, shown: Motion::smooth(0., 0.25), drawn: None }
+        Self { kind, choices, picked: None, focus, before, closing: false, steady: false, shown: Motion::smooth(0., 0.25), drawn: None }
     }
 
     /// Gives the keyboard back at once and fades out. Do this before opening another.
@@ -355,7 +362,7 @@ impl Render for Popup {
             // The page would take the keyboard that this gives back.
             window.prevent_default();
             // Not by the second click of the two that opened it.
-            if event.click_count < 2 {
+            if event.click_count < 2 && !this.steady {
                 this.close(window, cx);
             }
         }));

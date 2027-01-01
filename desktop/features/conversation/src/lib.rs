@@ -9,6 +9,7 @@ mod calendar;
 mod composer;
 mod dots;
 mod draft;
+mod editor;
 mod emoji;
 mod film;
 mod find;

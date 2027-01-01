@@ -19,6 +19,7 @@ members = [
     "desktop/features/notices",
     "desktop/features/recovery",
     "desktop/features/settings",
+    "desktop/picture",
     "desktop/platform",
     "desktop/session",
     "desktop/ui",
@@ -74,4 +75,8 @@ opt-level = 3
 debug = false
 
 [profile.dev.package."*"]
+opt-level = 3
+
+# It works on every pixel.
+[profile.dev.package.picture]
 opt-level = 3

@@ -14,6 +14,7 @@ common = { path = "../../../common" }
 platform = { path = "../../platform" }
 pz = { package = "core", path = "../../../libcore" }
 invite = { path = "../invite" }
+picture = { path = "../../picture" }
 media = { path = "../../../libcore/media" }
 ui = { path = "../../ui" }
 
@@ -24,4 +25,5 @@ dirs = "7.0.0"
 hex.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 jiff = "1.1.1"
+log.workspace = true
 unicode-segmentation = "1.13.3"

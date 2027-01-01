@@ -35,10 +35,10 @@ use crate::media::clock;
 use crate::viewer::cover;
 
 const WIDE: f32 = 560.;
-const STRIP: f32 = 52.;
+pub const STRIP: f32 = 52.;
 /// The handles are as wide, beside the part they hold.
 const GRIP: f32 = 12.;
-const FRAMES: usize = 10;
+pub const FRAMES: usize = 10;
 /// The shortest part that can be sent.
 const LEAST: f32 = 1.;
 
@@ -195,7 +195,7 @@ impl Trim {
     /// Moves one end, and shows the picture there.
     fn set(&mut self, end: usize, to: f32, cx: &mut Context<Self>) {
         self.play(false, cx);
-        self.part = moved(self.part, end, to, self.long);
+        self.part = moved(self.part, end, to, self.long, LEAST);
         self.seek(self.part[end]);
     }
 
@@ -241,10 +241,10 @@ impl Trim {
 }
 
 /// One end moved, no further than the other one lets it.
-fn moved([from, to]: [f32; 2], end: usize, at: f32, long: f32) -> [f32; 2] {
+pub fn moved([from, to]: [f32; 2], end: usize, at: f32, long: f32, least: f32) -> [f32; 2] {
     match end {
-        0 => [at.clamp(0., (to - LEAST).max(0.)), to],
-        _ => [from, at.clamp((from + LEAST).min(long), long)],
+        0 => [at.clamp(0., (to - least).max(0.)), to],
+        _ => [from, at.clamp((from + least).min(long), long)],
     }
 }
 
@@ -291,52 +291,7 @@ impl Render for Trim {
             .child(corners.absolute().top_0().size_full())
             .on_click(cx.listener(|this, _, _, cx| this.play(!this.on, cx)));
 
-        let (long, part, at, frames, kept) = (self.long, self.part, self.at, self.frames.clone(), self.line.clone());
-        let rings = self.ends.clone();
-        let (accent, dim, back, card) = (theme.accent_fill, Rgba { a: 0.72, ..theme.card }, theme.grouped_page, theme.card);
-        let (this, held) = (cx.weak_entity(), self.held.is_some());
-        let strip = canvas(move |bounds, _, _| kept.set(bounds), move |bounds: Bounds<Pixels>, _, window, _| {
-            if held {
-                // Beyond the dialog too.
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase.capture() && event.dragging() {
-                        this.update(cx, |this, cx| this.drag(event.position.x, cx)).ok();
-                    }
-                });
-            }
-            let across = bounds.size.width;
-            let whole = Bounds::new(bounds.origin - point(px(GRIP), px(0.)), size(across + px(2. * GRIP), bounds.size.height));
-            Squircle::new(whole, px(13.)).fill(back, window);
-            let each = across / FRAMES as f32;
-            for (i, frame) in frames.iter().enumerate() {
-                let cell = Bounds::new(point(bounds.left() + each * i as f32, bounds.top()), size(each, bounds.size.height));
-                let own = frame.size(0).map(|side| i32::from(side) as f32);
-                window.paint_image(cell, cover((own.width, own.height), cell), Corners::default(), frame.clone(), 0, false).ok();
-            }
-            let place = |at: f32| bounds.left() + across * (at / long);
-            let [from, to] = part.map(place);
-            let quad = |left: Pixels, right: Pixels, color: Hsla, window: &mut Frame| {
-                window.paint_quad(fill(Bounds::from_corners(point(left, bounds.top()), point(right, bounds.bottom())), color));
-            };
-            quad(bounds.left(), from, dim.into(), window);
-            quad(to, bounds.right(), dim.into(), window);
-            Squircle::new(whole, px(13.)).shade(whole, card, window);
-            let frame = Bounds::from_corners(point(from - px(GRIP), bounds.top()), point(to + px(GRIP), bounds.bottom()));
-            for y in [frame.top(), frame.bottom() - px(3.)] {
-                window.paint_quad(fill(Bounds::new(point(from, y), size(to - from, px(3.))), accent));
-            }
-            for (i, x) in [from - px(GRIP), to].into_iter().enumerate() {
-                let grip = Bounds::new(point(x, bounds.top()), size(px(GRIP), bounds.size.height));
-                let round = if i == 0 { [0., 0., 10., 10.] } else { [10., 10., 0., 0.] };
-                Squircle::uneven(grip, round).fill(accent, window);
-                let mark = Bounds::centered_at(grip.center(), size(px(2.5 + focused(&rings[i], window)), px(16.)));
-                window.paint_quad(fill(mark, rgb(0xFFFFFF)).corner_radii(px(1.25)));
-            }
-            if at > part[0] && at < part[1] {
-                let line = Bounds::centered_at(point(place(at), bounds.center().y), size(px(2.), bounds.size.height - px(6.)));
-                window.paint_quad(fill(line, rgb(0xFFFFFF)));
-            }
-        });
+        let strip = strip(self.long, self.part, self.at, self.frames.clone(), &self.ends, self.line.clone(), theme);
         let ends = ["Start", "End"].into_iter().enumerate().map(|(i, name)| {
             div().id(name).role(Role::Slider).aria_label(format!("{name}, {}", said(self.part[i]))).track_focus(&self.ends[i]).absolute().size(px(1.))
         });
@@ -349,6 +304,7 @@ impl Render for Trim {
             .cursor(CursorStyle::ResizeLeftRight)
             .children(ends)
             .child(strip.size_full())
+            .child(followed(self.held.is_some(), cx, |this, at, cx| this.drag(at.x, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| this.grab(event.position.x, window, cx)));
         let long = said(self.part[1] - self.part[0]);
         let small = |text: String| div().w(px(70.)).child(text);
@@ -386,6 +342,64 @@ impl Render for Trim {
     }
 }
 
+/// Follows a held pointer beyond the dialog too.
+pub fn followed<T: 'static>(held: bool, cx: &mut Context<T>, drag: fn(&mut T, Point<Pixels>, &mut Context<T>)) -> impl IntoElement {
+    let this = cx.weak_entity();
+    canvas(|_, _, _| (), move |_, _, window, _| {
+        if held {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase.capture() && event.dragging() {
+                    this.update(cx, |this, cx| drag(this, event.position, cx)).ok();
+                }
+            });
+        }
+    })
+    .absolute()
+}
+
+/// Pictures of all of it, with a frame around the part that stays. `line` hears where they are.
+pub fn strip(
+    long: f32, part: [f32; 2], at: f32, frames: Vec<Arc<RenderImage>>, rings: &[FocusHandle; 2], line: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    theme: Theme,
+) -> gpui::Canvas<()> {
+    let rings = rings.clone();
+    let (accent, dim, back, card) = (theme.accent_fill, Rgba { a: 0.72, ..theme.card }, theme.grouped_page, theme.card);
+    canvas(move |bounds, _, _| line.set(bounds), move |bounds: Bounds<Pixels>, _, window, _| {
+        let across = bounds.size.width;
+        let whole = Bounds::new(bounds.origin - point(px(GRIP), px(0.)), size(across + px(2. * GRIP), bounds.size.height));
+        Squircle::new(whole, px(13.)).fill(back, window);
+        let each = across / FRAMES as f32;
+        for (i, frame) in frames.iter().enumerate() {
+            let cell = Bounds::new(point(bounds.left() + each * i as f32, bounds.top()), size(each, bounds.size.height));
+            let own = frame.size(0).map(|side| i32::from(side) as f32);
+            window.paint_image(cell, cover((own.width, own.height), cell), Corners::default(), frame.clone(), 0, false).ok();
+        }
+        let place = |at: f32| bounds.left() + across * (at / long);
+        let [from, to] = part.map(place);
+        let quad = |left: Pixels, right: Pixels, color: Hsla, window: &mut Frame| {
+            window.paint_quad(fill(Bounds::from_corners(point(left, bounds.top()), point(right, bounds.bottom())), color));
+        };
+        quad(bounds.left(), from, dim.into(), window);
+        quad(to, bounds.right(), dim.into(), window);
+        Squircle::new(whole, px(13.)).shade(whole, card, window);
+        let frame = Bounds::from_corners(point(from - px(GRIP), bounds.top()), point(to + px(GRIP), bounds.bottom()));
+        for y in [frame.top(), frame.bottom() - px(3.)] {
+            window.paint_quad(fill(Bounds::new(point(from, y), size(to - from, px(3.))), accent));
+        }
+        for (i, x) in [from - px(GRIP), to].into_iter().enumerate() {
+            let grip = Bounds::new(point(x, bounds.top()), size(px(GRIP), bounds.size.height));
+            let round = if i == 0 { [0., 0., 10., 10.] } else { [10., 10., 0., 0.] };
+            Squircle::uneven(grip, round).fill(accent, window);
+            let mark = Bounds::centered_at(grip.center(), size(px(2.5 + focused(&rings[i], window)), px(16.)));
+            window.paint_quad(fill(mark, rgb(0xFFFFFF)).corner_radii(px(1.25)));
+        }
+        if at > part[0] && at < part[1] {
+            let line = Bounds::centered_at(point(place(at), bounds.center().y), size(px(2.), bounds.size.height - px(6.)));
+            window.paint_quad(fill(line, rgb(0xFFFFFF)));
+        }
+    })
+}
+
 /// 1:04.2
 fn said(at: f32) -> String {
     let tenths = (at * 10.).round() as u32;
@@ -398,9 +412,9 @@ mod tests {
 
     #[test]
     fn the_ends_stay_apart() {
-        assert_eq!(moved([0., 10.], 0, 9.8, 10.), [9., 10.]);
-        assert_eq!(moved([4., 10.], 1, 1., 10.), [4., 5.]);
-        assert_eq!(moved([4., 10.], 1, 99., 10.), [4., 10.]);
+        assert_eq!(moved([0., 10.], 0, 9.8, 10., 1.), [9., 10.]);
+        assert_eq!(moved([4., 10.], 1, 1., 10., 1.), [4., 5.]);
+        assert_eq!(moved([4., 10.], 1, 99., 10., 1.), [4., 10.]);
         assert_eq!(said(64.24), "1:04.2");
     }
 }

@@ -25,7 +25,7 @@ use super::*;
 use crate::pictures::Shows;
 use crate::stickers::media;
 
-const WIDE: f32 = 300.;
+const WIDE: f32 = 380.;
 const PICTURE: f32 = 168.;
 const MOST: usize = 6;
 
@@ -35,7 +35,7 @@ pub struct StickerCard {
     emoji:    Vec<String>,
     pictures: Pictures,
     around:   FocusHandle,
-    buttons:  [FocusHandle; 2],
+    buttons:  [FocusHandle; 3],
     drawn:    Option<Instant>,
 }
 
@@ -43,6 +43,10 @@ impl EventEmitter<DismissEvent> for StickerCard {}
 /// Its new name and emoji.
 impl EventEmitter<(String, String)> for StickerCard {}
 impl EventEmitter<Entity<Popup>> for StickerCard {}
+/// Its picture is to be changed.
+impl EventEmitter<EditPicture> for StickerCard {}
+
+pub struct EditPicture;
 
 impl gpui::Focusable for StickerCard {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -69,7 +73,7 @@ impl StickerCard {
         })
         .detach();
         let emoji = sticker.emoji.graphemes(true).map(str::to_owned).collect();
-        let buttons = [0; 2].map(|_| cx.focus_handle().tab_stop(true));
+        let buttons = [0; 3].map(|_| cx.focus_handle().tab_stop(true));
         Self { sticker, name, emoji, pictures: Pictures::default(), around: cx.focus_handle(), buttons, drawn: None }
     }
 
@@ -143,9 +147,13 @@ impl Render for StickerCard {
         }
         let label = |text: &'static str| div().mt(px(12.)).mb(px(5.)).px(px(2.)).text_size(px(12.)).line_height(px(16.)).text_color(theme.muted).child(text);
         let word = self.name.read(cx).text().split_whitespace().next().map_or("laughing".into(), str::to_lowercase);
-        let [cancel, save] = &self.buttons;
-        let cancel = button("Cancel", false, cancel, theme).flex_1().on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)));
-        let save = button("Save", true, save, theme).flex_1().on_click(cx.listener(|this, _, _, cx| this.save(cx)));
+        let [edit, cancel, save] = &self.buttons;
+        let edit = button("Edit picture", false, edit, theme).on_click(cx.listener(|this, _, _, cx| {
+            this.save(cx);
+            cx.emit(EditPicture);
+        }));
+        let cancel = button("Cancel", false, cancel, theme).on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)));
+        let save = button("Save", true, save, theme).w(px(96.)).on_click(cx.listener(|this, _, _, cx| this.save(cx)));
         div()
             .id("sticker card")
             .role(Role::Dialog)
@@ -161,6 +169,6 @@ impl Render for StickerCard {
             .child(label("Emoji"))
             .child(div().flex().gap(px(6.)).children(emoji))
             .child(div().mt(px(10.)).px(px(2.)).text_size(px(13.)).line_height(px(18.)).text_color(theme.muted).child(format!("Typing :{word} or one of these emoji suggests it.")))
-            .child(div().mt(px(14.)).flex().gap(px(8.)).child(cancel).child(save))
+            .child(div().mt(px(14.)).flex().gap(px(8.)).child(edit).child(div().flex_1()).child(cancel).child(save))
     }
 }

@@ -31,7 +31,8 @@ def main(target, output):
     sources = {"sqlcipher-src"} if "apple" in target else {"sqlcipher-src", "openssl-src"}
     manifests |= {Path(p["manifest_path"]) for p in packages if p["name"] in sources}
 
-    libraries = sorted([*crates(manifests, sqlcipher=True), next(bundled_assets())], key=lambda it: it["name"].casefold())
+    model = {"id": "asset:u2netp", "name": "U-2-Net (small model)", "version": "", "license": "Apache-2.0", "notices": [("Apache License", (ROOT / "tools/licenses/notices/Apache-2.0.txt").read_text())]}
+    libraries = sorted([*crates(manifests, sqlcipher=True), next(bundled_assets()), model], key=lambda it: it["name"].casefold())
     # Some crates name the MIT license without packing its text.
     authors = {f"crate:{p['name']}:{p['version']}": p["authors"] or [f"the {p['name']} authors"] for p in packages}
     for it in libraries:
@@ -44,7 +45,7 @@ def main(target, output):
     texts, lines = {}, ["Promtuz is built with the work below. Each entry names its license texts, which follow the list.", ""]
     for it in libraries:
         numbers = {texts.setdefault(text.strip(), len(texts) + 1) for _, text in it["notices"]}
-        lines += [f"{it['name']} {it['version']}: {it['license'] or 'see text'} [{', '.join(map(str, sorted(numbers)))}]"]
+        lines += [f"{' '.join(filter(None, [it['name'], it['version']]))}: {it['license'] or 'see text'} [{', '.join(map(str, sorted(numbers)))}]"]
     for text, number in texts.items():
         lines += ["", "=" * 80, f"[{number}]", "", text]
     Path(output).write_text("\n".join(lines) + "\n")

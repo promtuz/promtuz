@@ -1,0 +1,16 @@
+[package]
+name = "picture"
+version.workspace = true
+edition = "2024"
+description = "Changes a picture: crops and turns it, cuts out what is on it and writes on it"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+image = { version = "0.25.10", default-features = false }
+png = "0.18.1"
+resvg = { version = "0.49.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+rten = "0.28.0"
+rten-tensor = "0.28.0"

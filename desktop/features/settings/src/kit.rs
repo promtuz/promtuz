@@ -4,8 +4,6 @@ use gpui::AnyElement;
 use gpui::App;
 use gpui::Div;
 use gpui::FontWeight;
-use gpui::MouseButton;
-use gpui::MouseMoveEvent;
 use gpui::Rgba;
 use gpui::Role;
 use gpui::SharedString;
@@ -15,13 +13,11 @@ use gpui::canvas;
 use gpui::div;
 use gpui::prelude::*;
 use gpui::px;
-use gpui::rgb;
 use gpui::svg;
 use ui::Motion;
 use ui::Theme;
 use ui::clear;
 use ui::focus;
-use ui::follow;
 use ui::glide;
 use ui::focused;
 use ui::mix;
@@ -153,91 +149,4 @@ fn button(id: SharedString, fill: Rgba, theme: Theme, window: &mut Window, cx: &
         .child(surface(11., move |hovered, window| {
             (if hovered { over } else { fill }, mix(clear(accent), accent, focused(&edge, window)))
         }))
-}
-
-/// From 0 to 1. `set` hears where it is while it moves, and whether that was the end of it.
-pub fn slider(
-    id: &'static str, at: f32, steps: f32, track: Option<fn(f32) -> Rgba>, window: &mut Window, cx: &mut App,
-    set: impl Fn(f32, bool, &mut Window, &mut App) + Clone + 'static,
-) -> Stateful<Div> {
-    let theme = Theme::of(window);
-    let ring = focus(id, window, cx);
-    let held = window.use_keyed_state(SharedString::from(format!("{id} held")), cx, |_, _| false);
-    // With only a few places to stop, it glides between them.
-    let stuck = *held.read(cx) && steps > 30.;
-    let shown = follow(id, at, stuck, Motion::smooth, 0.25, window, cx);
-    let big = glide(&format!("{id} knob"), *held.read(cx) as u8 as f32, Motion::bouncy, 0.25, window, cx);
-    let (keys, by) = (set.clone(), 1. / steps);
-    let focus = ring.clone();
-    let line = canvas(|bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal), move |bounds, hitbox, window, _| {
-        let (left, wide) = (bounds.left() + px(10.), bounds.size.width - px(20.));
-        let place = move |x: gpui::Pixels| (((x - left) / wide).clamp(0., 1.) * steps).round() / steps;
-        let bar = |from: f32, to: f32, color: Rgba, window: &mut Window| {
-            let bounds = gpui::Bounds::from_corners(
-                gpui::point(left + wide * from, bounds.center().y - px(2.)),
-                gpui::point(left + wide * to, bounds.center().y + px(2.)),
-            );
-            window.paint_quad(gpui::fill(bounds, color).corner_radii(px(if track.is_some() { 0. } else { 2. })));
-        };
-        match track {
-            Some(color) => (0..64).for_each(|i| bar(i as f32 / 64., (i + 1) as f32 / 64., color((i as f32 + 0.5) / 64.), window)),
-            None => {
-                bar(0., 1., theme.switch_off, window);
-                bar(0., shown, theme.accent_fill, window);
-            },
-        }
-        let knob = gpui::Bounds::centered_at(gpui::point(left + wide * shown, bounds.center().y), gpui::size(px(18. + 3. * big), px(18. + 3. * big)));
-        let edge = mix(theme.switch_off, theme.text, focused(&focus, window));
-        ui::Squircle::new(knob.dilate(px(1.)), knob.size.width / 2. + px(1.)).fill(edge, window);
-        ui::Squircle::new(knob, knob.size.width / 2.).fill(track.map_or(rgb(0xFFFFFF), |color| color(shown)), window);
-        window.on_mouse_event({
-            let (held, set) = (held.clone(), set.clone());
-            move |event: &gpui::MouseDownEvent, phase, window, cx| {
-                if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
-                    held.update(cx, |held, cx| {
-                        *held = true;
-                        cx.notify();
-                    });
-                    set(place(event.position.x), false, window, cx);
-                }
-            }
-        });
-        window.on_mouse_event({
-            let (held, set) = (held.clone(), set.clone());
-            move |event: &MouseMoveEvent, phase, window, cx| {
-                if phase.capture() && *held.read(cx) && event.dragging() {
-                    set(place(event.position.x), false, window, cx);
-                }
-            }
-        });
-        window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
-            if phase.capture() && *held.read(cx) {
-                held.update(cx, |held, cx| {
-                    *held = false;
-                    cx.notify();
-                });
-                set(place(event.position.x), true, window, cx);
-            }
-        });
-    });
-    div()
-        .id(id)
-        .role(Role::Slider)
-        .aria_label(id)
-        .aria_numeric_value(at as f64)
-        .aria_min_numeric_value(0.)
-        .aria_max_numeric_value(1.)
-        .track_focus(&ring)
-        .h(px(28.))
-        .cursor_pointer()
-        .child(line.size_full())
-        .on_key_down(move |event, window, cx| {
-            let to = match event.keystroke.key.as_str() {
-                "left" | "down" => at - by,
-                "right" | "up" => at + by,
-                _ => return,
-            };
-            keys(to.clamp(0., 1.), true, window, cx);
-            cx.stop_propagation();
-        })
 }

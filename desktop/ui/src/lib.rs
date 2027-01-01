@@ -40,6 +40,7 @@ pub use control::follow;
 pub use control::glide;
 pub use control::next_within;
 pub use control::segments;
+pub use control::slider;
 pub use control::toggle;
 pub use cut::cut;
 pub use emoji::EmojiPicker;

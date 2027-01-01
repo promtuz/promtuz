@@ -57,10 +57,13 @@ icons! {
             EXTERNAL_LINK = "oi_external_link",
             KEYBOARD = "oi_keyboard",
             LINK = "oi_link",
+            MIRROR = "oi_mirror",
             MORE = "oi_more_vert",
             REFRESH = "oi_refresh",
             SEARCH = "oi_search",
             TRASH = "oi_trash",
+            TURN_LEFT = "oi_turn_left",
+            UNDO = "oi_undo",
         }
     }
     chat {
