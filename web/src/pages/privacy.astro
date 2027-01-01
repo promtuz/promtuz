@@ -1,0 +1,54 @@
+---
+import Page from '../layouts/Page.astro'
+---
+<Page title="Privacy" about="What Promtuz's servers see, what other companies see, and how long it's kept.">
+  <section class="head"><h1>Privacy</h1><p>We can’t read your messages, and we don’t know who you are. You never give us a name, a number or an email address. Passing messages along still tells our servers a few things. Here’s what they learn, and for how long.</p></section>
+  <section class="split first">
+    <h2>Relays</h2>
+    <div><p>Relays carry messages and keep them for people who are offline. They see and store:</p>
+      <dl>
+        <div><dt>Locked messages</dt><dd>Until your friend has them, or for 30 days at most</dd></div>
+        <div><dt>Who and when</dt><dd>Which two accounts a message is between, and when it was sent. An account is a long number, not a name</dd></div>
+        <div><dt>Your IP address</dt><dd>While you’re connected. It can also end up in a relay’s log when a connection fails</dd></div>
+        <div><dt>Your devices</dt><dd>What kind they are, the names you gave them, and when you added them</dd></div>
+        <div><dt>Last online</dt><dd>When you were last there, and who you let see it</dd></div>
+        <div><dt>Your profile</dt><dd>Your name, photo and bio are locked. Relays can’t open them, but they know which accounts have asked for them</dd></div>
+      </dl></div>
+  </section>
+  <section class="split">
+    <h2>Our other servers</h2>
+    <div><dl class="flat">
+      <div><dt>The gateway</dt><dd>Wakes your phone. It keeps your push address under a random code, without your account, and deletes it after 30 days without a renewal</dd></div>
+      <div><dt>The sticker store</dt><dd>Keeps sticker packs locked. It knows which account published a pack</dd></div>
+      <div><dt>Resolvers</dt><dd>Tell your app which relays there are. They see your IP address when it asks</dd></div>
+      <div><dt>Updates</dt><dd>The app asks our server whether there’s a new version, about once a day on Android and every half hour on a computer. It sees your IP address, and nothing about your account</dd></div>
+    </dl></div>
+  </section>
+  <section class="split">
+    <h2>Other companies</h2>
+    <div>
+      <p><b>Google, on Android.</b> Notifications go through Google’s push service, which learns that your phone was woken, but not why. The QR scanner works on your phone and sends Google statistics about its use, not the picture.</p>
+      <p><b>Your account key on Android.</b> A copy can go into Google’s Block Store, so that a new phone can bring your account back. This only happens while Google locks it end to end, which means they can’t read it. That takes a screen lock on your phone. You can turn the copy off in Settings, under Backup.</p>
+      <p><b>Your backup on Android.</b> If Android’s own backup is on, your locked Promtuz backup is saved with it. It takes your account key to open.</p>
+      <p><b>Websites you link to.</b> When you send a link, your device asks that site for a preview, so the site sees your IP address. Your friend’s device doesn’t ask. You can turn previews off.</p>
+      <p><b>This website.</b> It has no trackers and sets no cookies. Cloudflare delivers it and sees your IP address. Downloads for computers come from GitHub, which sees it too.</p>
+    </div>
+  </section>
+  <section class="split">
+    <h2>People you talk to</h2>
+    <div><p>When two devices connect directly, each sees the other’s IP address. This only happens with your contacts and your own devices. In the settings of the desktop app you can send everything with contacts through relays instead, and a linked phone follows that.</p><p>You also choose who sees your photo, when you’re online and what you’ve read.</p></div>
+  </section>
+  <section class="split">
+    <h2>Leaving</h2>
+    <div><p>Your chats are on your devices, so deleting the app deletes them there. Locked messages and your push address disappear from our servers within 30 days, and the random code for waking your phone within 90.</p><p>Some things don’t expire, and the app can’t remove them yet: your device list, when you were last online and who could see it, your locked profile, and sticker packs you’ve published.</p></div>
+  </section>
+  <section class="split">
+    <h2>Changes</h2>
+    <div><p>If this list changes, we’ll change this page and say so in What’s new. It was last changed on 2 January 2027.</p></div>
+  </section>
+  {/* Contact, once there is an address:
+  <section class="split">
+    <h2>Questions</h2>
+    <div><p>Promtuz is a personal project. Write to <a href="mailto:ADDRESS">ADDRESS</a> about anything on this page.</p></div>
+  </section> */}
+</Page>

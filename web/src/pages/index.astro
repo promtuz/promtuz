@@ -1,0 +1,50 @@
+---
+import Page from '../layouts/Page.astro'
+import { systems } from '../data/release'
+const why = [
+  ['You are a key, not a number', 'Your account is made on your device, without a phone number, a SIM or an email address. Twenty-four words bring it back if you lose the device.'],
+  ['Every chat has two locks', 'One is the kind everybody trusts today. The other is made for the day a quantum computer breaks the first. Someone would have to get through both.'],
+  ['No single server', 'Messages travel over a network of relays. The three nearest to your friend keep a locked copy until they’re back, so one can disappear.'],
+  ['Files don’t start over', 'A big file is cut into pieces, and each one is checked. If the connection drops, it carries on where it stopped.'],
+  ['Some chats aren’t there', 'Lock a chat with a code of its own, or hide it, so that it isn’t in your list at all.'],
+  ['You can look inside', 'All of it is open: the apps, the relays, and the drawings that explain them. Each page also says where the limits are.'],
+]
+const bars = [5, 9, 14, 8, 18, 24, 15, 10, 20, 28, 22, 12, 7, 16, 25, 19, 11, 6, 13, 21, 26, 17, 9, 12, 20, 14, 8, 5]
+---
+<Page title="Private chats, without the phone number" about="A free messenger for Android, Mac, Windows and Linux. Locked from end to end, with no phone number and no single server.">
+  <section class="hero" id="hero" data-feel>
+    <div class="words">
+      <h1>A chat should stay between the people in it</h1>
+      <p>Promtuz locks every message before it leaves your device, and sends it over relays that can’t read it. All it asks for is a name.</p>
+      <p class="go"><a class="big" id="get" href="/download/">Get Promtuz</a><a href="/how-it-works/messages/">See how a message travels</a></p>
+    </div>
+    <canvas id="live" role="img" aria-label="A phone and a laptop in the same chat. Each message breaks into dots, crosses a ring of relays and arrives on the other side."></canvas>
+    <p class="under"><span id="live-note" aria-live="polite"></span><button id="live-off">Switch one off</button><button id="live-hold">Pause</button></p>
+  </section>
+
+  <section class="why" data-feel>
+    <h2>What it’s built on</h2>
+    <canvas id="why" aria-hidden="true"></canvas>
+    <ul>{why.map(([name, text], i) => <li class:list={{ open: i === 0 }}><button aria-expanded={i === 0 ? 'true' : 'false'} aria-controls={`why-${i}`}>{name}</button><div class="more" id={`why-${i}`} inert={i !== 0}><p>{text}</p></div><i class="time"></i></li>)}</ul>
+  </section>
+
+  <section class="usual">
+    <div><h2>And it’s still just a messenger</h2>
+      <p>Groups with admins and rules. Voice notes, photos at full quality, and stickers you cut out yourself. Reply, edit, react. Up to ten devices, all with the same chats.</p>
+      <p>You decide who can write to you, who sees your picture, and who knows when you’re online.</p></div>
+    <div id="tap" role="group" aria-label="A chat you can touch">
+      <div class="in"><small>Kenji</small>So who’s driving?</div>
+      <div class="in has"><small>Amara</small>I can, if someone brings snacks<button class="chip" aria-label="Change the reaction">❤️<em>3</em></button></div>
+      <div class="out wave"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.6v12.8a1 1 0 0 0 1.5.86l10.6-6.4a1 1 0 0 0 0-1.72L9.5 4.74A1 1 0 0 0 8 5.6Z" /></svg><span>{bars.map(h => <i style={`height:${h}px`}></i>)}<input type="range" min="0" max="100" value="36" aria-label="Move through the voice note" /></span><time>0:14</time></div>
+      <div class="in"><q><b>You</b>Voice note</q>We heard you. Snacks it is</div>
+      <div class="out">See you at eight</div>
+    </div>
+  </section>
+
+  <section class="last">
+    <h2>It’s free, and it’s a beta</h2>
+    <p>Some corners are still rough, and calls aren’t switched on yet.</p>
+    <nav aria-label="Downloads">{systems.map(s => <a href={`/download/#${s.id}`}>{s.name}</a>)}</nav>
+  </section>
+  <script>import '../board/home.ts'</script>
+</Page>

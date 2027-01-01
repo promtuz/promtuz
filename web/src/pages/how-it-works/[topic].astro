@@ -1,0 +1,42 @@
+---
+import Page from '../../layouts/Page.astro'
+import type { Case } from '../../board/kit'
+import { pages } from '../../data/pages'
+import { order } from '../../data/topics'
+export const getStaticPaths = () => Object.keys(pages).map(topic => ({ params: { topic } }))
+const slug = Astro.params.topic, { title, about, lead, parts, deep } = pages[slug]
+const { cases } = Object.entries(import.meta.glob<{ cases: Case[] }>('../../topics/*.ts', { eager: true })).find(([file]) => file.endsWith(`/${slug}.ts`))![1]
+const touch = cases.find(c => c.touch)?.touch, here = order.findIndex(t => t.slug === slug), next = order[(here + 1) % order.length]
+---
+<Page title={title} about={about}>
+  <section class="head"><h1>{title}</h1><p>{lead}</p></section>
+
+  <section class="board" data-board={slug} aria-label="Situations">
+    <div class="tabs" role="tablist">{cases.map((c, i) => <button role="tab" id={`tab-${i}`} aria-controls={`case-${i}`} aria-selected={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1}>{c.name}</button>)}</div>
+    <div class="stage">
+      <canvas role="img"></canvas>
+      <button class="play" aria-label="Pause" data-state="pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="p-play" d="M8 5.6v12.8a1 1 0 0 0 1.5.86l10.6-6.4a1 1 0 0 0 0-1.72L9.5 4.74A1 1 0 0 0 8 5.6Z" /><path class="p-pause" d="M8 5.5v13M16 5.5v13" /><path class="p-again" d="M4.5 12a7.5 7.5 0 1 0 2.4-5.5M4.5 4.2v3.9h3.9" /></svg></button>
+    </div>
+    {touch && <div class="try"><p class="status" aria-live="polite"></p>{touch.names.map(n => <button class="switch" aria-pressed="false">{n}</button>)}<button class="wake">{touch.go}</button></div>}
+    {cases.map((c, i) => <div role="tabpanel" id={`case-${i}`} aria-labelledby={`tab-${i}`} hidden={i !== 0}><ol class="steps" style={`--n:${c.steps.length}`}>{c.steps.map(s => <li><button><b>{s.title}</b><span>{s.text}</span></button></li>)}</ol></div>)}
+  </section>
+
+  {parts.map(p => (
+    <section class="split">
+      <h2>{p.title}</h2>
+      <div>
+        {p.text && <p>{p.text}</p>}
+        {p.list && <dl class={p.text ? undefined : 'flat'}>{p.list.map(([name, what]) => <div><dt>{name}</dt><dd>{what}</dd></div>)}</dl>}
+        {p.points?.map(([name, what]) => <p><b>{name}</b> {what}</p>)}
+      </div>
+    </section>
+  ))}
+
+  <section class="split">
+    <h2>For the curious</h2>
+    <div class="deep">{deep.map(([ask, answer]) => <details><summary>{ask}</summary><p>{answer}</p></details>)}</div>
+  </section>
+
+  <a class="next" href={`/how-it-works/${next.slug}/`}><span>Next</span><b>{next.name}</b><em>{next.line}</em></a>
+  <script>import '../../board/player.ts'</script>
+</Page>

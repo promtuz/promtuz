@@ -1,0 +1,8 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "promtuz-web",
+  "compatibility_date": "2026-12-31",
+  "workers_dev": false,
+  "assets": { "directory": "./dist", "not_found_handling": "404-page" },
+  "routes": [{ "pattern": "promtuz.dev", "custom_domain": true }]
+}

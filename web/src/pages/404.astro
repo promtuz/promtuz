@@ -1,0 +1,12 @@
+---
+import Page from '../layouts/Page.astro'
+---
+<Page title="Page not found" about="There’s nothing at this address." quiet>
+  <section class="lost" data-feel>
+    <canvas id="lost" aria-hidden="true"></canvas>
+    <h1>Nobody knows this address</h1>
+    <p>We asked around, but this page doesn’t exist, or it has moved.</p>
+    <a class="big" href="/">Go to the start page</a>
+  </section>
+  <script>import '../board/lost.ts'</script>
+</Page>

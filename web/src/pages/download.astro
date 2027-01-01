@@ -1,0 +1,56 @@
+---
+import Page from '../layouts/Page.astro'
+import { date, systems, version } from '../data/release'
+import notes from '../../../desktop/whats-new.md?raw'
+const mb = (n: number) => `${Math.round(n / 1e6)} MB`
+const news = notes.split(/^# /m)[1].split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2))
+const files = systems.flatMap(s => s.files.map(f => ({ ...f, what: `Promtuz ${version} for ${s.name}${s.files[1] ? ` (${f.for})` : ''}` })))
+---
+<Page title="Download" about="Promtuz for Android, Mac, Windows and Linux.">
+  <section class="head"><h1>Get Promtuz</h1><p>Version {version}, released on {date}. It’s free, and it’s a beta, so you may still run into something unfinished.</p></section>
+  <section class="get-box" data-feel>
+    <div class="systems" role="tablist" aria-label="Your system">{systems.map((s, i) => <button role="tab" id={`for-${s.id}`} data-shape={s.shape} aria-controls={s.id} aria-selected={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1}>{s.name}</button>)}</div>
+    <div class="get-main">
+      <canvas id="device" aria-hidden="true"></canvas>
+      {systems.map((s, i) => (
+        <div role="tabpanel" id={s.id} aria-labelledby={`for-${s.id}`} hidden={i !== 0}>
+          <h2>Promtuz for {s.name}{s.note && <span>{s.note}</span>}</h2>
+          <p>{s.needs}</p>
+          <div class="picks">{s.files.map((f, k) => <a class:list={['pick', { first: k === 0 }]} href={f.url}><span><b>{s.files[1] ? f.for : 'Download'}</b><small>{f.fits}</small></span><i>{mb(f.size)}</i><svg viewBox="0 0 24 24" aria-hidden="true"><path class="arrow" d="M12 3.5v11.5M7 10.4l5 5 5-5" /><path d="M4.5 20.5h15" /></svg></a>)}</div>
+          <ol>{s.steps.map(t => <li>{t}</li>)}</ol>
+        </div>
+      ))}
+    </div>
+  </section>
+
+  <section class="split">
+    <h2>Is it the real one?</h2>
+    <div>
+      <p>Drop the file you downloaded here, and your browser compares it with the one we released. The file doesn’t leave your device.</p>
+      <label id="check" data-feel data-files={JSON.stringify(files.map(({ sha, what }) => ({ sha, what })))}>
+        <input type="file" />
+        <canvas aria-hidden="true"></canvas>
+        <span class="verdict" aria-live="polite"><b>Drop a file, or choose one</b><span>Each dot stands for one bit of the file’s fingerprint. Change anything in the file, and about half of them change.</span></span>
+      </label>
+      <details class="by-hand"><summary>Compare by hand</summary>
+        <div><p>Run <code>shasum -a 256</code> and the file’s name on a Mac, <code>sha256sum</code> on Linux, or <code>Get-FileHash</code> in PowerShell.</p>
+        <dl>{files.map(f => <div><dt>{f.what.replace(`Promtuz ${version} for `, '')}<small>{f.name}</small></dt><dd><code>{f.sha}</code><button data-copy={f.sha}>Copy</button></dd></div>)}</dl></div>
+      </details>
+    </div>
+  </section>
+
+  <section class="split">
+    <h2>New on computers</h2>
+    <div class="news"><ul>{news.slice(0, 6).map(n => <li>{n}</li>)}</ul>
+      <details><summary>Everything else in {version}</summary><ul>{news.slice(6).map(n => <li>{n}</li>)}</ul></details></div>
+  </section>
+  <section class="split">
+    <h2>iPhone and the web</h2>
+    <div><p>Neither exists yet. For now, Promtuz runs on the four systems above.</p></div>
+  </section>
+  <section class="split">
+    <h2>A relay of your own</h2>
+    <div><p>Relays pass messages along and keep them for people who are offline. They run on Debian and Ubuntu. To join the network, yours needs a certificate from us.</p><div class="line"><code>curl -fsSL https://apt.promtuz.dev/install.sh | sudo sh</code><button data-copy="curl -fsSL https://apt.promtuz.dev/install.sh | sudo sh">Copy</button></div></div>
+  </section>
+  <script>import '../board/device.ts'</script>
+</Page>

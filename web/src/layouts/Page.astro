@@ -1,0 +1,40 @@
+---
+import '../styles/site.css'
+const { title, about, quiet } = Astro.props
+const here = Astro.url.pathname
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title} · Promtuz</title>
+    <meta name="description" content={about} />
+    {quiet && <meta name="robots" content="noindex" />}
+    {quiet && <meta name="referrer" content="no-referrer" />}
+    <meta name="color-scheme" content="light dark" />
+    <style is:inline>@view-transition{navigation:auto}</style>
+    <link rel="icon" href="/logo.png" />
+    <link rel="preload" href="/medium.ttf" as="font" type="font/ttf" crossorigin />
+  </head>
+  <body>
+    <a class="skip" href="#main" onclick="event.preventDefault();document.getElementById('main').focus()">Skip to the page</a>
+    <div class="fog" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <header class="top">
+      <a class="mark" href="/"><img src="/logo.png" alt="" width="34" height="34" />Promtuz<span>Beta</span></a>
+      <nav aria-label="Main">
+        <a href="/how-it-works/" aria-current={here.startsWith('/how-it-works') ? 'page' : undefined}>How it works</a>
+        <a href="/download/" class="get" aria-current={here.startsWith('/download') ? 'page' : undefined}>Download</a>
+      </nav>
+    </header>
+    <main id="main" tabindex="-1"><slot /></main>
+    <footer data-feel>
+      <div class="foot">
+      <p>Promtuz is free, and its code is open under the AGPL. It’s in beta, so some things will still change.</p>
+      <nav aria-label="More"><a href="/how-it-works/">How it works</a><a href="/download/">Download</a><a href="/privacy/">Privacy</a><a href="/terms/">Terms</a><a href="/licence/">Licence</a><a href="https://github.com/promtuz/promtuz">Source code</a></nav>
+      </div>
+      <canvas id="foot" aria-hidden="true"></canvas>
+    </footer>
+    <script>import '../board/foot.ts'</script>
+  </body>
+</html>

@@ -38,7 +38,7 @@ There is no iPhone or web app yet.
 </td>
 <td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="design/readme/pieces-dark.svg"><img src="design/readme/pieces-light.svg" alt="The parts of a file arrive from two devices until the file is whole" width="100%"></picture>
 
-**Files in pieces.** Big files come in verified parts from every device that has them, and carry on where they stopped.
+**Files in pieces.** Big files come in verified parts and carry on where they stopped. In a group, someone who already has one can pass it on.
 </td>
 </tr>
 <tr>
@@ -126,7 +126,8 @@ gateway/    Push and encrypted stickers
 common/     Crypto and wire types that all of them use
 media/      AVIF images
 tools/      Release scripts, bindings, licenses and a simulator
-ios/ web/   An early scaffold, and the page behind invite links
+ios/        An early scaffold
+web/        promtuz.dev
 ```
 
 [Building](BUILDING.md) · [Desktop](desktop/README.md) · [Run a relay](relay/README.md) · [Releases](https://github.com/promtuz/promtuz/releases)

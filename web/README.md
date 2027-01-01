@@ -1,35 +1,21 @@
-# promtuz.dev deeplink assets
+# promtuz.dev
 
-Static files that make `https://promtuz.dev/pair#<code>` open the app (Android
-App Links, iOS Universal Links later). Deploy them so the paths line up:
+The website, built with [Astro](https://astro.build) into plain files.
 
-| File | URL |
-|------|-----|
-| `.well-known/assetlinks.json` | `https://promtuz.dev/.well-known/assetlinks.json` |
-| `contact/index.html` | `https://promtuz.dev/contact` |
-| `pair/index.html`             | `https://promtuz.dev/pair`                        |
-
-Serve `assetlinks.json` as `Content-Type: application/json` over HTTPS with no
-redirect (Android fetches it verbatim to verify the App Link).
-
-## Before it works
-
-**Fingerprints** — put your app signing cert SHA-256(s) in `assetlinks.json`
-(it takes a list — include both debug and release):
-```
-keytool -list -v -keystore ~/.android/debug.keystore \
-  -alias androiddebugkey -storepass android | grep SHA256
+```bash
+bun install
+bun run dev
+bun run build
 ```
 
-## How a tap resolves
+`bun run publish` builds the site and puts `dist/` online as a Cloudflare Worker, set up in `wrangler.jsonc`. Pushing to git publishes nothing.
 
-- App installed + `assetlinks.json` verified → the OS opens the app directly on
-  `https://promtuz.dev/pair#<code>` (no browser); this page never loads.
-- Not installed, or opened inside an in-app browser (WhatsApp/Discord webviews
-  that bypass App Links) → this page loads and auto-fires an `intent://` URL to
-  launch the app; if that fails it just shows fallback text.
+- `src/pages/how-it-works/` is one template. The words of each topic are in `src/data/pages.ts`, its drawings in `src/topics/`.
+- `src/board/dots.ts` draws everything made of dots.
+- `src/data/release.ts` has the addresses, sizes and checksums of the downloads. Update it with every release.
 
-The invite `<code>` lives in the URL `#fragment`, so it never reaches the
-server logs — it's a bearer capability.
+## Invite links
 
-Contact cards use `/contact#<base64url-card>`. The page offers an explicit Open in Promtuz button. Deploy this new path alongside `/pair`; sharing a contact card does not grant pairing permission.
+`/pair#<code>` and `/contact#<card>` open the app. The code stays in the part of the address after `#`, which browsers don't send, so it never reaches the server.
+
+`public/.well-known/assetlinks.json` lets Android open those links in the app directly. Serve it as `application/json` over HTTPS with no redirect. It lists the SHA-256 of the key the app is signed with.
