@@ -3,6 +3,7 @@
 - Links show a preview of the site. Contacts and invites have their own card.
 - Type : and a word, like :lmao, to find an emoji or a sticker.
 - Stickers have a page of their own. Name them, drag them into order or from pack to pack, and bring them in from files, WhatsApp pack files, Signal packs and Discord links.
+- Moving stickers move, in chats and where you choose them.
 - Packs made before December open again when you tap one of their stickers.
 - Change a sticker's picture: crop, turn or straighten it, take out the background, write on it, or shorten a moving one.
 - Still WebP pictures can be sent and used as your photo.

@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use anyhow::Context as _;
 use anyhow::Result;
+use common::proto::sticker::STICKER_EDGE;
 use gpui::App;
 use gpui::AppContext as _;
 use gpui::AsyncApp;
@@ -332,8 +333,14 @@ async fn draw(item: &Id, want: &Want, reel: Option<Reel>, still: bool) -> Result
         },
         (_, Source::Thumb(bytes)) => bytes.to_vec(),
         (_, Source::Local(source)) => return Ok((cut(source.pixels(want.size.0.max(want.size.1) * 3)?, want)?, None, None)),
-        // Others can send anything, and this takes no large ones.
-        (_, Source::Sticker(sticker)) => return Ok((cut(decode_avatar(&sticker_image(sticker.clone()).await?)?, want)?, None, None)),
+        // Others can send anything, so a large one doesn't move, and `decode_avatar` takes none.
+        (_, Source::Sticker(sticker)) => {
+            let bytes = sticker_image(sticker.clone()).await?;
+            if still || !pz::api::media::inspect_avif(bytes.clone())?.is_some_and(|it| it.animated && it.max_coded_edge <= STICKER_EDGE) {
+                return Ok((cut(decode_avatar(&bytes)?, want)?, None, None));
+            }
+            bytes
+        },
         (_, Source::Message(chat)) => get_message_media(chat.clone(), item.clone())?.and_then(|it| it.blob).context("no picture")?,
         (_, Source::Link(chat)) => {
             let (message, author) = item.split_at_checked(16).context("no message")?;
