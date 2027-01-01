@@ -162,6 +162,11 @@ impl Session {
         &cx.global::<Shared>().0
     }
 
+    /// Something kept outside of core changed, and what shows it reads again.
+    pub fn changed(cx: &mut App) {
+        Self::get(cx).clone().update(cx, |_, cx| cx.emit(Change::Data(vec!["choices".into()])));
+    }
+
     /// Only once core runs.
     pub fn has_account() -> bool {
         pz::api::should_launch_app()

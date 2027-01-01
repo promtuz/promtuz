@@ -36,6 +36,7 @@ pub use pz::api::relays::retry_relay;
 pub use pz::api::stickers::clear_sticker_cache;
 pub use pz::api::stickers::sticker_cache_bytes;
 pub use pz::api::relays::prefer_relay;
+pub use pz::api::messaging::set_conversation_muted;
 pub use pz::api::relays::set_relay_only;
 use pz::api::storage;
 pub use pz::api::storage::StorageTarget;
@@ -75,6 +76,8 @@ pub struct Facts {
     pub sharing:    [ProfileSharing; 3],
     pub contacts:   Vec<Person>,
     pub notices:    [bool; 5],
+    /// The chats that stay quiet, by their ids.
+    pub muted:      Vec<Person>,
     pub auto_backup: bool,
     pub last_seen:   bool,
     pub typing:      bool,
@@ -166,6 +169,11 @@ impl Facts {
             sharing: sharing.map(|field| profile::profile_sharing(field).unwrap_or(ProfileSharing { accepted_contacts: true, excluded: vec![] })),
             contacts,
             notices: NOTICES.map(|key| app_prefs::get(key).is_none_or(|value| value != "false")),
+            muted: messaging::list_conversations()
+                .into_iter()
+                .filter(|chat| chat.muted && !(chat.locked || chat.hidden || chat.request))
+                .map(|chat| Person { key: chat.id, name: chat.display_name.into() })
+                .collect(),
             auto_backup: automatic_backup(),
             last_seen: presence_visible(),
             typing: typing_visible(),

@@ -109,6 +109,7 @@ enum Page {
     Blocked,
     Encryption,
     Notifications,
+    Muted,
     Chats,
     Appearance,
     Storage,
@@ -217,7 +218,12 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("Chat notifications", Notifications, "alerts"),
     ("Group notifications", Notifications, "alerts"),
     ("Message request notifications", Notifications, "alerts"),
-    ("Names and messages in notifications", Notifications, "preview"),
+    ("What notifications show", Notifications, "preview names messages hide private"),
+    ("Notification sound", Notifications, "silent chime ring"),
+    ("Muted chats", Muted, "unmute silent quiet"),
+    ("Reset notifications", Notifications, "default"),
+    #[cfg(target_os = "macos")]
+    ("Number on the app's icon", Notifications, "badge dock count unread muted"),
     ("Send with", Chats, "enter return key command ctrl new line"),
     ("Suggest emoji and stickers", Chats, "colon autocomplete emoticon"),
     ("Turn :) into emoji", Chats, "smiley replace emoticon automatic"),
@@ -260,6 +266,7 @@ impl Page {
             Blocked => (icon::people::filled::USERS, "Blocked people"),
             Encryption => (icon::privacy::filled::ENCRYPTED, "How your chats are protected"),
             Notifications => (icon::settings::filled::BELL, "Notifications"),
+            Muted => (icon::settings::filled::BELL, "Muted chats"),
             Chats => (icon::chat::filled::MESSAGE_TEXT, "Chats"),
             Appearance => (icon::settings::filled::PALETTE, "Appearance"),
             Storage => (icon::settings::filled::STORAGE, "Storage and data"),
@@ -274,6 +281,7 @@ impl Page {
     fn parent(self) -> Option<Self> {
         match self {
             Visible | Blocked | Encryption => Some(Privacy),
+            Muted => Some(Notifications),
             Logs => Some(About),
             _ => None,
         }
@@ -720,6 +728,7 @@ impl Settings {
                 "Open at login" => AtLogin::get(cx).is_some(),
                 "Link a device" | "Remove a device" | "Remove all other devices" | "Recovery phrase" => self.facts.as_ref().is_some_and(|facts| facts.main),
                 "Blocked people" => self.facts.as_ref().is_some_and(|facts| !facts.blocked.is_empty()),
+                "Muted chats" => self.facts.as_ref().is_some_and(|facts| !facts.muted.is_empty()),
                 "Log out" => self.facts.as_ref().is_some_and(|facts| !facts.main),
                 "Automatic backups" => backup,
                 "Download files automatically" | "Download Saved Messages automatically" => downloads,

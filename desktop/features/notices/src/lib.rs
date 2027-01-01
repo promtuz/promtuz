@@ -26,6 +26,11 @@ use pz::events::connection::ConnectionState;
 use session::Change;
 use session::Session;
 use session::erase;
+use session::kept::BADGE;
+use session::kept::BADGE_MUTED;
+use session::kept::NAME_ONLY;
+use session::kept::SOUND;
+use session::kept::SOUND_OPEN;
 
 const READ: &str = "read";
 /// More chats than this at once, as after days offline, are told in one notice.
@@ -51,7 +56,8 @@ pub struct Notices {
     /// Chats to mark as read, up to the message the notice told.
     read:   Vec<(Id, Option<Id>)>,
     shown:  Option<Shown>,
-    previews: bool,
+    /// 0 when they only say that something came, 1 with who wrote, 2 with what.
+    says:   u8,
     revision: u64,
     sealed: u32,
     wake:   Sender<()>,
@@ -92,7 +98,7 @@ impl Notices {
                 }
             })
             .detach();
-            Self { active: false, open: None, clicked: None, read: vec![], shown: None, previews: true, revision: 0, sealed: 0, wake }
+            Self { active: false, open: None, clicked: None, read: vec![], shown: None, says: 2, revision: 0, sealed: 0, wake }
         });
         cx.on_system_notification_response({
             let notices = notices.clone();
@@ -169,7 +175,7 @@ impl Notices {
         let read = std::mem::take(&mut self.read);
         let open = self.open.clone().filter(|_| self.active);
         let (active, was) = (self.active, self.shown.clone());
-        let had_previews = self.previews;
+        let said = self.says;
         let revision = self.revision;
         Some(cx.spawn(async move |this, cx| {
             let look = async move {
@@ -181,16 +187,16 @@ impl Notices {
                     };
                 }
                 let arrivals = if app_prefs::get("notif_enabled").as_deref() == Some("false") { 0 } else { privacy::locked_arrivals() };
-                (compare(was, active, open, had_previews), arrivals, unread())
+                (compare(was, active, open, said), arrivals, unread())
             };
-            let ((new, gone, mut shown, previews, told), arrivals, unread) = cx.background_spawn(look).await;
+            let ((new, gone, mut shown, says, told, heard), arrivals, unread) = cx.background_spawn(look).await;
             this.update(cx, |this, cx| {
                 if revision != this.revision || matches!(Session::get(cx).read(cx), Session::Running(ConnectionState::Removed)) {
                     return;
                 }
                 platform::badge(unread);
                 if arrivals > this.sealed {
-                    cx.show_system_notification(notice(PRIVATE.into(), "Promtuz".into(), "New message".into(), vec![]));
+                    show(notice(PRIVATE.into(), "Promtuz".into(), "New message".into(), vec![]), cx);
                     shown.insert(PRIVATE.into(), None);
                 }
                 this.sealed = arrivals;
@@ -204,42 +210,61 @@ impl Notices {
                     cx.dismiss_system_notification(tag).detach();
                 }
                 for notice in new {
-                    cx.show_system_notification(notice);
+                    show(notice, cx);
+                }
+                if heard && SOUND_OPEN.is_on() {
+                    platform::chime();
                 }
                 this.shown = Some(shown);
-                this.previews = previews;
+                this.says = says;
             })
             .ok();
         }))
     }
 }
 
-/// Messages the app's icon counts.
+fn show(notice: SystemNotification, cx: &App) {
+    if !platform::notify(&notice.tag, &notice.title, &notice.body, !notice.actions.is_empty(), SOUND.is_on()) {
+        cx.show_system_notification(notice);
+    }
+}
+
+/// What the app's icon counts.
 fn unread() -> u32 {
     let counts = messaging::unread_counts();
     if counts.is_empty() { return 0 }
     let chats = messaging::list_conversations();
-    let loud = |id: &Id| chats.iter().any(|it| it.id == *id && !(it.muted || it.locked || it.hidden || it.request));
-    counts.iter().filter(|it| loud(&it.conversation_id)).map(|it| it.count).sum()
+    let loud = |id: &Id| chats.iter().any(|it| it.id == *id && !(it.muted && !BADGE_MUTED.is_on() || it.locked || it.hidden || it.request));
+    let counts = counts.iter().filter(|it| loud(&it.conversation_id));
+    match BADGE.get() {
+        0 => 0,
+        1 => counts.map(|it| it.count).sum(),
+        _ => counts.count() as u32,
+    }
 }
 
-/// What to show, which to take away, and what is there after that.
-fn compare(was: Option<Shown>, active: bool, open: Option<Id>, had_previews: bool) -> (Vec<SystemNotification>, Vec<String>, Shown, bool, Vec<String>) {
+/// What to show, which to take away, what is there after that, and whether something came that the
+/// person in front of the app should hear.
+fn compare(was: Option<Shown>, active: bool, open: Option<Id>, said: u8) -> (Vec<SystemNotification>, Vec<String>, Shown, u8, Vec<String>, bool) {
     let mut pending: HashMap<Id, Vec<String>> = HashMap::new();
     for (chat, message) in Message::all_pending_notifications() {
         pending.entry(chat.to_vec()).or_default().push(message);
     }
     if pending.is_empty() && was.as_ref().is_some_and(HashMap::is_empty) {
-        return (vec![], vec![], Shown::new(), had_previews, vec![]);
+        return (vec![], vec![], Shown::new(), said, vec![], false);
     }
     let on = |key: &str| app_prefs::get(key).is_none_or(|value| value != "false");
     let (all, groups, chats) = (on("notif_enabled"), on("notif_groups"), on("notif_chats"));
     let records = messaging::list_conversations();
     let unread: HashMap<Id, u32> =
         messaging::unread_counts().into_iter().map(|it| (it.conversation_id, it.count)).collect();
-    let silent = |chat: &ConversationRecord| {
-        !all || chat.locked || chat.hidden || chat.muted || chat.request || open.as_ref() == Some(&chat.id) || !if chat.kind == KIND_GROUP { groups } else { chats }
+    let quiet = |chat: &ConversationRecord| {
+        !all || chat.locked || chat.hidden || chat.muted || chat.request || !if chat.kind == KIND_GROUP { groups } else { chats }
     };
+    let silent = |chat: &ConversationRecord| quiet(chat) || open.as_ref() == Some(&chat.id);
+    // What waits at the start came before.
+    let first = was.is_none();
+    let heard = active && was.is_some() && records.iter().any(|chat| pending.contains_key(&chat.id) && !quiet(chat));
 
     let mut shown = was.unwrap_or_else(|| {
         let tags = records.iter().map(|chat| hex::encode(&chat.id));
@@ -250,10 +275,12 @@ fn compare(was: Option<Shown>, active: bool, open: Option<Id>, had_previews: boo
     let asks: Vec<_> = asks.filter(|chat| unread.contains_key(&chat.id) && open.as_ref() != Some(&chat.id)).collect();
     let mut gone = vec![];
     let waiting = records.iter().any(|chat| unread.contains_key(&chat.id) && !silent(chat));
-    let previews = on("notif_preview");
+    let says = if !on("notif_preview") { 0 } else if NAME_ONLY.is_on() { 1 } else { 2 };
+    // What is there at the start was shown under the same choice.
+    let lower = says < said && !first;
     shown.retain(|tag, message| {
         if tag == PRIVATE { return true }
-        if had_previews && !previews && tag != MANY {
+        if lower && tag != MANY {
             gone.push(tag.clone());
             return false;
         }
@@ -294,12 +321,12 @@ fn compare(was: Option<Shown>, active: bool, open: Option<Id>, had_previews: boo
             let newest = pending[&chat.id].iter().max();
             let Some(message) = newest.and_then(|id| find(&chat.id, id)) else { continue };
             let count = unread.get(&chat.id).copied().unwrap_or(1);
-            let title = match (previews, count) {
-                (false, _) => "Promtuz".into(),
-                (true, 0 | 1) => one_line(&chat.display_name),
-                (true, count) => format!("{} ({count})", one_line(&chat.display_name)),
+            let title = match (says, count) {
+                (0, _) => "Promtuz".into(),
+                (_, 0 | 1) => one_line(&chat.display_name),
+                (_, count) => format!("{} ({count})", one_line(&chat.display_name)),
             };
-            let body = if previews { one_line(&preview(&message, chat.kind)) } else { "New message".into() };
+            let body = if says == 2 { one_line(&preview(&message, chat.kind)) } else { "New message".into() };
             let read = SystemNotificationAction { id: READ.into(), label: "Mark as read".into() };
             let tag = hex::encode(&chat.id);
             notices.push(notice(tag.clone(), title, body, vec![read]));
@@ -309,14 +336,16 @@ fn compare(was: Option<Shown>, active: bool, open: Option<Id>, had_previews: boo
     let newest = asks.iter().filter_map(|chat| Some((pending.get(&chat.id)?.iter().max()?, chat))).max_by_key(|(id, _)| *id);
     if let Some((_, chat)) = newest {
         let body = match asks.len() {
-            _ if !previews => "Someone new wrote to you".into(),
+            _ if says == 0 => "Someone new wrote to you".into(),
             1 => format!("{} sent you a message", one_line(&chat.display_name)),
             count => format!("{count} people sent you messages"),
         };
         notices.push(notice(ASKS.into(), "Message request".into(), body, vec![]));
         shown.insert(ASKS.into(), Some((asks.len().to_string(), chat.id.clone())));
     }
-    (notices, gone, shown, previews, told)
+    // The new one takes the old one's place by itself.
+    gone.retain(|tag| !notices.iter().any(|new| new.tag == *tag));
+    (notices, gone, shown, says, told, heard)
 }
 
 /// `None` once it was deleted.

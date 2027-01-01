@@ -23,6 +23,14 @@ pub const SUGGEST_EMOJI: Setting = Setting("suggest-emoji", 1);
 pub const FACES: Setting = Setting("faces-to-emoji", 0);
 /// Nothing, reply, react.
 pub const DOUBLE_CLICK: Setting = Setting("double-click", 1);
+/// With previews on, still only who wrote.
+pub const NAME_ONLY: Setting = Setting("notice-name-only", 0);
+pub const SOUND: Setting = Setting("notice-sound", 1);
+pub const SOUND_OPEN: Setting = Setting("notice-sound-open", 0);
+/// Nothing, messages, chats.
+pub const BADGE: Setting = Setting("badge", 1);
+pub const BADGE_MUTED: Setting = Setting("badge-muted", 0);
+pub const NOTICES: [Setting; 5] = [NAME_ONLY, SOUND, SOUND_OPEN, BADGE, BADGE_MUTED];
 
 const QUICK: &str = "quick-reactions";
 const USUAL: [&str; 6] = ["❤️", "👍", "👎", "😂", "🔥", "😢"];
@@ -38,6 +46,10 @@ impl Setting {
 
     pub fn set(self, to: usize) {
         set(self.0, &to.to_string());
+    }
+
+    pub fn reset(self) {
+        self.set(self.1);
     }
 }
 

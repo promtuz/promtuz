@@ -49,6 +49,8 @@ unsafe extern "C" {
     fn set_hidden(hidden: bool);
     fn at_login() -> i32;
     fn set_badge(count: u32);
+    fn post_notice(tag: *const c_char, title: *const c_char, body: *const c_char, can_read: bool, sound: bool) -> bool;
+    fn play_chime();
     fn watch_path(changed: extern "C" fn(bool));
     fn set_at_login(on: bool);
     fn opened_at_login() -> bool;
@@ -175,6 +177,23 @@ pub fn watches_network() -> bool {
 pub fn badge(count: u32) {
     // SAFETY: the Swift side keeps nothing.
     unsafe { set_badge(count) };
+}
+
+pub const HAS_BADGE: bool = true;
+pub const HAS_SOUNDS: bool = true;
+
+/// A notification that can make a sound, which gpui's can't. Its clicks and its end still go through
+/// gpui. `false` outside of a real app.
+pub fn notify(tag: &str, title: &str, body: &str, can_read: bool, sound: bool) -> bool {
+    let [tag, title, body] = [tag, title, body].map(|it| CString::new(it.replace('\0', "")).unwrap_or_default());
+    // SAFETY: the Swift side copies all three during the call.
+    unsafe { post_notice(tag.as_ptr(), title.as_ptr(), body.as_ptr(), can_read, sound) }
+}
+
+/// A small sound for what arrives in front of the person. Only from the main thread.
+pub fn chime() {
+    // SAFETY: takes nothing.
+    unsafe { play_chime() };
 }
 
 /// Since the last key or movement, in any app.

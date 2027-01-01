@@ -46,6 +46,16 @@ pub fn was_opened_at_login() -> bool {
 // ponytail: Windows can draw one over its taskbar button; on Linux only some desktops can.
 pub fn badge(_: u32) {}
 
+pub const HAS_BADGE: bool = false;
+/// Theirs make the system's own sound.
+pub const HAS_SOUNDS: bool = false;
+
+pub fn notify(_: &str, _: &str, _: &str, _: bool, _: bool) -> bool {
+    false
+}
+
+pub fn chime() {}
+
 /// No platform watcher here yet; automatic downloads stay off.
 pub fn watch_network(_: extern "C" fn(bool)) {}
 

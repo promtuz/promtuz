@@ -22,10 +22,16 @@ use gpui::point;
 use gpui::prelude::*;
 use gpui::px;
 use gpui::size;
+use session::Session;
 use session::backup::Backups;
+use session::kept::BADGE;
+use session::kept::BADGE_MUTED;
 use session::kept::DOUBLE_CLICK;
 use session::kept::FACES;
+use session::kept::NAME_ONLY;
 use session::kept::SEND_WITH;
+use session::kept::SOUND;
+use session::kept::SOUND_OPEN;
 use session::kept::SUGGEST_EMOJI;
 use session::kept::Setting;
 use session::kept::quick_reactions;
@@ -48,6 +54,7 @@ use session::settings::set_automatic_backup;
 use session::settings::set_message_requests_enabled;
 use session::settings::set_notice;
 use session::settings::update_profile_sharing;
+use session::settings::set_conversation_muted;
 use session::settings::set_relay_only;
 use session::settings::set_presence_visible;
 use session::settings::set_read_receipts;
@@ -102,12 +109,11 @@ const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 const SCALE: (f32, f32, f32) = (0.85, 1.5, 13.);
 
 /// What each notification switch says.
-const NOTICES: [(&str, &str); 5] = [
+const NOTICES: [(&str, &str); 4] = [
     ("Notifications", "Nothing pops up while this is off."),
     ("Chats", ""),
     ("Groups", ""),
     ("Message requests", "When someone you haven't added writes to you."),
-    ("Names and messages", "Without it, a notification only says that something came."),
 ];
 
 /// The app's own colour, between its light and its dark one.
@@ -151,6 +157,11 @@ fn beside(title: &'static str, note: &'static str, choices: Div, wide: f32, them
     }
 }
 
+fn named(name: SharedString, key: &[u8], theme: Theme) -> Div {
+    let line = div().h(px(54.)).flex().items_center().gap(px(12.)).child(avatar(&name, key, px(32.)));
+    line.child(div().flex_1().min_w_0().truncate().text_color(theme.text).child(name))
+}
+
 fn kept_segments(
     title: &'static str, note: &'static str, names: &[&'static str], setting: Setting, wide: f32, window: &mut Window,
     cx: &mut Context<Settings>,
@@ -159,6 +170,7 @@ fn kept_segments(
     let this = cx.weak_entity();
     let choices = segments(title, names, setting.get(), 84., window, cx, move |at, _, cx| {
         setting.set(at);
+        Session::changed(cx);
         this.update(cx, |_, cx| cx.notify()).ok();
     });
     beside(title, note, choices, wide, theme)
@@ -170,6 +182,7 @@ fn kept_switch(
     let on = setting.is_on();
     let line = switch(title, note, on, theme, window, cx).on_click(cx.listener(move |_, _, _, cx| {
         setting.set(!on as usize);
+        Session::changed(cx);
         cx.notify();
     }));
     line.into_any_element()
@@ -186,6 +199,7 @@ impl Settings {
             Blocked => "They aren't told that you blocked them.",
             Encryption => "Only you and the people in a chat can read it.",
             Notifications => "What Promtuz tells you about while you do something else.",
+            Muted => "They don't notify you, and their number stays grey.",
             Chats => "How you write, and what you see while you do.",
             Appearance => "Only on this computer.",
             Storage => "What your chats keep on this computer.",
@@ -208,7 +222,8 @@ impl Settings {
             Visible => self.visible(facts, wide, theme, window, cx),
             Blocked => self.blocked(facts, theme, window, cx),
             Encryption => self.encryption(wide, theme),
-            Notifications => self.notifications(facts, theme, window, cx),
+            Notifications => self.notifications(facts, wide, theme, window, cx),
+            Muted => self.muted(facts, theme, window, cx),
             Chats => self.chats(facts, wide, theme, window, cx),
             Appearance => self.appearance(wide, theme, window, cx),
             Storage => self.storage(wide, theme, window, cx),
@@ -535,8 +550,7 @@ impl Settings {
                 let (gone, key) = (key.clone(), key.clone());
                 this.change(|facts| facts.blocked.retain(|it| it.ipk != gone), async move { unblock(key) }, window, cx);
             }));
-            let line = div().h(px(54.)).flex().items_center().gap(px(12.)).child(avatar(&person.name, &person.ipk, px(32.)));
-            line.child(div().flex_1().min_w_0().truncate().text_color(theme.text).child(person.name.clone())).child(free).into_any_element()
+            named(person.name.clone().into(), &person.ipk, theme).child(free).into_any_element()
         });
         let blocked: Vec<_> = blocked.collect();
         let rows = if blocked.is_empty() { vec![row("Nobody is blocked", "", theme).into_any_element()] } else { blocked };
@@ -748,7 +762,7 @@ impl Settings {
         vec![part(General, "", rows, theme)]
     }
 
-    fn notifications(&self, facts: &Facts, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn notifications(&self, facts: &Facts, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let all = facts.notices[0];
         let mut line = |i: usize| {
             let ((title, note), on) = (NOTICES[i], facts.notices[i]);
@@ -759,13 +773,62 @@ impl Settings {
         };
         let first = vec![line(0)];
         let about = vec![line(1), line(2), line(3)];
-        let words = vec![line(4)];
         let shown = glide("notices", if all { 1. } else { 0.45 }, Motion::smooth, 0.3, window, cx);
+        let (at, note) = match (facts.notices[4], NAME_ONLY.is_on()) {
+            (true, false) => (0, "Who wrote, and what."),
+            (true, true) => (1, "Only who wrote."),
+            (false, _) => (2, "Only that something came."),
+        };
+        let this = cx.weak_entity();
+        let says = segments("What it shows", &["Message", "Name", "Nothing"], at, 84., window, cx, move |at, window, cx| {
+            NAME_ONLY.set((at == 1) as usize);
+            Session::changed(cx);
+            this.update(cx, |this, cx| this.change(|facts| facts.notices[4] = at < 2, async move { set_notice(4, at < 2) }, window, cx)).ok();
+        });
+        let mut words = vec![beside("What it shows", note, says, wide, theme)];
+        if platform::HAS_SOUNDS {
+            words.push(kept_switch("Sound", "", SOUND, theme, window, cx));
+            words.push(kept_switch("Sound while you use Promtuz", "For messages that come while the window is in front.", SOUND_OPEN, theme, window, cx));
+        }
+        let mut badge = vec![];
+        if platform::HAS_BADGE {
+            badge.push(kept_segments("Count", "What you haven't read.", &["Nothing", "Messages", "Chats"], BADGE, wide, window, cx));
+            if BADGE.is_on() {
+                badge.push(kept_switch("Count muted chats", "", BADGE_MUTED, theme, window, cx));
+            }
+        }
+        let mut last = vec![];
+        if !facts.muted.is_empty() {
+            let muted = way("Muted chats", "", facts.muted.len().to_string(), theme, window, cx);
+            last.push(muted.on_click(cx.listener(|this, _, window, cx| this.enter(Muted, window, cx))).into_any_element());
+        }
+        let reset = small("Reset notifications", "Reset", false, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+            session::kept::NOTICES.into_iter().for_each(Setting::reset);
+            Session::changed(cx);
+            this.change(|facts| facts.notices = [true; 5], async { (0..5).try_for_each(|i| set_notice(i, true)) }, window, cx);
+        }));
+        last.push(row("Reset notifications", "Back to how this page was at first. Muted chats stay muted.", theme).child(reset).into_any_element());
         vec![
             section("", first, "", theme).into_any_element(),
             div().child(part(Notifications, "Tell me about", about, theme)).opacity(shown).into_any_element(),
-            section("What it shows", words, "Muted chats stay quiet either way.", theme).opacity(shown).into_any_element(),
+            section("A notification", words, "", theme).opacity(shown).into_any_element(),
+            part(Notifications, "On the app's icon", badge, theme),
+            section("", last, "", theme).into_any_element(),
         ]
+    }
+
+    fn muted(&self, facts: &Facts, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let muted = facts.muted.iter().enumerate().map(|(i, chat)| {
+            let key = chat.key.clone();
+            let loud = small(format!("Unmute {} {i}", chat.name), "Unmute", false, theme, window, cx).on_click(cx.listener(move |this, _, window, cx| {
+                let (gone, key) = (key.clone(), key.clone());
+                this.change(|facts| facts.muted.retain(|it| it.key != gone), async move { set_conversation_muted(key, false) }, window, cx);
+            }));
+            named(chat.name.clone(), &chat.key, theme).child(loud).into_any_element()
+        });
+        let muted: Vec<_> = muted.collect();
+        let rows = if muted.is_empty() { vec![row("No chat is muted", "", theme).into_any_element()] } else { muted };
+        vec![section("", rows, "", theme).into_any_element()]
     }
 
     fn appearance(&self, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {

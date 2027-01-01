@@ -8,6 +8,7 @@ import LocalAuthentication
 import Network
 import ServiceManagement
 import UniformTypeIdentifiers
+import UserNotifications
 
 // Sealed layout: enclave key size (2 bytes), enclave key, sender public key (64), ChaChaPoly box.
 // The enclave key is itself encrypted by the enclave and works on this Mac only.
@@ -193,6 +194,37 @@ public func setHidden(_ hidden: Bool) {
 @_cdecl("set_badge")
 public func setBadge(_ count: UInt32) {
     MainActor.assumeIsolated { NSApplication.shared.dockTile.badgeLabel = count == 0 ? nil : String(count) }
+}
+
+private let noticeQueue = DispatchQueue(label: "promtuz.notices")
+private let noticesReady: Void = {
+    let center = UNUserNotificationCenter.current()
+    center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    let read = UNNotificationAction(identifier: "read", title: "Mark as read")
+    center.setNotificationCategories([UNNotificationCategory(identifier: "message", actions: [read], intentIdentifiers: [])])
+}()
+
+/// The center may wait for its service, so never on the caller's thread.
+@_cdecl("post_notice")
+public func postNotice(
+    _ tag: UnsafePointer<CChar>, _ title: UnsafePointer<CChar>, _ body: UnsafePointer<CChar>, _ canRead: Bool, _ sound: Bool
+) -> Bool {
+    guard Bundle.main.bundleIdentifier != nil else { return false }
+    let (tag, title, body) = (String(cString: tag), String(cString: title), String(cString: body))
+    noticeQueue.async {
+        _ = noticesReady
+        let content = UNMutableNotificationContent()
+        (content.title, content.body) = (title, body)
+        if canRead { content.categoryIdentifier = "message" }
+        if sound { content.sound = .default }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: tag, content: content, trigger: nil))
+    }
+    return true
+}
+
+@_cdecl("play_chime")
+public func playChime() {
+    MainActor.assumeIsolated { _ = NSSound(named: "Pop")?.play() }
 }
 
 /// 1 while the system opens this at login, 0 while it doesn't, and -1 where it can't: before macOS 13,
