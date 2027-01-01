@@ -13,6 +13,7 @@ import com.promtuz.chat.backup.BackupWorker
 import com.promtuz.chat.data.ChatPrefs
 import com.promtuz.chat.di.appModule
 import com.promtuz.chat.di.vmModule
+import com.promtuz.chat.security.RecoveryStore
 import com.promtuz.chat.ui.appearance.AppearanceStore
 import com.promtuz.chat.update.UpdateRepository
 import com.promtuz.chat.update.UpdateWorker
@@ -99,6 +100,10 @@ class Promtuz : Application() {
                 CoreBridge.onForeground()
                 CoreBridge.setPresence(idle = false)
                 updates.check()
+                // A screen lock added or removed since changes where the key may be kept.
+                CoroutineScope(Dispatchers.IO).launch {
+                    if (CoreBridge.shouldLaunchApp()) RecoveryStore.escrow(this@Promtuz)
+                }
             }
 
             override fun onStop(owner: LifecycleOwner) = CoreBridge.setPresence(idle = true)

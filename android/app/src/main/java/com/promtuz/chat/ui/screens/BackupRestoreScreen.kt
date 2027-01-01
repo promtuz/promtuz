@@ -6,6 +6,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.promtuz.chat.ui.theme.Radii
 import com.promtuz.chat.ui.components.TextButton
 import com.promtuz.chat.ui.components.GroupedScreen
+import android.os.Build
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,7 +27,9 @@ import androidx.compose.ui.unit.dp
 import com.promtuz.chat.R
 import com.promtuz.chat.presentation.viewmodel.BackupOutcome
 import com.promtuz.chat.presentation.viewmodel.BackupRestoreVM
+import com.promtuz.chat.security.hasScreenLock
 import com.promtuz.chat.ui.components.*
+import com.promtuz.core.CoreBridge
 import org.koin.androidx.compose.koinViewModel
 
 /** Restore is additive: it only adds rows it doesn't already have. */
@@ -38,6 +41,7 @@ fun BackupRestoreScreen(viewModel: BackupRestoreVM = koinViewModel()) {
     val bytes by viewModel.bytes.collectAsState()
     val busy by viewModel.busy.collectAsState()
     val outcome by viewModel.outcome.collectAsState()
+    val googleCopy by viewModel.googleCopy.collectAsState()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
 
     val saveCopy = rememberLauncherForActivityResult(
@@ -77,6 +81,27 @@ fun BackupRestoreScreen(viewModel: BackupRestoreVM = koinViewModel()) {
                     trailing = Trailing.Chevron, enabled = !busy,
                     onClick = { pickBackup.launch(arrayOf("*/*")) },
                 )
+            }
+            if (CoreBridge.isMainDevice()) {
+                CardGap()
+                SettingsCard(
+                    header = "Account key",
+                    footer = "With a copy, a new phone can bring your account back by itself. Without one, you need your recovery phrase.",
+                ) {
+                    SettingsSwitchRow(
+                        "Keep a copy with Google", googleCopy.wanted, viewModel::setGoogleCopy,
+                        subtitle = when {
+                            !googleCopy.wanted && googleCopy.inCloud == true -> "Google's copy isn't removed yet"
+                            !googleCopy.wanted -> "Your key stays on your devices"
+                            googleCopy.inCloud == true -> "Encrypted, so Google can't read it"
+                            googleCopy.inCloud == null -> "Google's services aren't available"
+                            Build.VERSION.SDK_INT < Build.VERSION_CODES.P -> "Needs Android 9 and a screen lock"
+                            !context.hasScreenLock() -> "Starts once this phone has a screen lock"
+                            else -> "Starts once Google backup is on"
+                        },
+                        icon = R.drawable.i_key,
+                    )
+                }
             }
         }
     }

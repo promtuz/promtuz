@@ -4,4 +4,5 @@
 -->
 <full-backup-content>
     <include domain="file" path="recovery/backup.pzbk" />
+    <include domain="sharedpref" path="recovery.xml" />
 </full-backup-content>

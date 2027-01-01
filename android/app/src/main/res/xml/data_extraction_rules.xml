@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Identity recovery (IDENTITY_RECOVERY.md §4): Auto Backup carries EXACTLY
-   ONE file — the encrypted blob BackupWorker writes. Include-only semantics:
+   Identity recovery (IDENTITY_RECOVERY.md §4): Auto Backup carries the
+   encrypted blob BackupWorker writes, and whether Google may keep the key. Include-only semantics:
    everything else (sqlite DBs, prefs, MLS state) is implicitly excluded.
    Restoring those wholesale would resurrect an identity row whose enc_isk is
    sealed under a DEAD StrongBox key, plus stale MLS state — the blob +
@@ -10,8 +10,10 @@
 <data-extraction-rules>
     <cloud-backup>
         <include domain="file" path="recovery/backup.pzbk" />
+        <include domain="sharedpref" path="recovery.xml" />
     </cloud-backup>
     <device-transfer>
         <include domain="file" path="recovery/backup.pzbk" />
+        <include domain="sharedpref" path="recovery.xml" />
     </device-transfer>
 </data-extraction-rules>

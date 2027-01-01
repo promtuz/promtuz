@@ -23,6 +23,9 @@ sealed interface BackupOutcome {
     data class Failed(val title: String, val text: String) : BackupOutcome
 }
 
+/** `inCloud` is null while Google's services haven't answered. */
+data class GoogleCopy(val wanted: Boolean, val inCloud: Boolean?)
+
 /** Restore only merges: the blob's owner holds its key and can edit its plaintext, so it never
  *  outranks a live row. */
 class BackupRestoreVM(private val application: Application) : ViewModel() {
@@ -38,6 +41,20 @@ class BackupRestoreVM(private val application: Application) : ViewModel() {
 
     private val _outcome = MutableStateFlow<BackupOutcome?>(null)
     val outcome: StateFlow<BackupOutcome?> = _outcome.asStateFlow()
+
+    private val _googleCopy = MutableStateFlow(googleCopyNow())
+    val googleCopy: StateFlow<GoogleCopy> = _googleCopy.asStateFlow()
+
+    fun setGoogleCopy(on: Boolean) {
+        _googleCopy.value = _googleCopy.value.copy(wanted = on)
+        viewModelScope.launch {
+            RecoveryStore.setGoogleCopy(application, on)
+            _googleCopy.value = googleCopyNow()
+        }
+    }
+
+    private fun googleCopyNow() =
+        GoogleCopy(RecoveryStore.wantsGoogleCopy(application), RecoveryStore.googleCopy(application))
 
     fun dismissOutcome() { _outcome.value = null }
 
@@ -65,6 +82,10 @@ class BackupRestoreVM(private val application: Application) : ViewModel() {
     fun refresh() {
         _lastBackup.value = lastModified()
         _bytes.value = blobFile().length()
+        viewModelScope.launch {
+            RecoveryStore.escrow(application)
+            _googleCopy.value = googleCopyNow()
+        }
     }
 
     fun saveCopyTo(uri: Uri) = run(BackupOutcome.Failed("Couldn't save the copy", "Choose another place and try again.")) {
