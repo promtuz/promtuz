@@ -28,6 +28,7 @@ use gpui::div;
 use gpui::point;
 use gpui::prelude::FluentBuilder;
 use gpui::px;
+use session::kept::SEND_WITH;
 use ui::FieldEvent;
 use ui::Motion;
 use ui::Popup;
@@ -218,6 +219,11 @@ impl Guide {
         let mut tall = 0.;
         let mut rows = vec![];
         for &(label, keys) in lines {
+            let keys = match keys {
+                "enter" if SEND_WITH.is_on() => "secondary-enter",
+                "shift-enter" if SEND_WITH.is_on() => "enter",
+                keys => keys,
+            };
             let Some(stroke) = keystroke(keys, cx) else { continue };
             let said = caps(&stroke, true).join(" ");
             let on = whole || label.to_lowercase().contains(query) || said.to_lowercase().contains(query);

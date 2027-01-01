@@ -2,6 +2,7 @@
 - Promtuz for Mac updates itself. An Update button shows up beside your picture when a new version is ready.
 - Links show a preview of the site. Contacts and invites have their own card.
 - Type : and a word, like :lmao, to find an emoji or a sticker.
+- Choose how you send, what a double click does, your quick reactions, and whether :) becomes an emoji. All in Settings, Chats.
 - Share a contact from the paperclip, or send a photo as a file.
 - Compare keys with a contact from their page, to be sure it's really them.
 - Pause a download and continue it later.

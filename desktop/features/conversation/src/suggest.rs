@@ -7,6 +7,8 @@ use gpui::Div;
 use gpui::Entity;
 use gpui::MouseButton;
 use pz::api::stickers::sticker_packs;
+use session::kept::FACES;
+use session::kept::SUGGEST_EMOJI;
 use ui::clear;
 use ui::emoji_called;
 
@@ -49,6 +51,30 @@ fn closed(before: &str) -> Option<(Range<usize>, &'static str)> {
     Some((start..before.len(), ui::emoji_named(&before[start + 1..before.len() - 1])?))
 }
 
+/// The emoji for a face like `:)` that the text ends with, and where it is.
+pub(crate) fn face(text: &str) -> Option<(Range<usize>, &'static str)> {
+    let start = text.rfind(char::is_whitespace).map_or(0, |at| at + text[at..].chars().next().map_or(1, char::len_utf8));
+    let emoji = match &text[start..] {
+        ":)" | ":-)" | "=)" => "🙂",
+        ":(" | ":-(" | "=(" => "🙁",
+        ":D" | ":-D" | "=D" => "😄",
+        ";)" | ";-)" => "😉",
+        ":P" | ":p" | ":-P" | ":-p" => "😛",
+        ":O" | ":o" | ":-O" | ":-o" => "😮",
+        ":'(" => "😢",
+        ":*" | ":-*" => "😘",
+        ":/" | ":-/" => "😕",
+        ":|" | ":-|" => "😐",
+        "XD" | "xD" => "😆",
+        "B)" | "B-)" => "😎",
+        ">:(" => "😠",
+        "<3" => "❤️",
+        "</3" => "💔",
+        _ => return None,
+    };
+    Some((start..text.len(), emoji))
+}
+
 impl Suggest {
     fn count(&self) -> usize {
         self.emoji.len() + self.stickers.0
@@ -89,6 +115,16 @@ impl Conversation {
         if let Some((range, emoji)) = closed(before).filter(|_| typed) {
             self.composer.suggest = None;
             return self.composer.field.update(cx, |field, cx| field.write_over(range, emoji, cx));
+        }
+        // A space or a new line after a face makes it one, and undoing brings it back.
+        let ended = before.ends_with([' ', '\n']) && old.len() + 1 == text.len() && old.starts_with(&before[..before.len() - 1]);
+        if ended && FACES.is_on() && let Some((range, emoji)) = face(&before[..before.len() - 1]) {
+            let (range, emoji) = (range.start..before.len(), [emoji, &before[range.end..]].concat());
+            return self.composer.field.update(cx, |field, cx| field.write_over(range, &emoji, cx));
+        }
+        if !SUGGEST_EMOJI.is_on() {
+            self.composer.suggest = None;
+            return;
         }
         let start = begins(before).filter(|start| before.len() - start > 2);
         let Some(start) = start.filter(|start| self.composer.shut != Some(*start)) else {
@@ -273,6 +309,10 @@ mod tests {
         assert_eq!(begins("a: b"), None);
         assert_eq!(closed("so :fire:"), Some((3..9, "🔥")));
         assert_eq!(closed("10:100:"), None);
+        assert_eq!(face("so :)"), Some((3..5, "🙂")));
+        assert_eq!(face("so\n<3"), Some((3..5, "❤️")));
+        assert_eq!(face("(see http://a:/"), None);
+        assert_eq!(face(":) "), None);
         assert_eq!(closed(":nothing_like_it:"), None);
     }
 }

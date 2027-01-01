@@ -49,7 +49,7 @@ use crate::surface;
 actions!(text_field, [
     Backspace, Delete, DeleteWord, Left, Right, WordLeft, WordRight, Home, End, SelectLeft, SelectRight,
     SelectWordLeft, SelectWordRight, SelectHome, SelectEnd, SelectAll, Copy, Cut, Paste, Submit, Cancel,
-    Up, Down, SelectUp, SelectDown, NewLine, Undo, Redo,
+    Up, Down, SelectUp, SelectDown, NewLine, Send, Undo, Redo,
 ]);
 
 const CONTEXT: &str = "TextField";
@@ -79,6 +79,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
     #[cfg(target_os = "macos")]
     cx.bind_keys([
+        KeyBinding::new("cmd-enter", Send, context),
         KeyBinding::new("cmd-z", Undo, context),
         KeyBinding::new("cmd-shift-z", Redo, context),
         KeyBinding::new("cmd-a", SelectAll, context),
@@ -97,6 +98,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
+        KeyBinding::new("ctrl-enter", Send, context),
         KeyBinding::new("ctrl-z", Undo, context),
         KeyBinding::new("ctrl-shift-z", Redo, context),
         KeyBinding::new("ctrl-y", Redo, context),
@@ -689,6 +691,7 @@ impl Render for TextField {
             .on_action(cx.listener(|f, _: &Undo, _, cx| f.step_back(false, cx)))
             .on_action(cx.listener(|f, _: &Redo, _, cx| f.step_back(true, cx)))
             .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(FieldEvent::Submit)))
+            .on_action(cx.listener(|_, _: &Send, _, cx| cx.emit(FieldEvent::Submit)))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(FieldEvent::Cancel)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(Self::wheel))

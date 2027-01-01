@@ -1,6 +1,7 @@
 //! What can be done with a message: react, answer, copy, edit, delete.
 
 use gpui::Bounds;
+use session::kept::quick_reactions;
 use ui::Choice;
 use ui::Popup;
 use ui::icon;
@@ -15,7 +16,6 @@ use crate::picks::can_forward;
 
 /// How long a given reaction flies.
 pub const BURST: Duration = Duration::from_millis(900);
-const QUICK: [&str; 6] = ["❤️", "👍", "👎", "😂", "🔥", "😢"];
 
 type Act = Box<dyn FnOnce(&mut Conversation, Rc<Message>, &mut Frame, &mut Context<Conversation>)>;
 
@@ -148,9 +148,10 @@ impl Conversation {
             && !message.media.iter().any(|media| media.state == State::Failed)
             && !matches!(message.kind, Kind::Event | Kind::Call | Kind::Typing);
         if self.closed.is_none() && message.kind != Kind::Call {
-            choices.extend(QUICK.map(|emoji| {
+            choices.extend(quick_reactions().map(|emoji| {
                 let given = message.given.iter().any(|it| it.mine && it.emoji == emoji);
-                Choice::new(emoji, act(Box::new(move |this, message, _, cx| this.react(&message, emoji.into(), cx)))).emoji(given)
+                let name = emoji.clone();
+                Choice::new(name, act(Box::new(move |this, message, _, cx| this.react(&message, emoji.into(), cx)))).emoji(given)
             }));
             choices.push(Choice::new("More reactions", act(Box::new(move |this, message, window, cx| {
                 this.pick_emoji(at, false, window, cx, move |this, emoji, cx| {
@@ -267,7 +268,7 @@ impl Conversation {
         .detach();
     }
 
-    fn react(&mut self, message: &Message, emoji: SharedString, cx: &mut Context<Self>) {
+    pub(crate) fn react(&mut self, message: &Message, emoji: SharedString, cx: &mut Context<Self>) {
         let add = !message.given.iter().any(|it| it.mine && it.emoji == emoji);
         if add && !cx.reduce_motion() {
             self.burst = Some((message.id.clone(), emoji.clone(), cx.background_executor().now()));

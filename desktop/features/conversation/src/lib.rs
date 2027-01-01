@@ -93,6 +93,8 @@ use ::media::voice::Recorder;
 use session::Change;
 use session::Left;
 use session::Session;
+use session::kept::DOUBLE_CLICK;
+use session::kept::quick_reactions;
 use session::outbox;
 use session::outbox::Item;
 use ui::FieldEvent;
@@ -795,10 +797,16 @@ impl Conversation {
                 self.pressed = link.filter(|_| self.selecting);
             },
             Some(Hit::Tile(_)) => {},
-            // Beside its text a message is answered.
+            // Beside its text a message is answered, or reacted to.
             _ if event.click_count == 2 && self.closed.is_none() => {
-                if let Some(about) = self.message_at(event.position, window).filter(|it| it.kind != Kind::Call).map(|it| self.about(false, it)) {
-                    self.begin(about, window, cx);
+                let message = self.message_at(event.position, window).filter(|it| it.kind != Kind::Call).cloned();
+                match (message, DOUBLE_CLICK.get()) {
+                    (Some(message), 1) => self.begin(self.about(false, &message), window, cx),
+                    (Some(message), 2) => {
+                        let [first, ..] = quick_reactions();
+                        self.react(&message, first.into(), cx);
+                    },
+                    _ => {},
                 }
             },
             _ => {},

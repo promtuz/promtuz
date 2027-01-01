@@ -8,6 +8,7 @@ use gpui::ClickEvent;
 use gpui::App;
 use gpui::Bounds;
 use gpui::Context;
+use gpui::DismissEvent;
 use gpui::Div;
 use gpui::FontWeight;
 use gpui::Pixels;
@@ -22,6 +23,13 @@ use gpui::prelude::*;
 use gpui::px;
 use gpui::size;
 use session::backup::Backups;
+use session::kept::DOUBLE_CLICK;
+use session::kept::FACES;
+use session::kept::SEND_WITH;
+use session::kept::SUGGEST_EMOJI;
+use session::kept::Setting;
+use session::kept::quick_reactions;
+use session::kept::set_quick_reaction;
 use session::outbox::Quality;
 use session::settings::Facts;
 use session::settings::OwnDevice;
@@ -50,8 +58,10 @@ use session::update::Update;
 use ui::Answer;
 use ui::Ask;
 use ui::Choice;
+use ui::EmojiPicker;
 use ui::Look;
 use ui::Motion;
+use ui::Picked;
 use ui::Popup;
 use ui::Squircle;
 use ui::Theme;
@@ -131,6 +141,38 @@ fn part(page: Page, title: &'static str, mut rows: Vec<AnyElement>, theme: Theme
     let soon = SOON.iter().filter(|it| it.0 == page && it.1 == title);
     rows.extend(soon.map(|(_, _, title, note)| kit::soon(title, note, theme).into_any_element()));
     div().when(!rows.is_empty(), |it| it.child(section(title, rows, "", theme))).into_any_element()
+}
+
+/// What is picked from stands below its title where there is little room.
+fn beside(title: &'static str, note: &'static str, choices: Div, wide: f32, theme: Theme) -> AnyElement {
+    match wide < 520. {
+        true => div().pb(px(10.)).child(row(title, note, theme)).child(choices).into_any_element(),
+        false => row(title, note, theme).child(choices).into_any_element(),
+    }
+}
+
+fn kept_segments(
+    title: &'static str, note: &'static str, names: &[&'static str], setting: Setting, wide: f32, window: &mut Window,
+    cx: &mut Context<Settings>,
+) -> AnyElement {
+    let theme = Theme::of(window);
+    let this = cx.weak_entity();
+    let choices = segments(title, names, setting.get(), 84., window, cx, move |at, _, cx| {
+        setting.set(at);
+        this.update(cx, |_, cx| cx.notify()).ok();
+    });
+    beside(title, note, choices, wide, theme)
+}
+
+fn kept_switch(
+    title: &'static str, note: &'static str, setting: Setting, theme: Theme, window: &mut Window, cx: &mut Context<Settings>,
+) -> AnyElement {
+    let on = setting.is_on();
+    let line = switch(title, note, on, theme, window, cx).on_click(cx.listener(move |_, _, _, cx| {
+        setting.set(!on as usize);
+        cx.notify();
+    }));
+    line.into_any_element()
 }
 
 impl Settings {
@@ -635,22 +677,64 @@ impl Settings {
                     this.change(|facts| facts.previews = on, async move { set_link_previews(on) }, window, cx);
                 })).into_any_element();
         let this = cx.weak_entity();
-        let at = facts.quality as usize;
-        let note = "Until you pick another in a chat.";
-        let quality = segments("Send photos as", &["Standard", "High", "Files"], at, 84., window, cx, move |at, window, cx| {
+        let quality = segments("Send photos as", &["Standard", "High", "Files"], facts.quality as usize, 84., window, cx, move |at, window, cx| {
             let quality = [Quality::Standard, Quality::High, Quality::File][at.min(2)];
             this.update(cx, |this, cx| this.change(|facts| facts.quality = quality, async move { quality.remember() }, window, cx)).ok();
         });
-        let quality = match wide < 520. {
-            true => div().py(px(10.)).child(row("Send photos as", note, theme)).child(quality).into_any_element(),
-            false => row("Send photos as", note, theme).child(quality).into_any_element(),
-        };
+        let quality = beside("Send photos as", "Until you pick another in a chat.", quality, wide, theme);
+        let keys = if cfg!(target_os = "macos") { ["Enter", "⌘ Enter"] } else { ["Enter", "Ctrl Enter"] };
+        let other = if SEND_WITH.is_on() { "Enter starts a new line." } else { "Shift Enter starts a new line." };
+        let writing = vec![
+            kept_segments("Send with", other, &keys, SEND_WITH, wide, window, cx),
+            kept_switch("Suggest emoji and stickers", "After a : and a few letters.", SUGGEST_EMOJI, theme, window, cx),
+            kept_switch("Turn :) into emoji", "Undo brings back what you typed.", FACES, theme, window, cx),
+        ];
+        let double = kept_segments("Double click", "Beside a message.", &["Nothing", "Reply", "React"], DOUBLE_CLICK, wide, window, cx);
         vec![
-            part(Chats, "Messages", vec![previews, quality], theme),
+            part(Chats, "Writing", writing, theme),
+            part(Chats, "Messages", vec![double, self.reactions(wide, theme, window, cx), previews, quality], theme),
             part(Chats, "Stickers and emoji", vec![], theme),
             part(Chats, "Chat list", vec![], theme),
             part(Chats, "", vec![], theme),
         ]
+    }
+
+    fn reactions(&self, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let all = quick_reactions().into_iter().enumerate().map(|(i, emoji)| {
+            let name = format!("Quick reaction {}", i + 1);
+            let ring = focus(&name, window, cx);
+            let (over, accent, edge) = (theme.card_high, theme.accent, ring.clone());
+            div()
+                .id(SharedString::from(name.clone()))
+                .role(Role::Button)
+                .aria_label(format!("{name}: {emoji}"))
+                .track_focus(&ring)
+                .relative()
+                .size(px(36.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|style| style)
+                .text_size(px(20.))
+                .child(surface(12., move |hovered, window| (if hovered { over } else { clear(over) }, mix(clear(accent), accent, focused(&edge, window)))))
+                .child(div().relative().child(emoji))
+                .on_click(cx.listener(move |_, event: &ClickEvent, window, cx| {
+                    let picker = cx.new(|cx| EmojiPicker::new(std::iter::empty(), window, cx));
+                    let popup = cx.new(|cx| Popup::view(Some(event.position()), picker.clone(), window, cx));
+                    let shown = popup.downgrade();
+                    cx.subscribe(&picker, move |_, _, picked: &Picked, cx| {
+                        set_quick_reaction(i, picked.0);
+                        shown.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                        cx.notify();
+                    })
+                    .detach();
+                    cx.emit(Event::Open(popup));
+                }))
+        });
+        let all = div().flex_none().mr(px(-6.)).flex().children(all.collect::<Vec<_>>());
+        let note = if DOUBLE_CLICK.get() == 2 { "Click one to change it. The first is for a double click." } else { "Click one to change it." };
+        beside("Quick reactions", note, all, wide, theme)
     }
 
     fn general(&self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {

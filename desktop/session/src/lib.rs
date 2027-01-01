@@ -4,6 +4,7 @@ pub mod backup;
 pub mod devices;
 pub mod erase;
 mod folder;
+pub mod kept;
 pub mod logs;
 mod photos;
 pub mod outbox;

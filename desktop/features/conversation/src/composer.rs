@@ -12,6 +12,8 @@ use gpui::ScrollHandle;
 use gpui::canvas;
 use gpui::size;
 use gpui::svg;
+use session::kept::FACES;
+use session::kept::SEND_WITH;
 use session::outbox::Quality;
 use ui::button;
 use ui::clear;
@@ -19,6 +21,7 @@ use ui::icon;
 use ui::mix;
 
 use super::*;
+use crate::suggest::face;
 use crate::attach::Attached;
 use crate::attach::STRIP;
 use crate::bubble::PAD;
@@ -291,6 +294,11 @@ impl Conversation {
         let text = self.composer.text.trim();
         let count = text.chars().count();
         if self.records() || count <= long::LIMIT {
+            let edits = self.composer.about.as_ref().is_some_and(|it| it.edit);
+            let may = FACES.is_on() && !edits && !self.records() && self.composer.looking == 0;
+            if let Some((range, emoji)) = face(&self.composer.text).filter(|_| may) {
+                self.composer.text = [&self.composer.text[..range.start], emoji].concat().into();
+            }
             return self.send_ready(cx);
         }
         let count = format!("{},{:03}", count / 1000, count % 1000);
@@ -489,7 +497,12 @@ impl Conversation {
                     .overflow_hidden()
                     .when(composer.text.is_empty(), |field| field.child(hint))
                     .child(composer.field.clone());
-                let field = self.suggest_keys(field, cx);
+                let field = self.suggest_keys(field, cx).when(SEND_WITH.is_on(), |field| {
+                    field.capture_action(cx.listener(|this, _: &ui::Submit, _, cx| {
+                        cx.stop_propagation();
+                        this.composer.field.update(cx, |field, cx| field.insert("\n", cx));
+                    }))
+                });
                 bar.cursor_text()
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                         this.selected = None;
