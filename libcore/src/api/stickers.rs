@@ -123,7 +123,12 @@ pub async fn sticker_image(sticker: StickerRecord) -> Result<Vec<u8>, CoreError>
 #[uniffi::export]
 pub async fn sticker_pack_preview(sticker: StickerRecord) -> Result<StickerPackPreview, CoreError> {
     let r = to_ref(&sticker)?;
-    let view = on_runtime(async move { crate::stickers::preview(&r).await }).await?;
+    let view = on_runtime(async move {
+        crate::stickers::preview(&r).await.inspect_err(|e| {
+            log::warn!("STICKERS: pack {} can't be shown: {e:#}", hex::encode(&r.pack[..4]));
+        })
+    })
+    .await?;
     let rec = pack_record(&view.pack, &view.stickers, my_ipk());
     Ok(StickerPackPreview {
         pack: rec.pack,

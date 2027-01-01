@@ -202,13 +202,11 @@ async fn fetch_manifest(pack: [u8; 16], store: u16, token: [u8; 32]) -> Result<M
     // A manifest changes in place; bypass CDN copies during refresh and retry.
     let path = format!("{}?v={}", manifest_path(&pack), now_ms());
     let raw = get_object(store, &path, MANIFEST_MAX_BYTES + 256).await?;
-    let env = ManifestEnvelope::deser(&raw).context("manifest envelope")?;
-    if env.pack_id != pack || !env.verify() {
-        bail!("manifest signature does not verify");
-    }
+    let env = ManifestEnvelope::stored(&raw).context("manifest doesn't read or verify")?;
     let plain = open(&token, &aad_manifest(&pack), &env.manifest_blob).context("open manifest")?;
     let m = Manifest::deser(&plain).context("manifest")?;
-    if env.store != store
+    if env.pack_id != pack
+        || env.store != store
         || m.pack_id != pack
         || m.creator != env.creator.0
         || m.version != env.version

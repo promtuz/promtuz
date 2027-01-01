@@ -243,6 +243,26 @@ impl ManifestEnvelope {
         }
     }
 
+    /// Reads what a store serves, and only when its signature holds. Packs from before device keys
+    /// are signed by the account itself and name no device, so theirs comes back as zeros.
+    pub fn stored(raw: &[u8]) -> Option<Self> {
+        use crate::proto::pack::Unpacker;
+        #[derive(Deserialize)]
+        struct Undeviced(
+            [u8; 16], u16, Bytes<32>, u32,
+            #[serde(deserialize_with = "bounded_vec::<_, _, MANIFEST_MAX_BYTES>")] Vec<u8>,
+            Bytes<64>,
+        );
+        if let Some(env) = Self::deser(raw).ok().filter(Self::verify) {
+            return Some(env);
+        }
+        let Undeviced(pack_id, store, creator, version, manifest_blob, sig) = Undeviced::deser(raw).ok()?;
+        let input = manifest_signing_input(&pack_id, store, version, &manifest_blob);
+        crate::crypto::verify_ed25519(&creator.0, &input, &sig.0).ok()?;
+        let device = crate::proto::device::DeviceAuth::from_bytes(&[0; 164])?;
+        Some(Self { pack_id, store, creator, device, version, manifest_blob, sig })
+    }
+
     pub fn verify(&self) -> bool {
         self.manifest_blob.len() <= MANIFEST_MAX_BYTES
             && (self.device)
@@ -361,6 +381,27 @@ mod tests {
              23e34835d078a6c294cf0afbd0232e647d2298253b7f4cf03592ca81eb8934fe
              3b8cebc46b4072a12b7dc9117d3408e191e5023cbac1a0be7303425618a0f8cc",
         );
+    }
+
+    #[test]
+    fn a_pack_from_before_device_keys_is_read_when_its_account_signed_it() {
+        use ed25519_dalek::Signer;
+
+        use crate::proto::pack::Packer;
+        let key = crate::crypto::SigningKey::from_bytes(&[1; 32]);
+        let pk = Bytes(key.verifying_key().to_bytes());
+        let blob = vec![4u8; 520];
+        let sig = Bytes(key.sign(&manifest_signing_input(&[1; 16], 1, 8, &blob)).to_bytes());
+        let old = |version: u32| ([1u8; 16], 1u16, pk, version, blob.clone(), sig).ser().unwrap();
+        let env = ManifestEnvelope::stored(&old(8)).unwrap();
+        assert_eq!((env.creator, env.version, env.manifest_blob.len()), (pk, 8, 520));
+        assert!(ManifestEnvelope::stored(&old(9)).is_none());
+
+        let device = crate::proto::device::DeviceAuth::certify(&key, 1, pk.0, pk.0);
+        let mut new = ManifestEnvelope::signed(&device, &key, [1; 16], 1, 9, blob.clone());
+        assert_eq!(ManifestEnvelope::stored(&new.ser().unwrap()), Some(new.clone()));
+        new.version = 10;
+        assert!(ManifestEnvelope::stored(&new.ser().unwrap()).is_none());
     }
 
     #[test]

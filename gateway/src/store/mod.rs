@@ -8,7 +8,6 @@ use anyhow::Context;
 use anyhow::Result;
 use common::info;
 use common::proto::pack::Packer;
-use common::proto::pack::Unpacker;
 use common::proto::sticker::BLOB_MAX_BYTES;
 use common::proto::sticker::MAX_PACKS_PER_CREATOR;
 use common::proto::sticker::ManifestEnvelope;
@@ -93,7 +92,7 @@ impl StickerStore {
             drop(ledger);
             let stored = match self.backend.get(&manifest_path(&pack)).await? {
                 Some(raw) => {
-                    Some(ManifestEnvelope::deser(&raw).context("stored manifest does not decode")?)
+                    Some(ManifestEnvelope::stored(&raw).context("stored manifest doesn't read or verify")?)
                 },
                 None => None,
             };
@@ -103,7 +102,7 @@ impl StickerStore {
                 && let Some(env) = stored
             {
                 anyhow::ensure!(
-                    env.pack_id == pack && env.store == self.id && env.verify(),
+                    env.pack_id == pack && env.store == self.id,
                     "invalid stored manifest"
                 );
                 ledger.claim(&pack, &env.creator.0, env.version, now_secs())?;
