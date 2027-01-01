@@ -1,6 +1,8 @@
 //! Every emoji, by kind or by its name.
 
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use emojis::Emoji;
 use emojis::Group;
@@ -83,11 +85,32 @@ impl Focusable for EmojiPicker {
     }
 }
 
-/// Whether each word begins one in a name of it.
-fn is_called(emoji: &Emoji, query: &str) -> bool {
-    let words = |text| str::split(text, |c: char| !c.is_alphanumeric() && c != '+');
-    let names = || std::iter::once(emoji.name()).chain(emoji.shortcodes()).flat_map(words);
-    words(query).all(|word| names().any(|name| name.to_lowercase().starts_with(word)))
+/// What people call each one: Unicode's own English words, and slang it lacks.
+static WORDS: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| include_str!("../emoji/words.txt").lines().filter_map(|line| line.split_once('\t')).collect());
+
+/// The ones people send most, by Unicode's count.
+const LOVED: &str = "😂 ❤️ 🤣 👍 😭 🙏 😘 🥰 😍 😊 🎉 😁 💕 🥺 😅 🔥 🤦 🤷 🙄 😆 🤗 😉 🎂 🤔 👏 🙂 😳 🥳 😎 👌 💜 😔 💪 ✨ 💖 👀 😋 😏 😢 💗 😩 💯 🌹 💞 🎈 💙 😃 😡 💐 😜 🙈 🤞 😄 🤤 🙌 🤪 😀 💋 💀 👋";
+
+/// How well `query` fits what it is called, less is better: a whole name, whole words, or how
+/// those begin.
+fn fit(emoji: &Emoji, query: &str) -> Option<usize> {
+    let words = |text| str::split(text, |c: char| !c.is_alphanumeric() && c != '+').filter(|word| !word.is_empty());
+    let called = WORDS.get(emoji.as_str().replace('\u{fe0f}', "").as_str()).copied();
+    let names = || std::iter::once(emoji.name()).chain(emoji.shortcodes()).chain(called).flat_map(words);
+    let all = |is: fn(&str, &str) -> bool| words(query).all(|word| names().any(|name| is(&name.to_lowercase(), word)));
+    match () {
+        _ if emoji.shortcodes().any(|code| code == query) => Some(0),
+        _ if all(|name, word| name == word) => Some(1),
+        _ if emoji.shortcodes().any(|code| code.starts_with(query)) => Some(2),
+        _ => all(|name, word| name.starts_with(word)).then_some(3),
+    }
+}
+
+/// The closest first, and of those the ones people like.
+fn called(query: &str) -> Vec<(usize, &'static Emoji)> {
+    let mut found: Vec<_> = emojis::iter().filter(is_drawn).filter_map(|it| Some((fit(it, query)?, it))).collect();
+    found.sort_by_cached_key(|(fit, it)| (*fit, LOVED.split(' ').position(|loved| loved == it.as_str()).unwrap_or(usize::MAX)));
+    found
 }
 
 /// Windows has no flags of countries.
@@ -95,22 +118,15 @@ fn is_drawn(emoji: &&'static Emoji) -> bool {
     emoji.unicode_version() <= NEWEST && !(cfg!(windows) && emoji.name().starts_with("flag: "))
 }
 
+/// Also by a word people have for it.
 pub fn emoji_named(code: &str) -> Option<&'static str> {
-    emojis::get_by_shortcode(code).filter(is_drawn).map(Emoji::as_str)
+    called(code).first().filter(|(fit, _)| *fit == 0 || *fit == 1 && code.len() > 2).map(|(_, it)| it.as_str())
 }
 
 /// How each is written between colons and the emoji, the closest first.
 pub fn emoji_called(query: &str) -> Vec<(&'static str, &'static str)> {
-    let mut found: Vec<_> = emojis::iter()
-        .filter(is_drawn)
-        .filter(|it| is_called(it, query))
-        .filter_map(|it| {
-            let code = it.shortcodes().min_by_key(|code| (!code.starts_with(query), code.len()))?;
-            Some((code, it.as_str()))
-        })
-        .collect();
-    found.sort_by_key(|(code, _)| (!code.starts_with(query), code.len()));
-    found
+    let code = |it: &'static Emoji| it.shortcodes().min_by_key(|code| (!code.starts_with(query), code.len()));
+    called(query).into_iter().filter_map(|(_, it)| Some((code(it)?, it.as_str()))).collect()
 }
 
 impl EmojiPicker {
@@ -152,7 +168,7 @@ impl EmojiPicker {
                 self.add(title, all().filter(|it| it.group() == group).collect());
             }
         } else {
-            self.add("", all().filter(|it| is_called(it, &query)).collect());
+            self.add("", called(&query).into_iter().map(|(_, it)| it).collect());
         }
         self.query = Some(query);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -328,7 +344,7 @@ mod tests {
 
     #[test]
     fn names_are_found_by_how_their_words_begin() {
-        let found = |query| emojis::iter().filter(|it| is_called(it, query)).map(Emoji::as_str).collect::<Vec<_>>();
+        let found = |query| called(query).into_iter().map(|(_, it)| it.as_str()).collect::<Vec<_>>();
         assert!(found("thumb up").contains(&"👍"));
         assert!(found("tada").contains(&"🎉"));
         assert!(found("t-shirt").contains(&"👕"));
@@ -336,5 +352,11 @@ mod tests {
         assert!(found("humb").is_empty());
         assert_eq!(emoji_called("fire")[0], ("fire", "🔥"));
         assert!(found("blood").contains(&"🅰️"));
+        for (word, emoji) in [("lmao", "🤣"), ("lol", "😂"), ("dead", "💀"), ("pls", "🙏"), ("love", "❤️"), ("congrats", "🎉"), ("idk", "🤷"), ("sus", "🤨"), ("tada", "🎉"), ("fire", "🔥")] {
+            let first: Vec<_> = emoji_called(word).iter().take(3).map(|(_, it)| *it).collect();
+            assert!(first.contains(&emoji), "{word} gives {first:?}");
+        }
+        assert_eq!(emoji_named("lmao"), Some("😂"));
+        assert_eq!(emoji_named("lma"), None);
     }
 }
