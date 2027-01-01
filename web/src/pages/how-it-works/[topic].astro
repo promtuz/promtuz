@@ -8,7 +8,7 @@ const slug = Astro.params.topic, { title, about, lead, parts, deep } = pages[slu
 const { cases } = Object.entries(import.meta.glob<{ cases: Case[] }>('../../topics/*.ts', { eager: true })).find(([file]) => file.endsWith(`/${slug}.ts`))![1]
 const touch = cases.find(c => c.touch)?.touch, here = order.findIndex(t => t.slug === slug), next = order[(here + 1) % order.length]
 ---
-<Page title={title} about={about}>
+<Page title={title} about={about} card={slug}>
   <section class="head"><h1>{title}</h1><p>{lead}</p></section>
 
   <section class="board" data-board={slug} aria-label="Situations">

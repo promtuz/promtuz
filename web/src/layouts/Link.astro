@@ -1,8 +1,8 @@
 ---
 import Page from './Page.astro'
-const { kind, title, about } = Astro.props
+const { kind, title, about, card, name, promise } = Astro.props
 ---
-<Page title={title} about={about} quiet>
+<Page title={title} about={promise} card={card} name={name} quiet>
   <section class="link" id="link" data-kind={kind} data-state="wait" data-feel>
     <canvas aria-hidden="true"></canvas>
     <div>

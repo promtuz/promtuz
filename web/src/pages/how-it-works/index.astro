@@ -2,7 +2,7 @@
 import Page from '../../layouts/Page.astro'
 import { topics } from '../../data/topics'
 ---
-<Page title="How it works" about="Every part of Promtuz explained, one question at a time.">
+<Page title="How it works" card="how" about="Every part of Promtuz explained, one question at a time.">
   <section class="head"><h1>How it works</h1><p>Every part of Promtuz, one question at a time. Nothing here asks you to take our word for it: the code is open, and each page says where the limits are.</p></section>
   <div class="index">
     {topics.map(({ part, list }) => (

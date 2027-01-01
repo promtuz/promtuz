@@ -12,6 +12,7 @@ bun run build
 
 - `src/pages/how-it-works/` is one template. The words of each topic are in `src/data/pages.ts`, its drawings in `src/topics/`.
 - `src/board/dots.ts` draws everything made of dots.
+- `src/board/share.ts` draws the pictures that chats show next to a link, while the site is built. A new page needs one there.
 - `src/data/release.ts` has the addresses, sizes and checksums of the downloads. Update it with every release.
 
 ## Invite links

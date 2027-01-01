@@ -6,7 +6,7 @@ const mb = (n: number) => `${Math.round(n / 1e6)} MB`
 const news = notes.split(/^# /m)[1].split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2))
 const files = systems.flatMap(s => s.files.map(f => ({ ...f, what: `Promtuz ${version} for ${s.name}${s.files[1] ? ` (${f.for})` : ''}` })))
 ---
-<Page title="Download" about="Promtuz for Android, Mac, Windows and Linux.">
+<Page title="Download" about="Promtuz for Android, Mac, Windows and Linux." card="download">
   <section class="head"><h1>Get Promtuz</h1><p>Version {version}, released on {date}. It’s free, and it’s a beta, so you may still run into something unfinished.</p></section>
   <section class="get-box" data-feel>
     <div class="systems" role="tablist" aria-label="Your system">{systems.map((s, i) => <button role="tab" id={`for-${s.id}`} data-shape={s.shape} aria-controls={s.id} aria-selected={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1}>{s.name}</button>)}</div>

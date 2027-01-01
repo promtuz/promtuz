@@ -1,7 +1,7 @@
 ---
 import '../styles/site.css'
-const { title, about, quiet } = Astro.props
-const here = Astro.url.pathname
+const { title, about, quiet, card = 'home', name = title } = Astro.props
+const here = Astro.url.pathname, picture = new URL(`/share/${card}.png`, Astro.site).href
 ---
 <!doctype html>
 <html lang="en">
@@ -13,8 +13,22 @@ const here = Astro.url.pathname
     {quiet && <meta name="robots" content="noindex" />}
     {quiet && <meta name="referrer" content="no-referrer" />}
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#FBFCFE" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0D121C" media="(prefers-color-scheme: dark)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Promtuz" />
+    <meta property="og:title" content={name} />
+    <meta property="og:description" content={about} />
+    <meta property="og:image" content={picture} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={name} />
+    <meta name="twitter:card" content="summary_large_image" />
+    {!quiet && <meta property="og:url" content={new URL(here, Astro.site).href} />}
+    {!quiet && <link rel="canonical" href={new URL(here, Astro.site).href} />}
     <style is:inline>@view-transition{navigation:auto}</style>
     <link rel="icon" href="/logo.png" />
+    <link rel="apple-touch-icon" href="/logo.png" />
     <link rel="preload" href="/medium.ttf" as="font" type="font/ttf" crossorigin />
   </head>
   <body>
