@@ -7,6 +7,7 @@ pub mod kit;
 pub mod logs;
 mod look;
 mod me;
+pub mod news;
 mod pages;
 mod storage;
 

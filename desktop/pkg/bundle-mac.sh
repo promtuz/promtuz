@@ -59,6 +59,7 @@ if [ "$profile" = debug ]; then
         -c "Set :CFBundleIdentifier com.promtuz.Desktop.dev" "$app/Contents/Info.plist"
 fi
 cp "../target/$profile/promtuz" "$app/Contents/MacOS/"
+cp whats-new.md "$app/Contents/Resources/"
 [ "$profile" = debug ] || cp ../target/licenses-mac.txt "$app/Contents/Resources/licenses.txt"
 codesign --force --options runtime --entitlements pkg/macos/entitlements.plist --sign "${SIGN_IDENTITY:--}" "$app"
 if [ "$mode" != --dmg ] && [ "$mode" != --update ]; then

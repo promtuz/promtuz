@@ -26,6 +26,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const DOWNLOADS: &str = "https://github.com/promtuz/promtuz/releases/latest";
 
+/// What each version changed, the newest first. An app carries its own.
+const CHANGES: &str = include_str!("../../whats-new.md");
+
 /// The newer version, once one is known.
 #[derive(Default)]
 pub struct Update {
@@ -138,6 +141,24 @@ impl Update {
         })
         .detach();
     }
+}
+
+/// Of the version that waits, all it has over this one. Without one, of this.
+pub fn changes(update: &Update) -> Vec<(String, Vec<String>)> {
+    let theirs = update.version.as_ref().filter(|_| update.page.is_none()).and_then(|version| {
+        let app = fs::read_dir(folder().ok()?.join(version)).ok()?.flatten().next()?.path();
+        fs::read_to_string(app.join("Contents/Resources/whats-new.md")).ok()
+    });
+    match theirs {
+        Some(text) => listed(&text).into_iter().filter(|(version, _)| is_newer(version, VERSION)).collect(),
+        None => listed(CHANGES).into_iter().take(1).collect(),
+    }
+}
+
+fn listed(text: &str) -> Vec<(String, Vec<String>)> {
+    let text = format!("\n{text}");
+    let parts = text.split("\n# ").skip(1).filter_map(|part| part.split_once('\n'));
+    parts.map(|(version, lines)| (version.trim().into(), lines.lines().filter_map(|it| Some(it.strip_prefix("- ")?.into())).collect())).collect()
 }
 
 fn is_newer(offered: &str, installed: &str) -> bool {
@@ -284,7 +305,17 @@ pub fn licenses() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::CHANGES;
+    use super::VERSION;
     use super::is_newer;
+    use super::listed;
+
+    #[test]
+    fn this_version_says_what_it_changed() {
+        let all = listed(CHANGES);
+        assert!(all[0].0 == VERSION && all.iter().all(|(_, lines)| !lines.is_empty()));
+        assert_eq!(listed("# 2.0.0\n- a\n- b\n\n# 1.0.0\n- c\n")[1], ("1.0.0".into(), vec!["c".into()]));
+    }
 
     #[test]
     fn only_a_higher_plain_version_is_newer() {

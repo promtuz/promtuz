@@ -51,6 +51,7 @@ esac
 
 for tool in openssl xxd; do command -v $tool >/dev/null || _die "missing '$tool'"; done
 VERSION="$(cd "$REPO/desktop" && cargo pkgid -p desktop | sed 's/.*[#@]//')"
+[[ "$(head -2 "$REPO/desktop/whats-new.md")" == "# $VERSION"$'\n- '* ]] || _die "say what $VERSION changes, at the top of desktop/whats-new.md"
 autoload -Uz is-at-least
 if [[ "${1-}" != --no-publish ]]; then
     for channel in early everyone; do

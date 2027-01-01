@@ -1,0 +1,11 @@
+# 0.7.3
+- Promtuz for Mac updates itself. An Update button shows up beside your picture when a new version is ready.
+- Links show a preview of the site. Contacts and invites have their own card.
+- Type : and a word, like :lmao, to find an emoji or a sticker.
+- Share a contact from the paperclip, or send a photo as a file.
+- Compare keys with a contact from their page, to be sure it's really them.
+- Pause a download and continue it later.
+- The Dock icon shows how many messages you haven't read.
+- Invite and contact links open in the app.
+- You no longer look online, or mark messages read, while you're away from the computer.
+- Logs show who and what each line is about, and list repeated problems once.

@@ -10,6 +10,8 @@ use pz::api::messaging;
 use recovery::Phrase;
 use session::backup::Backups;
 use session::update::Update;
+use settings::news::More;
+use settings::news::News;
 use ui::Choice;
 
 use super::*;
@@ -24,8 +26,6 @@ pub(crate) enum Need {
     Phrase,
     Backup,
     Fix,
-    /// Whether it is here already.
-    Update(bool),
 }
 
 impl Need {
@@ -35,8 +35,6 @@ impl Need {
             Self::Phrase => ("Save your recovery phrase", "Without it, this account can be lost."),
             Self::Backup => ("Back up your chats", "They're only on this computer."),
             Self::Fix => ("Your chats aren't being backed up", "See what's wrong."),
-            Self::Update(true) => ("A new version is ready", "Restart to use it."),
-            Self::Update(false) => ("A new version is out", "Download it."),
         };
         (title, text.into())
     }
@@ -88,11 +86,66 @@ impl ChatsScreen {
             _ if backups.is_failing() => Some(Need::Fix),
             // A linked computer's chats are on the phone too.
             account if account.main && backups.is_missing() => Some(Need::Backup),
-            _ => Some(Update::get(cx).read(cx)).filter(|it| it.version.is_some()).map(|it| Need::Update(it.page.is_none())),
+            _ => None,
         }
     }
 
-    pub(crate) fn own_picture(&self, account: &Account, frame: &Frame, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Whether the header has room for it, and the button itself.
+    pub(crate) fn update_button(&self, frame: &Frame, window: &mut Window, cx: &mut Context<Self>) -> (bool, Option<Stateful<Div>>) {
+        let known = Update::get(cx).read(cx).version.is_some();
+        let room = self.title.0 == CONNECTED && frame.side >= 270. && !self.list.requests;
+        let shown = ui::glide("update", (known && room) as u8 as f32, Motion::bouncy, 0.4, window, cx).max(0.);
+        let (focus, theme) = (ui::focus("Update", window, cx), frame.theme);
+        let ring = focus.clone();
+        let button = (shown > 0.01).then(|| {
+            div()
+                .id("Update")
+                .role(Role::Button)
+                .aria_label("Update Promtuz")
+                .track_focus(&focus)
+                .relative()
+                .flex_none()
+                .h(px(26.))
+                .w(px(66. * shown))
+                .opacity(shown.min(1.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+                .cursor_pointer()
+                .hover(|style| style)
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(gpui::rgb(0xFFFFFF))
+                .child(surface(10., move |hovered, window| {
+                    let over = mix(theme.accent_fill, gpui::rgb(0xFFFFFF), 0.12);
+                    (if hovered { over } else { theme.accent_fill }, mix(clear(theme.text), theme.text, ui::focused(&ring, window)))
+                }))
+                .child(div().relative().child("Update"))
+                .on_click(cx.listener(|this, _, window, cx| this.show_update(window, cx)))
+        });
+        (known && !room, button)
+    }
+
+    fn show_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.side.as_ref().map_or(STRIP, Motion::get);
+        let most = f32::from(window.viewport_size().width) - 324.;
+        let at = point(px((side - 130.).min(most).max(12.)), px(46.));
+        self.close_popup(window, cx);
+        let news = cx.new(News::small);
+        cx.subscribe_in(&news, window, |this, _, _: &More, window, cx| this.show_changes(window, cx)).detach();
+        let popup = cx.new(|cx| Popup::view(Some(at), news, window, cx));
+        self.open(popup, cx);
+    }
+
+    fn show_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_popup(window, cx);
+        let news = cx.new(News::full);
+        let popup = cx.new(|cx| Popup::view(None, news, window, cx));
+        self.open(popup, cx);
+    }
+
+    pub(crate) fn own_picture(&self, account: &Account, dot: f32, frame: &Frame, cx: &mut Context<Self>) -> Stateful<Div> {
         let (ring, accent) = (self.own.clone(), frame.theme.accent);
         let own = frame.own();
         let at = own.bottom_left() + point(px(0.), px(6.));
@@ -113,6 +166,11 @@ impl ChatsScreen {
             .when(self.settings.is_some(), |it| it.opacity(0.))
             .cursor_pointer()
             .child(edge.absolute().top_0().left_0().size_full())
+            .when(dot > 0.01, |it| {
+                let (fill, card, side) = (frame.theme.accent_fill, frame.theme.card, 13. * dot);
+                let place = div().absolute().left(px(OWN_PICTURE - 2. - side / 2.)).top(px(2. - side / 2.)).size(px(side));
+                it.child(place.rounded_full().bg(fill).border_2().border_color(card))
+            })
             .on_click(cx.listener(move |this, _, window, cx| this.account_menu(at, window, cx)))
     }
 
@@ -127,8 +185,11 @@ impl ChatsScreen {
             Choice::new("Keyboard shortcuts", does(|this, window, cx| this.toggle_guide(&Shortcuts, window, cx)))
                 .icon(icon::actions::outlined::KEYBOARD).keys(Shortcuts.name(), cx),
         ];
+        if Update::get(cx).read(cx).version.is_some() {
+            choices.insert(0, Choice::new("Update Promtuz", does(Self::show_update)).icon(icon::actions::outlined::REFRESH));
+        }
         if self.asks.0 > 0 {
-            choices.insert(1, Choice::new(REQUESTS, does(Self::see_requests)).icon(icon::people::outlined::USER_ADD));
+            choices.insert(choices.len() - 1, Choice::new(REQUESTS, does(Self::see_requests)).icon(icon::people::outlined::USER_ADD));
         }
         self.close_popup(window, cx);
         let menu = cx.new(|cx| Popup::menu(at, choices, window, cx));
@@ -142,8 +203,6 @@ impl ChatsScreen {
         let click = cx.listener(move |this, _, window, cx| match need {
             Need::Clock(_) => platform::open_clock_settings(cx),
             Need::Phrase => this.open_phrase(false, window, cx),
-            Need::Update(true) => cx.restart(),
-            Need::Update(false) => Update::open_page(cx),
             _ => this.open_backup(window, cx),
         });
         self.card((title, text), arrow, &self.reminder, (self.remind.get(), 0.), frame, click)

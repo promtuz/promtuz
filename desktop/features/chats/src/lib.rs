@@ -41,6 +41,7 @@ use gpui::App;
 use gpui::Bounds;
 use gpui::Context;
 use gpui::Div;
+use gpui::Stateful;
 use gpui::ElementInputHandler;
 use gpui::Entity;
 use gpui::FocusHandle;
@@ -887,6 +888,8 @@ impl Render for ChatsScreen {
         if settings.as_ref().is_some_and(|settings| settings.read(cx).covers()) {
             return self.commands(page, cx).children(settings).children(self.popups.clone());
         }
+        let (dot, update) = self.update_button(&frame, window, cx);
+        let dot = ui::glide("update dot", dot as u8 as f32, Motion::bouncy, 0.4, window, cx).max(0.);
         let slid = frame.side * (frame.part(0., 0.6) - 1.);
         let own = self.account.as_ref().filter(|_| self.apart.get() < 1. && frame.part(0., 0.6) >= 1.);
         let sidebar = div()
@@ -899,8 +902,8 @@ impl Render for ChatsScreen {
             .bg(theme.card)
             .border_r_1()
             .border_color(theme.divider)
-            .child(self.header(&frame, window, cx))
-            .children(own.map(|account| self.own_picture(account, &frame, cx)))
+            .child(self.header(&frame, update, window, cx))
+            .children(own.map(|account| self.own_picture(account, dot, &frame, cx)))
             .child(self.search(&frame, window, cx))
             .children(self.reminder(&frame, cx))
             .children(self.requests_card(&frame, cx))
@@ -1009,7 +1012,7 @@ impl ChatsScreen {
             .when(turn < 1., |title| title.child(line(self.title.1, 1. - turn, turn * -8.)))
     }
 
-    fn header(&self, frame: &Frame, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(&self, frame: &Frame, update: Option<Stateful<Div>>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = 1. - (frame.shut * 1.6).min(1.);
         let apart = self.apart.get().clamp(0., 1.);
         div()
@@ -1027,6 +1030,7 @@ impl ChatsScreen {
             .children((shown > 0. && apart > 0.).then(|| self.back_button(apart, frame.theme, cx)))
             // Left out once invisible: a screen reader would still read it.
             .when(shown > 0., |header| header.child(div().flex_1().min_w_0().opacity(frame.part(0.45, 0.25)).child(self.title(frame.theme))))
+            .children(update.filter(|_| shown > 0.))
     }
 
     fn search(&self, frame: &Frame, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
