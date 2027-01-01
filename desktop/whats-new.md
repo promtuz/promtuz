@@ -1,4 +1,4 @@
-# 0.7.3
+# 0.7.4
 - Promtuz for Mac updates itself. An Update button shows up beside your picture when a new version is ready.
 - Links show a preview of the site. Contacts and invites have their own card.
 - Type : and a word, like :lmao, to find an emoji or a sticker.

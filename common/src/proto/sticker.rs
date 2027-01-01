@@ -63,7 +63,7 @@ pub struct StickerLabel {
     pub emoji: String,
 }
 
-/// What a [`Manifest`] can't hold, sealed at `packs/<pack>/details`. Apps before 0.7.3 don't look
+/// What a [`Manifest`] can't hold, sealed at `packs/<pack>/details`. Apps before 0.7.4 don't look
 /// for it, and a pack they add to keeps the one of an earlier version.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackDetails {
@@ -114,7 +114,7 @@ pub enum StoreRequest {
         #[serde(deserialize_with = "zero_if_absent")]
         sig: Bytes<64>,
     },
-    /// After the manifest of that version. A gateway from before 0.7.3 can't read this.
+    /// After the manifest of that version. A gateway from before 0.7.4 can't read this.
     PutDetails {
         pack: [u8; 16],
         store: u16,
