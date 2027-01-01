@@ -8,4 +8,5 @@
 - The Dock icon shows how many messages you haven't read.
 - Invite and contact links open in the app.
 - You no longer look online, or mark messages read, while you're away from the computer.
+- Settings are sorted by what you want to do, with the rare things a click further. What is still to come says Soon.
 - Logs show who and what each line is about, and list repeated problems once.

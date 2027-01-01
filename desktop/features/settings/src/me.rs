@@ -6,6 +6,7 @@ use super::*;
 use crate::kit::row;
 use crate::kit::section;
 use crate::kit::small;
+use crate::kit::way;
 use session::settings::clear_profile_picture;
 use session::settings::set_profile_details;
 
@@ -187,15 +188,26 @@ impl Settings {
         });
 
         let open = facts.sharing.iter().all(|it| it.accepted_contacts && it.excluded.is_empty());
-        let seen = row("Who can see it", if open { "All your contacts" } else { "Not everyone" }, theme)
-            .child(small("Who can see it", "Change", false, theme, window, cx).on_click(cx.listener(|this, _, _, cx| this.go(Others, cx))));
-        let code = row("Your code", "Someone scans or opens it to write to you.", theme)
-            .child(small("Your code", "Show", false, theme, window, cx).on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Code))));
-        vec![
+        let seen = way("Who can see it", "", if open { "All your contacts" } else { "Not everyone" }, theme, window, cx)
+            .on_click(cx.listener(|this, _, window, cx| this.enter(Visible, window, cx)));
+        let code = way("Your code", "Someone scans or opens it to write to you.", "", theme, window, cx)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Code)));
+        let out = (!facts.main && !facts.devices.is_empty()).then(|| {
+            let line = if self.logging_out {
+                row("Logging out…", "", theme)
+            } else {
+                let out = small("Log out", "Log out", true, theme, window, cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_to_leave(window, cx)));
+                row("Log out", "Deletes the account and its chats from this computer.", theme).child(out)
+            };
+            section("", vec![line.into_any_element()], "", theme).into_any_element()
+        });
+        let parts = vec![
             head.into_any_element(),
             section("", fields, "", theme).into_any_element(),
             div().children(bar).into_any_element(),
             section("", vec![seen.into_any_element(), code.into_any_element()], "", theme).into_any_element(),
-        ]
+        ];
+        parts.into_iter().chain(out).collect()
     }
 }

@@ -37,7 +37,11 @@ pub struct Update {
     pub page:    Option<String>,
     /// Whether to get versions before everyone does.
     pub early:   bool,
-    looks:       bool,
+    pub looks:   bool,
+    /// Whether someone asked it to look.
+    pub asked:   bool,
+    /// Whether the last look got no answer, or not all of the new version.
+    pub failed:  bool,
 }
 
 struct Shared(Entity<Update>);
@@ -77,7 +81,10 @@ impl Update {
         while !Self::look_once(update, cx).await {
             cx.background_spawn(async { drop_waiting() }).await;
         }
-        update.update(cx, |it, _| it.looks = false);
+        update.update(cx, |it, cx| {
+            it.looks = false;
+            cx.notify();
+        });
     }
 
     async fn look_once(update: &Entity<Self>, cx: &mut gpui::AsyncApp) -> bool {
@@ -92,20 +99,21 @@ impl Update {
                 None => update::latest_release().await?,
             };
             if !is_newer(&version, VERSION) || had.as_ref() == Some(&version) || was_refused(&version) {
-                return None;
+                return Some(None);
             }
-            let Some(offer) = offer else { return Some((version, Some(DOWNLOADS.into()))) };
+            let Some(offer) = offer else { return Some(Some((version, Some(DOWNLOADS.into())))) };
             if !can_replace() {
-                return Some((version, offer.url()));
+                return Some(Some((version, offer.url())));
             }
             let archive = update::fetch(&offer).await?;
             let kept = pz::state::core().spawn_blocking(move || keep(&offer.version, &archive)).await.ok()?;
             kept.inspect_err(|error| note(format!("an update couldn't be unpacked: {error:#}"))).ok()?;
-            Some((version, None))
+            Some(Some((version, None)))
         });
         let found = found.await.ok().flatten().flatten();
         update.update(cx, |update, cx| {
-            if let Some((version, page)) = found.filter(|_| update.early == early) {
+            update.failed = found.is_none();
+            if let Some((version, page)) = found.flatten().filter(|_| update.early == early) {
                 (update.version, update.page) = (Some(version), page);
                 cx.notify();
             }
@@ -121,6 +129,18 @@ impl Update {
         if let Some(page) = &Self::get(cx).read(cx).page {
             cx.open_url(page);
         }
+    }
+
+    pub fn check(cx: &mut App) {
+        if !Session::running(cx) {
+            return;
+        }
+        let update = Self::get(cx).clone();
+        update.update(cx, |it, cx| {
+            it.asked = true;
+            cx.notify();
+        });
+        cx.spawn(async move |cx| Self::look(&update, cx).await).detach();
     }
 
     pub fn set_early(early: bool, cx: &mut App) {

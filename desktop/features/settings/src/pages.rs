@@ -66,12 +66,14 @@ use ui::surface;
 use crate::Event;
 use crate::Page;
 use crate::Page::*;
+use crate::SOON;
 use crate::Settings;
 use crate::art;
 use crate::except::Except;
 use crate::except::Out;
 use ui::focus;
 use ui::glide;
+use crate::kit;
 use crate::kit::pick;
 use crate::kit::row;
 use crate::kit::section;
@@ -81,7 +83,9 @@ use crate::kit::small;
 use crate::kit::tool;
 use crate::kit::switch;
 use crate::kit::symbol;
+use crate::kit::way;
 use crate::look;
+use crate::news::News;
 
 const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 /// Of the text in chats, the least and the most, and the steps between them.
@@ -102,10 +106,6 @@ const BLUE: Rgba = Rgba { r: 0.07, g: 0.55, b: 0.92, a: 1. };
 const SHARED: [(&str, ProfileField); 3] = [("Name", ProfileField::Name), ("Photo", ProfileField::Avatar), ("About you", ProfileField::Bio)];
 const LEFT_OUT: [&str; 3] = ["Who can't see your name", "Who can't see your photo", "Who can't see what's about you"];
 
-fn this_computer() -> &'static str {
-    if cfg!(target_os = "macos") { "this Mac" } else { "this computer" }
-}
-
 fn device_icon(device: &OwnDevice) -> &'static str {
     let (laptop, system) = (device.system.contains("laptop"), device.system.as_str());
     match (device.platform.as_str(), device.kind) {
@@ -122,57 +122,56 @@ fn device_icon(device: &OwnDevice) -> &'static str {
     }
 }
 
-fn many(count: usize, one: &str) -> String {
-    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
-}
-
 fn connected(facts: &Facts) -> Option<&RelayStat> {
     facts.relays.first().filter(|relay| relay.is_connected)
+}
+
+/// A section, and below its rows what will be there one day.
+fn part(page: Page, title: &'static str, mut rows: Vec<AnyElement>, theme: Theme) -> AnyElement {
+    let soon = SOON.iter().filter(|it| it.0 == page && it.1 == title);
+    rows.extend(soon.map(|(_, _, title, note)| kit::soon(title, note, theme).into_any_element()));
+    div().when(!rows.is_empty(), |it| it.child(section(title, rows, "", theme))).into_any_element()
 }
 
 impl Settings {
     pub(crate) fn page(&self, page: Page, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let text = match page {
-            Overview => "No phone number, no email. Your account is a key that lives on your devices.",
             Profile => "How the people you talk to see you.",
             Devices => "Each device has its own keys. Removals take effect as contacts receive the updated list.",
             Recovery => "Two ways to never lose your account or your chats.",
-            Reaching => "Who can start a chat with you.",
-            Others => "Each one can be different, and you can leave people out.",
+            Privacy => "Who can reach you, what they see, and what stays closed.",
+            Visible => "Each one can be different, and you can leave people out.",
+            Blocked => "They aren't told that you blocked them.",
             Encryption => "Only you and the people in a chat can read it.",
-            Connections => "How your messages, files and calls get to people.",
-            General => "How Promtuz behaves on this computer.",
             Notifications => "What Promtuz tells you about while you do something else.",
+            Chats => "How you write, and what you see while you do.",
             Appearance => "Only on this computer.",
             Storage => "What your chats keep on this computer.",
-            Logs => "What Promtuz did lately, to find out what went wrong. Names only show here: what you copy, save or share has no messages, names or internet addresses.",
+            Connection => "How your messages, files and calls get to people.",
+            General => "How Promtuz behaves on this computer.",
             About => "Free, open and without anyone in the middle.",
+            Logs => "What Promtuz did lately, to find out what went wrong. Names only show here: what you copy, save or share has no messages, names or internet addresses.",
         };
         let title = div().text_size(px(22.)).line_height(px(30.)).font_weight(FontWeight::MEDIUM).text_color(theme.text).child(page.look().1);
-        let head = div().flex_1().min_w_0().child(title).child(div().mt(px(3.)).text_color(theme.muted).child(text));
-        let head = div().px(px(16.)).flex().items_center().gap(px(12.)).child(head);
-        let edit = (page == Overview).then(|| {
-            small("Edit profile", "Edit profile", false, theme, window, cx)
-                .on_click(cx.listener(|this, _, _, cx| this.go(Profile, cx)))
-        });
-        let head = div().child(head.children(edit));
+        let head = div().child(div().px(px(16.)).child(title).child(div().mt(px(3.)).text_color(theme.muted).child(text)));
         if page == Logs {
             return head.child(self.logs.clone());
         }
         let Some(facts) = &self.facts else { return head };
         let parts = match page {
-            Overview => self.overview(facts, wide, theme, window, cx),
             Profile => self.me(facts, wide, theme, window, cx),
             Devices => self.devices(facts, wide, theme, window, cx),
             Recovery => self.recovery(facts, theme, window, cx),
-            Reaching => self.reaching(facts, theme, window, cx),
-            Others => self.others(facts, wide, theme, window, cx),
+            Privacy => self.privacy(facts, wide, theme, window, cx),
+            Visible => self.visible(facts, wide, theme, window, cx),
+            Blocked => self.blocked(facts, theme, window, cx),
             Encryption => self.encryption(wide, theme),
-            Connections => self.connections(facts, wide, theme, window, cx),
-            General => self.general(facts, wide, theme, window, cx),
             Notifications => self.notifications(facts, theme, window, cx),
+            Chats => self.chats(facts, wide, theme, window, cx),
             Appearance => self.appearance(wide, theme, window, cx),
             Storage => self.storage(wide, theme, window, cx),
+            Connection => self.connection(facts, wide, theme, window, cx),
+            General => self.general(theme, window, cx),
             About => self.about(theme, window, cx),
             Logs => vec![],
         };
@@ -182,82 +181,6 @@ impl Settings {
     fn travel(&self, facts: &Facts, wide: f32, theme: Theme) -> AnyElement {
         let this = facts.devices.iter().find(|device| device.this).map_or(icon::devices::filled::DESKTOP, device_icon);
         art::travel(wide, self.detour.get().clamp(0., 1.), connected(facts).is_some(), self.clock, this, theme).into_any_element()
-    }
-
-    fn overview(&self, facts: &Facts, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let relay = match connected(facts) {
-            Some(relay) => {
-                let speed = relay.last_latency.map_or(String::new(), |ms| format!(", {ms} ms"));
-                let ready = facts.relays[1..].iter().filter(|relay| is_ready(relay)).count();
-                let ready = if ready > 0 { format!(" {ready} more ready.") } else { String::new() };
-                ("Connected".into(), format!("Through a relay{speed}.{ready}"))
-            },
-            None => ("Not connected".into(), "Looking for a relay.".into()),
-        };
-        let active = facts.devices.iter().filter(|device| device.active || device.this).count();
-        let devices = match facts.devices.len() {
-            0 | 1 => ("1 device".into(), format!("Only {}", this_computer())),
-            all => (many(all, "device"), if active == all { "All active now".into() } else { format!("{active} active now") }),
-        };
-        let backups = Backups::get(cx).read(cx);
-        let backup = match (&backups.file, backups.made) {
-            _ if backups.is_busy() => ("Backing up…".into(), "Making a fresh copy".into()),
-            _ if backups.trouble.is_some() => ("Couldn't back up".into(), "See what's wrong".into()),
-            (Some(_), _) if backups.size.is_none() => ("Can't find your backup".into(), "Check the file location".into()),
-            (Some(_), Some(made)) => ("Backed up".to_string(), format!("Last copy: {}", session::when(seconds(made)))),
-            (Some(_), None) => ("Can't find your backup".into(), "See what's wrong".into()),
-            (None, _) => ("No backup".into(), "Keep a sealed copy of your chats".into()),
-        };
-        let reach = match facts.strangers {
-            true => ("Open to requests", "Anyone with your code can ask to write to you"),
-            false => ("Contacts only", "Nobody else can ask to write to you"),
-        };
-        let phrase = if facts.main { "The only way back in if you lose every device" } else { "Kept on your main device" };
-        let cards: [(&str, String, String, Page); 6] = [
-            (icon::privacy::filled::ENCRYPTED, "Quantum-safe encryption".into(), "On for every chat. It can't be turned off.".into(), Encryption),
-            (icon::settings::filled::CONNECTIONS, relay.0, relay.1, Connections),
-            (icon::devices::filled::DEVICES, devices.0, devices.1, Devices),
-            (icon::settings::filled::REACH, reach.0.into(), reach.1.into(), Reaching),
-            (icon::privacy::filled::KEY, "Recovery phrase".into(), phrase.into(), Recovery),
-            (icon::settings::filled::BACKUP, backup.0, backup.1, Recovery),
-        ];
-        let two = wide > 560.;
-        let each = if two { (wide - 12.) / 2. } else { wide };
-        let cards = cards.into_iter().map(|(path, title, note, page)| {
-            let id = format!("{title} card");
-            let ring = focus(&id, window, cx);
-            let (fill, over, accent, edge) = (theme.card, theme.card_high, theme.accent, ring.clone());
-            div()
-                .id(SharedString::from(id))
-                .role(Role::Button)
-                .aria_label(format!("{title}, {note}"))
-                .track_focus(&ring)
-                .relative()
-                .w(px(each))
-                .h(px(67.))
-                .px(px(16.))
-                .flex()
-                .items_center()
-                .gap(px(14.))
-                .cursor_pointer()
-                .hover(|style| style)
-                .child(surface(20., move |hovered, window| {
-                    (if hovered { over } else { fill }, mix(clear(accent), accent, focused(&edge, window)))
-                }))
-                .child(symbol(path, 22., theme.text))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().font_weight(FontWeight::MEDIUM).text_color(theme.text).child(title))
-                        .child(div().truncate().text_size(px(13.)).line_height(px(18.)).text_color(theme.muted).child(note)),
-                )
-                .child(symbol(icon::morph::outlined::CHEVRON_RIGHT, 16., theme.muted))
-                .on_click(cx.listener(move |this, _, _, cx| this.go(page, cx)))
-        });
-        let cards: Vec<_> = cards.collect();
-        vec![self.travel(facts, wide, theme), div().mt(px(20.)).flex().flex_wrap().gap(px(12.)).children(cards).into_any_element()]
     }
 
     fn view<V: gpui::Render + gpui::Focusable + gpui::EventEmitter<gpui::DismissEvent>>(
@@ -301,23 +224,10 @@ impl Settings {
             let words = if facts.main { words.child(rename).children(remove) } else { words };
             picture.child(words.flex_1().min_w_0()).into_any_element()
         };
-        let mut this: Vec<_> = this.into_iter().map(&mut line).collect();
+        let this: Vec<_> = this.into_iter().map(&mut line).collect();
         let others: Vec<_> = others.into_iter().map(&mut line).collect();
-        if !facts.main && !facts.devices.is_empty() {
-            let action = if self.logging_out {
-                row("Logging out…", "", theme)
-            } else {
-                let out = small("Log out", "Log out", true, theme, window, cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.ask_to_leave(window, cx)));
-                row("Log out", "Deletes the account and its chats from this computer.", theme).child(out)
-            };
-            this.push(action.into_any_element());
-        }
         let note = if facts.main { "" } else { "Link, rename and remove devices from your main device." };
         let mut parts = vec![];
-        if facts.main {
-            parts.push(self.link_row(facts, wide, theme, window, cx));
-        }
         parts.push(section("This device", this, if others.is_empty() { note } else { "" }, theme).into_any_element());
         if !others.is_empty() {
             let mut rows = others;
@@ -333,6 +243,9 @@ impl Settings {
                 rows.push(line);
             }
             parts.push(section(if facts.main { "Linked devices" } else { "Other devices" }, rows, note, theme).into_any_element());
+        }
+        if facts.main {
+            parts.push(self.link_row(facts, wide, theme, window, cx));
         }
         parts
     }
@@ -398,7 +311,7 @@ impl Settings {
         self.dialog(format!("Forget {host}?"), text, vec![Choice::new("Cancel", |_, _| ()), forget.danger()], window, cx);
     }
 
-    fn ask_to_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ask_to_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let leave = Choice::new("Log out", move |window, cx| {
             this.update(cx, |this, cx| this.log_out(true, window, cx)).ok();
@@ -507,22 +420,72 @@ impl Settings {
             rows.push(automatic.into_any_element());
         }
         let note = "You need the phrase to open a backup. Nobody can restore either of them for you.";
-        vec![section("", rows, note, theme).into_any_element()]
+        vec![section("", rows, note, theme).into_any_element(), part(Recovery, "", vec![], theme)]
     }
 
-    fn reaching(&self, facts: &Facts, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut choice = |title, note, strangers: bool| {
-            pick(title, note, facts.strangers == strangers, theme, window, cx)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let act = async move { set_message_requests_enabled(strangers) };
-                    this.change(|facts| facts.strangers = strangers, act, window, cx);
-                }))
-                .into_any_element()
+    fn privacy(&self, facts: &Facts, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut two = |title: &'static str, note: &'static str, names: [&'static str; 2], first: bool, set: fn(&mut Self, bool, &mut Window, &mut Context<Self>)| {
+            let this = cx.weak_entity();
+            let choice = segments(title, &names, !first as usize, 92., window, cx, move |at, window, cx| {
+                this.update(cx, |this, cx| set(this, at == 0, window, cx)).ok();
+            });
+            match wide < 480. {
+                true => div().pb(px(12.)).child(row(title, note, theme)).child(choice.w(px(188.))).into_any_element(),
+                false => row(title, note, theme).child(choice).into_any_element(),
+            }
         };
-        let who = vec![
-            choice("Everyone", "People you haven't added can send a request. You decide whether to answer.", true),
-            choice("My contacts", "Requests from anyone else are turned away.", false),
+        let note = "With My contacts, requests from anyone else are turned away.";
+        let mut reach = vec![two("Who can write to you", note, ["Everyone", "My contacts"], facts.strangers, |this, on, window, cx| {
+            this.change(|facts| facts.strangers = on, async move { set_message_requests_enabled(on) }, window, cx);
+        })];
+        let seen = two("Last seen and online", "", ["My contacts", "Nobody"], facts.last_seen, |this, on, window, cx| {
+            this.change(|facts| facts.last_seen = on, async move { set_presence_visible(on) }, window, cx);
+        });
+        if !facts.blocked.is_empty() {
+            let blocked = way("Blocked people", "", facts.blocked.len().to_string(), theme, window, cx);
+            reach.push(blocked.on_click(cx.listener(|this, _, window, cx| this.enter(Blocked, window, cx))).into_any_element());
+        }
+        let open = facts.sharing.iter().all(|it| it.accepted_contacts && it.excluded.is_empty());
+        let profile = way("Your name, photo and about", "", if open { "All your contacts" } else { "Not everyone" }, theme, window, cx)
+            .on_click(cx.listener(|this, _, window, cx| this.enter(Visible, window, cx)));
+        let others = vec![
+            profile.into_any_element(),
+            seen,
+            switch("Typing indicators", "Contacts can see that you're typing to them.", facts.typing, theme, window, cx)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let on = !this.facts.as_ref().is_some_and(|facts| facts.typing);
+                    this.change(|facts| facts.typing = on, async move { set_typing_visible(on) }, window, cx);
+                })).into_any_element(),
+            switch("Read receipts", "Others can see when you've read their messages. Your chats still track what you haven't read.", facts.receipts, theme, window, cx)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let on = !this.facts.as_ref().is_some_and(|facts| facts.receipts);
+                    this.change(|facts| facts.receipts = on, async move { set_read_receipts(on) }, window, cx);
+                })).into_any_element(),
         ];
+        let forgot = way("Forgot a chat code?", "See which chats you can reset.", "", theme, window, cx)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::ResetLocks)));
+        let mut locks = vec![forgot.into_any_element()];
+        if cfg!(not(target_os = "linux")) {
+            let hidden = look::is_hidden(cx);
+            let hide = switch("Limit screen capture", "Ask the system to hide Promtuz. Some screenshots and recordings can still show it.", hidden, theme, window, cx)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    look::set_hidden(!hidden, cx);
+                    cx.notify();
+                }));
+            locks.push(hide.into_any_element());
+        }
+        let how = way("How your chats are protected", "", "Quantum-safe", theme, window, cx)
+            .on_click(cx.listener(|this, _, window, cx| this.enter(Encryption, window, cx)));
+        vec![
+            part(Privacy, "Who can reach you", reach, theme),
+            part(Privacy, "What others see", others, theme),
+            part(Privacy, "Locks", locks, theme),
+            part(Privacy, "Messages", vec![], theme),
+            part(Privacy, "Encryption", vec![how.into_any_element()], theme),
+        ]
+    }
+
+    fn blocked(&self, facts: &Facts, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let blocked = facts.blocked.iter().enumerate().map(|(i, person)| {
             let key = person.ipk.clone();
             let free = small(format!("Unblock {} {i}", person.name), "Unblock", false, theme, window, cx);
@@ -534,18 +497,11 @@ impl Settings {
             line.child(div().flex_1().min_w_0().truncate().text_color(theme.text).child(person.name.clone())).child(free).into_any_element()
         });
         let blocked: Vec<_> = blocked.collect();
-        let mut parts = vec![section("Who can write to you", who, "", theme).into_any_element()];
-        let reset = small("Forgot a chat code", "Review", false, theme, window, cx)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::ResetLocks)));
-        let row = row("Forgot a chat code?", "See which chats you can reset.", theme).child(reset);
-        parts.push(section("Locked chats", vec![row.into_any_element()], "", theme).into_any_element());
-        if !blocked.is_empty() {
-            parts.push(section("Blocked people", blocked, "They aren't told that you blocked them.", theme).into_any_element());
-        }
-        parts
+        let rows = if blocked.is_empty() { vec![row("Nobody is blocked", "", theme).into_any_element()] } else { blocked };
+        vec![section("", rows, "", theme).into_any_element()]
     }
 
-    fn others(&self, facts: &Facts, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn visible(&self, facts: &Facts, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let this = cx.weak_entity();
         let rows = SHARED.into_iter().enumerate().map(|(i, (title, _))| {
             let sharing = &facts.sharing[i];
@@ -575,41 +531,7 @@ impl Settings {
                 false => line.children(but).child(who).into_any_element(),
             }
         });
-        let rows = rows.collect();
-        let mut parts = vec![section("Your profile", rows, "People who already saw something may remember it.", theme).into_any_element()];
-        let activity = vec![
-            switch("Last seen and online", "Contacts can see when you're online and when you were last active.", facts.last_seen, theme, window, cx)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let on = !this.facts.as_ref().is_some_and(|facts| facts.last_seen);
-                    this.change(|facts| facts.last_seen = on, async move { set_presence_visible(on) }, window, cx);
-                })).into_any_element(),
-            switch("Typing indicators", "Contacts can see that you're typing to them.", facts.typing, theme, window, cx)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let on = !this.facts.as_ref().is_some_and(|facts| facts.typing);
-                    this.change(|facts| facts.typing = on, async move { set_typing_visible(on) }, window, cx);
-                })).into_any_element(),
-            switch("Read receipts", "Others can see when you've read their messages. Your chats still track what you haven't read.", facts.receipts, theme, window, cx)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let on = !this.facts.as_ref().is_some_and(|facts| facts.receipts);
-                    this.change(|facts| facts.receipts = on, async move { set_read_receipts(on) }, window, cx);
-                })).into_any_element(),
-            switch("Link previews", "Links you send show their title and picture. This computer looks them up, so the website sees your internet address.", facts.previews, theme, window, cx)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let on = !this.facts.as_ref().is_some_and(|facts| facts.previews);
-                    this.change(|facts| facts.previews = on, async move { set_link_previews(on) }, window, cx);
-                })).into_any_element(),
-        ];
-        parts.push(section("Activity", activity, "", theme).into_any_element());
-        if cfg!(not(target_os = "linux")) {
-            let hidden = look::is_hidden(cx);
-            let hide = switch("Limit screen capture", "Ask the system to hide Promtuz. Some screenshots and recordings can still show it.", hidden, theme, window, cx)
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    look::set_hidden(!hidden, cx);
-                    cx.notify();
-                }));
-            parts.push(section("On this computer", vec![hide.into_any_element()], "", theme).into_any_element());
-        }
-        parts
+        vec![section("", rows.collect(), "People who already saw something may remember it.", theme).into_any_element()]
     }
 
     fn share(&mut self, which: usize, mut sharing: ProfileSharing, window: &mut Window, cx: &mut Context<Self>) {
@@ -651,7 +573,7 @@ impl Settings {
         ]
     }
 
-    fn connections(&self, facts: &Facts, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn connection(&self, facts: &Facts, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut choice = |title, note, only: bool| {
             pick(title, note, facts.relay_only == only, theme, window, cx)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -701,39 +623,45 @@ impl Settings {
         if !relays.is_empty() {
             parts.push(section("Relays", relays, "Relays pass along sealed messages. They can't open them.", theme).into_any_element());
         }
+        parts.push(part(Connection, "More", vec![], theme));
         parts
     }
 
-    fn general(&self, facts: &Facts, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = vec![];
-        if let Some(this) = facts.devices.iter().find(|device| device.this) {
-            let (id, name) = (this.id, this.name.clone());
-            let rename = facts.main.then(|| {
-                small("Rename this computer", "Rename", false, theme, window, cx)
-                    .on_click(cx.listener(move |this, _, window, cx| this.ask_name(id, name.clone(), window, cx)))
-            });
-            let note = if facts.main { "Your other devices show it by this name." } else { "Your main device can change this name." };
-            rows.push(row(this.name.clone(), note, theme).children(rename).into_any_element());
-        }
-        if let Some(on) = crate::AtLogin::get(cx) {
-            let login = switch("Open at login", "In the background, so that messages keep coming.", on, theme, window, cx);
-            rows.push(login.on_click(|_, window, cx| window.dispatch_action(Box::new(crate::OpenAtLogin), cx)).into_any_element());
-        }
+    fn chats(&self, facts: &Facts, wide: f32, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let previews =
+            switch("Preview links you send", "This computer opens the page to make one, so the website sees your internet address.", facts.previews, theme, window, cx)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let on = !this.facts.as_ref().is_some_and(|facts| facts.previews);
+                    this.change(|facts| facts.previews = on, async move { set_link_previews(on) }, window, cx);
+                })).into_any_element();
         let this = cx.weak_entity();
         let at = facts.quality as usize;
         let note = "Until you pick another in a chat.";
-        let quality = segments("Default send quality", &["Standard", "High", "Files"], at, 84., window, cx, move |at, window, cx| {
+        let quality = segments("Send photos as", &["Standard", "High", "Files"], at, 84., window, cx, move |at, window, cx| {
             let quality = [Quality::Standard, Quality::High, Quality::File][at.min(2)];
             this.update(cx, |this, cx| this.change(|facts| facts.quality = quality, async move { quality.remember() }, window, cx)).ok();
         });
         let quality = match wide < 520. {
-            true => div().py(px(10.)).child(row("Default send quality", note, theme)).child(quality).into_any_element(),
-            false => row("Default send quality", note, theme).child(quality).into_any_element(),
+            true => div().py(px(10.)).child(row("Send photos as", note, theme)).child(quality).into_any_element(),
+            false => row("Send photos as", note, theme).child(quality).into_any_element(),
         };
         vec![
-            section("", rows, "", theme).into_any_element(),
-            section("Photos and files", vec![quality], "", theme).into_any_element(),
+            part(Chats, "Messages", vec![previews, quality], theme),
+            part(Chats, "Stickers and emoji", vec![], theme),
+            part(Chats, "Chat list", vec![], theme),
+            part(Chats, "", vec![], theme),
         ]
+    }
+
+    fn general(&self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = vec![];
+        if let Some(on) = crate::AtLogin::get(cx) {
+            let login = switch("Open at login", "In the background, so that messages keep coming.", on, theme, window, cx);
+            rows.push(login.on_click(|_, window, cx| window.dispatch_action(Box::new(crate::OpenAtLogin), cx)).into_any_element());
+        }
+        let keys = way("Keyboard shortcuts", "", "", theme, window, cx).on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Shortcuts)));
+        rows.push(keys.into_any_element());
+        vec![part(General, "", rows, theme)]
     }
 
     fn notifications(&self, facts: &Facts, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -751,7 +679,7 @@ impl Settings {
         let shown = glide("notices", if all { 1. } else { 0.45 }, Motion::smooth, 0.3, window, cx);
         vec![
             section("", first, "", theme).into_any_element(),
-            section("Tell me about", about, "", theme).opacity(shown).into_any_element(),
+            div().child(part(Notifications, "Tell me about", about, theme)).opacity(shown).into_any_element(),
             section("What it shows", words, "Muted chats stay quiet either way.", theme).opacity(shown).into_any_element(),
         ]
     }
@@ -789,6 +717,7 @@ impl Settings {
             section("Theme", vec![themes], "", theme).into_any_element(),
             section("Color", self.colors(wide, theme, window, cx), "", theme).into_any_element(),
             section("Text size in chats", vec![text_size(theme, window, cx)], "", theme).into_any_element(),
+            part(Appearance, "More", vec![], theme),
         ]
     }
 
@@ -856,12 +785,21 @@ impl Settings {
         };
         let source = link("Source code", "Everything that runs here can be read and checked.", "Open", SOURCE.into());
         let license = link("License", "AGPL-3.0. Anyone can use it, change it and pass it on.", "Read", format!("{SOURCE}/blob/main/LICENSE"));
-        let version = concat!("Version ", env!("CARGO_PKG_VERSION"), ". Looks for a newer one every half hour.");
         let update = Update::get(cx).read(cx);
         let (newer, ready, early) = (update.version.clone(), update.page.is_none(), update.early);
+        let note = match (&newer, update.looks, update.asked) {
+            (Some(_), ..) => "",
+            (_, true, _) => "Looking for a newer version…",
+            (_, _, true) if update.failed => "Couldn't check for a newer version.",
+            (_, _, true) => "No newer version was found.",
+            _ => "Looks for a newer version every half hour.",
+        };
+        let check = (newer.is_none() && !update.looks).then(|| {
+            small("Check for a new version", "Check now", false, theme, window, cx).on_click(|_, _, cx: &mut App| Update::check(cx))
+        });
         let newer = newer.map(|newer| match ready {
             true => {
-                let restart = small("Restart to use the new version", "Restart", false, theme, window, cx).on_click(|_, _, cx: &mut App| cx.restart());
+                let restart = small("Restart to use the new version", "Restart now", false, theme, window, cx).on_click(|_, _, cx: &mut App| cx.restart());
                 row(format!("Version {newer} is ready"), "It also starts by itself the next time you open Promtuz.", theme).child(restart).into_any_element()
             },
             false => {
@@ -878,14 +816,20 @@ impl Settings {
             row("Open source licenses", "The work of others that Promtuz is built with.", theme).child(read).into_any_element()
         });
         let head = div().py(px(16.)).flex().items_center().gap(px(16.)).child(gpui::img(ui::LOGO).w(px(40.)).h(px(42.)));
-        let head = head.child(row("Promtuz", version, theme).flex_1());
-        vec![section("", [Some(head.into_any_element()), newer, early, Some(source), Some(license), others].into_iter().flatten().collect(), "", theme).into_any_element()]
+        let head = head.child(row(concat!("Promtuz ", env!("CARGO_PKG_VERSION")), note, theme).flex_1().children(check));
+        let news = way("What's new", "", "", theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+            let news = cx.new(News::full);
+            this.view(news, window, cx);
+        }));
+        let report = way("Report a problem", "What happened lately, without names or messages.", "", theme, window, cx)
+            .on_click(cx.listener(|this, _, window, cx| this.enter(Logs, window, cx)));
+        let version = [Some(head.into_any_element()), newer, early, Some(news.into_any_element())].into_iter().flatten().collect();
+        vec![
+            section("", version, "", theme).into_any_element(),
+            section("", vec![report.into_any_element()], "", theme).into_any_element(),
+            section("", [Some(source), Some(license), others].into_iter().flatten().collect(), "", theme).into_any_element(),
+        ]
     }
-}
-
-fn is_ready(relay: &RelayStat) -> bool {
-    !relay.is_connected && relay.last_connect.is_some() && relay.consecutive_failures == 0
-        && matches!(relay.circuit_state, RelayCircuit::Closed)
 }
 
 fn seconds(at: SystemTime) -> u64 {

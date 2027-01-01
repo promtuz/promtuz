@@ -60,6 +60,30 @@ pub fn symbol(path: &'static str, side: f32, color: Rgba) -> gpui::Svg {
     svg().path(path).size(px(side)).flex_none().text_color(color)
 }
 
+/// Something that isn't there yet. It does nothing.
+pub fn soon(title: &'static str, note: &'static str, theme: Theme) -> Div {
+    row(title, note, theme).opacity(0.6).child(div().flex_none().text_size(px(13.)).text_color(theme.muted).child("Soon"))
+}
+
+/// The whole row opens something, and `value` says what is in there.
+pub fn way(
+    title: &'static str, note: impl Into<SharedString>, value: impl Into<SharedString>, theme: Theme, window: &mut Window, cx: &mut App,
+) -> Stateful<Div> {
+    let ring = focus(title, window, cx);
+    let (value, accent, edge) = (value.into(), theme.accent, ring.clone());
+    let arrow = div().relative().flex_none().mr(px(-5.)).size(px(26.)).flex().items_center().justify_center();
+    let arrow = arrow.child(surface(9., move |_, window| (clear(accent), mix(clear(accent), accent, focused(&edge, window)))));
+    row(title, note, theme)
+        .id(title)
+        .role(Role::Button)
+        .aria_label(format!("{title} {value}"))
+        .track_focus(&ring)
+        .gap(px(7.))
+        .cursor_pointer()
+        .child(div().flex_none().text_color(theme.muted).child(value))
+        .child(arrow.child(symbol(ui::icon::morph::outlined::CHEVRON_RIGHT, 16., theme.muted).relative()))
+}
+
 /// The whole row turns it.
 pub fn switch(
     title: &'static str, note: &'static str, on: bool, theme: Theme, window: &mut Window, cx: &mut App,

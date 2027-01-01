@@ -27,6 +27,7 @@ use gpui::FontWeight;
 use gpui::Global;
 use gpui::KeyDownEvent;
 use gpui::Pixels;
+use gpui::Point;
 use gpui::Render;
 use gpui::Rgba;
 use gpui::Role;
@@ -54,6 +55,7 @@ use ui::avatar;
 use ui::clear;
 use ui::focused;
 use ui::frame_time;
+use ui::glide;
 use ui::icon;
 use ui::mix;
 use ui::scrollbar;
@@ -71,7 +73,7 @@ const COLUMN: f32 = 780.;
 const TOP: f32 = 98.;
 const OWN_ROW: f32 = 52.;
 const ROW: f32 = 33.;
-const GROUP: f32 = 28.;
+const GAP: f32 = 11.;
 const OWN_PICTURE: f32 = 38.;
 /// How often what core doesn't announce is read again: the relays and our devices.
 const AGAIN: Duration = Duration::from_secs(5);
@@ -91,36 +93,57 @@ pub enum Event {
     /// The code others write to us with.
     Code,
     ResetLocks,
+    Shortcuts,
     /// The logs are to go to a chat.
     Logs,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
-    Overview,
     Profile,
     Devices,
     Recovery,
-    Reaching,
-    Others,
+    Privacy,
+    /// Who sees what of our profile.
+    Visible,
+    Blocked,
     Encryption,
-    Connections,
-    General,
     Notifications,
+    Chats,
     Appearance,
     Storage,
-    Logs,
+    Connection,
+    General,
     About,
+    Logs,
 }
 
 use Page::*;
 
-const GROUPS: [(&str, &[Page]); 5] = [
-    ("You", &[Profile, Devices, Recovery]),
-    ("Privacy", &[Reaching, Others, Encryption]),
-    ("Network", &[Connections]),
-    ("This computer", &[General, Notifications, Appearance, Storage]),
-    ("", &[Logs, About]),
+const GROUPS: [&[Page]; 4] = [&[Devices, Recovery], &[Privacy, Notifications, Chats, Appearance], &[Storage, Connection, General], &[About]];
+
+/// Decided on and not built: where its row is, under which title, and what it says. Building one deletes its line.
+const SOON: &[(Page, &str, &str, &str)] = &[
+    (Recovery, "", "Export a chat", "Text and photos, to read outside Promtuz."),
+    (Recovery, "", "Delete my account", "Leaves every chat and erases it on all your devices."),
+    (Privacy, "Who can reach you", "Who can add you to groups", ""),
+    (Privacy, "What others see", "Exceptions for last seen", ""),
+    (Privacy, "Locks", "App lock", "Ask who you are before Promtuz opens."),
+    (Privacy, "Messages", "Disappearing messages", "How long new chats keep what you write."),
+    (Notifications, "Tell me about", "Reactions to your messages", ""),
+    (Notifications, "Tell me about", "Mentions in muted groups", ""),
+    (Notifications, "Tell me about", "Unread messages, once a day", ""),
+    (Chats, "Messages", "Turn voice messages into text", ""),
+    (Chats, "Stickers and emoji", "Bring stickers in", "From Telegram, Signal, WhatsApp or pictures."),
+    (Chats, "Stickers and emoji", "Order, move and name stickers", "Drag them from pack to pack."),
+    (Chats, "Stickers and emoji", "Emoji skin tone", ""),
+    (Chats, "Chat list", "Folders", ""),
+    (Chats, "Chat list", "Archive", ""),
+    (Chats, "", "Calls", "On Android today."),
+    (Appearance, "More", "Your own themes", ""),
+    (Appearance, "More", "Language", ""),
+    (Connection, "More", "Your own servers", "Run your own relay and find people through it."),
+    (Connection, "More", "Proxy", ""),
 ];
 
 gpui::actions!(settings, [OpenAtLogin]);
@@ -165,43 +188,38 @@ impl AtLogin {
 }
 
 const FINDS: &[(&str, Page, &str)] = &[
-    ("Your Promtuz", Overview, "account overview"),
     ("Name", Profile, "profile edit"),
     ("About you", Profile, "bio profile edit"),
     ("Photo", Profile, "picture avatar profile edit"),
     ("Your code", Profile, "qr code link invite address share"),
+    ("Log out", Profile, "sign out leave delete account"),
     ("Devices", Devices, "phone computer linked main"),
+    ("This computer's name", Devices, "device rename"),
     ("Link a device", Devices, "qr code scan pair"),
     ("Remove a device", Devices, "sign out unlink"),
-    ("Log out", Devices, "sign out leave delete account"),
     ("Remove all other devices", Devices, "sign out unlink"),
     ("Recovery phrase", Recovery, "words seed restore"),
     ("Backup", Recovery, "copy restore icloud"),
     ("Automatic backups", Recovery, "schedule background"),
-    ("Who can write to you", Reaching, "message requests strangers everyone contacts"),
-    ("Blocked people", Reaching, "unblock"),
-    ("Forgot a chat code", Reaching, "lock hidden private reset"),
-    ("Who sees your name", Others, "profile privacy"),
-    ("Who sees your photo", Others, "profile privacy picture"),
-    ("Who sees what's about you", Others, "bio profile privacy"),
-    ("Last seen and online", Others, "activity presence status"),
-    ("Typing indicators", Others, "activity typing"),
-    ("Read receipts", Others, "activity read"),
-    ("Link previews", Others, "websites embeds url address"),
+    ("Who can write to you", Privacy, "message requests strangers everyone contacts"),
+    ("Blocked people", Blocked, "unblock"),
+    ("Who sees your name", Visible, "profile privacy"),
+    ("Who sees your photo", Visible, "profile privacy picture"),
+    ("Who sees what's about you", Visible, "bio profile privacy"),
+    ("Last seen and online", Privacy, "activity presence status"),
+    ("Typing indicators", Privacy, "activity typing"),
+    ("Read receipts", Privacy, "activity read"),
+    ("Forgot a chat code", Privacy, "lock hidden private reset"),
     #[cfg(not(target_os = "linux"))]
-    ("Limit screen capture", Others, "screenshots screen sharing recording"),
+    ("Limit screen capture", Privacy, "screenshots screen sharing recording"),
     ("Encryption", Encryption, "quantum safe keys x-wing mls security"),
-    ("Your internet address", Connections, "ip direct p2p peer"),
-    ("Always go through a relay", Connections, "ip address privacy proxy"),
-    ("Relays", Connections, "server latency network ping"),
-    ("This computer's name", General, "device rename"),
-    ("Open at login", General, "start startup launch"),
-    ("Default send quality", General, "photo video file hd original standard"),
     ("Notifications", Notifications, "alerts"),
     ("Chat notifications", Notifications, "alerts"),
     ("Group notifications", Notifications, "alerts"),
     ("Message request notifications", Notifications, "alerts"),
     ("Names and messages in notifications", Notifications, "preview"),
+    ("Preview links you send", Chats, "websites embeds url address link previews"),
+    ("Send photos as", Chats, "default quality video file hd original standard"),
     ("Theme", Appearance, "dark light system mode"),
     ("Dark theme", Appearance, "night mode"),
     ("Color", Appearance, "accent colour tint"),
@@ -214,9 +232,14 @@ const FINDS: &[(&str, Page, &str)] = &[
     ("Clear photos and files", Storage, "delete media videos voice space"),
     ("Review chat files", Storage, "delete media videos voice messages"),
     ("Sticker cache", Storage, "stickers downloads clear space"),
-    ("Logs", Logs, "problem error debug report bug share diagnose what went wrong"),
-    ("About Promtuz", About, "app"),
-    ("Version", About, "update"),
+    ("Your internet address", Connection, "ip direct p2p peer"),
+    ("Always go through a relay", Connection, "ip address privacy proxy"),
+    ("Relays", Connection, "server latency network ping"),
+    ("Open at login", General, "start startup launch"),
+    ("Keyboard shortcuts", General, "keys hotkeys"),
+    ("Version", About, "update check"),
+    ("What's new", About, "changes release notes version"),
+    ("Report a problem", Logs, "logs error debug bug share diagnose what went wrong"),
     ("Source code", About, "github open"),
     ("License", About, "agpl"),
 ];
@@ -224,32 +247,42 @@ const FINDS: &[(&str, Page, &str)] = &[
 impl Page {
     fn look(self) -> (&'static str, &'static str) {
         match self {
-            Overview => (icon::people::filled::USERS, "Your Promtuz"),
             Profile => (icon::people::filled::USER, "Your profile"),
             Devices => (icon::devices::filled::DEVICES, "Devices"),
-            Recovery => (icon::privacy::filled::KEY, "Recovery and backup"),
-            Reaching => (icon::settings::filled::REACH, "Reaching you"),
-            Others => (icon::privacy::filled::EYE, "What others see"),
-            Encryption => (icon::privacy::filled::ENCRYPTED, "Encryption"),
-            Connections => (icon::settings::filled::CONNECTIONS, "Connections"),
-            General => (icon::settings::filled::GEAR, "General"),
+            Recovery => (icon::privacy::filled::KEY, "Backup and recovery"),
+            Privacy => (icon::privacy::filled::LOCK, "Privacy and security"),
+            Visible => (icon::privacy::filled::EYE, "Who sees your profile"),
+            Blocked => (icon::people::filled::USERS, "Blocked people"),
+            Encryption => (icon::privacy::filled::ENCRYPTED, "How your chats are protected"),
             Notifications => (icon::settings::filled::BELL, "Notifications"),
+            Chats => (icon::chat::filled::MESSAGE_TEXT, "Chats"),
             Appearance => (icon::settings::filled::PALETTE, "Appearance"),
-            Storage => (icon::settings::filled::STORAGE, "Storage"),
-            Logs => (icon::settings::filled::LOGS, "Logs"),
-            About => (icon::settings::filled::CODE, "About and source code"),
+            Storage => (icon::settings::filled::STORAGE, "Storage and data"),
+            Connection => (icon::settings::filled::CONNECTIONS, "Connection"),
+            General => (icon::settings::filled::GEAR, "General"),
+            About => (icon::settings::filled::INFO, "Help and about"),
+            Logs => (icon::settings::filled::LOGS, "Report a problem"),
+        }
+    }
+
+    /// The page in the list that leads to it. `None` when it is there itself.
+    fn parent(self) -> Option<Self> {
+        match self {
+            Visible | Blocked | Encryption => Some(Privacy),
+            Logs => Some(About),
+            _ => None,
         }
     }
 
     fn all() -> impl Iterator<Item = Self> {
-        [Overview].into_iter().chain(GROUPS.iter().flat_map(|(_, pages)| pages.iter().copied()))
+        [Profile].into_iter().chain(GROUPS.into_iter().flatten().copied())
     }
 
     /// Of its row in the list, from the top, and its height.
     fn place(self) -> (f32, f32) {
         let mut y = OWN_ROW;
-        for (title, pages) in GROUPS {
-            y += if title.is_empty() { 11. } else { GROUP };
+        for pages in GROUPS {
+            y += GAP;
             if let Some(at) = pages.iter().position(|page| *page == self) {
                 return (y + at as f32 * (ROW + 1.), ROW);
             }
@@ -287,6 +320,8 @@ pub struct Settings {
     /// Changes core hasn't confirmed.
     writing:  usize,
     page:     Page,
+    /// Where the arrow on a page that isn't in the list goes, and how far down that one was.
+    behind:   (Page, Point<Pixels>),
     /// The one before it, fading out, and 1 once it has.
     last:     Option<Page>,
     turn:     Motion,
@@ -381,7 +416,8 @@ impl Settings {
             again: false,
             edits: 0,
             writing: 0,
-            page: Overview,
+            page: Profile,
+            behind: (Profile, Default::default()),
             last: None,
             turn: Motion::smooth(1., 0.35),
             inside: false,
@@ -596,6 +632,7 @@ impl Settings {
                 self.scrolls.swap(0, 1);
             }
             self.page = page;
+            self.behind = (page.parent().unwrap_or(page), Default::default());
             self.scrolls[0].set_offset(Default::default());
             self.clock = 0.;
             self.mixing = false;
@@ -607,6 +644,27 @@ impl Settings {
         if page == General {
             AtLogin::ask(None, cx);
         }
+        cx.notify();
+    }
+
+    /// From a row on the page that is open, to one that isn't in the list.
+    fn enter(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let behind = (self.page, self.scrolls[0].offset());
+        self.go(page, cx);
+        self.behind = behind;
+        self.focus(window, cx);
+    }
+
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.linking.cancel();
+        if self.page.parent().is_some() {
+            let (page, at) = self.behind;
+            self.go(page, cx);
+            self.scrolls[0].set_offset(at);
+        } else {
+            self.inside = false;
+        }
+        self.focus(window, cx);
         cx.notify();
     }
 
@@ -622,12 +680,9 @@ impl Settings {
                 return cx.stop_propagation();
             },
             "escape" => {
-                match self.inside && is_narrow(window) {
-                    true => {
-                        self.linking.cancel();
-                        self.inside = false;
-                        self.focus(window, cx);
-                    },
+                let list = is_narrow(window) && !self.inside;
+                match !list && (is_narrow(window) || self.page.parent().is_some()) {
+                    true => self.back(window, cx),
                     false => self.close(window, cx),
                 }
                 cx.notify();
@@ -635,7 +690,7 @@ impl Settings {
             },
             _ => return,
         };
-        let at = Page::all().position(|page| page == self.page).unwrap_or(0) as i32;
+        let at = Page::all().position(|page| page == self.page.parent().unwrap_or(self.page)).unwrap_or(0) as i32;
         if let Some(page) = usize::try_from(at + by).ok().and_then(|at| Page::all().nth(at)) {
             let inside = self.inside;
             self.go(page, cx);
@@ -659,6 +714,7 @@ impl Settings {
             FINDS.iter().copied().filter(has).filter(|(title, _, _)| match *title {
                 "Open at login" => AtLogin::get(cx).is_some(),
                 "Link a device" | "Remove a device" | "Remove all other devices" | "Recovery phrase" => self.facts.as_ref().is_some_and(|facts| facts.main),
+                "Blocked people" => self.facts.as_ref().is_some_and(|facts| !facts.blocked.is_empty()),
                 "Log out" => self.facts.as_ref().is_some_and(|facts| !facts.main),
                 "Automatic backups" => backup,
                 "Download files automatically" | "Download Saved Messages automatically" => downloads,
@@ -678,11 +734,11 @@ impl Settings {
             self.last = None;
         }
         moving |= self.slide.step((self.inside && narrow) as u8 as f32, dt);
-        let (top, tall) = self.page.place();
+        let (top, tall) = self.page.parent().unwrap_or(self.page).place();
         moving |= self.mark[0].step(top, dt) | self.mark[1].step(tall, dt);
         let detour = self.facts.as_ref().is_some_and(|facts| facts.relay_only);
         moving |= self.detour.step(detour as u8 as f32, dt);
-        if [Overview, Connections, Encryption].contains(&self.page) && self.clock < art::LONG {
+        if [Connection, Encryption].contains(&self.page) && self.clock < art::LONG {
             self.clock = if cx.reduce_motion() { art::LONG } else { self.clock + dt };
             moving = true;
         }
@@ -699,10 +755,13 @@ impl Settings {
     fn value(&self, page: Page, cx: &App) -> SharedString {
         let Some(facts) = &self.facts else { return SharedString::default() };
         match page {
-            Profile if self.unsaved(cx) => "Not saved".into(),
             Devices if facts.devices.len() > 1 => facts.devices.len().to_string().into(),
-            Reaching => if facts.strangers { "Everyone" } else { "My contacts" }.into(),
-            Connections => match facts.relays.first().filter(|relay| relay.is_connected) {
+            Recovery => {
+                let backups = Backups::get(cx).read(cx);
+                let wrong = backups.file.is_some() && !backups.is_busy() && (backups.trouble.is_some() || backups.size.is_none());
+                if wrong { "Check it" } else { "" }.into()
+            },
+            Connection => match facts.relays.first().filter(|relay| relay.is_connected) {
                 Some(relay) => relay.last_latency.map_or(SharedString::default(), |ms| format!("{ms} ms").into()),
                 None => "Offline".into(),
             },
@@ -723,7 +782,12 @@ impl Settings {
 
     fn line(&self, page: Page, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let (path, label) = page.look();
-        let chosen = self.page == page;
+        let chosen = self.page.parent().unwrap_or(self.page) == page;
+        let update = (page == About && session::update::Update::get(cx).read(cx).version.is_some()).then(|| {
+            let fill = theme.accent_fill;
+            let pill = div().relative().flex_none().h(px(21.)).px(px(8.)).flex().items_center().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD);
+            pill.text_color(gpui::rgb(0xFFFFFF)).child(surface(8., move |_, _| (fill, clear(fill)))).child(div().relative().child("Update"))
+        });
         // A page may have a control of the same name.
         let ring = focus(&format!("{label} page"), window, cx);
         let (over, accent, edge) = (theme.card_high, theme.accent, ring.clone());
@@ -758,6 +822,7 @@ impl Settings {
                     .child(label),
             )
             .child(div().relative().flex_none().text_size(px(13.)).text_color(theme.muted).child(self.value(page, cx)))
+            .children(update)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.go(page, cx);
                 if is_narrow(window) {
@@ -768,21 +833,25 @@ impl Settings {
 
     fn own_row(&self, flying: bool, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let facts = self.facts.as_ref()?;
-        let ring = focus("Your Promtuz", window, cx);
+        let ring = focus("Your profile page", window, cx);
         let (accent, edge) = (theme.accent, ring.clone());
         let words = div()
             .relative()
             .flex_1()
             .min_w_0()
             .child(div().truncate().text_size(px(14.5)).font_weight(FontWeight::MEDIUM).text_color(theme.text).child(facts.name.clone()))
-            .child(div().text_size(px(12.5)).line_height(px(17.)).text_color(theme.muted).child(if facts.main { "Main device" } else { "Linked device" }));
+            .child(div().text_size(px(12.5)).line_height(px(17.)).text_color(theme.muted).child(match facts.main {
+                _ if self.unsaved(cx) => "Not saved",
+                true => "Main device",
+                false => "Linked device",
+            }));
         let picture = avatar(&facts.name, &facts.key, px(OWN_PICTURE)).when(flying, |it| it.opacity(0.));
         Some(
             div()
-                .id("Your Promtuz")
+                .id("Your profile page")
                 .role(Role::Tab)
-                .aria_label(format!("Your Promtuz, {}", facts.name))
-                .aria_selected(self.page == Overview)
+                .aria_label(format!("Your profile, {}", facts.name))
+                .aria_selected(self.page == Profile)
                 .track_focus(&ring)
                 .relative()
                 .h(px(OWN_ROW))
@@ -794,7 +863,7 @@ impl Settings {
                 .child(surface(16., move |_, window| (clear(accent), mix(clear(accent), accent, focused(&edge, window)))))
                 .child(picture)
                 .child(words)
-                .on_click(cx.listener(|this, _, _, cx| this.go(Overview, cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.go(Profile, cx))),
         )
     }
 
@@ -892,11 +961,8 @@ impl Settings {
                 let mark = div().absolute().top(px(top)).left_0().right_0().h(px(tall));
                 let mark = mark.child(surface(12. + 4. * (tall - ROW) / (OWN_ROW - ROW), move |_, _| (fill, clear(fill))));
                 let mut list = div().relative().child(mark).children(self.own_row(flying, theme, window, cx));
-                for (title, pages) in GROUPS {
-                    let label = div().px(px(12.)).pt(px(8.)).text_size(px(12.)).line_height(px(17.));
-                    let label = label.font_weight(FontWeight::MEDIUM).text_color(theme.muted);
-                    let label = label.h(px(if title.is_empty() { 11. } else { GROUP })).child(title);
-                    list = list.child(label).children(pages.iter().map(|&page| self.line(page, theme, window, cx)).collect::<Vec<_>>());
+                for pages in GROUPS {
+                    list = list.child(div().h(px(GAP))).children(pages.iter().map(|&page| self.line(page, theme, window, cx)).collect::<Vec<_>>());
                 }
                 list
             },
@@ -925,9 +991,12 @@ impl Settings {
         let turn = self.turn.get().clamp(0., 1.);
         let column = COLUMN.min(wide - if narrow { 24. } else { 48. });
         let mut pages = vec![];
+        // A page behind another comes from the right and goes back there.
+        let deep = |page: Page| page.parent().is_some() as i32;
+        let side = self.last.map_or(0, |last| deep(self.page) - deep(last)) as f32;
         let last = self.last.filter(|_| turn < 0.5).map(|page| (page, 1, 1. - turn * 2., 0.));
         for (page, i, shown, down) in last.into_iter().chain([(self.page, 0, ((turn - 0.25) / 0.75).max(0.), (1. - turn) * 14.)]) {
-            let content = div().w(px(column)).pt(px(if narrow { 60. } else { 44. })).pb(px(40.)).relative().top(px(down));
+            let content = div().w(px(column)).pt(px(if narrow { 60. } else { 44. })).pb(px(40.)).relative().top(px(if side == 0. { down } else { 0. })).left(px(side * down * 2.));
             let content = content.child(self.page(page, column, theme, window, cx));
             pages.push(
                 div()
@@ -948,15 +1017,12 @@ impl Settings {
         let bar = scrollbar("page bar", &self.scrolls[0], window, cx);
         let pane = div().relative().size_full().children(pages);
         let pane = pane.child(div().absolute().top_0().left_0().right(px(4.)).bottom_0().child(bar));
-        if !narrow {
-            return pane;
-        }
         let back = focus("Back to settings", window, cx);
         let (accent, over) = (theme.accent, theme.card_high);
         let back = div()
-            .id("Back to settings")
+            .id("Back")
             .role(Role::Button)
-            .aria_label("Back to settings")
+            .aria_label("Back")
             .track_focus(&back)
             .relative()
             .size(px(32.))
@@ -969,12 +1035,12 @@ impl Settings {
                 (if hovered { over } else { clear(over) }, mix(clear(accent), accent, focused(&back, window)))
             }))
             .child(symbol(icon::morph::outlined::CHEVRON_LEFT, 20., theme.text))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.linking.cancel();
-                this.inside = false;
-                this.focus(window, cx);
-                cx.notify();
-            }));
+            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)));
+        if !narrow {
+            let out = glide("back arrow", deep(self.page) as f32, Motion::smooth, 0.3, window, cx).clamp(0., 1.);
+            let shown = (out > 0.01).then(|| div().absolute().top(px(10.)).left(px(6. + 6. * out)).opacity(out).child(back));
+            return pane.children(shown);
+        }
         let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { 84. } else { 8. };
         let bar = div().absolute().top_0().left_0().right_0().h(px(52.)).pl(px(left)).flex().items_center();
         pane.child(bar.bg(theme.grouped_page).child(back))

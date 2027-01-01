@@ -32,6 +32,7 @@ impl ChatsScreen {
                 this.run(async move { profile::set_profile_picture_encoded(photo) }, window, cx);
             }).detach(),
             settings::Event::Code => this.add_someone(window, cx),
+            settings::Event::Shortcuts => this.toggle_guide(&Shortcuts, window, cx),
             settings::Event::ResetLocks => this.reset_options(None, window, cx),
             settings::Event::Backup => this.open_backup(window, cx),
             settings::Event::Logs => this.send_to(What::Logs, "Promtuz logs".into(), window, cx),

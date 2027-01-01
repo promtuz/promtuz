@@ -66,6 +66,7 @@ icons! {
     chat {
         filled {
             BOOKMARK = "i_bookmark",
+            MESSAGE_TEXT = "i_message_text",
             PIN = "i_pin",
             SEND = "i_send",
         }
@@ -164,12 +165,11 @@ icons! {
         filled {
             BACKUP = "i_chat_backup",
             BELL = "i_notifications",
-            CODE = "i_code",
             CONNECTIONS = "i_connections",
             GEAR = "i_settings",
+            INFO = "i_info",
             LOGS = "i_logs",
             PALETTE = "i_palette",
-            REACH = "i_comment_user",
             RELAY = "i_relay",
             STORAGE = "i_storage",
         }
