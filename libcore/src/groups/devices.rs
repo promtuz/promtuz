@@ -210,6 +210,7 @@ pub(crate) async fn ask_reseat() {
     }
     while ask_reseat_once().await {
         tokio::time::sleep(std::time::Duration::from_secs(610)).await;
+        super::member_requests::resume();
     }
     RUNNING.store(false, std::sync::atomic::Ordering::Release);
 }

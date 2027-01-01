@@ -197,6 +197,7 @@ async fn run(events: &Arc<Events>, cmd: &Value) -> Result<Value> {
                         "locked": c.locked,
                         "hidden": c.hidden,
                         "am_member": c.am_member,
+                        "committer": <[u8; 16]>::try_from(c.id.as_slice()).ok().and_then(|id| pz::chats::conversation::Conversation::state(&id)).map(|s| hex::encode(s.committer)),
                         "members": c.members.iter().map(hex::encode).collect::<Vec<_>>(),
                         "leaves": group.and_then(|g| mls::MlsGroupHandle::load(&mls::PromtuzMlsProvider::shared(), &g).ok().flatten()).map(|g| g.members().count()),
                         "messages": rows.iter().map(|m| json!([m.outgoing, m.status, m.system, m.content])).collect::<Vec<_>>(),

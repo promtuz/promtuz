@@ -270,3 +270,32 @@ fn a_restored_admin_returns_to_their_group() {
 fn a_restored_member_returns_to_their_group() {
     a_restored_member_returns(2)
 }
+
+/// Another admin carrying the new device's request for keys would take the committing over.
+#[test]
+fn linking_a_device_keeps_the_committer() {
+    Network::start().unwrap().run(|net| {
+        let (mut alice, mut bob) = (net.device("alice")?, net.device("bob")?);
+        alice.enroll("Alice")?;
+        bob.enroll("Bob")?;
+        alice.pair(&bob.invite()?)?;
+        let friend = bob.ipk()?;
+        let chat = alice.chat_with(&friend)?;
+        alice.send(&chat, "hi")?;
+        eventually(WAIT, "paired", || Ok((statuses(&mut alice, &chat, &["hi".into()])?[0] >= 3).then_some(())))?;
+        let group = alice.call(json!({ "cmd": "create_group", "title": "Friends", "members": [friend] }))?;
+        let group = group.as_str().unwrap_or_default().to_owned();
+        let gid = alice.group_of(&group)?.expect("a group");
+        alice.call(json!({ "cmd": "set_role", "conversation": group, "member": friend, "role": 1 }))?;
+        let mut laptop = net.device("laptop")?;
+        laptop.link_to(&mut alice, "Laptop")?;
+        for d in [&mut alice, &mut bob, &mut laptop] {
+            eventually(WAIT, "the laptop has its seat", || Ok(chat_leaves(d, &gid)?.filter(|n| *n == 3)))?;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let report = alice.report()?;
+        let chat = report["chats"].as_array().into_iter().flatten().find(|c| c["group"] == gid.as_str()).expect("the group");
+        assert_eq!(chat["committer"], alice.ipk()?);
+        Ok(())
+    });
+}

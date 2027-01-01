@@ -182,6 +182,9 @@ pub fn refresh(conversation: [u8; 16]) -> Result<()> {
     begin(conversation, GroupMemberAction::Refresh)
 }
 
+/// `devices::ask_reseat` asks them after ten minutes.
+const SIBLINGS_FIRST_MS: u64 = 15 * 60 * 1000;
+
 async fn send(gid: [u8; 32], action: GroupMemberAction) -> Result<()> {
     // Whoever lets us back in needs our keys.
     for _ in 0..60 {
@@ -201,6 +204,17 @@ async fn send(gid: [u8; 32], action: GroupMemberAction) -> Result<()> {
         return Ok(());
     }
     let (me, signer) = super::local_signer()?;
+    // Whoever carries a committer's request becomes the committer, so our own devices go first.
+    if action == GroupMemberAction::Refresh
+        && (now * 1000).saturating_sub(minted_ms(&pending.request.nonce.0)) < SIBLINGS_FIRST_MS
+        && crate::devices::own_list().is_some_and(|list| list.devices.len() > 1)
+        && Conversation::for_group(&gid).and_then(|c| Conversation::state(&c)).is_some_and(|s| s.committer == me)
+        && MlsGroupHandle::load(&PromtuzMlsProvider::shared(), &gid)?.is_none()
+    {
+        // It comes back here once they had their time.
+        core().spawn(super::devices::ask_reseat());
+        return Ok(());
+    }
     let bytes =
         MlsEnvelopeP::GroupMemberRequest { group: gid.into(), request: pending.request.clone() }
             .ser()?;
