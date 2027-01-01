@@ -83,8 +83,14 @@ impl<'a> Input<'a> {
         })
     }
 
-    fn is_apng(self) -> Result<bool> {
-        Ok(::image::codecs::png::PngDecoder::new(self.reader()?)?.is_apng()?)
+    fn is_animated(self) -> Result<bool> {
+        Ok(match self.kind()? {
+            ImageKind::Gif => true,
+            ImageKind::Png => ::image::codecs::png::PngDecoder::new(self.reader()?)?.is_apng()?,
+            ImageKind::WebP => ::image::codecs::webp::WebPDecoder::new(self.reader()?)?.has_animation(),
+            ImageKind::Avif => self.avif()?.frame_count > 1,
+            _ => false,
+        })
     }
 
     fn avif(self) -> Result<DecodedAvif> {
@@ -186,12 +192,13 @@ pub fn decode_sdr_still(bytes: &[u8]) -> Result<DecodedStill> {
 fn still_from(input: Input) -> Result<DecodedStill> {
     let reader_kind = input.kind()?;
     ensure!(
-        matches!(reader_kind, ImageKind::Jpeg | ImageKind::Png),
+        matches!(reader_kind, ImageKind::Jpeg | ImageKind::Png | ImageKind::WebP),
         "This image needs animated or platform decoding."
     );
     let format = match reader_kind {
         ImageKind::Jpeg => ImageFormat::Jpeg,
         ImageKind::Png => ImageFormat::Png,
+        ImageKind::WebP => ImageFormat::WebP,
         _ => unreachable!(),
     };
     let mut decoder = ImageReader::with_format(input.reader()?, format).into_decoder()?;
@@ -248,13 +255,7 @@ fn prepare(input: Input, request: MediaRequest) -> Result<PreparedImage> {
         .image_profile()
         .or_else(|| animation.map(|profile| profile.image))
         .ok_or_else(|| anyhow::anyhow!("This request expects video input."))?;
-    let animated = match kind {
-        ImageKind::Gif | ImageKind::WebP => true,
-        ImageKind::Png => input.is_apng()?,
-        ImageKind::Avif => input.avif()?.frame_count > 1,
-        _ => false,
-    };
-    if animated && let Some(animation) = animation {
+    if let Some(animation) = animation && input.is_animated()? {
         let frames = match kind {
             ImageKind::Avif => avif_animation(input)?,
             _ => animation_from(input)?,
@@ -334,16 +335,12 @@ fn prepare_still(
     input: Input, kind: ImageKind, profile: ImageProfile, crop: Option<ImageCropRecord>,
 ) -> Result<PreparedImage> {
     let (still, animation_fallback) = match kind {
-        ImageKind::Jpeg => (still_from(input)?, false),
-        ImageKind::Png => {
-            if input.is_apng()? {
+        ImageKind::Jpeg | ImageKind::Png | ImageKind::Gif | ImageKind::WebP => {
+            if input.is_animated()? {
                 (first_frame(animation_from(input)?)?, true)
             } else {
                 (still_from(input)?, false)
             }
-        },
-        ImageKind::Gif | ImageKind::WebP => {
-            (first_frame(animation_from(input)?)?, true)
         },
         ImageKind::Avif => {
             let decoded = input.avif()?;
@@ -873,6 +870,15 @@ mod tests {
         assert_eq!(decoded.frame.pixels.len(), 16);
         assert_eq!(decoded.source_depth, 8);
         assert_eq!(decoded.frame_count, 1);
+    }
+
+    #[test]
+    fn a_still_webp_is_a_picture() {
+        let mut webp = vec![];
+        ::image::codecs::webp::WebPEncoder::new_lossless(&mut webp).encode(&[20, 40, 60, 90].repeat(64), 8, 8, ColorType::Rgba8.into()).unwrap();
+        for request in [MediaRequest::Sticker { trim: None }, MediaRequest::Avatar { crop: ImageCropRecord { center_x: 0.5, center_y: 0.5, zoom: 1. } }] {
+            assert!(!prepare_image(&webp, request).unwrap().animated);
+        }
     }
 
     #[test]

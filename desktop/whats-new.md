@@ -2,6 +2,7 @@
 - Promtuz for Mac updates itself. An Update button shows up beside your picture when a new version is ready.
 - Links show a preview of the site. Contacts and invites have their own card.
 - Type : and a word, like :lmao, to find an emoji or a sticker.
+- Still WebP pictures can be sent and used as your photo.
 - Choose how you send, what a double click does, your quick reactions, and whether :) becomes an emoji. All in Settings, Chats.
 - Notifications make a sound, can show only who wrote, and the Dock icon can count chats instead of messages.
 - Pick a 12 or 24-hour clock, less motion, an icon in the menu bar, and whether closing the window quits.
