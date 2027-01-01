@@ -12,4 +12,5 @@ emojis = "0.9.1"
 gpui.workspace = true
 image = { version = "0.25.10", default-features = false }
 qrcodegen = "1.8.0"
+rasterlottie = { version = "0.3.1", default-features = false }
 unicode-segmentation = "1.13.3"

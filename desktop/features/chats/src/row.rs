@@ -22,12 +22,15 @@ use gpui::px;
 use gpui::rgb;
 use gpui::svg;
 use session::when;
+use ui::Cue;
 use ui::Theme;
 use ui::Tooltip;
 use ui::avatar;
 use ui::clear;
+use ui::clip;
 use ui::icon;
 use ui::mix;
+use ui::play;
 use ui::saved_avatar;
 use ui::surface;
 
@@ -83,7 +86,7 @@ impl ChatsScreen {
         let side = px(PICTURE);
         let picture = if chat.locked {
             div().size(side).flex().items_center().justify_center()
-                .child(svg().path(icon::privacy::outlined::LOCK).size(px(22.)).text_color(theme.muted))
+                .child(play(clip::CHAT_LOCK, Cue::Since(self.private.locked(&chat.id)), 22., theme.muted))
         } else if chat.saved { saved_avatar(side) } else { avatar(&chat.name, &chat.key, side) };
         let picture = div()
             .absolute()

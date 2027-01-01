@@ -42,12 +42,15 @@ use gpui::px;
 use gpui::rgb;
 use gpui::size;
 use gpui::svg;
+use ui::Cue;
 use ui::FULL;
 use ui::Motion;
 use ui::Popup;
 use ui::clear;
+use ui::clip;
 use ui::frame_time;
 use ui::icon;
+use ui::play;
 use ui::surface;
 
 use crate::Conversation;
@@ -125,6 +128,8 @@ pub struct Viewer {
     pressed:  bool,
     /// How far a swipe is, whether it has turned a page, and when it last moved.
     swipe:    (f32, bool, Instant),
+    /// When this picture was copied.
+    copied:   Option<Instant>,
     focus:    FocusHandle,
     drawn:    Option<Instant>,
 }
@@ -196,6 +201,7 @@ impl Conversation {
                 held: None,
                 pressed: false,
                 swipe: (0., false, Instant::now()),
+                copied: None,
                 focus: cx.focus_handle(),
                 drawn: None,
             }
@@ -256,6 +262,7 @@ impl Viewer {
             return cx.notify();
         };
         self.at = at;
+        self.copied = None;
         self.sharp = false;
         self.zoom.put(1.);
         self.pull.to = 0.;
@@ -428,7 +435,16 @@ impl Viewer {
             return;
         }
         let media = self.shots[self.at].media.clone();
-        self.chat.update(cx, |chat, cx| chat.copy_photo(&media, window, cx));
+        let done = self.chat.update(cx, |chat, cx| chat.copy_photo(&media, window, cx));
+        cx.spawn(async move |this, cx| {
+            let done = done.await;
+            this.update(cx, |this, cx| {
+                this.copied = (done && this.shots[this.at].media.item == media.item).then(|| cx.background_executor().now());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Where the picture is, once it is open.
@@ -544,7 +560,10 @@ impl Viewer {
                 let rest = if matches!(path, icon::morph::outlined::CHEVRON_LEFT | icon::morph::outlined::CHEVRON_RIGHT) { SHADE } else { clear(SHADE) };
                 (if over { rgb(0x3A3C40) } else { rest }, clear(SHADE))
             }))
-            .child(div().relative().child(svg().path(path).size(px(21.)).text_color(rgb(0xFFFFFF))))
+            .child(div().relative().child(match path {
+                icon::actions::outlined::COPY => play(clip::COPY_DONE, Cue::Told(self.copied), 21., rgb(0xFFFFFF)).into_any_element(),
+                _ => svg().path(path).size(px(21.)).text_color(rgb(0xFFFFFF)).into_any_element(),
+            }))
             .tooltip(move |_, cx| cx.new(|_| ui::Tooltip(label.into())).into())
             .on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
             .into_any_element()

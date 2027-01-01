@@ -118,10 +118,11 @@ impl ChatsScreen {
                 let gather = cx.new(|cx| Gather::new(into, people, most, screen, window, cx));
                 let popup = cx.new(|cx| Popup::view(None, gather.clone(), window, cx));
                 let at = popup.downgrade();
-                cx.subscribe_in(&gather, window, move |this, _, Made(made), window, cx| {
+                cx.subscribe_in(&gather, window, move |this, gather, Made(made), window, cx| {
                     let open = at.upgrade().is_some_and(|popup| !popup.read(cx).closing);
                     match made {
                         Ok(Some(chat)) if open => this.go_to(chat.clone(), cx),
+                        Ok(None) if gather.read(cx).into == this.group.id => this.group.added = Some(cx.background_executor().now()),
                         // It was closed before it could say so itself.
                         Err(error) if !open => {
                             this.failed(error.to_string(), window, cx);

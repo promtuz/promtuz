@@ -171,8 +171,8 @@ impl Directory {
             move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| drop(screen.update(cx, |screen, cx| act(screen, window, cx)))
         };
         let theme = sunk(theme);
-        let add = tile("add someone", "Add someone", icon::people::outlined::USER_ADD, theme, window, cx).on_click(go(ChatsScreen::add_someone));
-        let group = tile("new group", "New group", icon::people::outlined::USERS, theme, window, cx).on_click(go(|screen, window, cx| screen.gather(None, window, cx)));
+        let add = tile("add someone", "Add someone", kit::symbol(icon::people::outlined::USER_ADD, 20., theme.text), theme, window, cx).on_click(go(ChatsScreen::add_someone));
+        let group = tile("new group", "New group", kit::symbol(icon::people::outlined::USERS, 20., theme.text), theme, window, cx).on_click(go(|screen, window, cx| screen.gather(None, window, cx)));
         let title = div().text_size(px(16.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).child("New message");
         let more = div().absolute().top(px(HEAD + 36. + 8.)).left(px(6.)).right(px(6.)).flex().gap(px(8.)).child(add).child(group);
         div().size_full().child(div().h(px(HEAD)).px(px(6.)).pt(px(8.)).child(title)).child(self.picker.clone()).child(more)

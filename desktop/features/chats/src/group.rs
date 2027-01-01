@@ -24,9 +24,12 @@ use settings::kit;
 use ui::Answer;
 use ui::Ask;
 use ui::Choice;
+use ui::Cue;
+use ui::clip;
 use ui::field;
 use ui::focus;
 use ui::focused;
+use ui::play;
 use ui::segments;
 
 use super::*;
@@ -60,6 +63,8 @@ pub struct Group {
     with:     Option<Id>,
     /// Stays while the panel leaves.
     info:     Option<Info>,
+    /// When people last joined through here.
+    pub added: Option<Instant>,
     /// Also for the next group.
     pub open: bool,
     /// 1 when the panel is in.
@@ -145,6 +150,7 @@ impl Group {
             id: None,
             with: None,
             info: None,
+            added: None,
             open: false,
             shown: Motion::smooth(0., 0.35),
             deep: false,
@@ -224,7 +230,7 @@ impl ChatsScreen {
         self.group.deep = false;
         self.group.turn.jump(0.);
         if id.is_some() {
-            self.group.info = None;
+            (self.group.info, self.group.added) = (None, None);
             (self.group.all, self.group.finding) = (false, false);
             self.group.show_group(false);
             self.group.scroll.set_offset(Point::default());
@@ -566,18 +572,19 @@ impl ChatsScreen {
             .child(div().text_size(px(13.)).text_color(theme.muted).child(count));
         let mut actions = div().mt(px(14.)).flex().gap(px(8.));
         if chat.can_add && chat.rules.is_some() {
-            actions = actions.child(tile("add people", "Add", icon::people::outlined::USER_ADD, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+            actions = actions.child(tile("add people", "Add", play(clip::USER_ADDED, Cue::Told(self.group.added), 20., theme.text), theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
                 let id = this.group.info.as_ref().map(|info| info.chat.id.clone());
                 this.gather(id, window, cx);
             })));
         }
-        let (label, path) = if chat.muted { ("Unmute", icon::media::outlined::VOLUME) } else { ("Mute", icon::media::outlined::VOLUME_OFF) };
-        actions = actions.child(tile("mute", label, path, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+        let mark = play(clip::MUTE, Cue::While(chat.muted), 20., theme.text);
+        let label = if chat.muted { "Unmute" } else { "Mute" };
+        actions = actions.child(tile("mute", label, mark, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
             let Some(info) = &this.group.info else { return };
             let (id, muted) = (info.chat.id.clone(), !info.chat.muted);
             this.run(async move { messaging::set_conversation_muted(id, muted) }, window, cx);
         })));
-        actions = actions.child(tile("search here", "Search", icon::actions::outlined::SEARCH, theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
+        actions = actions.child(tile("search here", "Search", kit::symbol(icon::actions::outlined::SEARCH, 20., theme.text), theme, window, cx).on_click(cx.listener(|this, _, window, cx| {
             this.find_here(&Find, window, cx);
         })));
         let name_of = |who: &Id| self.people.names.get(who).cloned().unwrap_or("Someone".into());
@@ -773,7 +780,7 @@ pub(crate) fn card(theme: Theme, rows: Vec<AnyElement>) -> Div {
     div().relative().p(px(4.)).child(surface(20., move |_, _| (fill, clear(fill)))).children(rows)
 }
 
-pub(crate) fn tile(id: &'static str, label: &'static str, path: &'static str, theme: Theme, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+pub(crate) fn tile(id: &'static str, label: &'static str, mark: impl IntoElement, theme: Theme, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let ring = focus(id, window, cx);
     let (fill, over, accent, edge) = (theme.card, theme.card_high, theme.accent, ring.clone());
     div()
@@ -792,7 +799,7 @@ pub(crate) fn tile(id: &'static str, label: &'static str, path: &'static str, th
         .cursor_pointer()
         .hover(|style| style)
         .child(surface(16., move |hovered, window| (if hovered { over } else { fill }, mix(clear(accent), accent, focused(&edge, window)))))
-        .child(kit::symbol(path, 20., theme.text).relative())
+        .child(div().relative().child(mark))
         .child(div().relative().text_size(px(12.)).line_height(px(16.)).child(label))
 }
 

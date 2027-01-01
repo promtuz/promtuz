@@ -24,11 +24,14 @@ use session::Change;
 use session::Session;
 use settings::kit;
 use ui::Choice;
+use ui::Cue;
 use ui::Motion;
 use ui::Theme;
 use ui::avatar;
+use ui::clip;
 use ui::glide;
 use ui::icon;
+use ui::play;
 use ui::scrollbar;
 
 use crate::ChatsScreen;
@@ -134,19 +137,20 @@ impl Person {
         let mut tiles = vec![];
         if self.beside.is_none() && self.about.as_ref().is_some_and(|about| !about.blocked) {
             let write = self.act(|screen, who, window, cx| screen.write_to(who, window, cx));
-            tiles.push(tile("write to them", "Message", icon::chat::outlined::MESSAGE_TEXT, theme, window, cx).on_click(write));
+            tiles.push(tile("write to them", "Message", kit::symbol(icon::chat::outlined::MESSAGE_TEXT, 20., theme.text), theme, window, cx).on_click(write));
         }
         if let Some((chat, _)) = chat.filter(|_| !shut) {
-            let (label, path) = if chat.muted { ("Unmute", icon::media::outlined::VOLUME) } else { ("Mute", icon::media::outlined::VOLUME_OFF) };
+            let mark = play(clip::MUTE, Cue::While(chat.muted), 20., theme.text);
+            let label = if chat.muted { "Unmute" } else { "Mute" };
             let mute = self.act(move |screen, _, window, cx| {
                 let (id, muted) = (chat.id.clone(), !chat.muted);
                 screen.run(async move { messaging::set_conversation_muted(id, muted) }, window, cx);
             });
-            tiles.push(tile("mute them", label, path, theme, window, cx).on_click(mute));
+            tiles.push(tile("mute them", label, mark, theme, window, cx).on_click(mute));
         }
         if self.beside.is_some() && !shut {
             let find = self.act(|screen, _, window, cx| screen.find_here(&Find, window, cx));
-            tiles.push(tile("search with them", "Search", icon::actions::outlined::SEARCH, theme, window, cx).on_click(find));
+            tiles.push(tile("search with them", "Search", kit::symbol(icon::actions::outlined::SEARCH, 20., theme.text), theme, window, cx).on_click(find));
         }
         (!tiles.is_empty()).then(|| div().mt(px(14.)).flex().gap(px(8.)).children(tiles))
     }

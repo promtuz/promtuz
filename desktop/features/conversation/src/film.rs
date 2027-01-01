@@ -27,9 +27,12 @@ use gpui::rgb;
 use gpui::size;
 use gpui::svg;
 use platform::Film;
+use ui::Cue;
 use ui::Motion;
 use ui::clear;
+use ui::clip;
 use ui::icon;
+use ui::play;
 use ui::surface;
 
 use crate::media::Sort;
@@ -233,7 +236,7 @@ impl Viewer {
             let words = div().relative().px(px(16.)).py(px(10.)).child(back()).child(div().relative().child("This video can’t be played here"));
             return Some(place.child(words).into_any_element());
         }
-        let tool = |label: &'static str, path: &'static str, act: fn(&mut Self, &mut Frame, &mut Context<Self>)| {
+        let tool = |label: &'static str, mark: AnyElement, act: fn(&mut Self, &mut Frame, &mut Context<Self>)| {
             div()
                 .id(label)
                 .role(Role::Button)
@@ -246,7 +249,7 @@ impl Viewer {
                 .justify_center()
                 .cursor_pointer()
                 .child(surface(11., |over, _| (if over { rgb(0x3A3C40) } else { clear(rgb(0x3A3C40)) }, clear(rgb(0)))))
-                .child(div().relative().child(svg().path(path).size(px(19.)).text_color(white)))
+                .child(div().relative().child(mark))
                 .on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
         };
         let far = if now.long > 0. { (now.at / now.long).clamp(0., 1.) } else { 0. };
@@ -284,7 +287,9 @@ impl Viewer {
             div().flex_none().min_w(px(34.)).text_size(px(12.)).text_color(Rgba { a: faint, ..white }).child(clock(secs as u32))
         };
         let (mark, label) = if now.on || now.dragged == Some(true) { (icon::media::filled::PAUSE, "Pause") } else { (icon::media::filled::PLAY, "Play") };
-        let (sound, says) = if self.films.muted { (icon::media::outlined::VOLUME_OFF, "Sound on") } else { (icon::media::outlined::VOLUME, "Sound off") };
+        let says = if self.films.muted { "Sound on" } else { "Sound off" };
+        let still = |path| svg().path(path).size(px(19.)).text_color(white).into_any_element();
+        let sound = play(clip::MUTE, Cue::While(self.films.muted), 19., white).into_any_element();
         let row = div()
             .relative()
             .flex()
@@ -292,12 +297,12 @@ impl Viewer {
             .gap(px(8.))
             .px(px(8.))
             .h(px(46.))
-            .child(tool(label, mark, |this, _, cx| this.play(cx)))
+            .child(tool(label, still(mark), |this, _, cx| this.play(cx)))
             .child(time(now.at, 1.))
             .child(line)
             .child(time(now.long, 0.6).ml(px(4.)))
-            .child(tool(says, sound, |this, _, cx| this.mute(cx)))
-            .child(tool("Full screen", icon::actions::outlined::EXPAND, Self::grow));
+            .child(tool(says, sound, |this, _, cx| this.mute(cx)).id("sound"))
+            .child(tool("Full screen", still(icon::actions::outlined::EXPAND), Self::grow));
         let bar = div()
             .id("film-bar")
             .relative()

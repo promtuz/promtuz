@@ -7823,6 +7823,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29c02dfcabcb2d496f41c9cdf9d5a33e115455225c68012e1a98f589e04dbffd"
 
 [[package]]
+name = "rasterlottie"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ecda322540a2e6cefcc947fb2f966c093bf65908f41108fd96c2c2491ebd2295"
+dependencies = [
+ "rustc-hash 2.1.4",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tiny-skia",
+]
+
+[[package]]
 name = "rav1e"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9937,6 +9950,7 @@ dependencies = [
  "gpui",
  "image",
  "qrcodegen",
+ "rasterlottie",
  "unicode-segmentation",
 ]
 

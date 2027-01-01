@@ -34,6 +34,8 @@ pub(super) struct Access {
     pub epoch: u64,
     pub revision: u64,
     pub has_codes: bool,
+    /// The last one that was locked here, and when.
+    locked: Option<(Id, Instant)>,
     /// Since when, how many seconds it may last, and what locks at their end.
     away: Option<(SystemTime, u32, Task<()>)>,
 }
@@ -65,6 +67,10 @@ impl Drop for Capture {
 impl Access {
     pub fn allows(&self, id: &Id) -> bool {
         self.open.as_ref().is_some_and(|it| it.id == *id)
+    }
+
+    pub fn locked(&self, id: &Id) -> Option<Instant> {
+        self.locked.as_ref().filter(|(chat, _)| chat == id).map(|(_, at)| *at)
     }
 
     pub fn covered(&self) -> bool {
@@ -277,6 +283,9 @@ impl ChatsScreen {
                 return;
             }
             this.private.busy = true;
+            // The list may show it locked before this is told.
+            let now = cx.background_executor().now();
+            this.private.locked = (mode == Mode::Lock).then(|| (id.clone(), now));
             let chat = id.clone();
             let answer = view.downgrade();
             cx.spawn_in(window, async move |this, cx| {
@@ -298,12 +307,14 @@ impl ChatsScreen {
                     match done {
                         Ok(tag) => {
                             if mode != Mode::Change { this.hide_content(&chat, cx) }
+                            if mode == Mode::Lock { this.private.locked = Some((chat, cx.background_executor().now())) }
                             this.close_popup(window, cx);
                             if let Some(tag) = tag.filter(|_| window.is_window_active()) {
                                 this.hidden_notice(tag, window, cx);
                             }
                         },
                         Err(err) => {
+                            this.private.locked = None;
                             let text = error(err);
                             if answer.update(cx, |view, cx| view.fail(text.clone(), cx)).is_err() {
                                 this.failed(text, window, cx);

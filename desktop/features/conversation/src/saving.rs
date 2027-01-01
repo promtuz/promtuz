@@ -51,7 +51,7 @@ impl Conversation {
         let mut choices = vec![];
         if let Some(one) = one {
             if one.sort == Sort::Photo {
-                choices.push(Choice::new("Copy photo", act(|this, media, window, cx| this.copy_photo(&media[0], window, cx), vec![one.clone()])).icon(icon::actions::outlined::COPY));
+                choices.push(Choice::new("Copy photo", act(|this, media, window, cx| this.copy_photo(&media[0], window, cx).detach(), vec![one.clone()])).icon(icon::actions::outlined::COPY));
             }
             match self.saved_at(&one) {
                 Some(_) => choices.push(Choice::new(REVEAL, act(Self::save, vec![one.clone()])).icon(icon::actions::outlined::EXTERNAL_LINK)),
@@ -143,7 +143,7 @@ impl Conversation {
         .detach();
     }
 
-    pub(crate) fn copy_photo(&mut self, media: &Media, window: &mut Frame, cx: &mut Context<Self>) {
+    pub(crate) fn copy_photo(&mut self, media: &Media, window: &mut Frame, cx: &mut Context<Self>) -> Task<bool> {
         let (chat, media) = (self.chat.clone(), media.clone());
         let work: Task<Result<Vec<u8>>> = cx.background_spawn(async move {
             let mut bytes = vec![];
@@ -156,13 +156,13 @@ impl Conversation {
         });
         cx.spawn_in(window, async move |this, cx| {
             let done = work.await;
-            this.update_in(cx, |this, window, cx| match done {
+            let copied = done.is_ok();
+            let told = this.update_in(cx, |this, window, cx| match done {
                 Ok(png) => cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, png))),
                 Err(error) => this.complain("Couldn’t copy", &error, window, cx),
-            })
-            .ok();
+            });
+            copied && told.is_ok()
         })
-        .detach();
     }
 
     /// Something went wrong.
